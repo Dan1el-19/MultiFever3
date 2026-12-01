@@ -15,6 +15,7 @@
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/command_log.hpp"
 #include "mf3/bridge/reseed.hpp"
+#include "os_image.hpp"
 #include "script_image.hpp"
 
 namespace {
@@ -59,6 +60,7 @@ std::span<std::byte> executable_module() {
   add_scripts(pe);
   add_reseed(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   add_game_time(pe);
+  const auto os_slots = add_os_time(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   // The script functions are real code too: seven nops and a return.
   for (const std::uint32_t function : {kUpdate, kRunner, kInstaller}) {
     for (std::uint32_t i = 0; i < 7; ++i) pe.put8(function + i, 0x90);
@@ -85,6 +87,10 @@ std::span<std::byte> executable_module() {
   for (int i = 0; i < 16; ++i) pe.put8(at++, 0x90);
   for (const std::uint32_t byte : {0x48U, 0x89U, 0xD0U, 0xC3U}) pe.put8(at++, byte);
   std::ranges::copy(pe.bytes(), memory);
+  // The loader binds the imports: the reseeding wants a real `_gmtime64` to be there (the
+  // os.* hooks of the module are not run in this test, see test_os_hooks.cpp).
+  const auto gmtime = reinterpret_cast<std::uint64_t>(&executable_module);
+  std::memcpy(memory + os_slots.gmtime, &gmtime, sizeof gmtime);
   return {memory, kImageSize};
 }
 
@@ -199,6 +205,7 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     REQUIRE(reseed);
     CHECK(reseed->callback_count == ReseedTargets::kExpectedCallbacks);
     CHECK(g_status.back().find("reseed ACTIVE") != std::string::npos);
+    CHECK(g_status[g_status.size() - 2].find("os time ACTIVE") != std::string::npos);
     CHECK(g_status.back().find("counter=GameTime.updateCount") != std::string::npos);
     REQUIRE_FALSE(mf3::bridge::activate_reseed(module, status, *scripts, 0, *build));
 

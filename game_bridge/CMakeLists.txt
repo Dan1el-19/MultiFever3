@@ -3,6 +3,7 @@ add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/os_time.cpp
   src/reseed.cpp
   src/symbol_resolver.cpp)
 add_library(mf3::resolver ALIAS mf3_resolver)
@@ -12,7 +13,8 @@ mf3_enable_tidy(mf3_resolver)
 
 if(WIN32)
   find_package(safetyhook CONFIG REQUIRED)
-  add_library(mf3_activate STATIC src/activate.cpp src/command_log.cpp src/rotating_log.cpp)
+  add_library(mf3_activate STATIC src/activate.cpp src/command_log.cpp src/os_hooks.cpp
+    src/rotating_log.cpp)
   add_library(mf3::activate ALIAS mf3_activate)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver
