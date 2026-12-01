@@ -47,7 +47,7 @@ std::span<std::byte> executable_module() {
   PeBuilder pe;
   add_command_list(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   add_scripts(pe);
-  add_reseed(pe);
+  add_reseed(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   // The script functions are real code too: seven nops and a return.
   for (const std::uint32_t function : {kUpdate, kRunner, kInstaller}) {
     for (std::uint32_t i = 0; i < 7; ++i) pe.put8(function + i, 0x90);
@@ -159,6 +159,7 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     REQUIRE(build);
     g_status.clear();
     const auto reseed = mf3::bridge::activate_reseed(module, status, *scripts, 0, *build);
+    INFO(g_status.back());
     REQUIRE(reseed);
     CHECK(reseed->callback_count == ReseedTargets::kExpectedCallbacks);
     CHECK(g_status.back().find("reseed ACTIVE") != std::string::npos);

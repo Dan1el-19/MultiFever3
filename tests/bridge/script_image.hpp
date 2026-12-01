@@ -66,6 +66,7 @@ constexpr std::uint64_t kReseedBase = 0x140000000;
 
 struct ReseedImage {
   std::uint32_t callbacks = 9;
+  std::uint64_t base = kReseedBase;  // what the stored pointers are relative to
 };
 
 inline void add_reseed(PeBuilder& pe, const ReseedImage& options = {}) {
@@ -87,12 +88,12 @@ inline void add_reseed(PeBuilder& pe, const ReseedImage& options = {}) {
   };
   for (const Closure c : {Closure{kRandomVtable, kRandomLocator, kRandomType, kRandomCall, 0x10},
                           Closure{kSeedVtable, kSeedLocator, kSeedType, kSeedCall, 0x20}}) {
-    pe.put64(c.vtable - 8, kReseedBase + c.locator);
+    pe.put64(c.vtable - 8, options.base + c.locator);
     pe.put32(c.locator, 1);
     pe.put32(c.locator + 12, c.type);
     pe.put32(c.locator + 20, c.locator);
     pe.text(c.type + 16, ".?AV?$_Func_impl_no_alloc@XX@std@@");
-    pe.put64(c.vtable + 16, kReseedBase + c.call);
+    pe.put64(c.vtable + 16, options.base + c.call);
     pe.lea(kInstaller + c.lea_at, c.vtable);
   }
 }
