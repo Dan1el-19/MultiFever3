@@ -16,8 +16,9 @@ struct SequencerConfig {
   std::uint32_t input_delay_ticks = 2;
   // Per-tick caps so that one TICK_BUNDLE always fits the 1 MiB frame limit.
   std::uint32_t max_commands_per_tick = static_cast<std::uint32_t>(kMaxBundleCommands);
-  std::uint32_t max_cmd_bytes_per_tick = 1U << 19;
-  // Configurable per-command payload cap (Proposals may exceed the 16 KiB default).
+  std::uint32_t max_cmd_bytes_per_tick = static_cast<std::uint32_t>(kMaxBundleCmdBytes);
+  // Host-side policy cap per command (cannot exceed protocol constant kMaxCmdData).
+  // Commands above this policy are rejected with CmdRejectReason::PayloadTooLarge.
   std::size_t max_cmd_bytes = kMaxCmdData;
   bool initial_paused = false;
   std::uint8_t initial_sim_speed = 1;

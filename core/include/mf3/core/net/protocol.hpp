@@ -20,12 +20,17 @@
 
 namespace mf3::core {
 
-inline constexpr std::size_t kMaxPlayerName = 64;                   // bytes
-inline constexpr std::size_t kMaxMessageText = 512;                 // bytes, reject/disconnect text
-inline constexpr std::size_t kMaxPeersInHello = 64;                 // active peers in HELLO_ACCEPT
-inline constexpr std::size_t kMaxCmdData = std::size_t{16} * 1024;  // default bytes per command
-inline constexpr std::size_t kMaxConfigurableCmdData =
-    std::size_t{512} * 1024;  // hard ceiling for configurable per-command limit
+inline constexpr std::size_t kMaxPlayerName = 64;    // bytes
+inline constexpr std::size_t kMaxMessageText = 512;  // bytes, reject/disconnect text
+// Fixed fields of HELLO_ACCEPT (82 B) + worst-case PeerInfo (4+4+2+64 = 74 B)
+// must always fit within FrameLimits::pre_handshake_max_payload (4096 B).
+inline constexpr std::size_t kHelloAcceptFixedBytes = 82;
+inline constexpr std::size_t kMaxPeerInfoBytes = 4 + 4 + 2 + kMaxPlayerName;
+inline constexpr std::size_t kMaxPeersInHello =
+    (FrameLimits{}.pre_handshake_max_payload - kHelloAcceptFixedBytes) /
+    kMaxPeerInfoBytes;  // 54 active peers in HELLO_ACCEPT
+inline constexpr std::size_t kMaxCmdData =
+    std::size_t{512} * 1024;                             // protocol constant: max bytes per command
 inline constexpr std::size_t kMaxBundleCommands = 4096;  // commands per TICK_BUNDLE
 inline constexpr std::size_t kMaxBundleCmdBytes =
     std::size_t{512} * 1024;                        // command payload bytes per TICK_BUNDLE
@@ -91,6 +96,7 @@ enum class RejectReason : std::uint16_t {
   FailClosed = 6,
   BadHandshake = 7,
   SaveMismatch = 8,
+  SessionInProgress = 9,
 };
 
 struct HelloReject {
@@ -209,8 +215,7 @@ struct CmdSubmit {
   Bytes cmd_data;
 
   void encode(ByteWriter& w) const;
-  static Result<CmdSubmit> decode(std::span<const std::uint8_t> payload,
-                                  std::size_t max_cmd_data = kMaxCmdData);
+  static Result<CmdSubmit> decode(std::span<const std::uint8_t> payload);
   friend bool operator==(const CmdSubmit&, const CmdSubmit&) = default;
 };
 
@@ -226,6 +231,7 @@ enum class CmdRejectReason : std::uint16_t {
   PermissionDenied = 8,
   NotReady = 9,
   DesyncHalted = 10,
+  PayloadTooLarge = 11,
 };
 
 struct CmdAck {
@@ -263,8 +269,7 @@ struct TickBundle {
   std::vector<BundleCmd> cmds;
 
   void encode(ByteWriter& w) const;
-  static Result<TickBundle> decode(std::span<const std::uint8_t> payload,
-                                   std::size_t max_cmd_data = kMaxCmdData);
+  static Result<TickBundle> decode(std::span<const std::uint8_t> payload);
   friend bool operator==(const TickBundle&, const TickBundle&) = default;
 };
 

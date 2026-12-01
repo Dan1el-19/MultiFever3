@@ -68,9 +68,11 @@ struct HostConfig {
   std::uint32_t max_lead_ticks = 8;
   std::uint32_t state_sum_interval_ticks = 30;
   std::uint32_t tick_rate_hz = 5;
-  // Configurable per-command payload cap (e.g. street proposals can exceed 16 KiB).
+  // Host-side policy limit per command (enforced by Sequencer with
+  // CmdRejectReason::PayloadTooLarge). Decoding always uses the protocol
+  // constant mf3::core::kMaxCmdData (512 KiB).
   std::size_t max_cmd_data_bytes = mf3::core::kMaxCmdData;
-  std::uint32_t max_cmd_bytes_per_tick = 512U * 1024U;
+  std::uint32_t max_cmd_bytes_per_tick = static_cast<std::uint32_t>(mf3::core::kMaxBundleCmdBytes);
   bool initial_paused = false;
   std::uint8_t initial_sim_speed = 1;
   SimControlPolicy sim_control_policy = SimControlPolicy::AnyCanPause;
@@ -82,7 +84,13 @@ struct HostConfig {
   TimeMs idle_timeout_ms = 10000;
   TimeMs loading_timeout_ms = 300000;
   TimeMs drain_timeout_ms = 2000;
+  TimeMs eof_drain_timeout_ms = kDefaultEofTimeoutMs;
 };
+
+// Validates HostConfig bounds before constructing LockstepHost (in particular
+// max_clients <= kMaxPeersInHello so HELLO_ACCEPT always fits in the 4 KiB
+// pre-handshake payload limit).
+[[nodiscard]] mf3::core::Result<void> validate_host_config(const HostConfig& config) noexcept;
 
 struct HostClientAccepted {
   mf3::core::ClientId client_id = 0;
@@ -167,14 +175,17 @@ class LockstepHost {
 
   [[nodiscard]] mf3::core::Result<void> kick(mf3::core::ClientId client_id,
                                              mf3::core::DisconnectReason reason,
-                                             std::string_view message = {});
-  void shutdown(std::string_view message = "host shutdown");
+                                             std::string_view message = {},
+                                             std::optional<TimeMs> now_ms = std::nullopt);
+  void shutdown(std::string_view message = "host shutdown",
+                std::optional<TimeMs> now_ms = std::nullopt);
 
   [[nodiscard]] mf3::core::Tick next_tick() const noexcept { return sequencer_.next_tick(); }
   [[nodiscard]] mf3::core::WorldNonce nonce() const noexcept { return sequencer_.nonce(); }
   [[nodiscard]] bool paused() const noexcept { return sequencer_.paused(); }
   [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sequencer_.sim_speed(); }
   [[nodiscard]] bool desync_detected() const noexcept { return desync_detected_; }
+  [[nodiscard]] std::uint32_t max_clients() const noexcept { return cfg_.max_clients; }
   [[nodiscard]] std::size_t active_client_count() const noexcept;
   [[nodiscard]] std::size_t pending_handshake_count() const noexcept;
   [[nodiscard]] std::size_t draining_connection_count() const noexcept { return draining_.size(); }
@@ -211,28 +222,32 @@ class LockstepHost {
 
   struct DrainingSlot {
     FramedConnection conn;
-    TimeMs started_ms = 0;
+    std::optional<TimeMs> started_ms;
   };
 
   [[nodiscard]] mf3::core::HostHandshakeConfig handshake_config() const noexcept;
   void process_peer_frame(PeerSlot& slot, const mf3::core::Frame& frame, TimeMs now_ms,
                           bool& dropped);
   void handle_hello(PeerSlot& slot, const mf3::core::HelloReq& req, TimeMs now_ms, bool& dropped);
-  void handle_join_ready(PeerSlot& slot, const mf3::core::JoinReady& msg, bool& dropped);
+  void handle_join_ready(PeerSlot& slot, const mf3::core::JoinReady& msg, TimeMs now_ms,
+                         bool& dropped);
   void handle_cmd_submit(PeerSlot& slot, const mf3::core::CmdSubmit& msg);
   void handle_sim_control_req(PeerSlot& slot, const mf3::core::SimControlReq& msg);
-  void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, bool& dropped);
-  void handle_state_sum(PeerSlot& slot, const mf3::core::StateSum& msg, bool& dropped);
+  void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, TimeMs now_ms,
+                        bool& dropped);
+  void handle_state_sum(PeerSlot& slot, const mf3::core::StateSum& msg, TimeMs now_ms,
+                        bool& dropped);
   void handle_heartbeat_ping(PeerSlot& slot, const mf3::core::HeartbeatPing& msg);
   void handle_heartbeat_pong(PeerSlot& slot, const mf3::core::HeartbeatPong& msg, TimeMs now_ms);
-  void handle_disconnect_msg(PeerSlot& slot, const mf3::core::Disconnect& msg, bool& dropped);
+  void handle_disconnect_msg(PeerSlot& slot, const mf3::core::Disconnect& msg, TimeMs now_ms,
+                             bool& dropped);
 
   void report_desync_findings(const std::vector<mf3::core::DesyncFinding>& findings);
   void reject_peer(ConnectionId conn_id, mf3::core::RejectReason reason, std::string_view text,
                    TimeMs now_ms);
   void drop_peer(ConnectionId conn_id, mf3::core::DisconnectReason reason, bool send_disconnect,
-                 std::string_view text, TimeMs now_ms);
-  void move_to_draining(FramedConnection conn, TimeMs now_ms);
+                 std::string_view text, std::optional<TimeMs> now_ms);
+  void move_to_draining(FramedConnection conn, std::optional<TimeMs> now_ms);
   void pump_draining(TimeMs now_ms);
   void check_timeouts_and_heartbeats(TimeMs now_ms);
 
@@ -277,12 +292,15 @@ struct ClientConfig {
   std::string player_name = "Player";
   std::uint32_t client_caps = 0;
   std::uint32_t max_buffered_ticks = 1024;
-  // Configurable per-command payload cap (must match host config for large proposals).
+  // Local submission cap (clamped to protocol constant mf3::core::kMaxCmdData).
+  // Decoding TickBundle always uses mf3::core::kMaxCmdData so differing configs
+  // never trigger ProtoError.
   std::size_t max_cmd_data_bytes = mf3::core::kMaxCmdData;
 
   TimeMs heartbeat_interval_ms = 1000;
   TimeMs idle_timeout_ms = 10000;
   TimeMs loading_timeout_ms = 300000;
+  TimeMs eof_drain_timeout_ms = kDefaultEofTimeoutMs;
 };
 
 enum class ClientState : std::uint8_t {
@@ -423,12 +441,13 @@ class LockstepClient {
  private:
   void handle_frame(const mf3::core::Frame& frame, TimeMs now_ms);
   void handle_hello_accept(const mf3::core::HelloAccept& msg, TimeMs now_ms);
-  void handle_hello_reject(const mf3::core::FrameHeader& header, const mf3::core::HelloReject& msg);
+  void handle_hello_reject(const mf3::core::FrameHeader& header, const mf3::core::HelloReject& msg,
+                           TimeMs now_ms);
   void handle_session_start(const mf3::core::SessionStart& msg, TimeMs now_ms);
-  void handle_tick_bundle(mf3::core::TickBundle bundle);
-  void fail_protocol(std::string_view message);
+  void handle_tick_bundle(mf3::core::TickBundle bundle, TimeMs now_ms);
+  void fail_protocol(std::string_view message, std::optional<TimeMs> now_ms = std::nullopt);
   void transition_disconnected(mf3::core::DisconnectReason reason, std::string_view message,
-                               bool graceful_close);
+                               bool graceful_close, std::optional<TimeMs> now_ms = std::nullopt);
 
   FramedConnection conn_;
   ClientConfig cfg_;

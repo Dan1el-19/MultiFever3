@@ -66,6 +66,7 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
 
   require_round_trip(HelloReject{RejectReason::HookHashMismatch, "hooks differ"});
   require_round_trip(HelloReject{RejectReason::SaveMismatch, "save differs"});
+  require_round_trip(HelloReject{RejectReason::SessionInProgress, "session started"});
   require_round_trip(HeartbeatPing{123456789});
   require_round_trip(HeartbeatPong{123456789, 42});
   require_round_trip(Disconnect{DisconnectReason::Timeout, "silent"});
@@ -87,6 +88,7 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   require_round_trip(CmdAck{77, true, CmdRejectReason::None, 1005});
   require_round_trip(CmdAck{78, false, CmdRejectReason::BboxConflict, 0});
   require_round_trip(CmdAck{79, false, CmdRejectReason::PermissionDenied, 0});
+  require_round_trip(CmdAck{80, false, CmdRejectReason::PayloadTooLarge, 0});
 
   TickBundle bundle;
   bundle.world_session_nonce = 9;
@@ -120,7 +122,7 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
 TEST_CASE("decode rejects values outside their domain", "[protocol]") {
   SECTION("unknown reject reason") {
     Bytes p = payload_of(HelloReject{RejectReason::ServerFull, ""});
-    p[0] = 9;
+    p[0] = 10;
     REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
     p[0] = 0;
     REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
@@ -179,16 +181,31 @@ TEST_CASE("decode enforces size limits before allocating", "[protocol]") {
     h.player_name = std::string(kMaxPlayerName, 'a');
     REQUIRE(HelloReq::decode(payload_of(h)).has_value());
   }
-  SECTION("command data over the per-command cap and configurable higher cap") {
+  SECTION("command data over the 512 KiB protocol constant") {
     CmdSubmit c;
     c.cmd_kind = CmdKind::ApiCmd;
     c.cmd_data.assign(kMaxCmdData + 1, 0);
     const Bytes encoded = payload_of(c);
     REQUIRE(CmdSubmit::decode(encoded).error() == Errc::TooLarge);
-    // Raising the configurable limit accepts larger proposals (e.g., street proposals > 16 KiB).
-    REQUIRE(CmdSubmit::decode(encoded, std::size_t{64} * 1024).has_value());
     c.cmd_data.assign(kMaxCmdData, 0);
     REQUIRE(CmdSubmit::decode(payload_of(c)).has_value());
+  }
+  SECTION("worst-case HelloAccept with kMaxPeersInHello fits in 4 KiB pre-handshake") {
+    HelloAccept acc;
+    acc.client_id = 1;
+    acc.assigned_company_id = 1;
+    acc.world_session_nonce = 1;
+    acc.peers.reserve(kMaxPeersInHello);
+    for (std::size_t i = 0; i < kMaxPeersInHello; ++i) {
+      acc.peers.push_back(
+          PeerInfo{static_cast<ClientId>(i + 1), 1, std::string(kMaxPlayerName, 'p')});
+    }
+    const Bytes payload = payload_of(acc);
+    REQUIRE(payload.size() <= FrameLimits{}.pre_handshake_max_payload);
+    REQUIRE(HelloAccept::decode(payload).has_value());
+
+    acc.peers.push_back(PeerInfo{999, 1, "extra"});
+    REQUIRE(HelloAccept::decode(payload_of(acc)).error() == Errc::TooLarge);
   }
   SECTION("bundle claiming more commands than the cap") {
     Bytes p;

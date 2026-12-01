@@ -38,6 +38,7 @@ class InMemoryStream final : public mf3::core::ITransport {
 
   [[nodiscard]] mf3::core::Result<std::size_t> send(std::span<const std::uint8_t> data) override;
   [[nodiscard]] mf3::core::Result<std::size_t> receive(std::span<std::uint8_t> buffer) override;
+  void shutdown_write() noexcept override;
   [[nodiscard]] bool is_open() const noexcept override;
   void close() noexcept override;
 

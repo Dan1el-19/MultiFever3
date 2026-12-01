@@ -85,6 +85,17 @@ TEST_CASE("check_hello rejects with the documented reason and order", "[handshak
     hello.save_sha256 = filled(9);
     REQUIRE(check_hello(hello, cfg, 0) == RejectReason::SaveMismatch);
   }
+  SECTION("session in progress") {
+    cfg.session_in_progress = true;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::SessionInProgress);
+  }
+  SECTION("max_clients is clamped to kMaxPeersInHello for 4 KiB pre-handshake") {
+    cfg.max_clients = static_cast<std::uint32_t>(kMaxPeersInHello) + 10U;
+    REQUIRE_FALSE(
+        check_hello(hello, cfg, static_cast<std::uint32_t>(kMaxPeersInHello) - 1U).has_value());
+    REQUIRE(check_hello(hello, cfg, static_cast<std::uint32_t>(kMaxPeersInHello)) ==
+            RejectReason::ServerFull);
+  }
   SECTION("fail-closed host rejects before anything else") {
     cfg.fail_closed = true;
     hello.game_build = 1;

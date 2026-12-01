@@ -74,6 +74,7 @@ TEST_CASE("framed connection finishes an in-progress Bulk frame before switching
     Result<std::size_t> receive(std::span<std::uint8_t> buf) override {
       return inner_->receive(buf);
     }
+    void shutdown_write() noexcept override { inner_->shutdown_write(); }
     [[nodiscard]] bool is_open() const noexcept override { return inner_->is_open(); }
     void close() noexcept override { inner_->close(); }
     std::size_t budget = 0;
@@ -140,6 +141,7 @@ TEST_CASE("close_gracefully flushes queued Disconnect frame before closing trans
     Result<std::size_t> receive(std::span<std::uint8_t> buf) override {
       return inner_->receive(buf);
     }
+    void shutdown_write() noexcept override { inner_->shutdown_write(); }
     [[nodiscard]] bool is_open() const noexcept override { return inner_->is_open(); }
     void close() noexcept override { inner_->close(); }
     std::size_t allow_bytes = 0;
@@ -158,20 +160,23 @@ TEST_CASE("close_gracefully flushes queued Disconnect frame before closing trans
 
   REQUIRE(sender.send_message(Priority::Control, Disconnect{DisconnectReason::Normal, "bye"})
               .has_value());
-  sender.close_gracefully();
-  // Transport stays open until queued bytes are actually written.
+  sender.close_gracefully(100, 500);
+  // Transport stays open while queued bytes are still draining.
   REQUIRE(sender.is_open());
   REQUIRE(sender.is_closing());
+  REQUIRE(sender.close_state() == CloseState::DrainingWrites);
   REQUIRE(sender.send_message(Priority::Control, HeartbeatPing{1}).error() == Errc::Closed);
 
-  // Drip 6 bytes at a time until fully drained.
-  while (sender.is_open()) {
+  // Drip 6 bytes at a time until writes finish -> transitions to AwaitingEof (shutdown_write sent).
+  while (sender.close_state() == CloseState::DrainingWrites) {
     paced_ptr->allow_bytes = 6;
-    REQUIRE(sender.flush().has_value());
+    REQUIRE(sender.flush(110).has_value());
   }
   REQUIRE_FALSE(sender.has_pending_writes());
+  REQUIRE(sender.close_state() == CloseState::AwaitingEof);
+  REQUIRE(sender.is_open());
 
-  // Receiver gets the complete Disconnect frame and then sees Closed.
+  // Receiver gets the complete Disconnect frame and then sees peer FIN (Errc::Closed).
   REQUIRE(receiver.pump_incoming().error() == Errc::Closed);
   const auto fr = receiver.poll_frame();
   REQUIRE(fr.has_value());
@@ -181,4 +186,38 @@ TEST_CASE("close_gracefully flushes queued Disconnect frame before closing trans
   REQUIRE(disc.has_value());
   REQUIRE(disc->reason == DisconnectReason::Normal);
   REQUIRE(disc->message == "bye");
+
+  // Once receiver closes its side, sender drains peer EOF and closes transport cleanly.
+  receiver.close_immediately();
+  REQUIRE(sender.flush(120).has_value());
+  REQUIRE_FALSE(sender.is_open());
+  REQUIRE(sender.close_state() == CloseState::Closed);
+}
+
+TEST_CASE("close_gracefully enforces eof_timeout_ms when peer never sends EOF", "[net][framed]") {
+  InMemoryNetwork net;
+  auto [a_stream, b_stream] = net.create_link();
+
+  FramedConnection sender(std::move(a_stream));
+  FramedConnection receiver(std::move(b_stream));
+  sender.set_phase(Phase::Established);
+  receiver.set_phase(Phase::Established);
+
+  REQUIRE(sender.send_message(Priority::Control, Disconnect{DisconnectReason::Normal, "bye"})
+              .has_value());
+  sender.close_gracefully(1000, 200);
+  REQUIRE(sender.close_state() == CloseState::AwaitingEof);
+  REQUIRE(sender.is_open());
+
+  // Peer sends unread bytes and keeps its side open past eof_timeout_ms.
+  REQUIRE(receiver.send_message(Priority::Control, HeartbeatPing{1}).has_value());
+  REQUIRE(receiver.flush().has_value());
+
+  REQUIRE(sender.flush(1150).has_value());
+  REQUIRE(sender.is_open());
+  REQUIRE(sender.close_state() == CloseState::AwaitingEof);
+
+  REQUIRE(sender.flush(1200).has_value());
+  REQUIRE_FALSE(sender.is_open());
+  REQUIRE(sender.close_state() == CloseState::Closed);
 }

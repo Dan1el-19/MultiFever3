@@ -33,7 +33,13 @@ std::optional<RejectReason> check_hello(const HelloReq& req, const HostHandshake
   if (!valid_player_name(req.player_name)) {
     return RejectReason::BadHandshake;
   }
-  if (connected_clients >= cfg.max_clients) {
+  if (cfg.session_in_progress) {
+    return RejectReason::SessionInProgress;
+  }
+  // Cap effective max_clients so HELLO_ACCEPT always fits in pre-handshake 4 KiB.
+  const std::uint32_t effective_max_clients =
+      std::min<std::uint32_t>(cfg.max_clients, static_cast<std::uint32_t>(kMaxPeersInHello));
+  if (connected_clients >= effective_max_clients) {
     return RejectReason::ServerFull;
   }
   if (req.game_build != cfg.game_build) {

@@ -35,8 +35,11 @@ CmdAck Sequencer::submit(ClientId from, const CmdSubmit& cmd) {
   if (cmd.cmd_kind != CmdKind::ApiCmd && cmd.cmd_kind != CmdKind::NativeCmd) {
     return reject(cmd, CmdRejectReason::UnknownCmd);
   }
-  if (cmd.cmd_data.size() > cfg_.max_cmd_bytes) {
-    return reject(cmd, CmdRejectReason::QueueFull);
+  // TODO(B3 / Phase 4): validate cmd.acting_company_id ownership against client's
+  // assigned company (reject with CmdRejectReason::OwnershipDenied).
+  const std::size_t effective_cmd_cap = std::min(cfg_.max_cmd_bytes, kMaxCmdData);
+  if (cmd.cmd_data.size() > effective_cmd_cap) {
+    return reject(cmd, CmdRejectReason::PayloadTooLarge);
   }
 
   const Tick tick = next_tick_ + cfg_.input_delay_ticks;

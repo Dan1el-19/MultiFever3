@@ -126,7 +126,7 @@ Result<HelloReject> HelloReject::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   HelloReject m;
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, RejectReason::ProtoMismatch, RejectReason::SaveMismatch)) {
+  if (r.ok() && !in_range(reason, RejectReason::ProtoMismatch, RejectReason::SessionInProgress)) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<RejectReason>(reason);
@@ -262,9 +262,7 @@ void CmdSubmit::encode(ByteWriter& w) const {
   w.blob(cmd_data);
 }
 
-Result<CmdSubmit> CmdSubmit::decode(std::span<const std::uint8_t> payload,
-                                    std::size_t max_cmd_data) {
-  const std::size_t cap = std::min(max_cmd_data, kMaxConfigurableCmdData);
+Result<CmdSubmit> CmdSubmit::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   CmdSubmit m;
   m.world_session_nonce = r.u64();
@@ -278,7 +276,7 @@ Result<CmdSubmit> CmdSubmit::decode(std::span<const std::uint8_t> payload,
     }
     m.bbox = box;
   }
-  const auto data = r.blob(cap);
+  const auto data = r.blob(kMaxCmdData);
   m.cmd_data.assign(data.begin(), data.end());
   return done(r, m);
 }
@@ -298,7 +296,7 @@ Result<CmdAck> CmdAck::decode(std::span<const std::uint8_t> payload) {
   m.client_seq = r.u64();
   m.accepted = read_bool(r);
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, CmdRejectReason::None, CmdRejectReason::DesyncHalted)) {
+  if (r.ok() && !in_range(reason, CmdRejectReason::None, CmdRejectReason::PayloadTooLarge)) {
     r.set_error(Errc::BadValue);
   }
   m.reject_reason = static_cast<CmdRejectReason>(reason);
@@ -330,9 +328,7 @@ void TickBundle::encode(ByteWriter& w) const {
   }
 }
 
-Result<TickBundle> TickBundle::decode(std::span<const std::uint8_t> payload,
-                                      std::size_t max_cmd_data) {
-  const std::size_t cap = std::min(max_cmd_data, kMaxConfigurableCmdData);
+Result<TickBundle> TickBundle::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   TickBundle m;
   m.world_session_nonce = r.u64();
@@ -353,7 +349,7 @@ Result<TickBundle> TickBundle::decode(std::span<const std::uint8_t> payload,
     c.client_id = r.u32();
     c.client_seq = r.u64();
     c.cmd_kind = static_cast<CmdKind>(r.u16());
-    const auto data = r.blob(cap);
+    const auto data = r.blob(kMaxCmdData);
     total_cmd_bytes += data.size();
     if (total_cmd_bytes > kMaxBundleCmdBytes) {
       r.set_error(Errc::TooLarge);

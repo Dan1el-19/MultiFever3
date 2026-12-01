@@ -13,6 +13,7 @@ struct InMemoryStream::State {
   struct StreamSlot {
     bool alive = true;
     bool open = true;
+    bool write_open = true;
     bool peer_closed_arrived = false;
     std::uint32_t peer_id = 0;
     LinkConfig cfg;
@@ -82,7 +83,7 @@ InMemoryStream::~InMemoryStream() {
 
 mf3::core::Result<std::size_t> InMemoryStream::send(std::span<const std::uint8_t> data) {
   const auto it = state_->streams.find(id_);
-  if (it == state_->streams.end() || !it->second.open) {
+  if (it == state_->streams.end() || !it->second.open || !it->second.write_open) {
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
   const auto peer_it = state_->streams.find(it->second.peer_id);
@@ -138,23 +139,15 @@ mf3::core::Result<std::size_t> InMemoryStream::receive(std::span<std::uint8_t> b
   return n;
 }
 
-bool InMemoryStream::is_open() const noexcept {
-  if (!state_) {
-    return false;
-  }
-  const auto it = state_->streams.find(id_);
-  return it != state_->streams.end() && it->second.open;
-}
-
-void InMemoryStream::close() noexcept {
+void InMemoryStream::shutdown_write() noexcept {
   if (!state_) {
     return;
   }
   const auto it = state_->streams.find(id_);
-  if (it == state_->streams.end() || !it->second.open) {
+  if (it == state_->streams.end() || !it->second.open || !it->second.write_open) {
     return;
   }
-  it->second.open = false;
+  it->second.write_open = false;
 
   const auto peer_it = state_->streams.find(it->second.peer_id);
   if (peer_it == state_->streams.end() || !peer_it->second.alive) {
@@ -174,6 +167,25 @@ void InMemoryStream::close() noexcept {
     });
     state_->flush_due();
   } catch (...) {  // NOLINT(bugprone-empty-catch)
+  }
+}
+
+bool InMemoryStream::is_open() const noexcept {
+  if (!state_) {
+    return false;
+  }
+  const auto it = state_->streams.find(id_);
+  return it != state_->streams.end() && it->second.open;
+}
+
+void InMemoryStream::close() noexcept {
+  if (!state_) {
+    return;
+  }
+  shutdown_write();
+  if (const auto it = state_->streams.find(id_); it != state_->streams.end()) {
+    it->second.open = false;
+    it->second.write_open = false;
   }
 }
 

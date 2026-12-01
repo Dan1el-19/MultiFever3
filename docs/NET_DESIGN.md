@@ -6,15 +6,15 @@ Status: zaktualizowany wg decyzji koordynatora (2026-12-01).
 
 | Obszar | Decyzja v1 |
 | :--- | :--- |
-| **Transport** | Jedno połączenie **TCP** (WinSock2 na Windows / gniazda BSD na Linux) za jednym strumieniowym interfejsem `mf3::core::ITransport`. `TCP_NODELAY = 1`, priorytet wysyłki `Control > Lockstep > Bulk`, flush kolejki przed `close()` |
+| **Transport** | Jedno połączenie **TCP** (WinSock2 na Windows / gniazda BSD na Linux) za jednym strumieniowym interfejsem `mf3::core::ITransport`. `TCP_NODELAY = 1`, nieblokujący `connect` z timeoutem, dual-stack listener `[::]` (`IPV6_V6ONLY = 0`, fallback IPv4), priorytet wysyłki `Control > Lockstep > Bulk`, `close_gracefully` przez drenaż zapisu → `shutdown(SD_SEND/SHUT_WR)` → krótki drenaż do EOF → `close()` |
 | **NAT traversal** | Direct IP / LAN / VPN (Tailscale, ZeroTier itp.). Brak serwera sygnalizacyjnego i relayów w v1 |
-| **Start sesji i zapis** | Start wyłącznie ze wspólnego zapisu z weryfikacją `save_sha256` w handshake (`HELLO_REQ` / `HELLO_ACCEPT` / `RejectReason::SaveMismatch`). **Hot-join i `SaveTransfer*` odłożone do v2** |
-| **Resync po desyncu** | Zostaje mechanizm `RESYNC_*` z `core/` (reload zapisu hosta) |
+| **Start sesji i zapis** | Start wyłącznie ze wspólnego zapisu z weryfikacją `save_sha256` w handshake (`HELLO_REQ` / `HELLO_ACCEPT` / `RejectReason::SaveMismatch`). Spóźnione dołączenie po starcie sesji (`next_tick > start_tick`) jest odrzucane kodem `RejectReason::SessionInProgress`. **Hot-join i `SaveTransfer*` odłożone do v2** |
+| **Resync po desyncu** | Zostaje mechanizm `RESYNC_*` z `core/` (reload zapisu hosta). **W `net/` resync nie jest jeszcze zaimplementowany** — po wykryciu desyncu host wysyła `DESYNC_NOTICE` i zatrzymuje symulację |
 | **Protokół** | **Jeden kanoniczny protokół w `core/`** (`core/net/protocol.hpp`, `core/net/frame.hpp`, `core/net/handshake.hpp`, `docs/PROTOCOL.md`, zgodnie z `AGENTS.md` §2.1) |
 | **Hash hooków** | `hook_set_sha256` (kanoniczny hash zestawu aktywnych hooków, `AGENTS.md` §2.3) |
-| **Ticki w pauzie** | `tick_rate_hz = 5` Hz (także w pauzie logicznej) |
+| **Ticki w pauzie** | `tick_rate_hz = 5` Hz (także w pauzie logicznej) **[DO WERYFIKACJI]** |
 | **Pauza i prędkość** | `CmdData::GameSetSpeed` i pauza gracza mapowane na `SIM_CONTROL_REQ`; stan `paused` i `sim_speed` trafia do `TICK_BUNDLE` |
-| **Ładunek komendy** | `cmd_kind` (`u16`) + nieprzezroczysty `cmd_data`; limit rozmiaru konfigurowalny (domyślnie 16 KiB, sufit 512 KiB — np. `WorldBuildProposal` ulicy może przekroczyć 16 KiB) |
+| **Ładunek komendy** | `cmd_kind` (`u16`: `API_CMD` vs `NATIVE_CMD`, format binarny `WorldBuildProposal` TBD) + nieprzezroczysty `cmd_data`; stała protokołu `kMaxCmdData = 512 KiB` używana przy dekodowaniu po obu stronach; `SequencerConfig::max_cmd_bytes` służy wyłącznie jako polityka hosta (`CmdRejectReason::PayloadTooLarge`) |
 
 > **Ważne zastrzeżenia [DO WERYFIKACJI]:**
 > - **Pojęcie „Tick”:** w protokole `Tick` to **licznik rund lockstepu niezależny od wewnętrznych liczników gry**. Mapowanie `Tick` na `GameTime.tickCount` / `updateCount` w TF3 jest **[DO WERYFIKACJI]** w grze.
@@ -59,18 +59,18 @@ LockstepHost / LockstepClient          (net/session.hpp)
 ### Kluczowe gwarancje implementacji w `net/`
 
 1. **Handshake i ochrona zasobów:**
-   - Weryfikacja w kolejności `core::check_hello`: `fail_closed` → nazwa gracza → `max_clients` → `game_build` → `hook_set_sha256` → `mod_set_sha256` → `save_sha256`.
+   - Weryfikacja w kolejności `core::check_hello`: `fail_closed` → nazwa gracza → `session_in_progress` (`RejectReason::SessionInProgress`, gdy `next_tick > start_tick`) → `max_clients` (ograniczone do `kMaxPeersInHello = 54`, walidowane przez `validate_host_config`, aby `HELLO_ACCEPT` zawsze mieścił się w limicie 4 KiB pre-handshake) → `game_build` → `hook_set_sha256` → `mod_set_sha256` → `save_sha256`.
    - `HostConfig::max_pending_handshakes` ogranicza liczbę nieautoryzowanych połączeń w stanie `AwaitingHello`, chroniąc hosta przed zalaniem gniazdami bez `HELLO_REQ`.
-   - `HELLO_REJECT` i `DISCONNECT` są dopychane przez `FramedConnection::close_gracefully()` (i kolejkę `draining_` po stronie hosta) zanim gniazdo zostanie zamknięte.
+   - `HELLO_REJECT` i `DISCONNECT` są zamykane przez `FramedConnection::close_gracefully()`: po wydrenowaniu kolejek zapisu wywoływane jest pół-zamknięcie `shutdown(SD_SEND / SHUT_WR)`, krótkie dociągnięcie bufora odbiorczego do EOF (z limitem `eof_drain_timeout_ms`), a dopiero potem `close()`. Czas startu drenażu (`DrainingSlot::started_ms`) jest liczony od bieżącego `now_ms`, nigdy od przeterminowanego `last_activity_ms`.
 2. **Sekwencjonowanie i opóźnienie wejścia:**
    - `client_seq` po stronie hosta jest podbijany **dopiero po pełnej walidacji** (i akceptacji przez `Sequencer` / politykę `SimControlPolicy`), więc odrzucone żądanie nie przesuwa licznika.
-   - Limit payloadu komendy (`max_cmd_data_bytes`) jest konfigurowalny w `HostConfig`, `ClientConfig`, `SequencerConfig` i dekoderach `CmdSubmit::decode` / `TickBundle::decode` (domyślnie 16 KiB, twardy sufit 512 KiB w ramach limitu ramki 1 MiB).
+   - Dekodowanie `CmdSubmit` i `TickBundle` po obu stronach używa **stałej protokołu `kMaxCmdData = 512 KiB`**; `SequencerConfig::max_cmd_bytes` służy wyłącznie jako polityka hosta odrzucająca zbyt duże komendy przez `CmdAck(PayloadTooLarge)` (nie `QueueFull`, bez `ProtoError` przy rozbieżnych konfiguracjach).
 3. **Wykrywanie desync i wyścig `DesyncNotice` vs `TickBundle`:**
-   - `DesyncDetector` porównuje `STATE_SUM` co `state_sum_interval_ticks`. Rozbieżność zatrzymuje hosta (`desync_detected = true`) i rozsyła `DESYNC_NOTICE` na priorytecie `Control`.
-   - Klient w stanie `Desynced` **ignoruje opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce`** zamiast podnosić `PROTO_ERROR`, dzięki czemu połączenie pozostaje otwarte pod procedurę `RESYNC_*`.
+   - `DesyncDetector` porównuje `STATE_SUM` co `state_sum_interval_ticks`. Rozbieżność zatrzymuje hosta (`desync_detected = true`) i rozsyła `DESYNC_NOTICE` na priorytecie `Control`. **Resync po desyncu (`RESYNC_*`) nie jest jeszcze zaimplementowany w `net/`** — host zatrzymuje emisję kolejnych ticków.
+   - Klient w stanie `Desynced` **ignoruje opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce`** zamiast podnosić `PROTO_ERROR`, dzięki czemu połączenie pozostaje otwarte pod przyszłą procedurę `RESYNC_*`.
 4. **Cykl ładowania i timeouty:**
    - Fazy ładowania wspólnego zapisu (`AwaitingReady` u hosta, `LoadingSave`/`WaitingStart` u klienta) używają dłuższego `loading_timeout_ms` (domyślnie 300 s wg `docs/PROTOCOL.md` §5), niezależnego od `idle_timeout_ms` (10 s w `Running`) i `handshake_timeout_ms` (5 s w `AwaitingHello`).
-   - Nieudane ładowanie lokalnego zapisu (`notify_save_loaded(..., false)`) wysyła `JoinReady(ok=false)`, zamyka transport z flushem i emituje `ClientDisconnected(ResyncFailed)`.
+   - Nieudane ładowanie lokalnego zapisu (`notify_save_loaded(..., false)`) wysyła `JoinReady(ok=false)`, inicjuje łagodne zamknięcie transportu i emituje `ClientDisconnected(ResyncFailed)`.
 5. **Pauza i prędkość gry:**
    - `SimControlReq` (polityki `HostOnly`, `AnyCanPause`, `Anyone`) planuje zmiany w `core::Sequencer`; pauza wchodzi na `next_tick`, wznowienie i zmiana prędkości na `next_tick + input_delay_ticks`, a każde `TickBundle` przenosi aktualne `paused` i `sim_speed`.
-   - Docelowa częstotliwość ticków lockstepu w pauzie to 5 Hz; mapowanie licznika `Tick` na liczniki silnika gry i zachowanie komend w pauzie pozostają **[DO WERYFIKACJI]** w TF3.
+   - Docelowa częstotliwość ticków lockstepu w pauzie to 5 Hz **[DO WERYFIKACJI]**; mapowanie licznika `Tick` na liczniki silnika gry i zachowanie komend w pauzie również pozostają **[DO WERYFIKACJI]** w TF3.

@@ -291,7 +291,6 @@ TEST_CASE("notify_save_loaded(false) flushes JoinReady, closes transport and emi
 
   REQUIRE(client.notify_save_loaded(hcfg.save_sha256, false).has_value());
   REQUIRE(client.state() == ClientState::Disconnected);
-  REQUIRE_FALSE(client.transport_open());
 
   bool client_emitted_disconnect = false;
   for (const auto& ev : client.take_events()) {
@@ -302,8 +301,11 @@ TEST_CASE("notify_save_loaded(false) flushes JoinReady, closes transport and emi
   }
   REQUIRE(client_emitted_disconnect);
 
-  // Host receives JoinReady(ok=false) and disconnects the client with ResyncFailed.
+  // Host receives JoinReady(ok=false), disconnects the client with ResyncFailed,
+  // and once peer EOF arrives the client finishes graceful close.
   pump(net, host, cs, 10);
+  pump(net, host, cs, 10);
+  REQUIRE_FALSE(client.transport_open());
   bool host_emitted_disconnect = false;
   for (const auto& ev : host.take_events()) {
     if (const auto* d = std::get_if<HostClientDisconnected>(&ev)) {
@@ -761,4 +763,210 @@ TEST_CASE("peer disconnect, heartbeat timeout and host pacer throttling", "[net]
     }
   }
   REQUIRE(saw_timeout);
+}
+
+TEST_CASE("late join after session start is rejected with SessionInProgress (B1)",
+          "[net][peer_loop]") {
+  InMemoryNetwork net;
+  auto [a_stream, ha_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+
+  const HostConfig hcfg = default_host_config();
+  LockstepHost host(hcfg);
+  LockstepClient alice(std::move(a_stream), matching_client_config("Alice"));
+
+  REQUIRE(host.accept_connection(std::move(ha_stream), net.now_ms()).has_value());
+  REQUIRE(alice.start(net.now_ms()).has_value());
+  complete_handshake(net, host, alice, hcfg.save_sha256);
+
+  // Advance one tick so next_tick > start_tick (session is now in progress).
+  REQUIRE(host.advance_tick().has_value());
+  REQUIRE(host.next_tick() > hcfg.start_tick);
+
+  // Late client attempts to join -> rejected with RejectReason::SessionInProgress.
+  auto [b_stream, hb_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+  LockstepClient bob(std::move(b_stream), matching_client_config("LateBob"));
+  REQUIRE(host.accept_connection(std::move(hb_stream), net.now_ms()).has_value());
+  REQUIRE(bob.start(net.now_ms()).has_value());
+
+  std::vector<LockstepClient*> cs = {&alice, &bob};
+  for (int i = 0; i < 10 && bob.state() != ClientState::Rejected; ++i) {
+    pump(net, host, cs, 5);
+  }
+  REQUIRE(bob.state() == ClientState::Rejected);
+
+  bool saw_session_in_progress = false;
+  for (const auto& ev : bob.take_events()) {
+    if (const auto* rej = std::get_if<ClientHandshakeRejected>(&ev)) {
+      REQUIRE(rej->reason == RejectReason::SessionInProgress);
+      saw_session_in_progress = true;
+    }
+  }
+  REQUIRE(saw_session_in_progress);
+  REQUIRE(host.active_client_count() == 1);
+  REQUIRE(alice.state() == ClientState::Running);
+}
+
+TEST_CASE("mismatched host/client cmd payload configs never trigger ProtoError (B2)",
+          "[net][peer_loop]") {
+  SECTION("client sends above host Sequencer policy -> PayloadTooLarge ack, connection stays up") {
+    InMemoryNetwork net;
+    auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+
+    HostConfig hcfg = default_host_config();
+    hcfg.max_cmd_data_bytes = std::size_t{16} * 1024;  // stricter host policy
+    ClientConfig ccfg = matching_client_config("Bob");
+    ccfg.max_cmd_data_bytes = std::size_t{64} * 1024;  // wider client config
+
+    LockstepHost host(hcfg);
+    LockstepClient client(std::move(c_stream), ccfg);
+    REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+    REQUIRE(client.start(net.now_ms()).has_value());
+    complete_handshake(net, host, client, hcfg.save_sha256);
+    (void)client.take_events();
+
+    // 24 KiB exceeds host policy (16 KiB) but is within protocol constant kMaxCmdData (512 KiB).
+    const auto big_seq = client.submit_command(
+        1, OpaqueCommand{CmdKind::NativeCmd, Bytes(std::size_t{24} * 1024, 0x5A), std::nullopt});
+    REQUIRE(big_seq.has_value());
+
+    std::vector<LockstepClient*> cs = {&client};
+    for (int i = 0; i < 6; ++i) {
+      pump(net, host, cs, 5);
+    }
+
+    // Host decoded CmdSubmit cleanly and rejected via PayloadTooLarge (not ProtoError / QueueFull).
+    REQUIRE(client.state() == ClientState::Running);
+    REQUIRE(host.active_client_count() == 1);
+    bool saw_payload_too_large = false;
+    for (const auto& ev : client.take_events()) {
+      if (const auto* ack = std::get_if<ClientCommandAcked>(&ev)) {
+        if (ack->client_seq == *big_seq) {
+          REQUIRE_FALSE(ack->accepted);
+          REQUIRE(ack->reject_reason == CmdRejectReason::PayloadTooLarge);
+          saw_payload_too_large = true;
+        }
+      }
+    }
+    REQUIRE(saw_payload_too_large);
+
+    // Subsequent smaller command still succeeds on the same live session.
+    const auto small_seq = client.submit_command(1, make_build_cmd(3));
+    REQUIRE(small_seq.has_value());
+    for (int i = 0; i < 6; ++i) {
+      pump(net, host, cs, 5);
+    }
+    bool saw_small_accepted = false;
+    for (const auto& ev : client.take_events()) {
+      if (const auto* ack = std::get_if<ClientCommandAcked>(&ev)) {
+        if (ack->client_seq == *small_seq) {
+          REQUIRE(ack->accepted);
+          saw_small_accepted = true;
+        }
+      }
+    }
+    REQUIRE(saw_small_accepted);
+  }
+
+  SECTION("client with stricter local config decodes host TickBundle above its local cap") {
+    InMemoryNetwork net;
+    auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+
+    HostConfig hcfg = default_host_config();
+    hcfg.input_delay_ticks = 0;
+    hcfg.max_cmd_data_bytes = std::size_t{64} * 1024;
+    ClientConfig ccfg = matching_client_config("SmallClient");
+    ccfg.max_cmd_data_bytes = std::size_t{16} * 1024;  // stricter client local submission cap
+
+    LockstepHost host(hcfg);
+    LockstepClient client(std::move(c_stream), ccfg);
+    REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+    REQUIRE(client.start(net.now_ms()).has_value());
+    complete_handshake(net, host, client, hcfg.save_sha256);
+
+    const Bytes big_payload(std::size_t{24} * 1024, 0x77);
+    REQUIRE(
+        host.submit_local_command(1, OpaqueCommand{CmdKind::NativeCmd, big_payload, std::nullopt})
+            .has_value());
+    const auto hb = host.advance_tick();
+    REQUIRE(hb.has_value());
+    REQUIRE(hb->cmds.size() == 1);
+
+    std::vector<LockstepClient*> cs = {&client};
+    for (int i = 0; i < 6 && !client.can_execute_next_tick(); ++i) {
+      pump(net, host, cs, 5);
+    }
+    REQUIRE(client.state() == ClientState::Running);
+    REQUIRE(client.can_execute_next_tick());
+    const auto cb = client.consume_next_tick();
+    REQUIRE(cb.has_value());
+    REQUIRE(cb->cmds.size() == 1);
+    REQUIRE(cb->cmds[0].cmd_data == big_payload);
+  }
+}
+
+TEST_CASE(
+    "validate_host_config bounds max_clients for 4 KiB pre-handshake and kick uses now_ms (B7)",
+    "[net][peer_loop]") {
+  SECTION("max_clients validation against 4 KiB pre-handshake HELLO_ACCEPT budget") {
+    HostConfig cfg = default_host_config();
+    cfg.max_clients = static_cast<std::uint32_t>(kMaxPeersInHello);
+    REQUIRE(validate_host_config(cfg).has_value());
+
+    cfg.max_clients = static_cast<std::uint32_t>(kMaxPeersInHello) + 1U;
+    REQUIRE(validate_host_config(cfg).error() == Errc::TooLarge);
+
+    // Even if constructed directly without validate_host_config, LockstepHost clamps max_clients.
+    LockstepHost host(cfg);
+    REQUIRE(host.max_clients() == kMaxPeersInHello);
+  }
+
+  SECTION("kick after long idle period drains Disconnect using current time, not stale activity") {
+    InMemoryNetwork net;
+    auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    auto* h_stream_raw = h_stream.get();
+
+    HostConfig hcfg = default_host_config();
+    hcfg.idle_timeout_ms = 20000;
+    hcfg.heartbeat_interval_ms = 0;  // keep client silent so last_activity_ms stays old
+    hcfg.drain_timeout_ms = 500;
+    ClientConfig ccfg = matching_client_config("QuietBob");
+    ccfg.idle_timeout_ms = 20000;
+    ccfg.heartbeat_interval_ms = 0;
+
+    LockstepHost host(hcfg);
+    LockstepClient client(std::move(c_stream), ccfg);
+    REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+    REQUIRE(client.start(net.now_ms()).has_value());
+    complete_handshake(net, host, client, hcfg.save_sha256);
+    const ClientId cid = client.client_id();
+    (void)client.take_events();
+
+    // Advance well past drain_timeout_ms (500 ms) with no traffic from client.
+    net.advance_by(5000);
+    host.poll(net.now_ms());
+    client.poll(net.now_ms());
+    REQUIRE(client.state() == ClientState::Running);
+
+    // Throttle writes to 4 bytes/call so Disconnect requires multiple poll ticks to drain.
+    net.set_link_config(*h_stream_raw, LinkConfig{.one_way_latency_ms = 5, .max_send_bytes = 4});
+    REQUIRE(host.kick(cid, DisconnectReason::Kicked, "kicked after idle").has_value());
+    REQUIRE(host.draining_connection_count() == 1);
+
+    // First poll at now_ms must NOT immediately expire the drain slot due to stale
+    // last_activity_ms.
+    std::vector<LockstepClient*> cs = {&client};
+    for (int i = 0; i < 20 && client.state() != ClientState::Disconnected; ++i) {
+      pump(net, host, cs, 10);
+    }
+    REQUIRE(client.state() == ClientState::Disconnected);
+    bool saw_kicked = false;
+    for (const auto& ev : client.take_events()) {
+      if (const auto* d = std::get_if<ClientDisconnected>(&ev)) {
+        REQUIRE(d->reason == DisconnectReason::Kicked);
+        REQUIRE(d->message == "kicked after idle");
+        saw_kicked = true;
+      }
+    }
+    REQUIRE(saw_kicked);
+  }
 }

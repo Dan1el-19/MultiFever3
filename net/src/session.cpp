@@ -42,6 +42,15 @@ using mf3::core::Tick;
 using mf3::core::TickBundle;
 using mf3::core::TickDone;
 
+HostConfig sanitize_host_config(HostConfig cfg) noexcept {
+  cfg.max_clients = std::min<std::uint32_t>(
+      cfg.max_clients, static_cast<std::uint32_t>(mf3::core::kMaxPeersInHello));
+  cfg.max_cmd_data_bytes = std::min(cfg.max_cmd_data_bytes, mf3::core::kMaxCmdData);
+  cfg.max_cmd_bytes_per_tick = std::min<std::uint32_t>(
+      cfg.max_cmd_bytes_per_tick, static_cast<std::uint32_t>(mf3::core::kMaxBundleCmdBytes));
+  return cfg;
+}
+
 SequencerConfig make_sequencer_config(const HostConfig& cfg) noexcept {
   SequencerConfig sc;
   sc.input_delay_ticks = cfg.input_delay_ticks;
@@ -59,13 +68,29 @@ std::uint32_t make_desync_window(const HostConfig& cfg) noexcept {
 
 }  // namespace
 
+Result<void> validate_host_config(const HostConfig& config) noexcept {
+  if (config.max_clients > mf3::core::kMaxPeersInHello) {
+    return fail(Errc::TooLarge);
+  }
+  if (config.max_cmd_data_bytes > mf3::core::kMaxCmdData) {
+    return fail(Errc::TooLarge);
+  }
+  if (config.max_cmd_bytes_per_tick > mf3::core::kMaxBundleCmdBytes) {
+    return fail(Errc::TooLarge);
+  }
+  if (!mf3::core::is_valid_sim_speed(config.initial_sim_speed)) {
+    return fail(Errc::BadValue);
+  }
+  return {};
+}
+
 // ---- LockstepHost ----------------------------------------------------------
 
 LockstepHost::LockstepHost(HostConfig config)
-    : cfg_(config),
-      sequencer_(config.world_session_nonce, config.start_tick, make_sequencer_config(config)),
-      pacer_(config.world_session_nonce, config.max_lead_ticks),
-      desync_(config.world_session_nonce, make_desync_window(config)) {}
+    : cfg_(sanitize_host_config(config)),
+      sequencer_(cfg_.world_session_nonce, cfg_.start_tick, make_sequencer_config(cfg_)),
+      pacer_(cfg_.world_session_nonce, cfg_.max_lead_ticks),
+      desync_(cfg_.world_session_nonce, make_desync_window(cfg_)) {}
 
 HostHandshakeConfig LockstepHost::handshake_config() const noexcept {
   HostHandshakeConfig hc;
@@ -75,6 +100,7 @@ HostHandshakeConfig LockstepHost::handshake_config() const noexcept {
   hc.save_sha256 = cfg_.save_sha256;
   hc.max_clients = cfg_.max_clients;
   hc.fail_closed = cfg_.fail_closed;
+  hc.session_in_progress = sequencer_.next_tick() > cfg_.start_tick;
   return hc;
 }
 
@@ -113,7 +139,7 @@ void LockstepHost::poll(TimeMs now_ms) {
       continue;
     }
     PeerSlot& slot = it->second;
-    (void)slot.conn.flush();
+    (void)slot.conn.flush(now_ms);
     const auto pump_res = slot.conn.pump_incoming();
 
     bool dropped = false;
@@ -173,11 +199,11 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         dropped = true;
         return;
       }
-      handle_join_ready(slot, *msg, dropped);
+      handle_join_ready(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::CmdSubmit: {
-      const auto msg = CmdSubmit::decode(frame.payload, cfg_.max_cmd_data_bytes);
+      const auto msg = CmdSubmit::decode(frame.payload);
       if (!msg) {
         drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad CmdSubmit", now_ms);
         dropped = true;
@@ -203,7 +229,7 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         dropped = true;
         return;
       }
-      handle_tick_done(slot, *msg, dropped);
+      handle_tick_done(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::StateSum: {
@@ -213,7 +239,7 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         dropped = true;
         return;
       }
-      handle_state_sum(slot, *msg, dropped);
+      handle_state_sum(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::HeartbeatPing: {
@@ -243,7 +269,7 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         dropped = true;
         return;
       }
-      handle_disconnect_msg(slot, *msg, dropped);
+      handle_disconnect_msg(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::HelloReq:
@@ -302,8 +328,8 @@ void LockstepHost::handle_hello(PeerSlot& slot, const HelloReq& req, TimeMs now_
   accept.paused = sequencer_.paused();
   accept.sim_speed = sequencer_.sim_speed();
   accept.peers = existing;
-  (void)slot.conn.send_message(Priority::Control, accept);
-  (void)slot.conn.flush();
+  (void)slot.conn.send_message(Priority::Control, accept, FrameLimits{}.pre_handshake_max_payload);
+  (void)slot.conn.flush(now_ms);
 
   events_.emplace_back(HostClientAccepted{
       .client_id = cid,
@@ -312,29 +338,34 @@ void LockstepHost::handle_hello(PeerSlot& slot, const HelloReq& req, TimeMs now_
   });
 }
 
-void LockstepHost::handle_join_ready(PeerSlot& slot, const JoinReady& msg, bool& dropped) {
+void LockstepHost::handle_join_ready(PeerSlot& slot, const JoinReady& msg, TimeMs now_ms,
+                                     bool& dropped) {
   if (slot.phase != PeerPhase::AwaitingReady) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected JoinReady",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected JoinReady", now_ms);
     dropped = true;
     return;
   }
   if (msg.world_session_nonce != sequencer_.nonce()) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "wrong nonce in JoinReady",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "wrong nonce in JoinReady", now_ms);
+    dropped = true;
+    return;
+  }
+  if (sequencer_.next_tick() > cfg_.start_tick) {
+    drop_peer(slot.conn_id, DisconnectReason::ResyncFailed, true, "session already in progress",
+              now_ms);
     dropped = true;
     return;
   }
   if (!msg.ok || msg.loaded_save_sha256 != cfg_.save_sha256) {
     drop_peer(slot.conn_id, DisconnectReason::ResyncFailed, true, "save verification failed",
-              slot.last_activity_ms);
+              now_ms);
     dropped = true;
     return;
   }
 
   const Tick join_tick = sequencer_.next_tick();
   slot.phase = PeerPhase::Running;
-  slot.phase_entered_ms = slot.last_activity_ms;
+  slot.phase_entered_ms = now_ms;
   pacer_.add_client(slot.client_id, join_tick);
 
   SessionStart start;
@@ -397,6 +428,8 @@ void LockstepHost::handle_cmd_submit(PeerSlot& slot, const CmdSubmit& msg) {
     return;
   }
 
+  // TODO(B3 / Phase 4): verify msg.acting_company_id against slot.company_id
+  // and reject with CmdRejectReason::OwnershipDenied when Separate Companies lands.
   const CmdAck ack = sequencer_.submit(slot.client_id, msg);
   if (ack.accepted) {
     // Advance last_client_seq strictly after all validations and queueing succeed.
@@ -462,37 +495,34 @@ void LockstepHost::handle_sim_control_req(PeerSlot& slot, const SimControlReq& m
   });
 }
 
-void LockstepHost::handle_tick_done(PeerSlot& slot, const TickDone& msg, bool& dropped) {
+void LockstepHost::handle_tick_done(PeerSlot& slot, const TickDone& msg, TimeMs now_ms,
+                                    bool& dropped) {
   if (slot.phase != PeerPhase::Running) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "TickDone before Running",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "TickDone before Running", now_ms);
     dropped = true;
     return;
   }
   if (msg.completed_tick >= sequencer_.next_tick()) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "TickDone ahead of host",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "TickDone ahead of host", now_ms);
     dropped = true;
     return;
   }
   if (!pacer_.on_tick_done(slot.client_id, msg)) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "invalid TickDone",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "invalid TickDone", now_ms);
     dropped = true;
   }
 }
 
-void LockstepHost::handle_state_sum(PeerSlot& slot, const StateSum& msg, bool& dropped) {
+void LockstepHost::handle_state_sum(PeerSlot& slot, const StateSum& msg, TimeMs now_ms,
+                                    bool& dropped) {
   if (slot.phase != PeerPhase::Running) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "StateSum before Running",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "StateSum before Running", now_ms);
     dropped = true;
     return;
   }
   const auto findings = desync_.record_client(slot.client_id, msg);
   if (!findings) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "invalid StateSum",
-              slot.last_activity_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "invalid StateSum", now_ms);
     dropped = true;
     return;
   }
@@ -516,8 +546,9 @@ void LockstepHost::handle_heartbeat_pong(PeerSlot& slot, const HeartbeatPong& ms
   }
 }
 
-void LockstepHost::handle_disconnect_msg(PeerSlot& slot, const Disconnect& msg, bool& dropped) {
-  drop_peer(slot.conn_id, msg.reason, false, msg.message, slot.last_activity_ms);
+void LockstepHost::handle_disconnect_msg(PeerSlot& slot, const Disconnect& msg, TimeMs now_ms,
+                                         bool& dropped) {
+  drop_peer(slot.conn_id, msg.reason, false, msg.message, now_ms);
   dropped = true;
 }
 
@@ -526,7 +557,7 @@ Result<Tick> LockstepHost::submit_local_command(mf3::core::CompanyId acting_comp
   if (desync_detected_) {
     return fail(Errc::OutOfOrder);
   }
-  if (command.payload.size() > cfg_.max_cmd_data_bytes) {
+  if (command.payload.size() > std::min(cfg_.max_cmd_data_bytes, mf3::core::kMaxCmdData)) {
     return fail(Errc::TooLarge);
   }
 
@@ -540,7 +571,9 @@ Result<Tick> LockstepHost::submit_local_command(mf3::core::CompanyId acting_comp
 
   const CmdAck ack = sequencer_.submit(kHostClientId, sub);
   if (!ack.accepted) {
-    return fail(ack.reject_reason == CmdRejectReason::QueueFull ? Errc::TooLarge : Errc::BadValue);
+    const bool size_or_queue = ack.reject_reason == CmdRejectReason::QueueFull ||
+                               ack.reject_reason == CmdRejectReason::PayloadTooLarge;
+    return fail(size_or_queue ? Errc::TooLarge : Errc::BadValue);
   }
   return ack.scheduled_tick;
 }
@@ -598,28 +631,24 @@ Result<void> LockstepHost::record_local_state_sum(Tick tick,
 }
 
 Result<void> LockstepHost::kick(mf3::core::ClientId client_id, DisconnectReason reason,
-                                std::string_view message) {
+                                std::string_view message, std::optional<TimeMs> now_ms) {
   const auto map_it = client_to_conn_.find(client_id);
   if (map_it == client_to_conn_.end()) {
     return fail(Errc::UnknownClient);
   }
-  const auto peer_it = peers_.find(map_it->second);
-  const TimeMs ts = peer_it != peers_.end() ? peer_it->second.last_activity_ms : 0;
-  drop_peer(map_it->second, reason, true, message, ts);
+  drop_peer(map_it->second, reason, true, message, now_ms);
   return {};
 }
 
-void LockstepHost::shutdown(std::string_view message) {
+void LockstepHost::shutdown(std::string_view message, std::optional<TimeMs> now_ms) {
   std::vector<ConnectionId> ids;
   ids.reserve(peers_.size());
   for (const auto& entry : peers_) {
     ids.push_back(entry.first);
   }
   for (const ConnectionId conn_id : ids) {
-    const auto it = peers_.find(conn_id);
-    if (it != peers_.end()) {
-      drop_peer(conn_id, DisconnectReason::HostShutdown, true, message,
-                it->second.last_activity_ms);
+    if (peers_.contains(conn_id)) {
+      drop_peer(conn_id, DisconnectReason::HostShutdown, true, message, now_ms);
     }
   }
 }
@@ -694,8 +723,9 @@ void LockstepHost::reject_peer(ConnectionId conn_id, RejectReason reason, std::s
   HelloReject rej;
   rej.reason = reason;
   rej.message = std::string(text);
-  (void)it->second.conn.send_message(Priority::Control, rej);
-  it->second.conn.close_gracefully();
+  (void)it->second.conn.send_message(Priority::Control, rej,
+                                     FrameLimits{}.pre_handshake_max_payload);
+  it->second.conn.close_gracefully(now_ms, cfg_.eof_drain_timeout_ms);
 
   FramedConnection conn = std::move(it->second.conn);
   peers_.erase(it);
@@ -704,7 +734,7 @@ void LockstepHost::reject_peer(ConnectionId conn_id, RejectReason reason, std::s
 }
 
 void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool send_disconnect,
-                             std::string_view text, TimeMs now_ms) {
+                             std::string_view text, std::optional<TimeMs> now_ms) {
   const auto it = peers_.find(conn_id);
   if (it == peers_.end()) {
     return;
@@ -718,7 +748,7 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
     disc.reason = reason;
     disc.message = std::string(text);
     (void)it->second.conn.send_message(Priority::Control, disc);
-    it->second.conn.close_gracefully();
+    it->second.conn.close_gracefully(now_ms, cfg_.eof_drain_timeout_ms);
   } else {
     it->second.conn.close_immediately();
   }
@@ -744,7 +774,7 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
   move_to_draining(std::move(conn), now_ms);
 }
 
-void LockstepHost::move_to_draining(FramedConnection conn, TimeMs now_ms) {
+void LockstepHost::move_to_draining(FramedConnection conn, std::optional<TimeMs> now_ms) {
   if (conn.is_open()) {
     draining_.push_back(DrainingSlot{.conn = std::move(conn), .started_ms = now_ms});
   }
@@ -752,9 +782,12 @@ void LockstepHost::move_to_draining(FramedConnection conn, TimeMs now_ms) {
 
 void LockstepHost::pump_draining(TimeMs now_ms) {
   for (auto& slot : draining_) {
-    (void)slot.conn.flush();
-    if (slot.conn.is_open() && now_ms >= slot.started_ms &&
-        now_ms - slot.started_ms >= cfg_.drain_timeout_ms) {
+    if (!slot.started_ms.has_value()) {
+      slot.started_ms = now_ms;
+    }
+    (void)slot.conn.flush(now_ms);
+    const TimeMs started = *slot.started_ms;
+    if (slot.conn.is_open() && now_ms >= started && now_ms - started >= cfg_.drain_timeout_ms) {
       slot.conn.close_immediately();
     }
   }
@@ -848,8 +881,9 @@ Result<void> LockstepClient::start(TimeMs now_ms) {
 }
 
 void LockstepClient::poll(TimeMs now_ms) {
-  // Always flush pending frames (e.g. Disconnect or JoinReady(false) draining on close).
-  (void)conn_.flush();
+  // Always flush pending frames and advance graceful EOF drain (even after
+  // transitioning to Disconnected, e.g. Disconnect or JoinReady(false)).
+  (void)conn_.flush(now_ms);
 
   if (state_ == ClientState::Idle || state_ == ClientState::Disconnected ||
       state_ == ClientState::Rejected) {
@@ -859,7 +893,7 @@ void LockstepClient::poll(TimeMs now_ms) {
   const auto pump_res = conn_.pump_incoming();
   while (auto frame_res = conn_.poll_frame()) {
     if (!frame_res->has_value()) {
-      fail_protocol("frame decode error from host");
+      fail_protocol("frame decode error from host", now_ms);
       return;
     }
     handle_frame(**frame_res, now_ms);
@@ -869,14 +903,14 @@ void LockstepClient::poll(TimeMs now_ms) {
   }
 
   if (!pump_res && state_ != ClientState::Disconnected && state_ != ClientState::Rejected) {
-    transition_disconnected(DisconnectReason::Normal, "connection closed by host", false);
+    transition_disconnected(DisconnectReason::Normal, "connection closed by host", false, now_ms);
     return;
   }
 
   if (state_ == ClientState::HandshakeSent) {
     if (cfg_.idle_timeout_ms != 0 && now_ms >= last_activity_ms_ &&
         now_ms - last_activity_ms_ >= cfg_.idle_timeout_ms) {
-      transition_disconnected(DisconnectReason::Timeout, "handshake timed out", true);
+      transition_disconnected(DisconnectReason::Timeout, "handshake timed out", true, now_ms);
     }
     return;
   }
@@ -884,7 +918,7 @@ void LockstepClient::poll(TimeMs now_ms) {
   if (state_ == ClientState::LoadingSave || state_ == ClientState::WaitingStart) {
     if (cfg_.loading_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
         now_ms - phase_entered_ms_ >= cfg_.loading_timeout_ms) {
-      transition_disconnected(DisconnectReason::Timeout, "save load timed out", true);
+      transition_disconnected(DisconnectReason::Timeout, "save load timed out", true, now_ms);
     }
     return;
   }
@@ -892,7 +926,7 @@ void LockstepClient::poll(TimeMs now_ms) {
   // Running or Desynced: enforce idle timeout and send periodic heartbeats.
   if (cfg_.idle_timeout_ms != 0 && now_ms >= last_activity_ms_ &&
       now_ms - last_activity_ms_ >= cfg_.idle_timeout_ms) {
-    transition_disconnected(DisconnectReason::Timeout, "host timed out", true);
+    transition_disconnected(DisconnectReason::Timeout, "host timed out", true, now_ms);
     return;
   }
 
@@ -902,7 +936,7 @@ void LockstepClient::poll(TimeMs now_ms) {
     HeartbeatPing ping;
     ping.timestamp_us = now_ms * 1000ULL;
     (void)conn_.send_message(Priority::Control, ping);
-    (void)conn_.flush();
+    (void)conn_.flush(now_ms);
   }
 }
 
@@ -912,15 +946,15 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
   if (frame.header.msg_type == MsgType::HelloReject) {
     const auto rej = HelloReject::decode(frame.payload);
     if (!rej) {
-      fail_protocol("malformed HelloReject");
+      fail_protocol("malformed HelloReject", now_ms);
       return;
     }
-    handle_hello_reject(frame.header, *rej);
+    handle_hello_reject(frame.header, *rej, now_ms);
     return;
   }
 
   if (state_ == ClientState::HandshakeSent && frame.header.proto_ver != mf3::core::kProtoVersion) {
-    fail_protocol("unexpected protocol version");
+    fail_protocol("unexpected protocol version", now_ms);
     return;
   }
 
@@ -928,7 +962,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::HelloAccept: {
       const auto msg = HelloAccept::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed HelloAccept");
+        fail_protocol("malformed HelloAccept", now_ms);
         return;
       }
       handle_hello_accept(*msg, now_ms);
@@ -937,25 +971,25 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::SessionStart: {
       const auto msg = SessionStart::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed SessionStart");
+        fail_protocol("malformed SessionStart", now_ms);
         return;
       }
       handle_session_start(*msg, now_ms);
       return;
     }
     case MsgType::TickBundle: {
-      auto msg = TickBundle::decode(frame.payload, cfg_.max_cmd_data_bytes);
+      auto msg = TickBundle::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed TickBundle");
+        fail_protocol("malformed TickBundle", now_ms);
         return;
       }
-      handle_tick_bundle(std::move(*msg));
+      handle_tick_bundle(std::move(*msg), now_ms);
       return;
     }
     case MsgType::CmdAck: {
       const auto msg = CmdAck::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed CmdAck");
+        fail_protocol("malformed CmdAck", now_ms);
         return;
       }
       if (state_ == ClientState::Desynced) {
@@ -972,7 +1006,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::PeerJoined: {
       const auto msg = PeerJoined::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed PeerJoined");
+        fail_protocol("malformed PeerJoined", now_ms);
         return;
       }
       peers_.push_back(msg->peer);
@@ -982,7 +1016,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::PeerLeft: {
       const auto msg = PeerLeft::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed PeerLeft");
+        fail_protocol("malformed PeerLeft", now_ms);
         return;
       }
       std::erase_if(peers_, [&](const PeerInfo& p) { return p.client_id == msg->client_id; });
@@ -996,11 +1030,11 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::DesyncNotice: {
       const auto msg = DesyncNotice::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed DesyncNotice");
+        fail_protocol("malformed DesyncNotice", now_ms);
         return;
       }
       if (msg->world_session_nonce != nonce_) {
-        fail_protocol("wrong nonce in DesyncNotice");
+        fail_protocol("wrong nonce in DesyncNotice", now_ms);
         return;
       }
       state_ = ClientState::Desynced;
@@ -1010,20 +1044,20 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::HeartbeatPing: {
       const auto msg = HeartbeatPing::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed HeartbeatPing");
+        fail_protocol("malformed HeartbeatPing", now_ms);
         return;
       }
       HeartbeatPong pong;
       pong.echo_timestamp_us = msg->timestamp_us;
       pong.completed_tick = barrier_.next_tick() > 0 ? barrier_.next_tick() - 1 : 0;
       (void)conn_.send_message(Priority::Control, pong);
-      (void)conn_.flush();
+      (void)conn_.flush(now_ms);
       return;
     }
     case MsgType::HeartbeatPong: {
       const auto msg = HeartbeatPong::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed HeartbeatPong");
+        fail_protocol("malformed HeartbeatPong", now_ms);
         return;
       }
       const std::uint64_t now_us = now_ms * 1000ULL;
@@ -1036,10 +1070,10 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::Disconnect: {
       const auto msg = Disconnect::decode(frame.payload);
       if (!msg) {
-        fail_protocol("malformed Disconnect");
+        fail_protocol("malformed Disconnect", now_ms);
         return;
       }
-      transition_disconnected(msg->reason, msg->message, false);
+      transition_disconnected(msg->reason, msg->message, false, now_ms);
       return;
     }
     case MsgType::HelloReq:
@@ -1054,14 +1088,14 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::ResyncEnd:
     case MsgType::ResyncReady:
     case MsgType::ResyncAbort:
-      fail_protocol("unexpected message from host");
+      fail_protocol("unexpected message from host", now_ms);
       return;
   }
 }
 
 void LockstepClient::handle_hello_accept(const HelloAccept& msg, TimeMs now_ms) {
   if (state_ != ClientState::HandshakeSent) {
-    fail_protocol("unexpected HelloAccept");
+    fail_protocol("unexpected HelloAccept", now_ms);
     return;
   }
   client_id_ = msg.client_id;
@@ -1089,9 +1123,10 @@ void LockstepClient::handle_hello_accept(const HelloAccept& msg, TimeMs now_ms) 
   });
 }
 
-void LockstepClient::handle_hello_reject(const FrameHeader& header, const HelloReject& msg) {
+void LockstepClient::handle_hello_reject(const FrameHeader& header, const HelloReject& msg,
+                                         TimeMs now_ms) {
   if (state_ != ClientState::HandshakeSent) {
-    fail_protocol("unexpected HelloReject");
+    fail_protocol("unexpected HelloReject", now_ms);
     return;
   }
   const RejectReason effective = mf3::core::effective_reject_reason(header, msg);
@@ -1106,11 +1141,11 @@ void LockstepClient::handle_hello_reject(const FrameHeader& header, const HelloR
 
 void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms) {
   if (state_ != ClientState::WaitingStart) {
-    fail_protocol("unexpected SessionStart");
+    fail_protocol("unexpected SessionStart", now_ms);
     return;
   }
   if (msg.world_session_nonce != nonce_) {
-    fail_protocol("wrong nonce in SessionStart");
+    fail_protocol("wrong nonce in SessionStart", now_ms);
     return;
   }
   barrier_.reset(nonce_, msg.start_tick);
@@ -1127,22 +1162,22 @@ void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms
   });
 }
 
-void LockstepClient::handle_tick_bundle(TickBundle bundle) {
+void LockstepClient::handle_tick_bundle(TickBundle bundle, TimeMs now_ms) {
   if (state_ == ClientState::Desynced) {
     // DesyncNotice can arrive ahead of or interleaved with in-flight bundles
     // from the same session. Ignore stale same-nonce bundles instead of raising
     // ProtoError so the connection stays usable for a subsequent Resync*.
     if (bundle.world_session_nonce != nonce_) {
-      fail_protocol("wrong nonce in TickBundle");
+      fail_protocol("wrong nonce in TickBundle", now_ms);
     }
     return;
   }
   if (state_ != ClientState::Running) {
-    fail_protocol("TickBundle outside Running state");
+    fail_protocol("TickBundle outside Running state", now_ms);
     return;
   }
   if (!barrier_.on_bundle(std::move(bundle))) {
-    fail_protocol("TickBarrier rejected TickBundle");
+    fail_protocol("TickBarrier rejected TickBundle", now_ms);
   }
 }
 
@@ -1172,7 +1207,7 @@ Result<std::uint64_t> LockstepClient::submit_command(mf3::core::CompanyId acting
   if (state_ != ClientState::Running) {
     return fail(Errc::OutOfOrder);
   }
-  if (command.payload.size() > cfg_.max_cmd_data_bytes) {
+  if (command.payload.size() > std::min(cfg_.max_cmd_data_bytes, mf3::core::kMaxCmdData)) {
     return fail(Errc::TooLarge);
   }
   const std::uint64_t seq = next_client_seq_++;
@@ -1289,19 +1324,19 @@ std::vector<ClientEvent> LockstepClient::take_events() {
   return out;
 }
 
-void LockstepClient::fail_protocol(std::string_view message) {
+void LockstepClient::fail_protocol(std::string_view message, std::optional<TimeMs> now_ms) {
   Disconnect disc;
   disc.reason = DisconnectReason::ProtoError;
   disc.message = std::string(message);
   (void)conn_.send_message(Priority::Control, disc);
-  transition_disconnected(DisconnectReason::ProtoError, message, true);
+  transition_disconnected(DisconnectReason::ProtoError, message, true, now_ms);
 }
 
 void LockstepClient::transition_disconnected(DisconnectReason reason, std::string_view message,
-                                             bool graceful_close) {
+                                             bool graceful_close, std::optional<TimeMs> now_ms) {
   state_ = ClientState::Disconnected;
   if (graceful_close) {
-    conn_.close_gracefully();
+    conn_.close_gracefully(now_ms, cfg_.eof_drain_timeout_ms);
   } else {
     conn_.close_immediately();
   }

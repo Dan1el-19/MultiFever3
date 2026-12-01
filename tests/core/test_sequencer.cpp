@@ -109,10 +109,24 @@ TEST_CASE("per-tick limits reject with QueueFull", "[sequencer]") {
   // Bytes limit: 4 + 7 > 10.
   REQUIRE(s.submit(1, cmd(1, 4, 1, Bytes(4, 0))).accepted);
   REQUIRE(s.submit(1, cmd(1, 5, 1, Bytes(7, 0))).reject_reason == CmdRejectReason::QueueFull);
-  // A single command over the byte limit is rejected without leaving state behind.
+  // A single command over the per-tick byte limit is rejected with QueueFull.
   (void)s.emit_next();
   REQUIRE(s.submit(1, cmd(1, 6, 1, Bytes(11, 0))).reject_reason == CmdRejectReason::QueueFull);
   REQUIRE(s.emit_next().cmds.empty());
+}
+
+TEST_CASE("per-command host policy rejects with PayloadTooLarge, not QueueFull", "[sequencer]") {
+  SequencerConfig cfg;
+  cfg.input_delay_ticks = 0;
+  cfg.max_cmd_bytes = 8;
+  cfg.max_cmd_bytes_per_tick = 1024;
+  Sequencer s(1, 0, cfg);
+
+  REQUIRE(s.submit(1, cmd(1, 1, 1, Bytes(8, 0xAA))).accepted);
+  const CmdAck over = s.submit(1, cmd(1, 2, 1, Bytes(9, 0xBB)));
+  REQUIRE_FALSE(over.accepted);
+  REQUIRE(over.reject_reason == CmdRejectReason::PayloadTooLarge);
+  REQUIRE(over.scheduled_tick == 0);
 }
 
 TEST_CASE("a full bundle fits the 1 MiB frame limit", "[sequencer]") {

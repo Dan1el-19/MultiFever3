@@ -1,10 +1,10 @@
 # Protokół sieciowy `MultiFever3` v1
 
-Status: szkic v1 do implementacji. Wartości oznaczone **[DO WERYFIKACJI]** zależą od spike'u (`docs/SPIKE.md`) lub pomiarów i mogą się zmienić przed zamrożeniem `proto_ver = 1`.
+Status: szkic v1 do implementacji (przed wydaniem — `proto_ver = 1` nie jest jeszcze zamrożone; layouty `HELLO_REQ`, `HELLO_ACCEPT` i `TICK_BUNDLE` uległy zmianie w ramach `proto_ver = 1`, patrz §9). Wartości oznaczone **[DO WERYFIKACJI]** zależą od spike'u (`docs/SPIKE.md`) lub pomiarów i mogą się zmienić przed zamrożeniem `proto_ver = 1`.
 
 ## 1. Założenia
 
-- Transport: jedno połączenie TCP (IPv4/IPv6) na jednym porcie hosta, domyślnie `27050`. Gniazda BSD / WinSock2 za cienką warstwą `ITransport` (`core/`). Brak drugiego kanału, brak `BULK_ATTACH`, brak `session_token`.
+- Transport: jedno połączenie TCP (IPv4/IPv6, listener dual-stack `[::]` z `IPV6_V6ONLY = 0` i fallbackiem na IPv4) na jednym porcie hosta, domyślnie `27050`. Gniazda BSD / WinSock2 (`net/`) za cienką warstwą `ITransport` (`core/`). Brak drugiego kanału, brak `BULK_ATTACH`, brak `session_token`.
 - `TCP_NODELAY = 1`.
 - Topologia: host jest sekwencerem. Klienci nie łączą się między sobą.
 - Kolejność bajtów: little-endian. Wszystkie pola mają stałą szerokość. **Żadnych floatów w protokole** (współrzędne i wartości ułamkowe jako liczby stałoprzecinkowe całkowite).
@@ -40,7 +40,7 @@ Pierwsza ramka od klienta musi być `HELLO_REQ`, w ciągu 5 s od akceptacji TCP 
 
 ## 3. Typy wiadomości
 
-Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`): `player_name` ≤ 64 B, tekst w `HELLO_REJECT`/`DISCONNECT` ≤ 512 B, `peers` w `HELLO_ACCEPT` ≤ 64, `cmd_data` domyślnie ≤ 16 KiB (limit konfigurowalny do 512 KiB dla dużych komend takich jak `WorldBuildProposal` ulicy), `TICK_BUNDLE` ≤ 4096 komend i ≤ 512 KiB danych komend, `STATE_SUM` ≤ 1024 wpisów, `RESYNC_CHUNK.data` ≤ 256 KiB. Host nie przyjmuje komend ponad limit komend/bajtów na tick (`QUEUE_FULL`), więc bundle zawsze mieści się w limicie ramki 1 MiB. `CMD_ACK`: `accepted = 1` wtedy i tylko wtedy, gdy `reject_reason = 0` (przy `accepted = 0` `scheduled_tick = 0`). Wartości bool to dokładnie `0` lub `1`. Dozwolone wartości `sim_speed`: `0`, `1`, `2`, `4`.
+Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`): `player_name` ≤ 64 B, tekst w `HELLO_REJECT`/`DISCONNECT` ≤ 512 B, `peers` w `HELLO_ACCEPT` ≤ 54 (maksymalna liczba 74-bajtowych wpisów `PeerInfo` mieszcząca się razem z 82 B stałych pól w limicie 4 KiB pre-handshake), `cmd_data` ≤ `MAX_CMD_DATA = 512 KiB` (stała protokołu używana przy dekodowaniu po obu stronach — mieści m.in. duże `WorldBuildProposal` ulicy; host może dodatkowo ograniczyć akceptowany rozmiar komendy polityką `SequencerConfig::max_cmd_bytes`, odrzucając nadmiarowe komendy kodem `CMD_ACK(PAYLOAD_TOO_LARGE)` bez zrywania połączenia), `TICK_BUNDLE` ≤ 4096 komend i ≤ 512 KiB danych komend, `STATE_SUM` ≤ 1024 wpisów, `RESYNC_CHUNK.data` ≤ 256 KiB. Host nie przyjmuje komend ponad limit komend/bajtów na tick (`QUEUE_FULL`), więc bundle zawsze mieści się w limicie ramki 1 MiB. `CMD_ACK`: `accepted = 1` wtedy i tylko wtedy, gdy `reject_reason = 0` (przy `accepted = 0` `scheduled_tick = 0`). Wartości bool to dokładnie `0` lub `1`. Dozwolone wartości `sim_speed`: `0`, `1`, `2`, `4`.
 
 ### 3.1. Sesja (`0x00xx`)
 
@@ -75,6 +75,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | 6 | `FAIL_CLOSED` (host jest w trybie fail-closed) |
 | 7 | `BAD_HANDSHAKE` (ładunek niepoprawny) |
 | 8 | `SAVE_MISMATCH` (niezgodny `save_sha256` wspólnego zapisu) |
+| 9 | `SESSION_IN_PROGRESS` (sesja już wystartowała, `next_tick > start_tick`; w v1 brak hot-join) |
 
 `DISCONNECT.reason_code`:
 
@@ -99,10 +100,12 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | `0x0106` | `SIM_CONTROL_REQ` | C→H | `u64 world_session_nonce`, `u64 client_seq`, `u8 action` (`1 = SET_PAUSE`, `2 = SET_SPEED`), `u8 value` |
 
 - `bbox_q8`: osie-wyrównany prostopadłościan `{min_x, min_y, min_z, max_x, max_y, max_z}`, liczby `i32` w jednostkach 1/256 m (Q24.8). Zakres ±8 388 607 m **[DO WERYFIKACJI: zakres i jednostka współrzędnych świata TF3]**. W v1 host używa bbox tylko do odrzucania kolizji (`BBOX_CONFLICT`), kolejność hosta rozstrzyga.
-- `cmd_kind`: `0` zarezerwowane (nieprawidłowe), `1 = API_CMD` (komenda `api.cmd`), `2 = NATIVE_CMD` (nieprzezroczysta, serializowana komenda z `CommandList::Add`). Format `cmd_data` jest w trakcie badania (`CmdData::*` / `serdataValue`).
-- `CMD_ACK.reject_reason` (gdy `accepted = 0`): `1 = OWNERSHIP_DENIED`, `2 = BBOX_CONFLICT`, `3 = INVALID_NONCE`, `4 = UNKNOWN_CMD`, `5 = RESYNC_IN_PROGRESS`, `6 = QUEUE_FULL`, `7 = OUT_OF_ORDER_SEQ`, `8 = PERMISSION_DENIED`, `9 = NOT_READY`, `10 = DESYNC_HALTED`. Przy `accepted = 1` `reject_reason = 0`. Host podbija `last_client_seq` klienta wyłącznie po zaakceptowaniu komendy/żądania.
+- `cmd_kind`: `0` zarezerwowane (nieprawidłowe);
+  - `1 = API_CMD`: komendy wykonywane przez warstwę Lua (`api.cmd.*`),
+  - `2 = NATIVE_CMD`: natywne komendy przechwycone na `CommandList::Add` (warianty `CmdData::*`, w tym `WorldBuildProposal`, `VehicleBuy`, `LineCreate`). **Format binarny ładunku `cmd_data` (w szczególności `WorldBuildProposal`) jest TBD** — badany równolegle pod kątem natywnej serializacji `CmdData::U<Nazwa>::serdataValue`.
+- `CMD_ACK.reject_reason` (gdy `accepted = 0`): `1 = OWNERSHIP_DENIED`, `2 = BBOX_CONFLICT`, `3 = INVALID_NONCE`, `4 = UNKNOWN_CMD`, `5 = RESYNC_IN_PROGRESS`, `6 = QUEUE_FULL`, `7 = OUT_OF_ORDER_SEQ`, `8 = PERMISSION_DENIED`, `9 = NOT_READY`, `10 = DESYNC_HALTED`, `11 = PAYLOAD_TOO_LARGE` (komenda mieści się w stałej protokołu `MAX_CMD_DATA = 512 KiB`, ale przekracza politykę hosta `SequencerConfig::max_cmd_bytes`). Przy `accepted = 1` `reject_reason = 0`. Host podbija `last_client_seq` klienta wyłącznie po zaakceptowaniu komendy/żądania.
 - `scheduled_tick`: przy odrzuceniu `0`.
-- `TICK_BUNDLE` jest wysyłany dla każdego ticku lockstepu (także pusty, `cmd_count = 0`, oraz w pauzie gry przy docelowej częstotliwości `tick_rate_hz = 5` Hz). Komendy w bundlu wykonują się na początku `target_tick`, a pola `paused` i `sim_speed` określają deterministyczny stan pauzy/prędkości na tym ticku. Ticki z przedziału `(target_tick, granted_tick]` nie mają komend, a klient może ukończyć tick `t` dopiero po odebraniu bundla z `target_tick ≤ t ≤ granted_tick`. Bundle muszą przychodzić bez luk: `target_tick` kolejnego bundla = `granted_tick + 1` poprzedniego. Host v1 wysyła `granted_tick = target_tick`; pole zarezerwowane pod grupowanie pustych ticków. Opóźnienie wejścia to parametr hosta: komenda przyjęta, gdy następny niewysłany tick to `T`, dostaje `scheduled_tick = T + input_delay_ticks`. Klient bez bundla dla następnego ticku wstrzymuje symulację i wznawia po następnym bundlu. Host nie wysyła bundla dalej niż `max_lead_ticks` przed najwolniejszym klientem (wg `TICK_DONE`). Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1 (`0x0105` zarezerwowane pod v2).
+- `TICK_BUNDLE` jest wysyłany dla każdego ticku lockstepu (także pusty, `cmd_count = 0`, oraz w pauzie gry przy docelowej częstotliwości `tick_rate_hz = 5` Hz **[DO WERYFIKACJI]**). Komendy w bundlu wykonują się na początku `target_tick`, a pola `paused` i `sim_speed` określają deterministyczny stan pauzy/prędkości na tym ticku. Ticki z przedziału `(target_tick, granted_tick]` nie mają komend, a klient może ukończyć tick `t` dopiero po odebraniu bundla z `target_tick ≤ t ≤ granted_tick`. Bundle muszą przychodzić bez luk: `target_tick` kolejnego bundla = `granted_tick + 1` poprzedniego. Host v1 wysyła `granted_tick = target_tick`; pole zarezerwowane pod grupowanie pustych ticków. Opóźnienie wejścia to parametr hosta: komenda przyjęta, gdy następny niewysłany tick to `T`, dostaje `scheduled_tick = T + input_delay_ticks`. Klient bez bundla dla następnego ticku wstrzymuje symulację i wznawia po następnym bundlu. Host nie wysyła bundla dalej niż `max_lead_ticks` przed najwolniejszym klientem (wg `TICK_DONE`). Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1 (`0x0105` zarezerwowane pod v2).
 - `SIM_CONTROL_REQ`: akcje `GameSetSpeed` i pauza gracza są mapowane na `SIM_CONTROL_REQ`. Host sprawdza politykę uprawnień (`HostOnly`, `AnyCanPause`, `Anyone`), planuje pauzę na `next_tick` lub zmianę prędkości/wznowienie na `next_tick + input_delay_ticks` i odpowiada `CMD_ACK`.
 - Komendy w bundlu są sortowane deterministycznie: `(acting_company_id, client_id, client_seq)` rosnąco.
 - Bundle o niezgodnym `world_session_nonce` klient odrzuca i zgłasza `DISCONNECT(PROTO_ERROR)`. W stanie `DESYNCED` (po `DESYNC_NOTICE`) opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce` są bezpiecznie ignorowane, aby utrzymać połączenie pod `RESYNC_*`.
@@ -120,7 +123,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | `0x0207` | `RESYNC_ABORT` | H↔C | `u64 transfer_id`, `u16 reason_code` (jak `DISCONNECT`) |
 
 - `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`.
-- Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i startuje resync całej sesji (sekcja 6).
+- Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zatrzymuje emisję kolejnych ticków, zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i docelowo startuje resync całej sesji (sekcja 6). **Uwaga implementacyjna:** kodeki `RESYNC_*` istnieją w `core/`, ale **maszyna stanu resyncu po desyncu nie jest jeszcze zaimplementowana w `net/`** — obecnie po wykryciu desyncu host zatrzymuje symulację (`desync_detected = true`) i rozsyła `DESYNC_NOTICE`, a klient przechodzi w stan `DESYNCED` z otwartym połączeniem.
 - Zakres `0x03xx` zarezerwowany na v2 (Merkle), `0x0105` na v2 (PID).
 
 ## 4. Maszyna stanów (klient)
@@ -152,6 +155,8 @@ Każda poprawna ramka odświeża licznik ciszy. Host ogranicza liczbę połącze
 
 ## 6. Transfer save'a (resync całej sesji)
 
+> **Status implementacji:** kodeki ramek `RESYNC_*` (`0x0203`–`0x0207`) są zaimplementowane w `core/`, ale **sam przepływ resyncu po desyncu nie jest jeszcze zaimplementowany w `net/`** — obecnie po wykryciu rozbieżności `STATE_SUM` host wysyła `DESYNC_NOTICE` i zatrzymuje symulację.
+
 1. Host wstrzymuje symulację, zapisuje save przez oficjalne API, kompresuje go jako jedną ramkę zstd z włączoną sumą kontrolną ramki (`codec = 1`), liczy `compressed_bytes` i `uncompressed_bytes`.
 2. Host wysyła `RESYNC_START` do wszystkich klientów, następnie `RESYNC_CHUNK` kolejno po `byte_offset` (chunk ≤ 256 KiB) i `RESYNC_END`.
 3. Klient dekompresuje strumieniowo. Integralność: zgodność rozmiarów i suma kontrolna ramki zstd (brak osobnego SHA-256 save'a). Błąd ⇒ `RESYNC_READY(0)`, host ponawia do 3 razy, potem `DISCONNECT(RESYNC_FAILED)`.
@@ -180,3 +185,8 @@ Brak w v1. Utrata połączenia = `CLOSED`; ponowne dołączenie to nowy handshak
 - Dodano `count`/`len` do tablic i blobów, limity przed handshake, timeouty, enumy `reason_code`, `cmd_kind`, `client_caps`.
 - Floaty (`bbox`, `local_sim_fps`, `target_speed_multiplier`) zastąpiono liczbami stałoprzecinkowymi lub usunięto razem z PID.
 - Usunięto Merkle (`0x02xx` Merkle), `SOFT_PATCH_CMD`, PID. Zastąpiono `STATE_SUM` i pełnym resyncem.
+- **Zmiany przed wydaniem przy `proto_ver = 1`:** ponieważ `proto_ver = 1` nie jest jeszcze wydane ani zamrożone, rozszerzono layouty binarnych ramek bez podbijania numeru wersji:
+  - `HELLO_REQ`: dodano `save_sha256[32]`,
+  - `HELLO_ACCEPT`: dodano `save_sha256[32]`, `start_tick`, `input_delay_ticks`, `paused`, `sim_speed`, `peers[]` (limit `≤ 54`, aby cały payload zawsze mieścił się w limicie 4 KiB pre-handshake),
+  - `TICK_BUNDLE`: dodano `paused` i `sim_speed`,
+  - dopisano komunikaty `PEER_JOINED` (`0x0007`), `PEER_LEFT` (`0x0008`), `JOIN_READY` (`0x0009`), `SESSION_START` (`0x000A`), `SIM_CONTROL_REQ` (`0x0106`), kody `SAVE_MISMATCH = 8`, `SESSION_IN_PROGRESS = 9` w `HELLO_REJECT` oraz `OUT_OF_ORDER_SEQ = 7` .. `PAYLOAD_TOO_LARGE = 11` w `CMD_ACK` (bez przenumerowywania istniejących kodów).

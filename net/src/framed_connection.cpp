@@ -11,7 +11,7 @@ FramedConnection::FramedConnection(std::unique_ptr<mf3::core::ITransport> transp
     : transport_(std::move(transport)), decoder_(limits) {}
 
 mf3::core::Result<void> FramedConnection::enqueue_frame(Priority priority, mf3::core::Bytes frame) {
-  if (closing_ || transport_ == nullptr || !transport_->is_open()) {
+  if (close_state_ != CloseState::Open || transport_ == nullptr || !transport_->is_open()) {
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
   const auto idx = static_cast<std::size_t>(priority);
@@ -38,41 +38,91 @@ void FramedConnection::load_next_active() {
   }
 }
 
-mf3::core::Result<void> FramedConnection::flush() {
+void FramedConnection::drain_eof() {
   if (transport_ == nullptr || !transport_->is_open()) {
+    close_immediately();
+    return;
+  }
+  constexpr std::size_t kMaxDiscardPerPoll = std::size_t{64} * 1024;
+  std::array<std::uint8_t, 1024> discard{};
+  std::size_t drained = 0;
+  while (drained < kMaxDiscardPerPoll) {
+    const auto n = transport_->receive(discard);
+    if (!n) {
+      // Peer sent EOF (Errc::Closed) or connection broke; safe to close now.
+      close_immediately();
+      return;
+    }
+    if (*n == 0) {
+      return;
+    }
+    drained += *n;
+  }
+}
+
+mf3::core::Result<void> FramedConnection::flush(std::optional<std::uint64_t> now_ms) {
+  if (close_state_ == CloseState::Closed || transport_ == nullptr || !transport_->is_open()) {
+    close_state_ = CloseState::Closed;
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
 
-  for (;;) {
-    load_next_active();
-    if (active_offset_ >= active_.size()) {
-      break;
+  if (close_state_ == CloseState::Open || close_state_ == CloseState::DrainingWrites) {
+    for (;;) {
+      load_next_active();
+      if (active_offset_ >= active_.size()) {
+        break;
+      }
+      const auto remaining = std::span<const std::uint8_t>(active_).subspan(active_offset_);
+      const auto written = transport_->send(remaining);
+      if (!written) {
+        close_immediately();
+        return mf3::core::fail(written.error());
+      }
+      if (*written == 0) {
+        break;  // transport backpressure; retry on next flush
+      }
+      active_offset_ += *written;
+      if (queued_bytes_ >= *written) {
+        queued_bytes_ -= *written;
+      } else {
+        queued_bytes_ = 0;
+      }
     }
-    const auto remaining = std::span<const std::uint8_t>(active_).subspan(active_offset_);
-    const auto written = transport_->send(remaining);
-    if (!written) {
-      close_immediately();
-      return mf3::core::fail(written.error());
-    }
-    if (*written == 0) {
-      break;  // transport backpressure; retry on next flush
-    }
-    active_offset_ += *written;
-    if (queued_bytes_ >= *written) {
-      queued_bytes_ -= *written;
-    } else {
-      queued_bytes_ = 0;
+
+    if (close_state_ == CloseState::DrainingWrites && !has_pending_writes()) {
+      transport_->shutdown_write();
+      close_state_ = CloseState::AwaitingEof;
+      eof_wait_started_ms_ = now_ms;
+      eof_wait_started_steady_ = std::chrono::steady_clock::now();
     }
   }
 
-  if (closing_ && !has_pending_writes()) {
-    transport_->close();
+  if (close_state_ == CloseState::AwaitingEof) {
+    drain_eof();
+    if (close_state_ == CloseState::AwaitingEof) {
+      if (now_ms.has_value()) {
+        const std::uint64_t t = *now_ms;
+        if (!eof_wait_started_ms_.has_value()) {
+          eof_wait_started_ms_ = t;
+        }
+        const std::uint64_t started = *eof_wait_started_ms_;
+        if (t >= started && t - started >= eof_timeout_ms_) {
+          close_immediately();
+        }
+      } else if (eof_wait_started_steady_.has_value()) {
+        const auto elapsed = std::chrono::steady_clock::now() - *eof_wait_started_steady_;
+        if (elapsed >= std::chrono::milliseconds(eof_timeout_ms_)) {
+          close_immediately();
+        }
+      }
+    }
   }
   return {};
 }
 
 mf3::core::Result<void> FramedConnection::pump_incoming() {
-  if (peer_closed_) {
+  if (peer_closed_ || close_state_ == CloseState::AwaitingEof ||
+      close_state_ == CloseState::Closed) {
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
   if (transport_ == nullptr || !transport_->is_open()) {
@@ -97,16 +147,18 @@ mf3::core::Result<void> FramedConnection::pump_incoming() {
   return {};
 }
 
-void FramedConnection::close_gracefully() {
-  if (closing_) {
+void FramedConnection::close_gracefully(std::optional<std::uint64_t> now_ms,
+                                        std::uint64_t eof_timeout_ms) {
+  if (close_state_ != CloseState::Open) {
     return;
   }
-  closing_ = true;
-  (void)flush();
+  close_state_ = CloseState::DrainingWrites;
+  eof_timeout_ms_ = eof_timeout_ms;
+  (void)flush(now_ms);
 }
 
 void FramedConnection::close_immediately() noexcept {
-  closing_ = true;
+  close_state_ = CloseState::Closed;
   active_.clear();
   active_offset_ = 0;
   for (auto& q : queues_) {
