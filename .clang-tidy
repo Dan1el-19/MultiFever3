@@ -17,4 +17,4 @@ Checks: >
   readability-container-size-empty,
   readability-redundant-*
 WarningsAsErrors: '*'
-HeaderFilterRegex: '(core|game_bridge|proxy)/.*'
+HeaderFilterRegex: '(core|net|game_bridge|proxy)/.*'
