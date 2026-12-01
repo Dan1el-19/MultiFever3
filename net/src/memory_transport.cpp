@@ -5,54 +5,35 @@
 #include <map>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace mf3::net {
 
-struct InMemoryEndpoint::State {
-  struct LinkSide {
-    std::uint32_t remote_endpoint = 0;
-    PeerId remote_peer = kInvalidPeer;
-    LinkConfig cfg;
-    PeerStats stats;
-    std::uint32_t unreliable_sent = 0;
-  };
-
-  struct EndpointSlot {
+struct InMemoryStream::State {
+  struct StreamSlot {
     bool alive = true;
-    PeerId next_peer_id = 1;
-    std::map<PeerId, LinkSide> links;
-    std::deque<TransportEvent> inbox;
-  };
-
-  struct ChannelKey {
-    std::uint32_t dst_endpoint = 0;
-    PeerId dst_peer = kInvalidPeer;
-    Channel channel = Channel::Control;
-
-    friend bool operator<(const ChannelKey& a, const ChannelKey& b) noexcept {
-      return std::tie(a.dst_endpoint, a.dst_peer, a.channel) <
-             std::tie(b.dst_endpoint, b.dst_peer, b.channel);
-    }
+    bool open = true;
+    bool peer_closed_arrived = false;
+    std::uint32_t peer_id = 0;
+    LinkConfig cfg;
+    std::uint64_t bytes_sent = 0;
+    std::uint64_t bytes_received = 0;
+    TimeMs last_deliver_at = 0;
+    std::deque<std::uint8_t> inbox;
   };
 
   struct InFlight {
     TimeMs deliver_at = 0;
     std::uint64_t seq = 0;
-    std::uint32_t src_endpoint = 0;
-    PeerId src_peer = kInvalidPeer;
-    std::uint32_t dst_endpoint = 0;
-    PeerId dst_peer = kInvalidPeer;
-    std::size_t payload_bytes = 0;
-    bool is_disconnect = false;
-    TransportEvent event;
+    std::uint32_t dst_id = 0;
+    bool is_eof = false;
+    mf3::core::Bytes data;
   };
 
   TimeMs now_ms = 0;
-  std::uint32_t next_endpoint_id = 1;
+  std::uint32_t next_id = 1;
   std::uint64_t next_seq = 1;
-  std::map<std::uint32_t, EndpointSlot> endpoints;
-  std::map<ChannelKey, TimeMs> last_reliable_deliver_at;
-  std::map<std::pair<std::uint32_t, PeerId>, TimeMs> last_any_deliver_at;
+  std::map<std::uint32_t, StreamSlot> streams;
   std::vector<InFlight> in_flight;
 
   void flush_due() {
@@ -68,307 +49,201 @@ struct InMemoryEndpoint::State {
         remaining.push_back(std::move(item));
         continue;
       }
-
-      if (const auto src_it = endpoints.find(item.src_endpoint); src_it != endpoints.end()) {
-        if (const auto link_it = src_it->second.links.find(item.src_peer);
-            link_it != src_it->second.links.end()) {
-          if (link_it->second.stats.queued_bytes >= item.payload_bytes) {
-            link_it->second.stats.queued_bytes -= item.payload_bytes;
-          } else {
-            link_it->second.stats.queued_bytes = 0;
-          }
-        }
-      }
-
-      const auto dst_it = endpoints.find(item.dst_endpoint);
-      if (dst_it == endpoints.end() || !dst_it->second.alive) {
+      const auto it = streams.find(item.dst_id);
+      if (it == streams.end() || !it->second.alive || !it->second.open) {
         continue;
       }
-
-      if (item.is_disconnect) {
-        const auto link_it = dst_it->second.links.find(item.dst_peer);
-        if (link_it != dst_it->second.links.end()) {
-          dst_it->second.links.erase(link_it);
-          dst_it->second.inbox.push_back(std::move(item.event));
-        }
-        continue;
+      if (item.is_eof) {
+        it->second.peer_closed_arrived = true;
+      } else {
+        it->second.inbox.insert(it->second.inbox.end(), item.data.begin(), item.data.end());
       }
-
-      const auto link_it = dst_it->second.links.find(item.dst_peer);
-      if (link_it == dst_it->second.links.end()) {
-        continue;  // link already closed on receiver side
-      }
-      link_it->second.stats.bytes_received += item.payload_bytes;
-      dst_it->second.inbox.push_back(std::move(item.event));
     }
 
     in_flight = std::move(remaining);
   }
 };
 
-// ---- InMemoryEndpoint ------------------------------------------------------
+// ---- InMemoryStream --------------------------------------------------------
 
-InMemoryEndpoint::InMemoryEndpoint(std::shared_ptr<State> state, std::uint32_t id) noexcept
+InMemoryStream::InMemoryStream(std::shared_ptr<State> state, std::uint32_t id) noexcept
     : state_(std::move(state)), id_(id) {}
 
-InMemoryEndpoint::~InMemoryEndpoint() {
+InMemoryStream::~InMemoryStream() {
   if (!state_) {
     return;
   }
-  const auto it = state_->endpoints.find(id_);
-  if (it == state_->endpoints.end()) {
-    return;
+  close();
+  if (const auto it = state_->streams.find(id_); it != state_->streams.end()) {
+    it->second.alive = false;
+    it->second.inbox.clear();
   }
-
-  try {
-    std::vector<PeerId> active_peers;
-    active_peers.reserve(it->second.links.size());
-    for (const auto& entry : it->second.links) {
-      active_peers.push_back(entry.first);
-    }
-    for (const PeerId peer_id : active_peers) {
-      disconnect(peer_id, 0);
-    }
-  } catch (...) {  // NOLINT(bugprone-empty-catch)
-  }
-  it->second.alive = false;
-  it->second.inbox.clear();
 }
 
-Result<void> InMemoryEndpoint::send(PeerId peer, Channel channel, DeliveryMode mode,
-                                    std::span<const std::uint8_t> payload) {
-  const auto ep_it = state_->endpoints.find(id_);
-  if (ep_it == state_->endpoints.end() || !ep_it->second.alive) {
-    return fail(Errc::Closed);
+mf3::core::Result<std::size_t> InMemoryStream::send(std::span<const std::uint8_t> data) {
+  const auto it = state_->streams.find(id_);
+  if (it == state_->streams.end() || !it->second.open) {
+    return mf3::core::fail(mf3::core::Errc::Closed);
   }
-  const auto link_it = ep_it->second.links.find(peer);
-  if (link_it == ep_it->second.links.end()) {
-    return fail(Errc::Closed);
+  const auto peer_it = state_->streams.find(it->second.peer_id);
+  if (peer_it == state_->streams.end() || !peer_it->second.alive || !peer_it->second.open) {
+    return mf3::core::fail(mf3::core::Errc::Closed);
   }
-
-  auto& link = link_it->second;
-  if (payload.size() > link.cfg.max_message_bytes) {
-    return fail(Errc::TooLarge);
+  if (data.empty()) {
+    return std::size_t{0};
   }
 
-  link.stats.bytes_sent += payload.size();
-  link.stats.rtt_ms =
-      static_cast<std::uint32_t>(std::min<TimeMs>(link.cfg.one_way_latency_ms * 2, 0xFFFFFFFFULL));
-
-  if (mode == DeliveryMode::Unreliable && link.cfg.drop_unreliable_every != 0) {
-    ++link.unreliable_sent;
-    if (link.unreliable_sent % link.cfg.drop_unreliable_every == 0) {
-      return {};
-    }
+  const std::size_t n = std::min(data.size(), it->second.cfg.max_send_bytes);
+  if (n == 0) {
+    return std::size_t{0};
   }
 
-  TimeMs deliver_at = state_->now_ms + link.cfg.one_way_latency_ms;
-  if (mode == DeliveryMode::ReliableOrdered) {
-    const State::ChannelKey key{
-        .dst_endpoint = link.remote_endpoint,
-        .dst_peer = link.remote_peer,
-        .channel = channel,
-    };
-    auto& last = state_->last_reliable_deliver_at[key];
-    deliver_at = std::max(deliver_at, last);
-    last = deliver_at;
-  }
-  auto& last_any = state_->last_any_deliver_at[{link.remote_endpoint, link.remote_peer}];
-  last_any = std::max(last_any, deliver_at);
+  const TimeMs deliver_at =
+      std::max(state_->now_ms + it->second.cfg.one_way_latency_ms, peer_it->second.last_deliver_at);
+  peer_it->second.last_deliver_at = deliver_at;
+  it->second.bytes_sent += n;
 
-  link.stats.queued_bytes += payload.size();
-
-  MessageReceived msg;
-  msg.peer = link.remote_peer;
-  msg.channel = channel;
-  msg.payload.assign(payload.begin(), payload.end());
-
+  mf3::core::Bytes chunk(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(n));
   state_->in_flight.push_back(State::InFlight{
       .deliver_at = deliver_at,
       .seq = state_->next_seq++,
-      .src_endpoint = id_,
-      .src_peer = peer,
-      .dst_endpoint = link.remote_endpoint,
-      .dst_peer = link.remote_peer,
-      .payload_bytes = payload.size(),
-      .is_disconnect = false,
-      .event = std::move(msg),
+      .dst_id = it->second.peer_id,
+      .is_eof = false,
+      .data = std::move(chunk),
   });
-
   state_->flush_due();
-  return {};
+  return n;
 }
 
-void InMemoryEndpoint::disconnect(PeerId peer, std::uint16_t reason_code) {
+mf3::core::Result<std::size_t> InMemoryStream::receive(std::span<std::uint8_t> buffer) {
+  state_->flush_due();
+  const auto it = state_->streams.find(id_);
+  if (it == state_->streams.end() || !it->second.open) {
+    return mf3::core::fail(mf3::core::Errc::Closed);
+  }
+  auto& slot = it->second;
+  if (slot.inbox.empty()) {
+    if (slot.peer_closed_arrived) {
+      return mf3::core::fail(mf3::core::Errc::Closed);
+    }
+    return std::size_t{0};
+  }
+
+  const std::size_t n = std::min({buffer.size(), slot.inbox.size(), slot.cfg.max_receive_bytes});
+  for (std::size_t i = 0; i < n; ++i) {
+    buffer[i] = slot.inbox.front();
+    slot.inbox.pop_front();
+  }
+  slot.bytes_received += n;
+  return n;
+}
+
+bool InMemoryStream::is_open() const noexcept {
   if (!state_) {
-    return;
-  }
-  const auto ep_it = state_->endpoints.find(id_);
-  if (ep_it == state_->endpoints.end()) {
-    return;
-  }
-  const auto link_it = ep_it->second.links.find(peer);
-  if (link_it == ep_it->second.links.end()) {
-    return;
-  }
-
-  const std::uint32_t remote_ep = link_it->second.remote_endpoint;
-  const PeerId remote_peer = link_it->second.remote_peer;
-  const TimeMs latency = link_it->second.cfg.one_way_latency_ms;
-  ep_it->second.links.erase(link_it);
-
-  TimeMs deliver_at = state_->now_ms + latency;
-  if (const auto last_it = state_->last_any_deliver_at.find({remote_ep, remote_peer});
-      last_it != state_->last_any_deliver_at.end()) {
-    deliver_at = std::max(deliver_at, last_it->second);
-  }
-
-  state_->in_flight.push_back(State::InFlight{
-      .deliver_at = deliver_at,
-      .seq = state_->next_seq++,
-      .src_endpoint = id_,
-      .src_peer = peer,
-      .dst_endpoint = remote_ep,
-      .dst_peer = remote_peer,
-      .payload_bytes = 0,
-      .is_disconnect = true,
-      .event = PeerDisconnected{.peer = remote_peer, .reason_code = reason_code},
-  });
-  state_->flush_due();
-}
-
-void InMemoryEndpoint::poll(std::vector<TransportEvent>& out) {
-  state_->flush_due();
-  const auto ep_it = state_->endpoints.find(id_);
-  if (ep_it == state_->endpoints.end()) {
-    return;
-  }
-  auto& inbox = ep_it->second.inbox;
-  while (!inbox.empty()) {
-    out.push_back(std::move(inbox.front()));
-    inbox.pop_front();
-  }
-}
-
-std::optional<PeerStats> InMemoryEndpoint::peer_stats(PeerId peer) const noexcept {
-  const auto ep_it = state_->endpoints.find(id_);
-  if (ep_it == state_->endpoints.end()) {
-    return std::nullopt;
-  }
-  const auto link_it = ep_it->second.links.find(peer);
-  if (link_it == ep_it->second.links.end()) {
-    return std::nullopt;
-  }
-  return link_it->second.stats;
-}
-
-bool InMemoryEndpoint::is_connected(PeerId peer) const noexcept {
-  const auto ep_it = state_->endpoints.find(id_);
-  if (ep_it == state_->endpoints.end()) {
     return false;
   }
-  return ep_it->second.links.contains(peer);
+  const auto it = state_->streams.find(id_);
+  return it != state_->streams.end() && it->second.open;
+}
+
+void InMemoryStream::close() noexcept {
+  if (!state_) {
+    return;
+  }
+  const auto it = state_->streams.find(id_);
+  if (it == state_->streams.end() || !it->second.open) {
+    return;
+  }
+  it->second.open = false;
+
+  const auto peer_it = state_->streams.find(it->second.peer_id);
+  if (peer_it == state_->streams.end() || !peer_it->second.alive) {
+    return;
+  }
+  const TimeMs deliver_at =
+      std::max(state_->now_ms + it->second.cfg.one_way_latency_ms, peer_it->second.last_deliver_at);
+  peer_it->second.last_deliver_at = deliver_at;
+
+  try {
+    state_->in_flight.push_back(State::InFlight{
+        .deliver_at = deliver_at,
+        .seq = state_->next_seq++,
+        .dst_id = it->second.peer_id,
+        .is_eof = true,
+        .data = {},
+    });
+    state_->flush_due();
+  } catch (...) {  // NOLINT(bugprone-empty-catch)
+  }
+}
+
+std::uint64_t InMemoryStream::bytes_sent() const noexcept {
+  const auto it = state_->streams.find(id_);
+  return it == state_->streams.end() ? 0 : it->second.bytes_sent;
+}
+
+std::uint64_t InMemoryStream::bytes_received() const noexcept {
+  const auto it = state_->streams.find(id_);
+  return it == state_->streams.end() ? 0 : it->second.bytes_received;
 }
 
 // ---- InMemoryNetwork -------------------------------------------------------
 
-InMemoryNetwork::InMemoryNetwork() : state_(std::make_shared<InMemoryEndpoint::State>()) {}
+InMemoryNetwork::InMemoryNetwork() : state_(std::make_shared<InMemoryStream::State>()) {}
 
 InMemoryNetwork::~InMemoryNetwork() = default;
 
-std::unique_ptr<InMemoryEndpoint> InMemoryNetwork::create_endpoint() {
-  const std::uint32_t id = state_->next_endpoint_id++;
-  state_->endpoints[id] = InMemoryEndpoint::State::EndpointSlot{};
-  return std::unique_ptr<InMemoryEndpoint>(new InMemoryEndpoint(state_, id));
+std::pair<std::unique_ptr<InMemoryStream>, std::unique_ptr<InMemoryStream>>
+InMemoryNetwork::create_link(LinkConfig cfg) {
+  const std::uint32_t id_a = state_->next_id++;
+  const std::uint32_t id_b = state_->next_id++;
+
+  InMemoryStream::State::StreamSlot a;
+  a.peer_id = id_b;
+  a.cfg = cfg;
+  a.last_deliver_at = state_->now_ms;
+
+  InMemoryStream::State::StreamSlot b;
+  b.peer_id = id_a;
+  b.cfg = cfg;
+  b.last_deliver_at = state_->now_ms;
+
+  state_->streams[id_a] = std::move(a);
+  state_->streams[id_b] = std::move(b);
+
+  return {
+      std::unique_ptr<InMemoryStream>(new InMemoryStream(state_, id_a)),
+      std::unique_ptr<InMemoryStream>(new InMemoryStream(state_, id_b)),
+  };
 }
 
-std::pair<PeerId, PeerId> InMemoryNetwork::connect(InMemoryEndpoint& a, InMemoryEndpoint& b,
-                                                   LinkConfig cfg) {
-  auto& slot_a = state_->endpoints.at(a.endpoint_id());
-  auto& slot_b = state_->endpoints.at(b.endpoint_id());
-
-  const PeerId peer_on_a = slot_a.next_peer_id++;
-  const PeerId peer_on_b = slot_b.next_peer_id++;
-
-  const auto rtt =
-      static_cast<std::uint32_t>(std::min<TimeMs>(cfg.one_way_latency_ms * 2, 0xFFFFFFFFULL));
-
-  InMemoryEndpoint::State::LinkSide side_a;
-  side_a.remote_endpoint = b.endpoint_id();
-  side_a.remote_peer = peer_on_b;
-  side_a.cfg = cfg;
-  side_a.stats.rtt_ms = rtt;
-
-  InMemoryEndpoint::State::LinkSide side_b;
-  side_b.remote_endpoint = a.endpoint_id();
-  side_b.remote_peer = peer_on_a;
-  side_b.cfg = cfg;
-  side_b.stats.rtt_ms = rtt;
-
-  slot_a.links[peer_on_a] = side_a;
-  slot_b.links[peer_on_b] = side_b;
-
-  slot_a.inbox.emplace_back(PeerConnected{.peer = peer_on_a});
-  slot_b.inbox.emplace_back(PeerConnected{.peer = peer_on_b});
-  return {peer_on_a, peer_on_b};
-}
-
-void InMemoryNetwork::set_link_config(const InMemoryEndpoint& endpoint, PeerId peer,
-                                      LinkConfig cfg) {
-  const auto ep_it = state_->endpoints.find(endpoint.endpoint_id());
-  if (ep_it == state_->endpoints.end()) {
+void InMemoryNetwork::set_link_config(const InMemoryStream& stream, LinkConfig cfg) {
+  const auto it = state_->streams.find(stream.stream_id());
+  if (it == state_->streams.end()) {
     return;
   }
-  const auto link_it = ep_it->second.links.find(peer);
-  if (link_it == ep_it->second.links.end()) {
-    return;
-  }
-  const auto rtt =
-      static_cast<std::uint32_t>(std::min<TimeMs>(cfg.one_way_latency_ms * 2, 0xFFFFFFFFULL));
-  link_it->second.cfg = cfg;
-  link_it->second.stats.rtt_ms = rtt;
-
-  const auto remote_it = state_->endpoints.find(link_it->second.remote_endpoint);
-  if (remote_it != state_->endpoints.end()) {
-    if (const auto rev_it = remote_it->second.links.find(link_it->second.remote_peer);
-        rev_it != remote_it->second.links.end()) {
-      rev_it->second.cfg = cfg;
-      rev_it->second.stats.rtt_ms = rtt;
-    }
+  it->second.cfg = cfg;
+  if (const auto peer_it = state_->streams.find(it->second.peer_id);
+      peer_it != state_->streams.end()) {
+    peer_it->second.cfg = cfg;
   }
 }
 
-void InMemoryNetwork::drop_link(const InMemoryEndpoint& endpoint, PeerId peer,
-                                std::uint16_t reason_code) {
-  const auto ep_it = state_->endpoints.find(endpoint.endpoint_id());
-  if (ep_it == state_->endpoints.end()) {
+void InMemoryNetwork::drop_link(const InMemoryStream& stream) {
+  const auto it = state_->streams.find(stream.stream_id());
+  if (it == state_->streams.end()) {
     return;
   }
-  const auto link_it = ep_it->second.links.find(peer);
-  if (link_it == ep_it->second.links.end()) {
-    return;
+  const std::uint32_t id_a = stream.stream_id();
+  const std::uint32_t id_b = it->second.peer_id;
+  it->second.peer_closed_arrived = true;
+  it->second.inbox.clear();
+  if (const auto peer_it = state_->streams.find(id_b); peer_it != state_->streams.end()) {
+    peer_it->second.peer_closed_arrived = true;
+    peer_it->second.inbox.clear();
   }
-
-  const std::uint32_t ep_a = endpoint.endpoint_id();
-  const std::uint32_t ep_b = link_it->second.remote_endpoint;
-  const PeerId peer_b = link_it->second.remote_peer;
-
-  ep_it->second.links.erase(link_it);
-  ep_it->second.inbox.emplace_back(PeerDisconnected{.peer = peer, .reason_code = reason_code});
-
-  if (const auto remote_it = state_->endpoints.find(ep_b); remote_it != state_->endpoints.end()) {
-    if (const auto rev_it = remote_it->second.links.find(peer_b);
-        rev_it != remote_it->second.links.end()) {
-      remote_it->second.links.erase(rev_it);
-      remote_it->second.inbox.emplace_back(
-          PeerDisconnected{.peer = peer_b, .reason_code = reason_code});
-    }
-  }
-
-  // Drop packets still in flight between the two severed sides.
-  std::erase_if(state_->in_flight, [&](const InMemoryEndpoint::State::InFlight& item) {
-    return (item.dst_endpoint == ep_a && item.dst_peer == peer) ||
-           (item.dst_endpoint == ep_b && item.dst_peer == peer_b);
+  std::erase_if(state_->in_flight, [&](const InMemoryStream::State::InFlight& item) {
+    return item.dst_id == id_a || item.dst_id == id_b;
   });
 }
 
@@ -383,6 +258,6 @@ void InMemoryNetwork::advance_by(TimeMs delta_ms) { advance_to(state_->now_ms + 
 
 TimeMs InMemoryNetwork::now_ms() const noexcept { return state_->now_ms; }
 
-std::size_t InMemoryNetwork::in_flight_count() const noexcept { return state_->in_flight.size(); }
+std::size_t InMemoryNetwork::in_flight_chunks() const noexcept { return state_->in_flight.size(); }
 
 }  // namespace mf3::net

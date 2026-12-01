@@ -44,6 +44,7 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   hello.mf3_version = 0x000102;
   hello.hook_set_sha256 = filled(0x11);
   hello.mod_set_sha256 = filled(0x22);
+  hello.save_sha256 = filled(0x33);
   hello.player_name = "Daniel";
   hello.client_caps = 0;
   require_round_trip(hello);
@@ -54,19 +55,30 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   acc.world_session_nonce = 0x1122334455667788ULL;
   acc.lua_seed = 0xAABBCCDDEEFF0011ULL;
   acc.state_sum_interval_ticks = 60;
-  acc.tick_rate_hz = 20;
+  acc.tick_rate_hz = 5;
+  acc.save_sha256 = filled(0x33);
+  acc.start_tick = 10;
+  acc.input_delay_ticks = 2;
+  acc.paused = true;
+  acc.sim_speed = 2;
+  acc.peers.push_back(PeerInfo{1, 1, "Host"});
   require_round_trip(acc);
 
   require_round_trip(HelloReject{RejectReason::HookHashMismatch, "hooks differ"});
+  require_round_trip(HelloReject{RejectReason::SaveMismatch, "save differs"});
   require_round_trip(HeartbeatPing{123456789});
   require_round_trip(HeartbeatPong{123456789, 42});
   require_round_trip(Disconnect{DisconnectReason::Timeout, "silent"});
+  require_round_trip(PeerJoined{PeerInfo{3, 1, "Bob"}, 50});
+  require_round_trip(PeerLeft{3, DisconnectReason::Normal, 80});
+  require_round_trip(JoinReady{9, filled(0x33), true});
+  require_round_trip(SessionStart{9, 10, false, 4});
 
   CmdSubmit cmd;
   cmd.world_session_nonce = 9;
   cmd.client_seq = 77;
   cmd.acting_company_id = 3;
-  cmd.cmd_kind = CmdKind::ApiCmd;
+  cmd.cmd_kind = CmdKind::NativeCmd;
   cmd.cmd_data = {9, 8, 7};
   require_round_trip(cmd);
   cmd.bbox = BBoxQ8{-256, 0, 512, 1024, 2048, 4096};
@@ -74,17 +86,22 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
 
   require_round_trip(CmdAck{77, true, CmdRejectReason::None, 1005});
   require_round_trip(CmdAck{78, false, CmdRejectReason::BboxConflict, 0});
+  require_round_trip(CmdAck{79, false, CmdRejectReason::PermissionDenied, 0});
 
   TickBundle bundle;
   bundle.world_session_nonce = 9;
   bundle.target_tick = 100;
   bundle.granted_tick = 102;
+  bundle.paused = true;
+  bundle.sim_speed = 4;
   bundle.cmds.push_back({3, 1, 77, CmdKind::ApiCmd, {1, 2}});
-  bundle.cmds.push_back({3, 2, 5, CmdKind::ApiCmd, {}});
+  bundle.cmds.push_back({3, 2, 5, CmdKind::NativeCmd, {}});
   require_round_trip(bundle);
-  require_round_trip(TickBundle{9, 100, 100, {}});
+  require_round_trip(TickBundle{9, 100, 100, false, 1, {}});
 
   require_round_trip(TickDone{9, 100});
+  require_round_trip(SimControlReq{9, 80, SimControlAction::SetPause, 1});
+  require_round_trip(SimControlReq{9, 81, SimControlAction::SetSpeed, 4});
 
   StateSum sum;
   sum.world_session_nonce = 9;
@@ -103,7 +120,7 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
 TEST_CASE("decode rejects values outside their domain", "[protocol]") {
   SECTION("unknown reject reason") {
     Bytes p = payload_of(HelloReject{RejectReason::ServerFull, ""});
-    p[0] = 8;
+    p[0] = 9;
     REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
     p[0] = 0;
     REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
@@ -138,10 +155,19 @@ TEST_CASE("decode rejects values outside their domain", "[protocol]") {
     p[8] = 2;
     REQUIRE(ResyncStart::decode(p).error() == Errc::BadValue);
   }
-  SECTION("granted_tick below target_tick") {
-    Bytes p = payload_of(TickBundle{1, 100, 100, {}});
+  SECTION("granted_tick below target_tick and invalid sim_speed") {
+    Bytes p = payload_of(TickBundle{1, 100, 100, false, 1, {}});
     p[16] = 99;  // granted_tick low byte
     REQUIRE(TickBundle::decode(p).error() == Errc::BadValue);
+
+    Bytes bad_speed = payload_of(TickBundle{1, 100, 100, false, 1, {}});
+    bad_speed[25] = 3;  // invalid speed
+    REQUIRE(TickBundle::decode(bad_speed).error() == Errc::BadValue);
+
+    Bytes bad_sim = payload_of(SimControlReq{1, 1, SimControlAction::SetSpeed, 3});
+    REQUIRE(SimControlReq::decode(bad_sim).error() == Errc::BadValue);
+    Bytes bad_pause = payload_of(SimControlReq{1, 1, SimControlAction::SetPause, 2});
+    REQUIRE(SimControlReq::decode(bad_pause).error() == Errc::BadValue);
   }
 }
 
@@ -153,11 +179,14 @@ TEST_CASE("decode enforces size limits before allocating", "[protocol]") {
     h.player_name = std::string(kMaxPlayerName, 'a');
     REQUIRE(HelloReq::decode(payload_of(h)).has_value());
   }
-  SECTION("command data over the per-command cap") {
+  SECTION("command data over the per-command cap and configurable higher cap") {
     CmdSubmit c;
     c.cmd_kind = CmdKind::ApiCmd;
     c.cmd_data.assign(kMaxCmdData + 1, 0);
-    REQUIRE(CmdSubmit::decode(payload_of(c)).error() == Errc::TooLarge);
+    const Bytes encoded = payload_of(c);
+    REQUIRE(CmdSubmit::decode(encoded).error() == Errc::TooLarge);
+    // Raising the configurable limit accepts larger proposals (e.g., street proposals > 16 KiB).
+    REQUIRE(CmdSubmit::decode(encoded, std::size_t{64} * 1024).has_value());
     c.cmd_data.assign(kMaxCmdData, 0);
     REQUIRE(CmdSubmit::decode(payload_of(c)).has_value());
   }
@@ -167,6 +196,8 @@ TEST_CASE("decode enforces size limits before allocating", "[protocol]") {
     w.u64(1);
     w.u64(1);
     w.u64(1);
+    w.u8(0);
+    w.u8(1);
     w.u32(static_cast<std::uint32_t>(kMaxBundleCommands + 1));
     REQUIRE(TickBundle::decode(p).error() == Errc::TooLarge);
   }
@@ -176,6 +207,8 @@ TEST_CASE("decode enforces size limits before allocating", "[protocol]") {
     w.u64(1);
     w.u64(1);
     w.u64(1);
+    w.u8(0);
+    w.u8(1);
     w.u32(1000);  // 1000 elements, no bytes follow
     REQUIRE(TickBundle::decode(p).error() == Errc::Truncated);
   }

@@ -1,27 +1,44 @@
 #pragma once
 
-// LockstepHost and LockstepClient session state machines built strictly on top
-// of ITransport and the wire codec. Completely independent of game_bridge/ and
-// OS APIs; driven explicitly by caller-provided monotonic timestamps (`TimeMs`)
-// so multi-peer loops can run deterministically in memory.
+// LockstepHost and LockstepClient session state machines built directly on top
+// of mf3::core primitives (Sequencer, TickBarrier, HostPacer, DesyncDetector,
+// classify_first_frame/check_hello, FrameDecoder, protocol.hpp) and the single
+// stream-based mf3::core::ITransport wrapped by FramedConnection.
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <map>
+#include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <variant>
 #include <vector>
 
-#include "mf3/net/codec.hpp"
-#include "mf3/net/transport.hpp"
-#include "mf3/net/types.hpp"
+#include "mf3/core/lockstep/barrier.hpp"
+#include "mf3/core/lockstep/sequencer.hpp"
+#include "mf3/core/net/handshake.hpp"
+#include "mf3/core/net/protocol.hpp"
+#include "mf3/core/net/transport.hpp"
+#include "mf3/core/sync/state_sum.hpp"
+#include "mf3/core/types.hpp"
+#include "mf3/net/framed_connection.hpp"
+#include "mf3/net/memory_transport.hpp"
 
 namespace mf3::net {
+
+using ConnectionId = std::uint32_t;
+inline constexpr ConnectionId kInvalidConnection = 0;
+
+// Opaque command wrapper mapped directly onto mf3::core::CmdSubmit / BundleCmd.
+// `cmd_kind` carries the u16 command tag; `payload` carries opaque serialized bytes.
+struct OpaqueCommand {
+  mf3::core::CmdKind cmd_kind = mf3::core::CmdKind::NativeCmd;
+  mf3::core::Bytes payload;
+  std::optional<mf3::core::BBoxQ8> bbox = std::nullopt;
+
+  friend bool operator==(const OpaqueCommand&, const OpaqueCommand&) = default;
+};
 
 enum class SimControlPolicy : std::uint8_t {
   HostOnly = 0,     // only host may pause or change speed
@@ -34,74 +51,78 @@ enum class SimControlPolicy : std::uint8_t {
 struct HostConfig {
   std::uint32_t game_build = 0;
   std::uint32_t mf3_version = 0;
-  Hash256 bridge_sha256{};
-  Hash256 mod_set_sha256{};
-  Hash256 save_sha256{};
-  bool require_matching_save = false;
+  mf3::core::Hash256 hook_set_sha256{};
+  mf3::core::Hash256 mod_set_sha256{};
+  mf3::core::Hash256 save_sha256{};
   bool fail_closed = false;
 
-  WorldNonce world_session_nonce = 1;
+  mf3::core::WorldNonce world_session_nonce = 1;
   std::uint64_t lua_seed = 0;
-  Tick start_tick = 0;
-  CompanyId default_company_id = 1;
+  mf3::core::Tick start_tick = 0;
+  mf3::core::CompanyId default_company_id = 1;
   std::uint32_t max_clients = 8;
+  // Bounds unauthenticated connections sitting in AwaitingHello before HELLO_REQ.
+  std::uint32_t max_pending_handshakes = 16;
 
   std::uint32_t input_delay_ticks = 2;
   std::uint32_t max_lead_ticks = 8;
-  std::uint32_t checksum_interval_ticks = 30;
+  std::uint32_t state_sum_interval_ticks = 30;
   std::uint32_t tick_rate_hz = 5;
-  std::uint8_t initial_sim_speed = 1;
+  // Configurable per-command payload cap (e.g. street proposals can exceed 16 KiB).
+  std::size_t max_cmd_data_bytes = mf3::core::kMaxCmdData;
+  std::uint32_t max_cmd_bytes_per_tick = 512U * 1024U;
   bool initial_paused = false;
+  std::uint8_t initial_sim_speed = 1;
   SimControlPolicy sim_control_policy = SimControlPolicy::AnyCanPause;
   bool pause_on_client_disconnect = false;
 
+  // Timeouts per docs/PROTOCOL.md §5.
   TimeMs handshake_timeout_ms = 5000;
   TimeMs heartbeat_interval_ms = 1000;
   TimeMs idle_timeout_ms = 10000;
+  TimeMs loading_timeout_ms = 300000;
+  TimeMs drain_timeout_ms = 2000;
 };
 
 struct HostClientAccepted {
-  ClientId client_id = 0;
-  PeerId peer = kInvalidPeer;
+  mf3::core::ClientId client_id = 0;
+  ConnectionId connection = kInvalidConnection;
   std::string player_name;
-  bool need_save_transfer = false;
 
   friend bool operator==(const HostClientAccepted&, const HostClientAccepted&) = default;
 };
 
 struct HostClientReady {
-  ClientId client_id = 0;
-  Tick join_tick = 0;
+  mf3::core::ClientId client_id = 0;
+  mf3::core::Tick join_tick = 0;
 
   friend bool operator==(const HostClientReady&, const HostClientReady&) = default;
 };
 
 struct HostClientRejected {
-  PeerId peer = kInvalidPeer;
-  RejectReason reason = RejectReason::BadHandshake;
+  ConnectionId connection = kInvalidConnection;
+  mf3::core::RejectReason reason = mf3::core::RejectReason::BadHandshake;
 
   friend bool operator==(const HostClientRejected&, const HostClientRejected&) = default;
 };
 
 struct HostClientDisconnected {
-  ClientId client_id = 0;
-  DisconnectReason reason = DisconnectReason::Normal;
+  mf3::core::ClientId client_id = 0;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::Normal;
 
   friend bool operator==(const HostClientDisconnected&, const HostClientDisconnected&) = default;
 };
 
 struct HostDesyncDetected {
-  Tick tick = 0;
-  ClientId client_id = 0;
-  std::uint16_t component_id = 0;
-  std::uint64_t host_value = 0;
-  std::uint64_t client_value = 0;
+  mf3::core::Tick tick = 0;
+  mf3::core::ClientId client_id = 0;
+  std::uint16_t sum_id = 0;
 
   friend bool operator==(const HostDesyncDetected&, const HostDesyncDetected&) = default;
 };
 
 struct HostSimControlChanged {
-  Tick effective_tick = 0;
+  mf3::core::Tick effective_tick = 0;
   bool paused = false;
   std::uint8_t sim_speed = 1;
 
@@ -113,135 +134,136 @@ using HostEvent = std::variant<HostClientAccepted, HostClientReady, HostClientRe
 
 class LockstepHost {
  public:
-  static constexpr ClientId kHostClientId = 0;
+  static constexpr mf3::core::ClientId kHostClientId = 0;
 
-  LockstepHost(ITransport& transport, HostConfig config);
+  explicit LockstepHost(HostConfig config);
+
+  // Registers a newly accepted TCP or in-memory stream. Fails with TooLarge
+  // (closing the stream immediately) when max_pending_handshakes is reached.
+  [[nodiscard]] mf3::core::Result<ConnectionId> accept_connection(
+      std::unique_ptr<mf3::core::ITransport> stream, TimeMs now_ms);
 
   void poll(TimeMs now_ms);
 
-  // Queues a command originating from the local host player. Returns the
-  // scheduled tick on success.
-  [[nodiscard]] Result<Tick> submit_local_command(CompanyId acting_company_id,
-                                                  OpaqueCommand command);
+  // Queues a command originating from the local host player through Sequencer.
+  [[nodiscard]] mf3::core::Result<mf3::core::Tick> submit_local_command(
+      mf3::core::CompanyId acting_company_id, OpaqueCommand command);
 
-  // Schedules a pause or speed change from the host.
-  [[nodiscard]] Result<Tick> set_pause(bool paused);
-  [[nodiscard]] Result<Tick> set_speed(std::uint8_t speed);
+  // Schedules a pause or speed transition through Sequencer.
+  [[nodiscard]] mf3::core::Result<mf3::core::Tick> set_pause(bool paused);
+  [[nodiscard]] mf3::core::Result<mf3::core::Tick> set_speed(std::uint8_t speed);
 
-  // True when not halted by desync and every Running client is within
-  // max_lead_ticks behind next_tick().
+  // True when not halted by desync and HostPacer allows emitting next_tick().
   [[nodiscard]] bool can_advance_tick() const noexcept;
 
-  // Emits the next TickBundle, broadcasts it to all Running clients on
-  // Channel::Lockstep, advances next_tick(), and returns the bundle for local
-  // execution by the host simulation.
-  [[nodiscard]] Result<TickBundle> advance_tick();
+  // Emits the next TickBundle via Sequencer, broadcasts it to all Running
+  // clients on Priority::Lockstep, and returns it for host execution.
+  [[nodiscard]] mf3::core::Result<mf3::core::TickBundle> advance_tick();
 
-  // Records the host's own state checksum for `tick` and checks against any
-  // client checksums already received for that tick.
-  [[nodiscard]] Result<void> record_local_checksum(Tick tick, std::uint64_t combined_hash,
-                                                   std::vector<ChecksumComponent> components = {});
+  // Records host state sums into DesyncDetector and broadcasts DesyncNotice on
+  // any divergence.
+  [[nodiscard]] mf3::core::Result<void> record_local_state_sum(
+      mf3::core::Tick tick, std::vector<mf3::core::SumEntry> sums);
 
-  // Streams save bytes over Channel::Bulk to a client currently awaiting a
-  // save transfer.
-  [[nodiscard]] Result<void> send_save_data(ClientId client_id,
-                                            std::span<const std::uint8_t> save_bytes,
-                                            const Hash256& save_sha256,
-                                            std::size_t chunk_size = kMaxSaveChunkBytes);
-
-  [[nodiscard]] Result<void> kick(ClientId client_id, DisconnectReason reason,
-                                  std::string_view message = {});
+  [[nodiscard]] mf3::core::Result<void> kick(mf3::core::ClientId client_id,
+                                             mf3::core::DisconnectReason reason,
+                                             std::string_view message = {});
   void shutdown(std::string_view message = "host shutdown");
 
-  [[nodiscard]] Tick next_tick() const noexcept { return next_tick_; }
-  [[nodiscard]] WorldNonce nonce() const noexcept { return cfg_.world_session_nonce; }
-  [[nodiscard]] bool paused() const noexcept { return paused_; }
-  [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sim_speed_; }
+  [[nodiscard]] mf3::core::Tick next_tick() const noexcept { return sequencer_.next_tick(); }
+  [[nodiscard]] mf3::core::WorldNonce nonce() const noexcept { return sequencer_.nonce(); }
+  [[nodiscard]] bool paused() const noexcept { return sequencer_.paused(); }
+  [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sequencer_.sim_speed(); }
   [[nodiscard]] bool desync_detected() const noexcept { return desync_detected_; }
   [[nodiscard]] std::size_t active_client_count() const noexcept;
-  [[nodiscard]] std::size_t total_client_count() const noexcept { return peers_.size(); }
-  [[nodiscard]] std::vector<PeerInfo> active_peers() const;
-  [[nodiscard]] std::optional<Tick> slowest_client_tick() const noexcept;
+  [[nodiscard]] std::size_t pending_handshake_count() const noexcept;
+  [[nodiscard]] std::size_t draining_connection_count() const noexcept { return draining_.size(); }
+  [[nodiscard]] std::vector<mf3::core::PeerInfo> active_peers() const;
+  [[nodiscard]] std::optional<mf3::core::Tick> slowest_client_tick() const noexcept {
+    return pacer_.slowest_next_tick();
+  }
 
   [[nodiscard]] std::vector<HostEvent> take_events();
 
  private:
   enum class PeerPhase : std::uint8_t {
     AwaitingHello,
-    AwaitingSaveTransfer,
     AwaitingReady,
     Running,
   };
 
   struct PeerSlot {
-    PeerId peer = kInvalidPeer;
-    ClientId client_id = 0;
-    CompanyId company_id = 0;
+    ConnectionId conn_id = kInvalidConnection;
+    FramedConnection conn;
+    mf3::core::ClientId client_id = 0;
+    mf3::core::CompanyId company_id = 0;
     std::string player_name;
     PeerPhase phase = PeerPhase::AwaitingHello;
-    TimeMs connected_at_ms = 0;
+    TimeMs phase_entered_ms = 0;
     TimeMs last_activity_ms = 0;
     TimeMs last_ping_sent_ms = 0;
     std::uint64_t last_client_seq = 0;
-    Tick next_expected_tick = 0;
     std::uint32_t last_rtt_ms = 0;
+
+    PeerSlot(ConnectionId id, std::unique_ptr<mf3::core::ITransport> stream)
+        : conn_id(id), conn(std::move(stream)) {}
   };
 
-  struct PendingTickCmds {
-    std::vector<ScheduledCommand> cmds;
-    std::size_t payload_bytes = 0;
+  struct DrainingSlot {
+    FramedConnection conn;
+    TimeMs started_ms = 0;
   };
 
-  struct PendingSimChange {
-    std::optional<bool> paused;
-    std::optional<std::uint8_t> sim_speed;
-  };
+  [[nodiscard]] mf3::core::HostHandshakeConfig handshake_config() const noexcept;
+  void process_peer_frame(PeerSlot& slot, const mf3::core::Frame& frame, TimeMs now_ms,
+                          bool& dropped);
+  void handle_hello(PeerSlot& slot, const mf3::core::HelloReq& req, TimeMs now_ms, bool& dropped);
+  void handle_join_ready(PeerSlot& slot, const mf3::core::JoinReady& msg, bool& dropped);
+  void handle_cmd_submit(PeerSlot& slot, const mf3::core::CmdSubmit& msg);
+  void handle_sim_control_req(PeerSlot& slot, const mf3::core::SimControlReq& msg);
+  void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, bool& dropped);
+  void handle_state_sum(PeerSlot& slot, const mf3::core::StateSum& msg, bool& dropped);
+  void handle_heartbeat_ping(PeerSlot& slot, const mf3::core::HeartbeatPing& msg);
+  void handle_heartbeat_pong(PeerSlot& slot, const mf3::core::HeartbeatPong& msg, TimeMs now_ms);
+  void handle_disconnect_msg(PeerSlot& slot, const mf3::core::Disconnect& msg, bool& dropped);
 
-  struct StoredChecksum {
-    std::uint64_t combined_hash = 0;
-    std::vector<ChecksumComponent> components;  // sorted, unique component_id
-  };
-
-  void handle_transport_event(const TransportEvent& ev, TimeMs now_ms);
-  void handle_raw_message(PeerSlot& slot, Channel channel, std::span<const std::uint8_t> bytes,
-                          TimeMs now_ms);
-  void handle_hello(PeerSlot& slot, const HelloReq& req, TimeMs now_ms);
-  void handle_join_ready(PeerSlot& slot, const JoinReady& msg);
-  void handle_cmd_submit(PeerSlot& slot, const CmdSubmit& msg);
-  void handle_tick_ack(PeerSlot& slot, const TickAck& msg);
-  void handle_sim_control_req(PeerSlot& slot, const SimControlReq& msg);
-  void handle_state_checksum(PeerSlot& slot, const StateChecksum& msg);
-  void handle_heartbeat_ping(const PeerSlot& slot, const HeartbeatPing& msg);
-  void handle_heartbeat_pong(PeerSlot& slot, const HeartbeatPong& msg, TimeMs now_ms);
-  void handle_disconnect_msg(PeerSlot& slot, const Disconnect& msg);
-
-  void drop_peer(PeerId peer, DisconnectReason reason, bool send_disconnect, std::string_view text);
-  void broadcast_running(Channel channel, const Message& msg);
-  void send_msg(PeerId peer, Channel channel, DeliveryMode mode, const Message& msg);
-  void check_checksum_pair(Tick tick, ClientId client_id, const StoredChecksum& host_sum,
-                           const StoredChecksum& client_sum);
-  void prune_checksums();
+  void report_desync_findings(const std::vector<mf3::core::DesyncFinding>& findings);
+  void reject_peer(ConnectionId conn_id, mf3::core::RejectReason reason, std::string_view text,
+                   TimeMs now_ms);
+  void drop_peer(ConnectionId conn_id, mf3::core::DisconnectReason reason, bool send_disconnect,
+                 std::string_view text, TimeMs now_ms);
+  void move_to_draining(FramedConnection conn, TimeMs now_ms);
+  void pump_draining(TimeMs now_ms);
   void check_timeouts_and_heartbeats(TimeMs now_ms);
 
-  ITransport& transport_;
-  HostConfig cfg_;
-  Tick next_tick_ = 0;
-  bool paused_ = false;
-  std::uint8_t sim_speed_ = 1;
-  bool desync_detected_ = false;
-  ClientId next_client_id_ = 1;
-  std::uint64_t host_seq_ = 0;
-  std::uint64_t next_ping_id_ = 1;
-  std::uint64_t next_transfer_id_ = 1;
+  template <class T>
+  void broadcast_running(Priority priority, const T& msg) {
+    const auto encoded = mf3::core::encode_message(msg);
+    if (!encoded) {
+      return;
+    }
+    for (auto& entry : peers_) {
+      if (entry.second.phase == PeerPhase::Running) {
+        (void)entry.second.conn.enqueue_frame(priority, *encoded);
+        (void)entry.second.conn.flush();
+      }
+    }
+  }
 
-  std::map<PeerId, PeerSlot> peers_;
-  std::map<ClientId, PeerId> client_to_peer_;
-  std::map<Tick, PendingTickCmds> pending_cmds_;
-  std::map<Tick, PendingSimChange> pending_sim_changes_;
-  std::map<Tick, StoredChecksum> host_checksums_;
-  std::map<std::pair<Tick, ClientId>, StoredChecksum> waiting_client_checksums_;
+  HostConfig cfg_;
+  mf3::core::Sequencer sequencer_;
+  mf3::core::HostPacer pacer_;
+  mf3::core::DesyncDetector desync_;
+
+  bool desync_detected_ = false;
+  ConnectionId next_conn_id_ = 1;
+  mf3::core::ClientId next_client_id_ = 1;
+  std::uint64_t host_seq_ = 0;
+
+  std::map<ConnectionId, PeerSlot> peers_;
+  std::map<mf3::core::ClientId, ConnectionId> client_to_conn_;
+  std::vector<DrainingSlot> draining_;
   std::vector<HostEvent> events_;
-  std::vector<TransportEvent> poll_scratch_;
 };
 
 // ---- Client ----------------------------------------------------------------
@@ -249,21 +271,23 @@ class LockstepHost {
 struct ClientConfig {
   std::uint32_t game_build = 0;
   std::uint32_t mf3_version = 0;
-  Hash256 bridge_sha256{};
-  Hash256 mod_set_sha256{};
-  std::optional<Hash256> local_save_sha256;
+  mf3::core::Hash256 hook_set_sha256{};
+  mf3::core::Hash256 mod_set_sha256{};
+  mf3::core::Hash256 save_sha256{};
   std::string player_name = "Player";
   std::uint32_t client_caps = 0;
   std::uint32_t max_buffered_ticks = 1024;
+  // Configurable per-command payload cap (must match host config for large proposals).
+  std::size_t max_cmd_data_bytes = mf3::core::kMaxCmdData;
 
   TimeMs heartbeat_interval_ms = 1000;
   TimeMs idle_timeout_ms = 10000;
+  TimeMs loading_timeout_ms = 300000;
 };
 
 enum class ClientState : std::uint8_t {
   Idle,
   HandshakeSent,
-  AwaitingSaveTransfer,
   LoadingSave,
   WaitingStart,
   Running,
@@ -273,36 +297,26 @@ enum class ClientState : std::uint8_t {
 };
 
 struct ClientHandshakeAccepted {
-  ClientId client_id = 0;
-  CompanyId company_id = 0;
-  WorldNonce world_session_nonce = 0;
+  mf3::core::ClientId client_id = 0;
+  mf3::core::CompanyId company_id = 0;
+  mf3::core::WorldNonce world_session_nonce = 0;
   std::uint64_t lua_seed = 0;
-  Tick start_tick = 0;
-  Hash256 expected_save_sha256{};
-  bool need_save_transfer = false;
+  mf3::core::Tick start_tick = 0;
+  mf3::core::Hash256 expected_save_sha256{};
 
   friend bool operator==(const ClientHandshakeAccepted&, const ClientHandshakeAccepted&) = default;
 };
 
 struct ClientHandshakeRejected {
-  RejectReason reason = RejectReason::BadHandshake;
-  std::uint16_t host_proto_ver = kProtocolVersion;
+  mf3::core::RejectReason reason = mf3::core::RejectReason::BadHandshake;
+  std::uint16_t host_proto_ver = mf3::core::kProtoVersion;
   std::string message;
 
   friend bool operator==(const ClientHandshakeRejected&, const ClientHandshakeRejected&) = default;
 };
 
-struct ClientSaveTransferComplete {
-  std::uint64_t transfer_id = 0;
-  Hash256 expected_save_sha256{};
-  Bytes data;
-
-  friend bool operator==(const ClientSaveTransferComplete&,
-                         const ClientSaveTransferComplete&) = default;
-};
-
 struct ClientSessionStarted {
-  Tick start_tick = 0;
+  mf3::core::Tick start_tick = 0;
   bool paused = false;
   std::uint8_t sim_speed = 1;
 
@@ -312,151 +326,133 @@ struct ClientSessionStarted {
 struct ClientCommandAcked {
   std::uint64_t client_seq = 0;
   bool accepted = false;
-  CmdRejectReason reject_reason = CmdRejectReason::None;
-  Tick scheduled_tick = 0;
+  mf3::core::CmdRejectReason reject_reason = mf3::core::CmdRejectReason::None;
+  mf3::core::Tick scheduled_tick = 0;
 
   friend bool operator==(const ClientCommandAcked&, const ClientCommandAcked&) = default;
 };
 
 struct ClientPeerJoined {
-  PeerInfo peer;
-  Tick join_tick = 0;
+  mf3::core::PeerInfo peer;
+  mf3::core::Tick join_tick = 0;
 
   friend bool operator==(const ClientPeerJoined&, const ClientPeerJoined&) = default;
 };
 
 struct ClientPeerLeft {
-  ClientId client_id = 0;
-  DisconnectReason reason = DisconnectReason::Normal;
-  Tick leave_tick = 0;
+  mf3::core::ClientId client_id = 0;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::Normal;
+  mf3::core::Tick leave_tick = 0;
 
   friend bool operator==(const ClientPeerLeft&, const ClientPeerLeft&) = default;
 };
 
 struct ClientDesyncNoticed {
-  Tick tick = 0;
-  ClientId diverging_client_id = 0;
-  std::uint16_t component_id = 0;
-  std::uint64_t host_value = 0;
-  std::uint64_t client_value = 0;
+  mf3::core::Tick tick = 0;
+  std::uint16_t sum_id = 0;
 
   friend bool operator==(const ClientDesyncNoticed&, const ClientDesyncNoticed&) = default;
 };
 
 struct ClientDisconnected {
-  DisconnectReason reason = DisconnectReason::Normal;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::Normal;
   std::string message;
 
   friend bool operator==(const ClientDisconnected&, const ClientDisconnected&) = default;
 };
 
-using ClientEvent =
-    std::variant<ClientHandshakeAccepted, ClientHandshakeRejected, ClientSaveTransferComplete,
-                 ClientSessionStarted, ClientCommandAcked, ClientPeerJoined, ClientPeerLeft,
-                 ClientDesyncNoticed, ClientDisconnected>;
+using ClientEvent = std::variant<ClientHandshakeAccepted, ClientHandshakeRejected,
+                                 ClientSessionStarted, ClientCommandAcked, ClientPeerJoined,
+                                 ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected>;
 
 class LockstepClient {
  public:
-  LockstepClient(ITransport& transport, ClientConfig config);
+  LockstepClient(std::unique_ptr<mf3::core::ITransport> transport, ClientConfig config);
 
-  // Initiates the handshake over an already-connected transport peer handle.
-  [[nodiscard]] Result<void> connect(PeerId host_peer, TimeMs now_ms);
+  // Sends HELLO_REQ over the connected stream.
+  [[nodiscard]] mf3::core::Result<void> start(TimeMs now_ms);
 
   void poll(TimeMs now_ms);
 
-  // Confirms that the client loaded (or verified locally) the save matching
-  // expected_save_sha256. Sends JoinReady to the host.
-  [[nodiscard]] Result<void> notify_save_loaded(const Hash256& loaded_save_sha256, bool ok);
+  // Confirms local verification/loading of the shared save. When `ok` is false,
+  // sends JoinReady(ok=false), flushes & closes the transport, transitions to
+  // Disconnected and emits ClientDisconnected.
+  [[nodiscard]] mf3::core::Result<void> notify_save_loaded(
+      const mf3::core::Hash256& loaded_save_sha256, bool ok);
 
-  // Submits a command to the host sequencer. Returns the assigned client_seq.
-  [[nodiscard]] Result<std::uint64_t> submit_command(CompanyId acting_company_id,
-                                                     OpaqueCommand command);
+  [[nodiscard]] mf3::core::Result<std::uint64_t> submit_command(
+      mf3::core::CompanyId acting_company_id, OpaqueCommand command);
 
-  [[nodiscard]] Result<std::uint64_t> request_pause(bool paused);
-  [[nodiscard]] Result<std::uint64_t> request_speed(std::uint8_t speed);
+  [[nodiscard]] mf3::core::Result<std::uint64_t> request_pause(bool paused);
+  [[nodiscard]] mf3::core::Result<std::uint64_t> request_speed(std::uint8_t speed);
 
-  // Client tick barrier.
-  [[nodiscard]] bool can_execute_next_tick() const noexcept { return next_tick_ < granted_end_; }
+  [[nodiscard]] bool can_execute_next_tick() const noexcept {
+    return state_ == ClientState::Running && barrier_.may_simulate();
+  }
 
-  // Consumes the bundle for next_tick(), advances next_tick(), and sends
-  // TickAck to the host.
-  [[nodiscard]] Result<TickBundle> consume_next_tick();
+  // Consumes the next tick from TickBarrier, updates paused/sim_speed, and
+  // sends TickDone to the host.
+  [[nodiscard]] mf3::core::Result<mf3::core::TickBundle> consume_next_tick();
 
-  // Sends a StateChecksum for a completed tick.
-  [[nodiscard]] Result<void> submit_checksum(Tick tick, std::uint64_t combined_hash,
-                                             std::vector<ChecksumComponent> components = {});
+  [[nodiscard]] mf3::core::Result<void> submit_state_sum(mf3::core::Tick tick,
+                                                         std::vector<mf3::core::SumEntry> sums);
 
-  void disconnect(DisconnectReason reason = DisconnectReason::Normal,
+  void disconnect(mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::Normal,
                   std::string_view message = {});
 
   [[nodiscard]] ClientState state() const noexcept { return state_; }
-  [[nodiscard]] ClientId client_id() const noexcept { return client_id_; }
-  [[nodiscard]] CompanyId assigned_company_id() const noexcept { return assigned_company_id_; }
-  [[nodiscard]] WorldNonce nonce() const noexcept { return nonce_; }
+  [[nodiscard]] bool transport_open() const noexcept { return conn_.is_open(); }
+  [[nodiscard]] mf3::core::ClientId client_id() const noexcept { return client_id_; }
+  [[nodiscard]] mf3::core::CompanyId assigned_company_id() const noexcept {
+    return assigned_company_id_;
+  }
+  [[nodiscard]] mf3::core::WorldNonce nonce() const noexcept { return nonce_; }
   [[nodiscard]] std::uint64_t lua_seed() const noexcept { return lua_seed_; }
-  [[nodiscard]] Tick next_tick() const noexcept { return next_tick_; }
+  [[nodiscard]] mf3::core::Tick next_tick() const noexcept { return barrier_.next_tick(); }
   [[nodiscard]] std::uint32_t input_delay_ticks() const noexcept { return input_delay_ticks_; }
-  [[nodiscard]] std::uint32_t checksum_interval_ticks() const noexcept {
-    return checksum_interval_ticks_;
+  [[nodiscard]] std::uint32_t state_sum_interval_ticks() const noexcept {
+    return state_sum_interval_ticks_;
   }
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sim_speed_; }
   [[nodiscard]] std::uint32_t last_rtt_ms() const noexcept { return last_rtt_ms_; }
-  [[nodiscard]] const std::vector<PeerInfo>& peers() const noexcept { return peers_; }
+  [[nodiscard]] const std::vector<mf3::core::PeerInfo>& peers() const noexcept { return peers_; }
 
   [[nodiscard]] std::vector<ClientEvent> take_events();
 
  private:
-  struct IncomingTransfer {
-    std::uint64_t transfer_id = 0;
-    std::uint64_t total_bytes = 0;
-    Hash256 expected_save_sha256{};
-    Bytes buffer;
-    bool active = false;
-  };
-
-  void handle_raw_message(Channel channel, std::span<const std::uint8_t> bytes, TimeMs now_ms);
-  void handle_hello_accept(const HelloAccept& msg);
-  void handle_hello_reject(const PacketHeader& header, const HelloReject& msg);
-  void handle_session_start(const SessionStart& msg);
-  void handle_tick_bundle(TickBundle bundle);
-  void handle_save_start(const SaveTransferStart& msg);
-  void handle_save_chunk(const SaveTransferChunk& msg);
-  void handle_save_end(const SaveTransferEnd& msg);
+  void handle_frame(const mf3::core::Frame& frame, TimeMs now_ms);
+  void handle_hello_accept(const mf3::core::HelloAccept& msg, TimeMs now_ms);
+  void handle_hello_reject(const mf3::core::FrameHeader& header, const mf3::core::HelloReject& msg);
+  void handle_session_start(const mf3::core::SessionStart& msg, TimeMs now_ms);
+  void handle_tick_bundle(mf3::core::TickBundle bundle);
   void fail_protocol(std::string_view message);
-  void transition_disconnected(DisconnectReason reason, std::string_view message,
-                               bool notify_transport);
-  Result<void> send_msg(Channel channel, DeliveryMode mode, const Message& msg);
+  void transition_disconnected(mf3::core::DisconnectReason reason, std::string_view message,
+                               bool graceful_close);
 
-  ITransport& transport_;
+  FramedConnection conn_;
   ClientConfig cfg_;
-  PeerId host_peer_ = kInvalidPeer;
+  mf3::core::TickBarrier barrier_;
   ClientState state_ = ClientState::Idle;
 
-  ClientId client_id_ = 0;
-  CompanyId assigned_company_id_ = 0;
-  WorldNonce nonce_ = 0;
+  mf3::core::ClientId client_id_ = 0;
+  mf3::core::CompanyId assigned_company_id_ = 0;
+  mf3::core::WorldNonce nonce_ = 0;
   std::uint64_t lua_seed_ = 0;
   std::uint32_t input_delay_ticks_ = 2;
-  std::uint32_t checksum_interval_ticks_ = 30;
+  std::uint32_t state_sum_interval_ticks_ = 30;
   bool paused_ = false;
   std::uint8_t sim_speed_ = 1;
-  Hash256 expected_save_sha256_{};
-
-  Tick next_tick_ = 0;
-  Tick granted_end_ = 0;
-  std::deque<TickBundle> bundles_;
+  mf3::core::Hash256 expected_save_sha256_{};
 
   std::uint64_t next_client_seq_ = 1;
-  std::uint64_t next_ping_id_ = 1;
+  TimeMs phase_entered_ms_ = 0;
   TimeMs last_activity_ms_ = 0;
   TimeMs last_ping_sent_ms_ = 0;
   std::uint32_t last_rtt_ms_ = 0;
 
-  IncomingTransfer transfer_;
-  std::vector<PeerInfo> peers_;
+  std::vector<mf3::core::PeerInfo> peers_;
   std::vector<ClientEvent> events_;
-  std::vector<TransportEvent> poll_scratch_;
 };
 
 }  // namespace mf3::net

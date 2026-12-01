@@ -18,6 +18,7 @@ HostHandshakeConfig host_config() {
   c.game_build = 40444;
   c.hook_set_sha256 = filled(1);
   c.mod_set_sha256 = filled(2);
+  c.save_sha256 = filled(3);
   c.max_clients = 3;
   return c;
 }
@@ -28,6 +29,7 @@ HelloReq matching_hello() {
   h.mf3_version = 0x000100;
   h.hook_set_sha256 = filled(1);
   h.mod_set_sha256 = filled(2);
+  h.save_sha256 = filled(3);
   h.player_name = "Ala";
   return h;
 }
@@ -78,6 +80,10 @@ TEST_CASE("check_hello rejects with the documented reason and order", "[handshak
   SECTION("mod set") {
     hello.mod_set_sha256 = filled(9);
     REQUIRE(check_hello(hello, cfg, 0) == RejectReason::ModMismatch);
+  }
+  SECTION("save hash") {
+    hello.save_sha256 = filled(9);
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::SaveMismatch);
   }
   SECTION("fail-closed host rejects before anything else") {
     cfg.fail_closed = true;

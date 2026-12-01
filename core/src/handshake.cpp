@@ -45,6 +45,9 @@ std::optional<RejectReason> check_hello(const HelloReq& req, const HostHandshake
   if (req.mod_set_sha256 != cfg.mod_set_sha256) {
     return RejectReason::ModMismatch;
   }
+  if (req.save_sha256 != cfg.save_sha256) {
+    return RejectReason::SaveMismatch;
+  }
   return std::nullopt;
 }
 

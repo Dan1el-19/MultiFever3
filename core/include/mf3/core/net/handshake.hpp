@@ -18,6 +18,7 @@ struct HostHandshakeConfig {
   std::uint32_t game_build = 0;
   Hash256 hook_set_sha256{};
   Hash256 mod_set_sha256{};
+  Hash256 save_sha256{};
   std::uint32_t max_clients = 0;
   bool fail_closed = false;  // host's own hooks failed validation
 };

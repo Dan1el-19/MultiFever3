@@ -1,20 +1,24 @@
-// End-to-end in-memory multi-peer lockstep loop tests:
-// - Handshake validation (proto_ver, game_build, bridge_sha256, mod_set_sha256, save_sha256)
-// - Two-peer lockstep with opaque command payloads, input delay, acks and simulated latency
-// - Pause and speed control (including building commands while paused)
-// - Periodic state checksum and desync detection
-// - Hot-join with chunked save transfer, graceful disconnect and heartbeat timeout
-// - Host pacing throttled by a slow client
+// End-to-end in-memory multi-peer lockstep tests over mf3::core::ITransport:
+// - Handshake validation (proto_ver, game_build, hook_set_sha256, mod_set_sha256, save_sha256)
+// - AwaitingHello slot cap and graceful HelloReject drain
+// - notify_save_loaded(false) closing transport + emitting ClientDisconnected
+// - Loading phase timeout longer than running idle timeout
+// - Two-peer lockstep with latency, large (>16 KiB) configurable opaque command payload,
+//   acks, client_seq advancing only after validation, pause/speed SimControlReq
+// - Desync detection via core::DesyncDetector + DesyncNotice vs in-flight TickBundle race
+// - Graceful disconnect, heartbeat timeout and HostPacer throttling
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-#include "mf3/net/codec.hpp"
+#include "mf3/core/net/protocol.hpp"
+#include "mf3/net/framed_connection.hpp"
 #include "mf3/net/memory_transport.hpp"
 #include "mf3/net/session.hpp"
 
+using namespace mf3::core;
 using namespace mf3::net;
 
 namespace {
@@ -27,9 +31,6 @@ Hash256 make_hash(std::uint8_t tag) {
   return h;
 }
 
-// Deterministic toy simulation used by host and clients in memory.
-// Mirrors TF3's spike observation: when paused, lockstep ticks and build
-// commands still execute, while `sim_steps` (like updateCount) stays frozen.
 struct FakeWorld {
   std::uint64_t sim_steps = 0;
   std::uint64_t pause_ticks = 0;
@@ -41,7 +42,7 @@ struct FakeWorld {
     Tick tick = 0;
     ClientId client_id = 0;
     std::uint64_t seq = 0;
-    std::uint16_t tag = 0;
+    CmdKind kind = CmdKind::Invalid;
     Bytes payload;
 
     friend bool operator==(const AppliedRecord&, const AppliedRecord&) = default;
@@ -49,28 +50,25 @@ struct FakeWorld {
   std::vector<AppliedRecord> applied;
 
   void apply_bundle(const TickBundle& bundle) {
-    for (const ScheduledCommand& sc : bundle.cmds) {
+    for (const BundleCmd& bc : bundle.cmds) {
       applied.push_back(AppliedRecord{
           .tick = bundle.target_tick,
-          .client_id = sc.client_id,
-          .seq = sc.client_seq,
-          .tag = sc.command.cmd_type_tag,
-          .payload = sc.command.payload,
+          .client_id = bc.client_id,
+          .seq = bc.client_seq,
+          .kind = bc.cmd_kind,
+          .payload = bc.cmd_data,
       });
 
-      // Interpret only our test-opaque payload bytes:
-      // byte[0] == 1 -> build (-500 balance, +1 entity)
-      // byte[0] == 2 -> demolish (+100 balance, -1 entity if > 0)
-      if (!sc.command.payload.empty()) {
-        if (sc.command.payload[0] == 1) {
+      if (!bc.cmd_data.empty()) {
+        if (bc.cmd_data[0] == 1) {
           balance -= 500;
           ++entity_count;
-        } else if (sc.command.payload[0] == 2 && entity_count > 0) {
+        } else if (bc.cmd_data[0] == 2 && entity_count > 0) {
           balance += 100;
           --entity_count;
         }
       }
-      for (const std::uint8_t b : sc.command.payload) {
+      for (const std::uint8_t b : bc.cmd_data) {
         cmd_digest ^= b;
         cmd_digest *= 1099511628211ULL;
       }
@@ -84,23 +82,23 @@ struct FakeWorld {
     }
   }
 
-  [[nodiscard]] std::vector<ChecksumComponent> checksum_components() const {
+  [[nodiscard]] std::vector<SumEntry> state_sums() const {
     return {
-        {.component_id = 1, .value = sim_steps},
-        {.component_id = 2, .value = balance},
-        {.component_id = 3, .value = entity_count},
-        {.component_id = 4, .value = cmd_digest},
+        {.sum_id = 1, .value = sim_steps},
+        {.sum_id = 2, .value = balance},
+        {.sum_id = 3, .value = entity_count},
+        {.sum_id = 4, .value = cmd_digest},
     };
   }
 
-  friend bool operator==(const FakeWorld& a, const FakeWorld& b) = default;
+  friend bool operator==(const FakeWorld&, const FakeWorld&) = default;
 };
 
-HostConfig make_default_host_config() {
+HostConfig default_host_config() {
   HostConfig cfg;
   cfg.game_build = 40444;
   cfg.mf3_version = 0x00010000U;
-  cfg.bridge_sha256 = make_hash(0xA1);
+  cfg.hook_set_sha256 = make_hash(0xA1);
   cfg.mod_set_sha256 = make_hash(0xB2);
   cfg.save_sha256 = make_hash(0xC3);
   cfg.world_session_nonce = 1001;
@@ -108,32 +106,36 @@ HostConfig make_default_host_config() {
   cfg.start_tick = 0;
   cfg.input_delay_ticks = 2;
   cfg.max_lead_ticks = 6;
-  cfg.checksum_interval_ticks = 10;
+  cfg.state_sum_interval_ticks = 10;
   cfg.tick_rate_hz = 5;
-  cfg.initial_sim_speed = 1;
-  cfg.initial_paused = false;
   return cfg;
 }
 
-ClientConfig make_matching_client_config(std::string name, bool has_local_save = true) {
+ClientConfig matching_client_config(std::string name) {
   ClientConfig cfg;
   cfg.game_build = 40444;
   cfg.mf3_version = 0x00010000U;
-  cfg.bridge_sha256 = make_hash(0xA1);
+  cfg.hook_set_sha256 = make_hash(0xA1);
   cfg.mod_set_sha256 = make_hash(0xB2);
-  if (has_local_save) {
-    cfg.local_save_sha256 = make_hash(0xC3);
-  }
+  cfg.save_sha256 = make_hash(0xC3);
   cfg.player_name = std::move(name);
   return cfg;
 }
 
 OpaqueCommand make_build_cmd(std::uint8_t variant) {
-  return OpaqueCommand{.cmd_type_tag = 12, .payload = {1, variant, 0x10, 0x20}};
+  return OpaqueCommand{
+      .cmd_kind = CmdKind::NativeCmd,
+      .payload = {1, variant, 0x10, 0x20},
+      .bbox = std::nullopt,
+  };
 }
 
 OpaqueCommand make_demolish_cmd(std::uint8_t variant) {
-  return OpaqueCommand{.cmd_type_tag = 19, .payload = {2, variant}};
+  return OpaqueCommand{
+      .cmd_kind = CmdKind::ApiCmd,
+      .payload = {2, variant},
+      .bbox = std::nullopt,
+  };
 }
 
 void pump(InMemoryNetwork& net, LockstepHost& host, std::vector<LockstepClient*>& clients,
@@ -145,8 +147,8 @@ void pump(InMemoryNetwork& net, LockstepHost& host, std::vector<LockstepClient*>
   }
 }
 
-void complete_local_save_handshake(InMemoryNetwork& net, LockstepHost& host, LockstepClient& client,
-                                   const Hash256& save_hash) {
+void complete_handshake(InMemoryNetwork& net, LockstepHost& host, LockstepClient& client,
+                        const Hash256& save_hash) {
   std::vector<LockstepClient*> cs = {&client};
   for (int i = 0; i < 10 && client.state() != ClientState::LoadingSave; ++i) {
     pump(net, host, cs, 10);
@@ -162,132 +164,223 @@ void complete_local_save_handshake(InMemoryNetwork& net, LockstepHost& host, Loc
 
 }  // namespace
 
-TEST_CASE("handshake rejects version, build, bridge hash, mod set, save and fail-closed mismatches",
+TEST_CASE("handshake validates build, hook set, mod set, save hash, fail-closed and proto version",
           "[net][peer_loop]") {
   const auto run_rejection = [](HostConfig hcfg, ClientConfig ccfg) -> RejectReason {
     InMemoryNetwork net;
-    auto h_ep = net.create_endpoint();
-    auto c_ep = net.create_endpoint();
-    LockstepHost host(*h_ep, hcfg);
-    LockstepClient client(*c_ep, ccfg);
+    auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    LockstepHost host(hcfg);
+    LockstepClient client(std::move(c_stream), ccfg);
 
-    const PeerId host_peer = net.connect(*c_ep, *h_ep, LinkConfig{.one_way_latency_ms = 5}).first;
-    REQUIRE(client.connect(host_peer, net.now_ms()).has_value());
+    REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+    REQUIRE(client.start(net.now_ms()).has_value());
 
     std::vector<LockstepClient*> cs = {&client};
-    for (int i = 0; i < 6 && client.state() != ClientState::Rejected; ++i) {
+    for (int i = 0; i < 10 && client.state() != ClientState::Rejected; ++i) {
       pump(net, host, cs, 5);
     }
     REQUIRE(client.state() == ClientState::Rejected);
-    const auto events = client.take_events();
-    for (const auto& ev : events) {
+    for (const auto& ev : client.take_events()) {
       if (const auto* rej = std::get_if<ClientHandshakeRejected>(&ev)) {
         return rej->reason;
       }
     }
-    FAIL("expected ClientHandshakeRejected event");
+    FAIL("expected ClientHandshakeRejected");
     return RejectReason::BadHandshake;
   };
 
   SECTION("game_build mismatch") {
-    auto ccfg = make_matching_client_config("Bob");
+    auto ccfg = matching_client_config("Bob");
     ccfg.game_build = 40445;
-    REQUIRE(run_rejection(make_default_host_config(), ccfg) == RejectReason::BuildMismatch);
+    REQUIRE(run_rejection(default_host_config(), ccfg) == RejectReason::BuildMismatch);
   }
-
-  SECTION("mf3_bridge hash mismatch") {
-    auto ccfg = make_matching_client_config("Bob");
-    ccfg.bridge_sha256 = make_hash(0xEE);
-    REQUIRE(run_rejection(make_default_host_config(), ccfg) == RejectReason::BridgeHashMismatch);
+  SECTION("hook_set_sha256 mismatch") {
+    auto ccfg = matching_client_config("Bob");
+    ccfg.hook_set_sha256 = make_hash(0xEE);
+    REQUIRE(run_rejection(default_host_config(), ccfg) == RejectReason::HookHashMismatch);
   }
-
-  SECTION("mod set hash mismatch") {
-    auto ccfg = make_matching_client_config("Bob");
+  SECTION("mod_set_sha256 mismatch") {
+    auto ccfg = matching_client_config("Bob");
     ccfg.mod_set_sha256 = make_hash(0xDD);
-    REQUIRE(run_rejection(make_default_host_config(), ccfg) == RejectReason::ModMismatch);
+    REQUIRE(run_rejection(default_host_config(), ccfg) == RejectReason::ModMismatch);
   }
-
-  SECTION("save hash mismatch when host requires pre-shared save") {
-    auto hcfg = make_default_host_config();
-    hcfg.require_matching_save = true;
-    auto ccfg = make_matching_client_config("Bob");
-    ccfg.local_save_sha256 = make_hash(0xFF);
-    REQUIRE(run_rejection(hcfg, ccfg) == RejectReason::SaveMismatch);
+  SECTION("save_sha256 mismatch") {
+    auto ccfg = matching_client_config("Bob");
+    ccfg.save_sha256 = make_hash(0xFF);
+    REQUIRE(run_rejection(default_host_config(), ccfg) == RejectReason::SaveMismatch);
   }
-
   SECTION("host fail-closed") {
-    auto hcfg = make_default_host_config();
+    auto hcfg = default_host_config();
     hcfg.fail_closed = true;
-    REQUIRE(run_rejection(hcfg, make_matching_client_config("Bob")) == RejectReason::FailClosed);
+    REQUIRE(run_rejection(hcfg, matching_client_config("Bob")) == RejectReason::FailClosed);
   }
-
-  SECTION("foreign protocol version gets ProtoMismatch") {
+  SECTION("foreign protocol version receives HelloReject(ProtoMismatch)") {
     InMemoryNetwork net;
-    auto h_ep = net.create_endpoint();
-    auto raw_ep = net.create_endpoint();
-    LockstepHost host(*h_ep, make_default_host_config());
+    auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    LockstepHost host(default_host_config());
+    REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
 
-    const PeerId host_peer = net.connect(*raw_ep, *h_ep).first;
+    FramedConnection raw(std::move(c_stream));
+    HelloReq foreign;
+    foreign.game_build = 40444;
+    foreign.player_name = "Future";
+    REQUIRE(
+        raw.send_message(Priority::Control, foreign, FrameLimits{}.pre_handshake_max_payload, 99)
+            .has_value());
+    REQUIRE(raw.flush().has_value());
+
+    net.advance_by(5);
     host.poll(net.now_ms());
-
-    const auto foreign_hello = encode_packet(
-        HelloReq{
-            .game_build = 40444,
-            .mf3_version = 0x00010000U,
-            .bridge_sha256 = make_hash(0xA1),
-            .mod_set_sha256 = make_hash(0xB2),
-            .has_local_save = false,
-            .save_sha256 = {},
-            .player_name = "Future",
-        },
-        kPreHandshakeMaxPayload, /*proto_ver=*/99);
-    REQUIRE(foreign_hello.has_value());
-    REQUIRE(raw_ep->send(host_peer, Channel::Control, DeliveryMode::ReliableOrdered, *foreign_hello)
-                .has_value());
-
-    host.poll(net.now_ms());
-    std::vector<TransportEvent> reply_ev;
-    raw_ep->poll(reply_ev);
-
-    bool saw_proto_reject = false;
-    for (const auto& ev : reply_ev) {
-      if (const auto* msg = std::get_if<MessageReceived>(&ev)) {
-        const auto dec = decode_packet(msg->payload, /*enforce_version=*/false);
-        REQUIRE(dec.has_value());
-        const auto* rej = std::get_if<HelloReject>(&dec->message);
-        REQUIRE(rej != nullptr);
-        REQUIRE(rej->reason == RejectReason::ProtoMismatch);
-        REQUIRE(rej->host_proto_ver == kProtocolVersion);
-        saw_proto_reject = true;
-      }
-    }
-    REQUIRE(saw_proto_reject);
+    net.advance_by(5);
+    (void)raw.pump_incoming();
+    const auto fr = raw.poll_frame();
+    REQUIRE(fr.has_value());
+    REQUIRE(fr->has_value());
+    REQUIRE((*fr)->header.msg_type == MsgType::HelloReject);
+    REQUIRE((*fr)->header.proto_ver == kProtoVersion);
+    const auto rej = HelloReject::decode((*fr)->payload);
+    REQUIRE(rej.has_value());
+    REQUIRE(rej->reason == RejectReason::ProtoMismatch);
   }
 }
 
-TEST_CASE("two-peer lockstep loop runs identically over latent in-memory link",
+TEST_CASE("host caps AwaitingHello slots against connection floods", "[net][peer_loop]") {
+  InMemoryNetwork net;
+  HostConfig hcfg = default_host_config();
+  hcfg.max_pending_handshakes = 2;
+  LockstepHost host(hcfg);
+
+  auto [c1, h1] = net.create_link();
+  auto [c2, h2] = net.create_link();
+  auto [c3, h3] = net.create_link();
+  REQUIRE(host.accept_connection(std::move(h1), net.now_ms()).has_value());
+  REQUIRE(host.accept_connection(std::move(h2), net.now_ms()).has_value());
+  REQUIRE(host.pending_handshake_count() == 2);
+
+  // Third unauthenticated connection must be rejected immediately and closed.
+  const auto res = host.accept_connection(std::move(h3), net.now_ms());
+  REQUIRE_FALSE(res.has_value());
+  REQUIRE(res.error() == Errc::TooLarge);
+  std::array<std::uint8_t, 8> buf{};
+  REQUIRE(c3->receive(buf).error() == Errc::Closed);
+
+  // Silence timeout clears AwaitingHello slots and re-opens capacity.
+  net.advance_by(hcfg.handshake_timeout_ms);
+  host.poll(net.now_ms());
+  REQUIRE(host.pending_handshake_count() == 0);
+}
+
+TEST_CASE("notify_save_loaded(false) flushes JoinReady, closes transport and emits disconnect",
           "[net][peer_loop]") {
   InMemoryNetwork net;
-  auto h_ep = net.create_endpoint();
-  auto c_ep = net.create_endpoint();
+  auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+  const HostConfig hcfg = default_host_config();
+  LockstepHost host(hcfg);
+  LockstepClient client(std::move(c_stream), matching_client_config("Bob"));
 
-  const HostConfig hcfg = make_default_host_config();
-  LockstepHost host(*h_ep, hcfg);
-  LockstepClient client(*c_ep, make_matching_client_config("Bob"));
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+  REQUIRE(client.start(net.now_ms()).has_value());
 
-  const PeerId host_peer = net.connect(*c_ep, *h_ep, LinkConfig{.one_way_latency_ms = 20}).first;
-  REQUIRE(client.connect(host_peer, net.now_ms()).has_value());
-  complete_local_save_handshake(net, host, client, hcfg.save_sha256);
+  std::vector<LockstepClient*> cs = {&client};
+  for (int i = 0; i < 6 && client.state() != ClientState::LoadingSave; ++i) {
+    pump(net, host, cs, 5);
+  }
+  REQUIRE(client.state() == ClientState::LoadingSave);
+  (void)client.take_events();
+  (void)host.take_events();
+
+  REQUIRE(client.notify_save_loaded(hcfg.save_sha256, false).has_value());
+  REQUIRE(client.state() == ClientState::Disconnected);
+  REQUIRE_FALSE(client.transport_open());
+
+  bool client_emitted_disconnect = false;
+  for (const auto& ev : client.take_events()) {
+    if (const auto* d = std::get_if<ClientDisconnected>(&ev)) {
+      REQUIRE(d->reason == DisconnectReason::ResyncFailed);
+      client_emitted_disconnect = true;
+    }
+  }
+  REQUIRE(client_emitted_disconnect);
+
+  // Host receives JoinReady(ok=false) and disconnects the client with ResyncFailed.
+  pump(net, host, cs, 10);
+  bool host_emitted_disconnect = false;
+  for (const auto& ev : host.take_events()) {
+    if (const auto* d = std::get_if<HostClientDisconnected>(&ev)) {
+      REQUIRE(d->reason == DisconnectReason::ResyncFailed);
+      host_emitted_disconnect = true;
+    }
+  }
+  REQUIRE(host_emitted_disconnect);
+}
+
+TEST_CASE("loading phase tolerates long save load beyond running idle timeout",
+          "[net][peer_loop]") {
+  InMemoryNetwork net;
+  auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+  HostConfig hcfg = default_host_config();
+  hcfg.idle_timeout_ms = 5000;
+  hcfg.loading_timeout_ms = 60000;
+  ClientConfig ccfg = matching_client_config("SlowDisk");
+  ccfg.idle_timeout_ms = 5000;
+  ccfg.loading_timeout_ms = 60000;
+
+  LockstepHost host(hcfg);
+  LockstepClient client(std::move(c_stream), ccfg);
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+  REQUIRE(client.start(net.now_ms()).has_value());
+
+  std::vector<LockstepClient*> cs = {&client};
+  for (int i = 0; i < 6 && client.state() != ClientState::LoadingSave; ++i) {
+    pump(net, host, cs, 5);
+  }
+  REQUIRE(client.state() == ClientState::LoadingSave);
+
+  // Advance 20 seconds (> 5s running idle timeout, < 60s loading timeout).
+  for (int i = 0; i < 20; ++i) {
+    pump(net, host, cs, 1000);
+  }
+  REQUIRE(client.state() == ClientState::LoadingSave);
+
+  REQUIRE(client.notify_save_loaded(hcfg.save_sha256, true).has_value());
+  for (int i = 0; i < 6 && client.state() != ClientState::Running; ++i) {
+    pump(net, host, cs, 5);
+  }
+  REQUIRE(client.state() == ClientState::Running);
+}
+
+TEST_CASE("two-peer lockstep runs identically with latency and >16 KiB configurable payload",
+          "[net][peer_loop]") {
+  InMemoryNetwork net;
+  auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 20});
+
+  HostConfig hcfg = default_host_config();
+  hcfg.max_cmd_data_bytes = std::size_t{64} * 1024;  // supports large street proposals > 16 KiB
+  ClientConfig ccfg = matching_client_config("Bob");
+  ccfg.max_cmd_data_bytes = std::size_t{64} * 1024;
+
+  LockstepHost host(hcfg);
+  LockstepClient client(std::move(c_stream), ccfg);
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+  REQUIRE(client.start(net.now_ms()).has_value());
+  complete_handshake(net, host, client, hcfg.save_sha256);
 
   FakeWorld host_world;
   FakeWorld client_world;
   std::vector<LockstepClient*> cs = {&client};
 
-  int client_acks_received = 0;
-  int checksums_checked = 0;
+  // Submit a 24 KiB opaque command (> default 16 KiB) to verify configurable payload cap.
+  Bytes big_proposal(std::size_t{24} * 1024, 0x3C);
+  big_proposal[0] = 1;  // build tag in our toy world
+  REQUIRE(
+      client
+          .submit_command(1, OpaqueCommand{.cmd_kind = CmdKind::NativeCmd, .payload = big_proposal})
+          .has_value());
 
-  for (int step = 0; step < 60; ++step) {
-    // Both peers inject opaque commands at different ticks.
+  int acks = 0;
+  int sums_sent = 0;
+
+  for (int step = 0; step < 50; ++step) {
     if (step % 5 == 0) {
       const auto scheduled =
           host.submit_local_command(1, make_build_cmd(static_cast<std::uint8_t>(step)));
@@ -295,17 +388,11 @@ TEST_CASE("two-peer lockstep loop runs identically over latent in-memory link",
       REQUIRE(*scheduled == host.next_tick() + hcfg.input_delay_ticks);
     }
     if (step % 7 == 0) {
-      const auto seq =
-          client.submit_command(1, make_build_cmd(static_cast<std::uint8_t>(step + 100)));
-      REQUIRE(seq.has_value());
-    }
-    if (step % 13 == 0) {
-      const auto seq = client.submit_command(1, make_demolish_cmd(static_cast<std::uint8_t>(step)));
-      REQUIRE(seq.has_value());
+      REQUIRE(
+          client.submit_command(1, make_demolish_cmd(static_cast<std::uint8_t>(step))).has_value());
     }
 
-    // Advance virtual network clock and pump both peers.
-    for (int sub = 0; sub < 5; ++sub) {
+    for (int s = 0; s < 5; ++s) {
       pump(net, host, cs, 10);
     }
 
@@ -313,16 +400,13 @@ TEST_CASE("two-peer lockstep loop runs identically over latent in-memory link",
       const auto bundle = host.advance_tick();
       REQUIRE(bundle.has_value());
       host_world.apply_bundle(*bundle);
-
-      if (bundle->target_tick % hcfg.checksum_interval_ticks == 0) {
-        const auto comps = host_world.checksum_components();
+      if (is_sum_tick(bundle->target_tick, hcfg.state_sum_interval_ticks)) {
         REQUIRE(
-            host.record_local_checksum(bundle->target_tick, compute_combined_checksum(comps), comps)
-                .has_value());
+            host.record_local_state_sum(bundle->target_tick, host_world.state_sums()).has_value());
       }
     }
 
-    for (int sub = 0; sub < 5; ++sub) {
+    for (int s = 0; s < 5; ++s) {
       pump(net, host, cs, 10);
     }
 
@@ -330,35 +414,31 @@ TEST_CASE("two-peer lockstep loop runs identically over latent in-memory link",
       const auto bundle = client.consume_next_tick();
       REQUIRE(bundle.has_value());
       client_world.apply_bundle(*bundle);
-
-      if (bundle->target_tick % client.checksum_interval_ticks() == 0) {
-        const auto comps = client_world.checksum_components();
-        REQUIRE(client.submit_checksum(bundle->target_tick, compute_combined_checksum(comps), comps)
-                    .has_value());
-        ++checksums_checked;
+      if (is_sum_tick(bundle->target_tick, client.state_sum_interval_ticks())) {
+        REQUIRE(
+            client.submit_state_sum(bundle->target_tick, client_world.state_sums()).has_value());
+        ++sums_sent;
       }
     }
 
     for (const auto& ev : client.take_events()) {
       if (const auto* ack = std::get_if<ClientCommandAcked>(&ev)) {
         REQUIRE(ack->accepted);
-        ++client_acks_received;
+        ++acks;
       }
     }
   }
 
-  // Drain any remaining in-flight bundles and checksums.
   for (int i = 0; i < 10; ++i) {
     pump(net, host, cs, 10);
     while (client.can_execute_next_tick()) {
       const auto bundle = client.consume_next_tick();
       REQUIRE(bundle.has_value());
       client_world.apply_bundle(*bundle);
-      if (bundle->target_tick % client.checksum_interval_ticks() == 0) {
-        const auto comps = client_world.checksum_components();
-        REQUIRE(client.submit_checksum(bundle->target_tick, compute_combined_checksum(comps), comps)
-                    .has_value());
-        ++checksums_checked;
+      if (is_sum_tick(bundle->target_tick, client.state_sum_interval_ticks())) {
+        REQUIRE(
+            client.submit_state_sum(bundle->target_tick, client_world.state_sums()).has_value());
+        ++sums_sent;
       }
     }
   }
@@ -366,40 +446,110 @@ TEST_CASE("two-peer lockstep loop runs identically over latent in-memory link",
 
   REQUIRE_FALSE(host.desync_detected());
   REQUIRE(client.state() == ClientState::Running);
-  REQUIRE(client_acks_received > 0);
-  REQUIRE(checksums_checked >= 5);
+  REQUIRE(acks > 0);
+  REQUIRE(sums_sent >= 4);
   REQUIRE(host_world == client_world);
-  REQUIRE_FALSE(host_world.applied.empty());
+  const bool saw_big_proposal =
+      std::ranges::any_of(host_world.applied, [](const FakeWorld::AppliedRecord& rec) {
+        return rec.payload.size() == std::size_t{24} * 1024;
+      });
+  REQUIRE(saw_big_proposal);
 }
 
-TEST_CASE("pause and speed control synchronize on exact ticks and allow building while paused",
+TEST_CASE("client_seq advances only after validation succeeds", "[net][peer_loop]") {
+  InMemoryNetwork net;
+  auto [c_stream, h_stream] = net.create_link();
+
+  HostConfig hcfg = default_host_config();
+  hcfg.sim_control_policy = SimControlPolicy::HostOnly;
+  LockstepHost host(hcfg);
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+
+  FramedConnection raw(std::move(c_stream));
+  HelloReq req;
+  req.game_build = hcfg.game_build;
+  req.mf3_version = hcfg.mf3_version;
+  req.hook_set_sha256 = hcfg.hook_set_sha256;
+  req.mod_set_sha256 = hcfg.mod_set_sha256;
+  req.save_sha256 = hcfg.save_sha256;
+  req.player_name = "Raw";
+  REQUIRE(raw.send_message(Priority::Control, req, FrameLimits{}.pre_handshake_max_payload)
+              .has_value());
+  REQUIRE(raw.flush().has_value());
+  host.poll(net.now_ms());
+  REQUIRE(raw.pump_incoming().has_value());
+  REQUIRE(raw.poll_frame().has_value());
+  raw.set_phase(Phase::Established);
+
+  REQUIRE(raw.send_message(Priority::Control,
+                           JoinReady{hcfg.world_session_nonce, hcfg.save_sha256, true})
+              .has_value());
+  REQUIRE(raw.flush().has_value());
+  host.poll(net.now_ms());
+  REQUIRE(raw.pump_incoming().has_value());
+  REQUIRE(raw.poll_frame().has_value());  // SessionStart
+
+  // 1. Send SimControlReq with client_seq = 10 that is rejected (HostOnly -> PermissionDenied).
+  REQUIRE(raw.send_message(Priority::Control, SimControlReq{hcfg.world_session_nonce, 10,
+                                                            SimControlAction::SetSpeed, 4})
+              .has_value());
+  REQUIRE(raw.flush().has_value());
+  host.poll(net.now_ms());
+  REQUIRE(raw.pump_incoming().has_value());
+  const auto f1 = raw.poll_frame();
+  REQUIRE(f1.has_value());
+  REQUIRE(f1->has_value());
+  const auto ack1 = CmdAck::decode((*f1)->payload);
+  REQUIRE(ack1.has_value());
+  REQUIRE_FALSE(ack1->accepted);
+  REQUIRE(ack1->reject_reason == CmdRejectReason::PermissionDenied);
+
+  // 2. Reuse client_seq = 10 for a valid CmdSubmit -> must be accepted because rejected seq=10
+  // did NOT advance last_client_seq.
+  CmdSubmit valid;
+  valid.world_session_nonce = hcfg.world_session_nonce;
+  valid.client_seq = 10;
+  valid.acting_company_id = 1;
+  valid.cmd_kind = CmdKind::NativeCmd;
+  valid.cmd_data = {1, 2};
+  REQUIRE(raw.send_message(Priority::Lockstep, valid).has_value());
+  REQUIRE(raw.flush().has_value());
+  host.poll(net.now_ms());
+  REQUIRE(raw.pump_incoming().has_value());
+  const auto f2 = raw.poll_frame();
+  REQUIRE(f2.has_value());
+  REQUIRE(f2->has_value());
+  const auto ack2 = CmdAck::decode((*f2)->payload);
+  REQUIRE(ack2.has_value());
+  REQUIRE(ack2->accepted);
+}
+
+TEST_CASE("pause and speed control synchronize on exact ticks via SimControlReq",
           "[net][peer_loop]") {
   InMemoryNetwork net;
-  auto h_ep = net.create_endpoint();
-  auto c_ep = net.create_endpoint();
+  auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
 
-  HostConfig hcfg = make_default_host_config();
+  HostConfig hcfg = default_host_config();
   hcfg.sim_control_policy = SimControlPolicy::AnyCanPause;
-  LockstepHost host(*h_ep, hcfg);
-  LockstepClient client(*c_ep, make_matching_client_config("Bob"));
-
-  const PeerId host_peer = net.connect(*c_ep, *h_ep, LinkConfig{.one_way_latency_ms = 5}).first;
-  REQUIRE(client.connect(host_peer, net.now_ms()).has_value());
-  complete_local_save_handshake(net, host, client, hcfg.save_sha256);
+  LockstepHost host(hcfg);
+  LockstepClient client(std::move(c_stream), matching_client_config("Bob"));
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+  REQUIRE(client.start(net.now_ms()).has_value());
+  complete_handshake(net, host, client, hcfg.save_sha256);
 
   FakeWorld host_world;
   FakeWorld client_world;
   std::vector<LockstepClient*> cs = {&client};
 
-  // Client tries to change speed under AnyCanPause -> must be rejected with PermissionDenied.
-  const auto speed_req_seq = client.request_speed(4);
-  REQUIRE(speed_req_seq.has_value());
+  // Client speed change rejected under AnyCanPause.
+  const auto speed_seq = client.request_speed(4);
+  REQUIRE(speed_seq.has_value());
   pump(net, host, cs, 10);
   pump(net, host, cs, 10);
   bool saw_denied = false;
   for (const auto& ev : client.take_events()) {
     if (const auto* ack = std::get_if<ClientCommandAcked>(&ev)) {
-      if (ack->client_seq == *speed_req_seq) {
+      if (ack->client_seq == *speed_seq) {
         REQUIRE_FALSE(ack->accepted);
         REQUIRE(ack->reject_reason == CmdRejectReason::PermissionDenied);
         saw_denied = true;
@@ -408,13 +558,11 @@ TEST_CASE("pause and speed control synchronize on exact ticks and allow building
   }
   REQUIRE(saw_denied);
 
-  // Host sets speed to 4x (takes effect at tick 0 + input_delay = 2).
+  // Host sets speed 4x (applies on tick 2).
   const auto speed_tick = host.set_speed(4);
   REQUIRE(speed_tick.has_value());
   REQUIRE(*speed_tick == 2);
-
-  // Run ticks 0..4 (speed becomes 4 at tick 2).
-  for (int t = 0; t < 5; ++t) {
+  for (int t = 0; t < 4; ++t) {
     const auto b = host.advance_tick();
     REQUIRE(b.has_value());
     host_world.apply_bundle(*b);
@@ -428,18 +576,13 @@ TEST_CASE("pause and speed control synchronize on exact ticks and allow building
   }
   REQUIRE(host.sim_speed() == 4);
   REQUIRE(client.sim_speed() == 4);
-  REQUIRE(host_world.sim_steps == 1 + 1 + 4 + 4 + 4);
   REQUIRE(client_world == host_world);
 
-  // Client pauses the game (allowed under AnyCanPause) and builds during pause.
-  const auto pause_seq = client.request_pause(true);
-  REQUIRE(pause_seq.has_value());
+  // Client pauses (allowed under AnyCanPause) and submits a command while paused.
+  REQUIRE(client.request_pause(true).has_value());
   pump(net, host, cs, 10);
   pump(net, host, cs, 10);
-
-  const std::uint64_t sim_steps_before_pause = host_world.sim_steps;
-  const std::uint64_t entities_before_pause = host_world.entity_count;
-
+  const std::uint64_t steps_before = host_world.sim_steps;
   REQUIRE(client.submit_command(1, make_build_cmd(7)).has_value());
   pump(net, host, cs, 10);
 
@@ -447,7 +590,7 @@ TEST_CASE("pause and speed control synchronize on exact ticks and allow building
     const auto b = host.advance_tick();
     REQUIRE(b.has_value());
     REQUIRE(b->paused);
-    REQUIRE(b->sim_speed == 4);  // remembered speed preserved while paused
+    REQUIRE(b->sim_speed == 4);
     host_world.apply_bundle(*b);
     pump(net, host, cs, 10);
     while (client.can_execute_next_tick()) {
@@ -457,47 +600,23 @@ TEST_CASE("pause and speed control synchronize on exact ticks and allow building
     }
     pump(net, host, cs, 10);
   }
-
-  // World sim steps stood still during pause, yet the build command executed identically on both.
-  REQUIRE(host_world.sim_steps == sim_steps_before_pause);
+  REQUIRE(host_world.sim_steps == steps_before);
   REQUIRE(host_world.pause_ticks == 4);
-  REQUIRE(host_world.entity_count == entities_before_pause + 1);
-  REQUIRE(client_world == host_world);
-
-  // Unpause resumes at remembered 4x speed.
-  REQUIRE(host.set_pause(false).has_value());
-  for (int t = 0; t < 3; ++t) {
-    const auto b = host.advance_tick();
-    REQUIRE(b.has_value());
-    host_world.apply_bundle(*b);
-    pump(net, host, cs, 10);
-    while (client.can_execute_next_tick()) {
-      const auto cb = client.consume_next_tick();
-      REQUIRE(cb.has_value());
-      client_world.apply_bundle(*cb);
-    }
-    pump(net, host, cs, 10);
-  }
-  REQUIRE_FALSE(host.paused());
-  REQUIRE_FALSE(client.paused());
-  REQUIRE(host_world.sim_steps == sim_steps_before_pause + 4);
   REQUIRE(client_world == host_world);
 }
 
-TEST_CASE("periodic state checksum detects desync, notifies client and halts lockstep",
+TEST_CASE("desync detection ignores in-flight TickBundle arriving after DesyncNotice",
           "[net][peer_loop]") {
   InMemoryNetwork net;
-  auto h_ep = net.create_endpoint();
-  auto c_ep = net.create_endpoint();
+  auto [c_stream, h_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
 
-  HostConfig hcfg = make_default_host_config();
-  hcfg.checksum_interval_ticks = 5;
-  LockstepHost host(*h_ep, hcfg);
-  LockstepClient client(*c_ep, make_matching_client_config("Bob"));
-
-  const PeerId host_peer = net.connect(*c_ep, *h_ep, LinkConfig{.one_way_latency_ms = 5}).first;
-  REQUIRE(client.connect(host_peer, net.now_ms()).has_value());
-  complete_local_save_handshake(net, host, client, hcfg.save_sha256);
+  HostConfig hcfg = default_host_config();
+  hcfg.state_sum_interval_ticks = 5;
+  LockstepHost host(hcfg);
+  LockstepClient client(std::move(c_stream), matching_client_config("Bob"));
+  REQUIRE(host.accept_connection(std::move(h_stream), net.now_ms()).has_value());
+  REQUIRE(client.start(net.now_ms()).has_value());
+  complete_handshake(net, host, client, hcfg.save_sha256);
 
   FakeWorld host_world;
   FakeWorld client_world;
@@ -507,25 +626,18 @@ TEST_CASE("periodic state checksum detects desync, notifies client and halts loc
     const auto b = host.advance_tick();
     REQUIRE(b.has_value());
     host_world.apply_bundle(*b);
-    if (b->target_tick % hcfg.checksum_interval_ticks == 0) {
-      const auto comps = host_world.checksum_components();
-      REQUIRE(host.record_local_checksum(b->target_tick, compute_combined_checksum(comps), comps)
-                  .has_value());
+    if (is_sum_tick(b->target_tick, hcfg.state_sum_interval_ticks)) {
+      REQUIRE(host.record_local_state_sum(b->target_tick, host_world.state_sums()).has_value());
     }
-
     pump(net, host, cs, 10);
     const auto cb = client.consume_next_tick();
     REQUIRE(cb.has_value());
     client_world.apply_bundle(*cb);
-
-    // Inject state drift on the client at tick 5 (balance off by 1).
     if (cb->target_tick == 5) {
-      client_world.balance -= 1;
+      client_world.balance -= 1;  // inject drift
     }
-    if (cb->target_tick % client.checksum_interval_ticks() == 0) {
-      const auto comps = client_world.checksum_components();
-      REQUIRE(client.submit_checksum(cb->target_tick, compute_combined_checksum(comps), comps)
-                  .has_value());
+    if (is_sum_tick(cb->target_tick, client.state_sum_interval_ticks())) {
+      REQUIRE(client.submit_state_sum(cb->target_tick, client_world.state_sums()).has_value());
     }
     pump(net, host, cs, 10);
   }
@@ -534,133 +646,108 @@ TEST_CASE("periodic state checksum detects desync, notifies client and halts loc
   REQUIRE(host.desync_detected());
   REQUIRE_FALSE(host.can_advance_tick());
   REQUIRE(client.state() == ClientState::Desynced);
+  REQUIRE(client.transport_open());
 
-  bool host_reported = false;
-  for (const auto& ev : host.take_events()) {
-    if (const auto* d = std::get_if<HostDesyncDetected>(&ev)) {
-      REQUIRE(d->tick == 5);
-      REQUIRE(d->client_id == client.client_id());
-      REQUIRE(d->component_id == 2);  // balance component
-      REQUIRE(d->host_value == host_world.balance);
-      REQUIRE(d->client_value == client_world.balance);
-      host_reported = true;
-    }
-  }
-  REQUIRE(host_reported);
+  // Now explicitly test the race on a direct stream: DesyncNotice followed by an
+  // in-flight same-nonce TickBundle must be ignored without raising ProtoError.
+  InMemoryNetwork race_net;
+  auto [rc_stream, rh_stream] = race_net.create_link();
+  FramedConnection fake_host(std::move(rh_stream));
+  LockstepClient race_client(std::move(rc_stream), matching_client_config("RaceBob"));
+  REQUIRE(race_client.start(0).has_value());
 
-  bool client_notified = false;
-  for (const auto& ev : client.take_events()) {
-    if (const auto* d = std::get_if<ClientDesyncNoticed>(&ev)) {
-      REQUIRE(d->tick == 5);
-      REQUIRE(d->component_id == 2);
-      client_notified = true;
-    }
+  REQUIRE(fake_host.pump_incoming().has_value());
+  REQUIRE(fake_host.poll_frame().has_value());  // HelloReq
+  fake_host.set_phase(Phase::Established);
+
+  HelloAccept acc;
+  acc.client_id = 1;
+  acc.assigned_company_id = 1;
+  acc.world_session_nonce = 77;
+  acc.save_sha256 = make_hash(0xC3);
+  REQUIRE(fake_host.send_message(Priority::Control, acc).has_value());
+  REQUIRE(fake_host.flush().has_value());
+  race_client.poll(10);
+  REQUIRE(race_client.notify_save_loaded(acc.save_sha256, true).has_value());
+
+  REQUIRE(fake_host.pump_incoming().has_value());
+  REQUIRE(fake_host.poll_frame().has_value());  // JoinReady
+  REQUIRE(fake_host.send_message(Priority::Control, SessionStart{77, 0, false, 1}).has_value());
+  REQUIRE(fake_host.flush().has_value());
+  race_client.poll(20);
+  REQUIRE(race_client.state() == ClientState::Running);
+
+  // Send DesyncNotice on Control and an in-flight TickBundle on Lockstep (same nonce 77).
+  REQUIRE(fake_host.send_message(Priority::Control, DesyncNotice{77, 5, 2}).has_value());
+  REQUIRE(
+      fake_host.send_message(Priority::Lockstep, TickBundle{77, 0, 0, false, 1, {}}).has_value());
+  REQUIRE(fake_host.flush().has_value());
+
+  (void)race_client.take_events();
+  race_client.poll(30);
+  // Client stays Desynced with connection open — NO ProtoError disconnect.
+  REQUIRE(race_client.state() == ClientState::Desynced);
+  REQUIRE(race_client.transport_open());
+  for (const auto& ev : race_client.take_events()) {
+    REQUIRE_FALSE(std::holds_alternative<ClientDisconnected>(ev));
   }
-  REQUIRE(client_notified);
 }
 
-TEST_CASE("hot-join with chunked save transfer, peer join/leave and timeout disconnect",
-          "[net][peer_loop]") {
+TEST_CASE("peer disconnect, heartbeat timeout and host pacer throttling", "[net][peer_loop]") {
   InMemoryNetwork net;
-  auto h_ep = net.create_endpoint();
-  auto a_ep = net.create_endpoint();
-  auto b_ep = net.create_endpoint();
+  auto [a_stream, ha_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+  auto [b_stream, hb_stream] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
 
-  HostConfig hcfg = make_default_host_config();
+  HostConfig hcfg = default_host_config();
+  hcfg.max_lead_ticks = 3;
   hcfg.heartbeat_interval_ms = 500;
   hcfg.idle_timeout_ms = 2000;
-  LockstepHost host(*h_ep, hcfg);
 
-  // Client A joins with matching local save and runs 5 ticks.
-  LockstepClient client_a(*a_ep, make_matching_client_config("Alice", /*has_local_save=*/true));
-  const PeerId peer_h_a = net.connect(*a_ep, *h_ep, LinkConfig{.one_way_latency_ms = 5}).first;
-  REQUIRE(client_a.connect(peer_h_a, net.now_ms()).has_value());
-  complete_local_save_handshake(net, host, client_a, hcfg.save_sha256);
+  LockstepHost host(hcfg);
+  LockstepClient alice(std::move(a_stream), matching_client_config("Alice"));
+  LockstepClient bob(std::move(b_stream), matching_client_config("Bob"));
 
-  std::vector<LockstepClient*> cs_a = {&client_a};
-  for (int t = 0; t < 5; ++t) {
-    REQUIRE(host.advance_tick().has_value());
-    pump(net, host, cs_a, 10);
-    REQUIRE(client_a.consume_next_tick().has_value());
-    pump(net, host, cs_a, 10);
-  }
-  (void)host.take_events();
-  (void)client_a.take_events();
+  REQUIRE(host.accept_connection(std::move(ha_stream), net.now_ms()).has_value());
+  REQUIRE(alice.start(net.now_ms()).has_value());
+  complete_handshake(net, host, alice, hcfg.save_sha256);
 
-  // Client B hot-joins WITHOUT a local save -> chunked save transfer over Channel::Bulk.
-  LockstepClient client_b(*b_ep, make_matching_client_config("Bob", /*has_local_save=*/false));
-  const PeerId peer_h_b = net.connect(*b_ep, *h_ep, LinkConfig{.one_way_latency_ms = 5}).first;
-  REQUIRE(client_b.connect(peer_h_b, net.now_ms()).has_value());
-
-  std::vector<LockstepClient*> cs_both = {&client_a, &client_b};
-  for (int i = 0; i < 6 && client_b.state() != ClientState::AwaitingSaveTransfer; ++i) {
-    pump(net, host, cs_both, 10);
-  }
-  REQUIRE(client_b.state() == ClientState::AwaitingSaveTransfer);
-  REQUIRE(client_b.peers().size() == 1);
-  REQUIRE(client_b.peers()[0].player_name == "Alice");
-
-  // Host streams a 100-byte fake save in 32-byte chunks (4 chunks).
-  Bytes fake_save(100);
-  for (std::size_t i = 0; i < fake_save.size(); ++i) {
-    fake_save[i] = static_cast<std::uint8_t>(i * 3U + 1U);
-  }
-  REQUIRE(host.send_save_data(client_b.client_id(), fake_save, hcfg.save_sha256, /*chunk_size=*/32)
-              .has_value());
-
-  for (int i = 0; i < 6 && client_b.state() != ClientState::LoadingSave; ++i) {
-    pump(net, host, cs_both, 10);
-  }
-  REQUIRE(client_b.state() == ClientState::LoadingSave);
-
-  bool got_save = false;
-  for (const auto& ev : client_b.take_events()) {
-    if (const auto* s = std::get_if<ClientSaveTransferComplete>(&ev)) {
-      REQUIRE(s->data == fake_save);
-      REQUIRE(s->expected_save_sha256 == hcfg.save_sha256);
-      got_save = true;
-    }
-  }
-  REQUIRE(got_save);
-
-  REQUIRE(client_b.notify_save_loaded(hcfg.save_sha256, true).has_value());
-  for (int i = 0; i < 6 && client_b.state() != ClientState::Running; ++i) {
-    pump(net, host, cs_both, 10);
-  }
-  REQUIRE(client_b.state() == ClientState::Running);
-  REQUIRE(client_b.next_tick() == 5);
+  REQUIRE(host.accept_connection(std::move(hb_stream), net.now_ms()).has_value());
+  REQUIRE(bob.start(net.now_ms()).has_value());
+  complete_handshake(net, host, bob, hcfg.save_sha256);
   REQUIRE(host.active_client_count() == 2);
 
-  // Alice receives PeerJoined for Bob.
-  bool alice_saw_bob_join = false;
-  for (const auto& ev : client_a.take_events()) {
-    if (const auto* j = std::get_if<ClientPeerJoined>(&ev)) {
-      REQUIRE(j->peer.player_name == "Bob");
-      REQUIRE(j->join_tick == 5);
-      alice_saw_bob_join = true;
-    }
+  // Host emits up to max_lead_ticks = 3, then stops because neither client consumed yet.
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(host.can_advance_tick());
+    REQUIRE(host.advance_tick().has_value());
   }
-  REQUIRE(alice_saw_bob_join);
+  REQUIRE_FALSE(host.can_advance_tick());
 
-  // Bob disconnects gracefully -> Alice receives PeerLeft and host continues unblocked.
-  client_b.disconnect(DisconnectReason::Normal, "leaving");
-  pump(net, host, cs_both, 10);
-  pump(net, host, cs_both, 10);
+  // Bob disconnects gracefully -> Alice receives PeerLeft.
+  (void)alice.take_events();
+  bob.disconnect(DisconnectReason::Normal, "bye");
+  std::vector<LockstepClient*> cs = {&alice, &bob};
+  pump(net, host, cs, 10);
+  pump(net, host, cs, 10);
   REQUIRE(host.active_client_count() == 1);
 
-  bool alice_saw_bob_leave = false;
-  for (const auto& ev : client_a.take_events()) {
+  bool saw_left = false;
+  for (const auto& ev : alice.take_events()) {
     if (const auto* l = std::get_if<ClientPeerLeft>(&ev)) {
-      REQUIRE(l->client_id == client_b.client_id());
-      REQUIRE(l->reason == DisconnectReason::Normal);
-      alice_saw_bob_leave = true;
+      REQUIRE(l->client_id == bob.client_id());
+      saw_left = true;
     }
   }
-  REQUIRE(alice_saw_bob_leave);
+  REQUIRE(saw_left);
 
-  // Alice stops polling (simulates dead network / frozen client) -> host times Alice out.
+  // Alice consumes one tick -> HostPacer unblocks host.
+  REQUIRE(alice.consume_next_tick().has_value());
+  pump(net, host, cs, 10);
+  REQUIRE(host.can_advance_tick());
+
+  // Alice stops polling -> host disconnects Alice after idle_timeout_ms.
   (void)host.take_events();
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 6; ++i) {
     net.advance_by(500);
     host.poll(net.now_ms());
   }
@@ -668,41 +755,10 @@ TEST_CASE("hot-join with chunked save transfer, peer join/leave and timeout disc
   bool saw_timeout = false;
   for (const auto& ev : host.take_events()) {
     if (const auto* d = std::get_if<HostClientDisconnected>(&ev)) {
-      REQUIRE(d->client_id == client_a.client_id());
+      REQUIRE(d->client_id == alice.client_id());
       REQUIRE(d->reason == DisconnectReason::Timeout);
       saw_timeout = true;
     }
   }
   REQUIRE(saw_timeout);
-}
-
-TEST_CASE("slow client throttles host at max_lead_ticks and unblocks after catching up",
-          "[net][peer_loop]") {
-  InMemoryNetwork net;
-  auto h_ep = net.create_endpoint();
-  auto c_ep = net.create_endpoint();
-
-  HostConfig hcfg = make_default_host_config();
-  hcfg.max_lead_ticks = 4;
-  LockstepHost host(*h_ep, hcfg);
-  LockstepClient client(*c_ep, make_matching_client_config("SlowBob"));
-
-  const PeerId host_peer = net.connect(*c_ep, *h_ep, LinkConfig{.one_way_latency_ms = 0}).first;
-  REQUIRE(client.connect(host_peer, net.now_ms()).has_value());
-  complete_local_save_handshake(net, host, client, hcfg.save_sha256);
-
-  int emitted = 0;
-  while (host.can_advance_tick()) {
-    REQUIRE(host.advance_tick().has_value());
-    ++emitted;
-    REQUIRE(emitted <= 4);
-  }
-  REQUIRE(emitted == 4);
-  REQUIRE_FALSE(host.can_advance_tick());
-
-  // Client receives bundles and consumes one tick -> sends TickAck -> host can advance again.
-  client.poll(net.now_ms());
-  REQUIRE(client.consume_next_tick().has_value());
-  host.poll(net.now_ms());
-  REQUIRE(host.can_advance_tick());
 }

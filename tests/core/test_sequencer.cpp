@@ -148,3 +148,27 @@ TEST_CASE("reset starts a new world session", "[sequencer]") {
     REQUIRE(s.emit_next().cmds.empty());  // old pending command was dropped
   }
 }
+
+TEST_CASE("sequencer schedules pause and speed transitions deterministically", "[sequencer]") {
+  Sequencer s(1, 0, SequencerConfig{.input_delay_ticks = 2});
+  REQUIRE_FALSE(s.paused());
+  REQUIRE(s.sim_speed() == 1);
+
+  const auto speed_tick = s.schedule_speed(4);
+  REQUIRE(speed_tick.has_value());
+  REQUIRE(*speed_tick == 2);
+  REQUIRE(s.schedule_speed(3).error() == Errc::BadValue);
+
+  REQUIRE(s.emit_next().sim_speed == 1);
+  REQUIRE(s.emit_next().sim_speed == 1);
+  const TickBundle at2 = s.emit_next();
+  REQUIRE(at2.target_tick == 2);
+  REQUIRE(at2.sim_speed == 4);
+
+  const auto pause_tick = s.schedule_pause(true);
+  REQUIRE(pause_tick.has_value());
+  REQUIRE(*pause_tick == 3);
+  const TickBundle at3 = s.emit_next();
+  REQUIRE(at3.paused);
+  REQUIRE(at3.sim_speed == 4);
+}

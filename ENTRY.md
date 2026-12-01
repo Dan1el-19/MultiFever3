@@ -13,8 +13,8 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 | Ścieżka | Rola | Dozwolone zależności | Weryfikacja |
 | :--- | :--- | :--- | :--- |
-| `core/` | `mf3_core`: czyste C++23, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
-| `net/` | `mf3_net`: niezależna od transportu i `mf3_bridge` warstwa sieciowa (`ITransport`, `InMemoryNetwork`, kodek z nieprzezroczystym `OpaqueCommand`, `LockstepHost`, `LockstepClient`); specyfikacja i porównanie transportów w `docs/NET_DESIGN.md` | `mf3_core`, STL | `ctest -R "codec|memory_transport|peer_loop"` (wszystkie presety CI) |
+| `core/` | `mf3_core`: czyste C++23, jedyny kanoniczny protokół i prymitywy lockstepu, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
+| `net/` | `mf3_net`: warstwa sieciowa nad `mf3::core` (`FramedConnection` z priorytetami `Control > Lockstep > Bulk`, `TcpStream`/`TcpListener` z `TCP_NODELAY=1`, `InMemoryNetwork`/`InMemoryStream`, `LockstepHost`/`LockstepClient`), niezależna od `mf3_bridge`. Decyzje: `docs/NET_DESIGN.md` | `mf3_core`, STL, `ws2_32` (Windows) | `ctest -R "framed|memory_transport|peer_loop|tcp"` (wszystkie presety CI) |
 | `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Na razie tylko hook `makeseed`. Planowane: WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
 | `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
@@ -38,7 +38,7 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `sync/state_sum.hpp` | `DesyncDetector` (porównanie sum hosta i klientów), `is_sum_tick` |
 | `sync/interfaces.hpp`, `company/context.hpp` | `IStateHasher`, `IStatePatcher`, `ICompanyContext`: puste interfejsy pod v2 / Fazę 4 |
 
-Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika komend i zrzutu diffu, logiki połączenia (timeouty, heartbeat).
+Nie ma jeszcze: maszyny stanu transferu save'a przy resyncu (chunkowanie, zstd), dziennika komend i zrzutu diffu. Maszyna stanów sesji (handshake, heartbeat, timeouty, pauza/prędkość) i adapter TCP żyją w `net/`.
 
 ## 3. Przepływ danych (v1)
 

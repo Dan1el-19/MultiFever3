@@ -40,23 +40,28 @@ Pierwsza ramka od klienta musi być `HELLO_REQ`, w ciągu 5 s od akceptacji TCP 
 
 ## 3. Typy wiadomości
 
-Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`): `player_name` ≤ 64 B, tekst w `HELLO_REJECT`/`DISCONNECT` ≤ 512 B, `cmd_data` ≤ 16 KiB, `TICK_BUNDLE` ≤ 4096 komend, `STATE_SUM` ≤ 1024 wpisów, `RESYNC_CHUNK.data` ≤ 256 KiB. Host nie przyjmuje komend ponad 4096 sztuk ani 512 KiB danych na tick (`QUEUE_FULL`), więc bundle zawsze mieści się w limicie ramki 1 MiB. `CMD_ACK`: `accepted = 1` wtedy i tylko wtedy, gdy `reject_reason = 0`. Wartości bool to dokładnie `0` lub `1`.
+Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`): `player_name` ≤ 64 B, tekst w `HELLO_REJECT`/`DISCONNECT` ≤ 512 B, `peers` w `HELLO_ACCEPT` ≤ 64, `cmd_data` domyślnie ≤ 16 KiB (limit konfigurowalny do 512 KiB dla dużych komend takich jak `WorldBuildProposal` ulicy), `TICK_BUNDLE` ≤ 4096 komend i ≤ 512 KiB danych komend, `STATE_SUM` ≤ 1024 wpisów, `RESYNC_CHUNK.data` ≤ 256 KiB. Host nie przyjmuje komend ponad limit komend/bajtów na tick (`QUEUE_FULL`), więc bundle zawsze mieści się w limicie ramki 1 MiB. `CMD_ACK`: `accepted = 1` wtedy i tylko wtedy, gdy `reject_reason = 0` (przy `accepted = 0` `scheduled_tick = 0`). Wartości bool to dokładnie `0` lub `1`. Dozwolone wartości `sim_speed`: `0`, `1`, `2`, `4`.
 
 ### 3.1. Sesja (`0x00xx`)
 
 | Kod | Nazwa | Kier. | Ładunek |
 | :--- | :--- | :--- | :--- |
-| `0x0001` | `HELLO_REQ` | C→H | `u32 game_build`, `u32 mf3_version` (`major<<16 \| minor<<8 \| patch`), `u8 hook_set_sha256[32]`, `u8 mod_set_sha256[32]`, `string player_name` (≤ 64 B), `u32 client_caps` |
-| `0x0002` | `HELLO_ACCEPT` | H→C | `u32 client_id`, `u32 assigned_company_id`, `u64 world_session_nonce`, `u64 lua_seed`, `u32 state_sum_interval_ticks`, `u32 tick_rate_hz` |
+| `0x0001` | `HELLO_REQ` | C→H | `u32 game_build`, `u32 mf3_version` (`major<<16 \| minor<<8 \| patch`), `u8 hook_set_sha256[32]`, `u8 mod_set_sha256[32]`, `u8 save_sha256[32]`, `string player_name` (≤ 64 B), `u32 client_caps` |
+| `0x0002` | `HELLO_ACCEPT` | H→C | `u32 client_id`, `u32 assigned_company_id`, `u64 world_session_nonce`, `u64 lua_seed`, `u32 state_sum_interval_ticks`, `u32 tick_rate_hz`, `u8 save_sha256[32]`, `u64 start_tick`, `u32 input_delay_ticks`, `u8 paused`, `u8 sim_speed`, `u32 peer_count`, tablica `{u32 client_id, u32 company_id, string player_name}` |
 | `0x0003` | `HELLO_REJECT` | H→C | `u16 reason_code`, `string message` |
 | `0x0004` | `HEARTBEAT_PING` | H↔C | `u64 timestamp_us` |
 | `0x0005` | `HEARTBEAT_PONG` | H↔C | `u64 echo_timestamp_us`, `u64 completed_tick` |
 | `0x0006` | `DISCONNECT` | H↔C | `u16 reason_code`, `string message` |
+| `0x0007` | `PEER_JOINED` | H→C | `{u32 client_id, u32 company_id, string player_name}`, `u64 join_tick` |
+| `0x0008` | `PEER_LEFT` | H→C | `u32 client_id`, `u16 reason_code` (jak `DISCONNECT`), `u64 leave_tick` |
+| `0x0009` | `JOIN_READY` | C→H | `u64 world_session_nonce`, `u8 loaded_save_sha256[32]`, `u8 ok` |
+| `0x000A` | `SESSION_START` | H→C | `u64 world_session_nonce`, `u64 start_tick`, `u8 paused`, `u8 sim_speed` |
 
 - `client_caps`: maska bitowa. W v1 wszystkie bity zarezerwowane, wysyłać `0`, nieznane bity ignorować.
-- `lua_seed`: w protokole `u64`; Lua 5.2 oczekuje `unsigned int` w `luai_makeseed`, więc hook użyje dolnych 32 bitów **[DO WERYFIKACJI w spike'u: czy hook `luai_makeseed` jest możliwy i potrzebny]**.
+- `lua_seed`: w protokole `u64`; Lua 5.2 oczekuje `unsigned int` w `luai_makeseed`, więc hook używa dolnych 32 bitów (potwierdzone dla builda 40444 w `docs/spike_40444.md`).
 - `assigned_company_id`: w v1 (wspólna firma) wszyscy dostają ten sam identyfikator. Pole istnieje od początku pod Separate Companies.
 - `world_session_nonce`: licznik generacji sesji świata. Zmienia się przy każdym załadowaniu save'a (start, resync).
+- `save_sha256`: v1 startuje wyłącznie ze wspólnego zapisu posiadanego przez hosta i klientów; niezgodność odrzuca handshake kodem `SAVE_MISMATCH`. Hot-join i transfer zapisu przy dołączaniu odłożono do v2 (`RESYNC_*` w §3.3 służy wyłącznie do resyncu po desyncu).
 
 `HELLO_REJECT.reason_code`:
 
@@ -69,6 +74,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | 5 | `SERVER_FULL` |
 | 6 | `FAIL_CLOSED` (host jest w trybie fail-closed) |
 | 7 | `BAD_HANDSHAKE` (ładunek niepoprawny) |
+| 8 | `SAVE_MISMATCH` (niezgodny `save_sha256` wspólnego zapisu) |
 
 `DISCONNECT.reason_code`:
 
@@ -88,16 +94,18 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | :--- | :--- | :--- | :--- |
 | `0x0101` | `CMD_SUBMIT` | C→H | `u64 world_session_nonce`, `u64 client_seq`, `u32 acting_company_id`, `u16 cmd_kind`, `u8 has_bbox`, `i32 bbox_q8[6]` (tylko gdy `has_bbox=1`), `u32 cmd_len`, `u8 cmd_data[cmd_len]` |
 | `0x0102` | `CMD_ACK` | H→C | `u64 client_seq`, `u8 accepted`, `u16 reject_reason`, `u64 scheduled_tick` |
-| `0x0103` | `TICK_BUNDLE` | H→C | `u64 world_session_nonce`, `u64 target_tick`, `u64 granted_tick`, `u32 cmd_count`, tablica `{u32 acting_company_id, u32 client_id, u64 client_seq, u16 cmd_kind, u32 cmd_len, u8 cmd_data[cmd_len]}` |
+| `0x0103` | `TICK_BUNDLE` | H→C | `u64 world_session_nonce`, `u64 target_tick`, `u64 granted_tick`, `u8 paused`, `u8 sim_speed`, `u32 cmd_count`, tablica `{u32 acting_company_id, u32 client_id, u64 client_seq, u16 cmd_kind, u32 cmd_len, u8 cmd_data[cmd_len]}` |
 | `0x0104` | `TICK_DONE` | C→H | `u64 world_session_nonce`, `u64 completed_tick` |
+| `0x0106` | `SIM_CONTROL_REQ` | C→H | `u64 world_session_nonce`, `u64 client_seq`, `u8 action` (`1 = SET_PAUSE`, `2 = SET_SPEED`), `u8 value` |
 
 - `bbox_q8`: osie-wyrównany prostopadłościan `{min_x, min_y, min_z, max_x, max_y, max_z}`, liczby `i32` w jednostkach 1/256 m (Q24.8). Zakres ±8 388 607 m **[DO WERYFIKACJI: zakres i jednostka współrzędnych świata TF3]**. W v1 host używa bbox tylko do odrzucania kolizji (`BBOX_CONFLICT`), kolejność hosta rozstrzyga.
-- `cmd_kind`: `0` zarezerwowane (nieprawidłowe), `1 = API_CMD` (nieprzezroczysta, serializowana komenda `api.cmd`). Format `cmd_data` oraz ewentualne dalsze rodzaje: **[DO WERYFIKACJI w spike'u: czy `api.cmd` da się owinąć w Lua, jakie są sygnatury komend]**.
-- `CMD_ACK.reject_reason` (gdy `accepted = 0`): `1 = OWNERSHIP_DENIED`, `2 = BBOX_CONFLICT`, `3 = INVALID_NONCE`, `4 = UNKNOWN_CMD`, `5 = RESYNC_IN_PROGRESS`, `6 = QUEUE_FULL`. Przy `accepted = 1` `reject_reason = 0`.
+- `cmd_kind`: `0` zarezerwowane (nieprawidłowe), `1 = API_CMD` (komenda `api.cmd`), `2 = NATIVE_CMD` (nieprzezroczysta, serializowana komenda z `CommandList::Add`). Format `cmd_data` jest w trakcie badania (`CmdData::*` / `serdataValue`).
+- `CMD_ACK.reject_reason` (gdy `accepted = 0`): `1 = OWNERSHIP_DENIED`, `2 = BBOX_CONFLICT`, `3 = INVALID_NONCE`, `4 = UNKNOWN_CMD`, `5 = RESYNC_IN_PROGRESS`, `6 = QUEUE_FULL`, `7 = OUT_OF_ORDER_SEQ`, `8 = PERMISSION_DENIED`, `9 = NOT_READY`, `10 = DESYNC_HALTED`. Przy `accepted = 1` `reject_reason = 0`. Host podbija `last_client_seq` klienta wyłącznie po zaakceptowaniu komendy/żądania.
 - `scheduled_tick`: przy odrzuceniu `0`.
-- `TICK_BUNDLE` jest wysyłany dla każdego ticku (także pusty, `cmd_count = 0`). Komendy w bundlu wykonują się na początku `target_tick`. Ticki z przedziału `(target_tick, granted_tick]` nie mają komend, a klient może ukończyć tick `t` dopiero po odebraniu bundla z `target_tick ≤ t ≤ granted_tick`. Bundle muszą przychodzić bez luk: `target_tick` kolejnego bundla = `granted_tick + 1` poprzedniego. Host v1 wysyła `granted_tick = target_tick`; pole zarezerwowane pod grupowanie pustych ticków. Opóźnienie wejścia to parametr hosta: komenda przyjęta, gdy następny niewysłany tick to `T`, dostaje `scheduled_tick = T + input_delay_ticks`. Klient bez bundla dla następnego ticku wstrzymuje symulację przez oficjalne API gry i wznawia po następnym bundlu. Host nie wysyła bundla dalej niż `max_lead_ticks` przed najwolniejszym klientem (wg `TICK_DONE`). Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1.
+- `TICK_BUNDLE` jest wysyłany dla każdego ticku lockstepu (także pusty, `cmd_count = 0`, oraz w pauzie gry przy docelowej częstotliwości `tick_rate_hz = 5` Hz). Komendy w bundlu wykonują się na początku `target_tick`, a pola `paused` i `sim_speed` określają deterministyczny stan pauzy/prędkości na tym ticku. Ticki z przedziału `(target_tick, granted_tick]` nie mają komend, a klient może ukończyć tick `t` dopiero po odebraniu bundla z `target_tick ≤ t ≤ granted_tick`. Bundle muszą przychodzić bez luk: `target_tick` kolejnego bundla = `granted_tick + 1` poprzedniego. Host v1 wysyła `granted_tick = target_tick`; pole zarezerwowane pod grupowanie pustych ticków. Opóźnienie wejścia to parametr hosta: komenda przyjęta, gdy następny niewysłany tick to `T`, dostaje `scheduled_tick = T + input_delay_ticks`. Klient bez bundla dla następnego ticku wstrzymuje symulację i wznawia po następnym bundlu. Host nie wysyła bundla dalej niż `max_lead_ticks` przed najwolniejszym klientem (wg `TICK_DONE`). Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1 (`0x0105` zarezerwowane pod v2).
+- `SIM_CONTROL_REQ`: akcje `GameSetSpeed` i pauza gracza są mapowane na `SIM_CONTROL_REQ`. Host sprawdza politykę uprawnień (`HostOnly`, `AnyCanPause`, `Anyone`), planuje pauzę na `next_tick` lub zmianę prędkości/wznowienie na `next_tick + input_delay_ticks` i odpowiada `CMD_ACK`.
 - Komendy w bundlu są sortowane deterministycznie: `(acting_company_id, client_id, client_seq)` rosnąco.
-- Bundle o niezgodnym `world_session_nonce` klient odrzuca i zgłasza `DISCONNECT(PROTO_ERROR)`.
+- Bundle o niezgodnym `world_session_nonce` klient odrzuca i zgłasza `DISCONNECT(PROTO_ERROR)`. W stanie `DESYNCED` (po `DESYNC_NOTICE`) opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce` są bezpiecznie ignorowane, aby utrzymać połączenie pod `RESYNC_*`.
 
 ### 3.3. Detekcja desyncu i resync (`0x02xx`)
 
@@ -119,13 +127,14 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 
 ```text
 CONNECTING → HELLO_SENT → (HELLO_REJECT → CLOSED)
-HELLO_ACCEPT → LOADING (RESYNC_START … RESYNC_END → ładowanie save'a → RESYNC_READY)
-→ RUNNING (TICK_BUNDLE ↔ TICK_DONE, STATE_SUM, HEARTBEAT)
-RUNNING → LOADING (DESYNC_NOTICE / RESYNC_START)
+HELLO_ACCEPT → LOADING_SAVE (weryfikacja/ładowanie wspólnego zapisu o zgodnym save_sha256 → JOIN_READY)
+  → WAITING_START (oczekiwanie na SESSION_START)
+  → RUNNING (TICK_BUNDLE ↔ TICK_DONE, CMD_SUBMIT ↔ CMD_ACK, SIM_CONTROL_REQ, STATE_SUM, HEARTBEAT)
+RUNNING → DESYNCED (DESYNC_NOTICE) → LOADING (RESYNC_START … RESYNC_END → ładowanie save'a → RESYNC_READY)
 dowolny stan → CLOSED (DISCONNECT, błąd protokołu, timeout)
 ```
 
-W stanie `LOADING` klient odrzuca `TICK_BUNDLE`, a host odrzuca `CMD_SUBMIT` z `RESYNC_IN_PROGRESS`.
+W stanie `LOADING_SAVE`/`WAITING_START` oraz `LOADING` host odrzuca `CMD_SUBMIT` (`NOT_READY` / `RESYNC_IN_PROGRESS`). W stanie `DESYNCED` klient ignoruje opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce`, aby utrzymać połączenie otwarte pod `RESYNC_*`.
 
 ## 5. Heartbeat i timeouty
 
@@ -136,10 +145,10 @@ Wartości startowe, kalibrowane pomiarem **[DO WERYFIKACJI]**:
 | Czas na `HELLO_REQ` po `accept()` | 5 s |
 | `HEARTBEAT_PING` co | 1 s |
 | Timeout ciszy w `RUNNING` | 10 s |
-| Timeout postępu w `LOADING` | 30 s bez żadnej ramki |
-| Ładowanie save'a przez klienta | 300 s do `RESYNC_READY` |
+| Timeout postępu w `LOADING` (transfer chunków) | 30 s bez żadnej ramki |
+| Ładowanie save'a przez klienta (`LOADING_SAVE` / resync) | 300 s do `JOIN_READY` / `RESYNC_READY` |
 
-Każda poprawna ramka odświeża licznik ciszy. Podczas transferu save'a host przeplata `HEARTBEAT_PING` między chunkami (co najmniej jeden na sekundę), więc opóźnienie ramki sterującej jest ograniczone jednym chunkiem (256 KiB).
+Każda poprawna ramka odświeża licznik ciszy. Host ogranicza liczbę połączeń w fazie oczekiwania na `HELLO_REQ` (`max_pending_handshakes`). Podczas transferu save'a warstwa ramkowania (`FramedConnection`) priorytetyzuje kolejki `Control > Lockstep > Bulk`, więc `HEARTBEAT_PING`, `DISCONNECT` i `DESYNC_NOTICE` wyprzedzają kolejne chunki `RESYNC_CHUNK` (≤ 256 KiB).
 
 ## 6. Transfer save'a (resync całej sesji)
 
@@ -156,6 +165,7 @@ SHA-256 liczony przez BCrypt (Windows, `game_bridge/`); `core/` zna tylko typ `H
 
 - `hook_set_sha256`: skrót kanonicznej listy aktywnych hooków posortowanej po identyfikatorze hooka (ASCII). Minimalna treść v1: identyfikatory hooków, `game_build`, `mf3_version`. Czy do skrótu wchodzą odciski celów rozwiązanych w runtime (bez offsetów): **[DO WERYFIKACJI po spike'u]**. Host odrzuca `HOOK_HASH_MISMATCH`. Hosta w stanie fail-closed nie ma co weryfikować: odrzuca `FAIL_CLOSED`.
 - `mod_set_sha256`: skrót posortowanej bajtowo listy `{ścieżka względna (UTF-8, `/`), rozmiar, SHA-256 zawartości}` wszystkich aktywnych modów oraz ich parametrów. v1 wymaga identycznego zestawu modów i parametrów u wszystkich. Format serializacji parametrów: **[DO WERYFIKACJI]**.
+- `save_sha256`: SHA-256 pliku wspólnego zapisu startowego. v1 nie wspiera hot-join ani przesyłania zapisu przy dołączaniu; niezgodny skrót kończy handshake kodem `SAVE_MISMATCH`.
 
 ## 8. Reconnect
 

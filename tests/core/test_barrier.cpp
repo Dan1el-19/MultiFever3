@@ -7,7 +7,7 @@ using namespace mf3::core;
 namespace {
 
 TickBundle bundle(WorldNonce nonce, Tick target, Tick granted, std::vector<BundleCmd> cmds = {}) {
-  return TickBundle{nonce, target, granted, std::move(cmds)};
+  return TickBundle{nonce, target, granted, false, 1, std::move(cmds)};
 }
 
 BundleCmd bc(std::uint64_t seq) { return BundleCmd{1, 1, seq, CmdKind::ApiCmd, {9}}; }

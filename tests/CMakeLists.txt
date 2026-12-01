@@ -17,9 +17,10 @@ target_link_libraries(mf3_core_tests PRIVATE mf3::core mf3_warnings Catch2::Catc
 catch_discover_tests(mf3_core_tests)
 
 add_executable(mf3_net_tests
-  net/test_codec.cpp
+  net/test_framed_connection.cpp
   net/test_memory_transport.cpp
-  net/test_peer_loop.cpp)
+  net/test_peer_loop.cpp
+  net/test_tcp_transport.cpp)
 target_link_libraries(mf3_net_tests PRIVATE mf3::net mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_net_tests)
 
