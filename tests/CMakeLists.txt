@@ -30,6 +30,8 @@ add_executable(mf3_bridge_tests
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
   bridge/test_event_queue.cpp
+  bridge/test_mod_collect.cpp
+  bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
   bridge/test_reseed.cpp
   bridge/test_symbol_resolver.cpp)
@@ -42,6 +44,7 @@ add_executable(mf3_sync_tests
   sync/test_pacing.cpp
   sync/test_sync_driver.cpp)
 target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
+target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
 add_executable(mf3_modset_tests modset/test_mod_manifest.cpp)
@@ -87,4 +90,11 @@ if(WIN32)
     target_link_options(mf3_activate_tests PRIVATE -static)
   endif()
   catch_discover_tests(mf3_activate_tests)
+
+  add_executable(mf3_bcrypt_tests bridge/test_bcrypt_sha256.cpp)
+  target_link_libraries(mf3_bcrypt_tests PRIVATE mf3::bcrypt mf3_warnings Catch2::Catch2WithMain)
+  if(MINGW)
+    target_link_options(mf3_bcrypt_tests PRIVATE -static)
+  endif()
+  catch_discover_tests(mf3_bcrypt_tests)
 endif()
