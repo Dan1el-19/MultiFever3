@@ -6,15 +6,20 @@
 #include <intrin.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cwchar>
 #include <memory>
 #include <safetyhook.hpp>
+#include <span>
 #include <string>
+#include <string_view>
 
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 
 namespace mf3::bridge {
@@ -22,6 +27,7 @@ namespace {
 
 // Never destroyed: the hook and the threads live as long as the process.
 std::atomic<SyncRuntime*> g_runtime{nullptr};
+FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
 safetyhook::InlineHook* g_hook = nullptr;
 LogFn g_log = nullptr;
 HMODULE g_module = nullptr;
@@ -49,6 +55,53 @@ bool write_memory(std::uint64_t address, const void* data, std::size_t size) noe
 }
 
 std::uint32_t current_thread() noexcept { return GetCurrentThreadId(); }
+
+// %APPDATA%\Transport Fever 3\mf3\<name>: written to a temporary file next to it and moved
+// over the target, so a reader (or a kill in the middle) never sees half a file.
+class WinFileSink final : public IFileSink {
+ public:
+  bool configured() const noexcept { return directory_.front() != L'\0'; }
+
+  void configure() noexcept {
+    std::array<wchar_t, 512> appdata{};
+    const DWORD length =
+        GetEnvironmentVariableW(L"APPDATA", appdata.data(), static_cast<DWORD>(appdata.size()));
+    if (length == 0 || length >= appdata.size()) return;
+    std::swprintf(directory_.data(), directory_.size(), L"%ls\\Transport Fever 3\\mf3",
+                  appdata.data());
+    CreateDirectoryW(directory_.data(), nullptr);
+  }
+
+  bool replace(std::string_view name, std::span<const std::uint8_t> data) noexcept override {
+    if (!configured() || name.empty() || name.size() > 64) return false;
+    std::array<wchar_t, 80> wide{};
+    for (std::size_t i = 0; i < name.size(); ++i) wide[i] = static_cast<wchar_t>(name[i]);
+    std::array<wchar_t, 1024> target{};
+    std::array<wchar_t, 1024> temporary{};
+    std::swprintf(target.data(), target.size(), L"%ls\\%ls", directory_.data(), wide.data());
+    std::swprintf(temporary.data(), temporary.size(), L"%ls.tmp", target.data());
+    const HANDLE file = CreateFileW(temporary.data(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    std::size_t done = 0;
+    while (ok && done < data.size()) {
+      const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, 1U << 20U));
+      DWORD written = 0;
+      ok = WriteFile(file, data.data() + done, chunk, &written, nullptr) != FALSE && written > 0;
+      done += written;
+    }
+    ok = ok && FlushFileBuffers(file) != FALSE;
+    CloseHandle(file);
+    ok = ok && MoveFileExW(temporary.data(), target.data(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!ok) DeleteFileW(temporary.data());
+    return ok;
+  }
+
+ private:
+  std::array<wchar_t, 512> directory_{};
+};
 
 class WinEnv final : public ISyncEnv {
  public:
@@ -196,6 +249,13 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
 
 }  // namespace
 
+void dump_flight_at_exit() noexcept {
+  SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+  if (runtime == nullptr || g_dumper == nullptr) return;
+  // The process is ending: the pump and the dumper's thread are gone, nothing is waited for.
+  static_cast<void>(g_dumper->write_now(runtime->recorder(), "game closed"));
+}
+
 core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                                  const BridgeConfig& config) noexcept {
   try {
@@ -231,6 +291,16 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     options.intercept = config.sync_intercept;
     options.steps_per_tick_1x = config.sync_steps_per_tick;
     options.input_delay_ticks = config.sync_input_delay;
+    // The black box goes to disk when the session ends and when the game closes
+    // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.
+    static WinFileSink sink;
+    sink.configure();
+    if (sink.configured()) {
+      g_dumper = new FlightDumper(sink, GetCurrentProcessId(),  // NOLINT: never destroyed
+                                  [](const std::string& line) { g_log(line.c_str()); });
+    } else {
+      log("sync WARNING: no %APPDATA%, the black box will not be written to disk");
+    }
     // Created in pass-through (the gate intercepts only once the session runs).
     auto* runtime = new SyncRuntime(std::move(options), env, original, read_memory, write_memory,
                                     current_thread);  // NOLINT: never destroyed
@@ -240,6 +310,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (!hook) return refuse(log, core::Errc::BadValue, "hook could not be created");
     // The trampoline must be published before the first detour call.
     g_hook = new safetyhook::InlineHook(std::move(*hook));
+    runtime->set_flight_dumper(g_dumper);
     g_runtime.store(runtime, std::memory_order_release);
     if (!g_hook->enable()) {
       g_runtime.store(nullptr, std::memory_order_release);

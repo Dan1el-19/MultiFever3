@@ -12,14 +12,16 @@ mf3_enable_tidy(mf3_resolver)
 
 # Game side of the lockstep stitch (deferral of Add, ports, runtime): portable, tested
 # without the game. Linked into mf3_activate on Windows.
+find_package(Threads REQUIRED)
 add_library(mf3_syncbridge STATIC
   src/deferred_add.cpp
+  src/flight_dump.cpp
   src/sync_ports.cpp
   src/sync_runtime.cpp)
 add_library(mf3::syncbridge ALIAS mf3_syncbridge)
 target_include_directories(mf3_syncbridge PUBLIC include)
 target_link_libraries(mf3_syncbridge
-  PUBLIC mf3::resolver mf3::sync mf3::net
+  PUBLIC mf3::resolver mf3::sync mf3::net Threads::Threads
   PRIVATE mf3_warnings)
 mf3_enable_tidy(mf3_syncbridge)
 

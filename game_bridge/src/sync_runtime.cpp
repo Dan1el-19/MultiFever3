@@ -322,6 +322,8 @@ void SyncRuntime::stop(std::string_view reason) noexcept {
         "; pending commands released: " + number(released));
     if (host_) host_->shutdown();
     if (client_) client_->disconnect();
+    // After the shutdown, so the sums that arrived during it are in the record.
+    if (dumper_ != nullptr) dumper_->submit(recorder_, reason);
   } catch (...) {  // NOLINT(bugprone-empty-catch): shutting down anyway
   }
 }

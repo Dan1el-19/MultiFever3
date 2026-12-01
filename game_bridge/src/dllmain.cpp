@@ -16,6 +16,7 @@
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/module_image.hpp"
 #include "mf3/bridge/rotating_log.hpp"
+#include "mf3/bridge/sync_hook.hpp"
 
 namespace {
 
@@ -116,6 +117,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   // A non-null `reserved` on detach means the process is exiting.
   if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
     mf3::bridge::dump_command_counts_at_exit();
+    mf3::bridge::dump_flight_at_exit();
   }
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
   DisableThreadLibraryCalls(instance);

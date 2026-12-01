@@ -143,3 +143,14 @@ Testy: `tests/bridge/test_sync_runtime.cpp` (`pause: ticks go on...`), `test_syn
 ### 11.6. Wątki
 
 Detour wywołuje bramkę na wątku, który woła `Add` (UI). Runtime, sesja i `SyncDriver` żyją na wątku UI (pętla z 11.1); jedyne wejście z innych wątków to bramka i sklep odroczeń (mutexy). Wątek pomocniczy tylko budzi wątek UI i raz szuka okna gry. Jeśli okno gry nie zostanie znalezione, pętla nie startuje, sesja się nie zaczyna, a detour przepuszcza wszystko.
+
+### 11.7. Czarna skrzynka na dysku (`flight_dump`)
+
+Bez zapisu `FlightRecorder` na dysk `tools/mf3_logdiff` nie widzi sum stanu (`docs/LOGDIFF.md` §4 pkt 1). Zapis robi `FlightDumper` (`game_bridge/src/flight_dump.cpp`, przenośny, dysk za `IFileSink`):
+
+- **Pliki** w `%APPDATA%\Transport Fever 3\mf3\`: `flight_<pid>.mf3l` (`FlightRecorder::serialize()`, MF3L v1) i `flight_<pid>.txt` (`format_text()`). `<pid>` w nazwie, bo dwie instancje dzielą katalog. Rejestrator trzyma wszystko (pojemność 0), więc plik obejmuje całą sesję.
+- **Kiedy:** (1) przy końcu sesji, czyli w `SyncRuntime::stop()`: tamtędy przechodzi `Halted` po desyncu, utrata połączenia, zmiana świata i ręczny stop; (2) przy zamknięciu gry (`DllMain`, `DLL_PROCESS_DETACH` z `reserved != nullptr`, `dump_flight_at_exit`), jeśli sesja jeszcze trwa albo od ostatniego zapisu przybyły rekordy. Ten sam stan nie jest zapisywany drugi raz.
+- **Wątki:** wątek UI w `stop()` tylko kopiuje rejestrator do pamięci (`submit`); serializację i zapis robi własny wątek `FlightDumper`, więc gra nie czeka na dysk. Przy zamknięciu procesu inne wątki już nie żyją i nowego nie da się uruchomić, więc `write_now` pisze na wątku wołającym (i rezygnuje, gdy blokada zapisu jest zajęta, zamiast czekać).
+- **Atomowość:** zapis do `<plik>.tmp` + `MoveFileEx(REPLACE_EXISTING)`; przerwanie w środku nie zostawia połowy pliku.
+- **Błędy:** brak `%APPDATA%`, błąd dysku albo rekord za duży na format (`serialize` → `TooLarge`; wtedy powstaje tylko `.txt`) trafiają do `bridge.log` (`sync: flight record written ... INCOMPLETE`) i do liczników; gra idzie dalej.
+- **Granice:** nie ma zapisu okresowego, więc twarde zabicie procesu (crash, kill) w środku sesji nie zostawia pliku; zapis okresowy to ewentualny następny krok. Sumy `sim_tick` to dziś liczba zamówionych kroków (`LOGDIFF.md` §4 pkt 2), prawdziwe sumy stanu czekają na `IStateSampler`. **Nie sprawdzone w grze** (część Windows: kompilacja sprawdzona mingw, logika w testach `test_flight_dump.cpp`).

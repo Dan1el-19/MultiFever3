@@ -23,6 +23,7 @@
 
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/deferred_add.hpp"
+#include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 #include "mf3/net/session.hpp"
 #include "mf3/net/tcp_transport.hpp"
@@ -75,6 +76,11 @@ class SyncRuntime {
 
   void set_ui_thread(std::uint32_t id) noexcept { classifier_.set_ui_thread(id); }
 
+  // Where the black box goes when the session ends (`stop`, which a halt on a desync also
+  // goes through): a copy is handed over, the disk is written by the dumper's own thread.
+  // Not owned; must outlive the runtime. Set before the first pump.
+  void set_flight_dumper(FlightDumper* dumper) noexcept { dumper_ = dumper; }
+
   // The Add detour asks here. Never throws.
   [[nodiscard]] mf3::sync::Verdict on_add(const AddCall& call) noexcept;
 
@@ -117,6 +123,7 @@ class SyncRuntime {
   GameClock clock_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
+  FlightDumper* dumper_ = nullptr;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
   bool in_pump_ = false;
