@@ -4,6 +4,7 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 ## 1. Kolejność czytania
 
+0. `docs/HANDOFF.md`: stan prac, historia decyzji, plan, ryzyka, kolejne kroki.
 1. `AGENTS.md`: zakazy, clean-room, build.
 2. Ten plik: znajdź zadanie w tabeli routingu (sekcja 4).
 3. Specyfikacje: `docs/ARCHITECTURE.md` (decyzje, fazy), `docs/PROTOCOL.md` (ramki), `docs/SPIKE.md` (fakty do weryfikacji w grze).
