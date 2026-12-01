@@ -19,9 +19,14 @@ constexpr std::uint32_t kExecutable = 0x20000000;
 constexpr int kMaxUnwindChain = 32;
 // x64 opcodes and ModRM bytes; typed so they convert to uint8_t without warnings.
 constexpr std::uint8_t kCallRel32 = 0xE8;
+constexpr std::uint8_t kJmpRel32 = 0xE9;
 constexpr std::uint8_t kGroup5 = 0xFF;
 constexpr std::uint8_t kCallRipMemory = 0x15;
 constexpr std::uint8_t kJmpRipMemory = 0x25;
+// A `boost::function` thunk is a few instructions: its jump starts this close.
+constexpr std::uint32_t kMaxThunkPrefix = 15;
+constexpr std::string_view kAddLambdaName = "CommandList::Add::<lambda_1>::operator ()";
+constexpr std::string_view kCrossCheckFile = "Bulldozer.cpp";
 
 // Bounds-checked little-endian reads; out of range reads yield nothing.
 class Image {
@@ -80,6 +85,7 @@ struct RuntimeFunction {
 
 struct Layout {
   std::vector<Range> code;
+  std::vector<Range> data;  // every non-executable section
   std::uint32_t import_dir = 0;
   std::uint32_t exception_dir = 0;
   std::uint32_t exception_size = 0;
@@ -101,12 +107,13 @@ Result<Layout> parse_headers(const Image& image) {
   for (std::uint16_t i = 0; i < sections; ++i) {
     const std::uint64_t header = optional + optional_size + 40ULL * i;
     if (!image.read(header, 40)) return fail(Errc::BadValue);
-    if ((image.u32(header + 36) & kExecutable) == 0) continue;
+    const bool executable = (image.u32(header + 36) & kExecutable) != 0;
     const std::uint64_t begin = image.u32(header + 12);
     const std::uint64_t end = std::min<std::uint64_t>(begin + image.u32(header + 8), image.size());
     if (begin < end) {
-      layout.code.push_back(
-          {.begin = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(end)});
+      (executable ? layout.code : layout.data)
+          .push_back(
+              {.begin = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(end)});
     }
   }
   return layout;
@@ -218,7 +225,147 @@ bool takes_address_of(const Image& image, const std::vector<Range>& body, std::u
   return false;
 }
 
+// RVAs of the NUL terminated strings in the data sections for which `match`
+// holds and that contain `needle`.
+template <class Match>
+std::set<std::uint32_t> find_strings(std::span<const std::byte> bytes, const Layout& layout,
+                                     std::string_view needle, Match match) {
+  std::set<std::uint32_t> found;
+  const std::string_view all(reinterpret_cast<const char*>(bytes.data()),  // NOLINT: bytes as text
+                             bytes.size());
+  for (const Range& range : layout.data) {
+    const std::string_view section = all.substr(range.begin, range.end - range.begin);
+    for (auto at = section.find(needle); at != std::string_view::npos;
+         at = section.find(needle, at + 1)) {
+      std::size_t start = at;
+      while (start > 0 && section[start - 1] != '\0') --start;
+      const std::size_t end = section.find('\0', at);
+      if (end == std::string_view::npos) break;
+      if (match(section.substr(start, end - start))) {
+        found.insert(range.begin + static_cast<std::uint32_t>(start));
+      }
+    }
+  }
+  return found;
+}
+
+// Functions that take the address of one of `targets` with `lea`.
+std::set<std::uint32_t> functions_taking(const Image& image, const Layout& layout,
+                                         const Functions& functions,
+                                         const std::set<std::uint32_t>& targets) {
+  std::set<std::uint32_t> owners;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 7 <= range.end; ++at) {
+      if (image.u8(at + 1) != 0x8D) continue;
+      const std::uint8_t rex = image.u8(at);
+      if ((rex != 0x48 && rex != 0x4C) || (unsigned{image.u8(at + 2)} & 0xC7U) != 0x05U) continue;
+      if (!targets.contains(image.rel32_target(static_cast<std::uint32_t>(at + 3)))) continue;
+      if (const auto owner = functions.owner(static_cast<std::uint32_t>(at))) owners.insert(*owner);
+    }
+  }
+  return owners;
+}
+
+// Sites of `call rel32` and `jmp rel32` to `target`.
+std::vector<std::uint32_t> branches_to(const Image& image, const Layout& layout,
+                                       std::uint32_t target) {
+  std::vector<std::uint32_t> sites;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      if (image.rel32_target(rva + 1) == target) sites.push_back(rva);
+    }
+  }
+  return sites;
+}
+
+// Other functions with a direct call or tail jump to `target`.
+std::set<std::uint32_t> callers_of(const Image& image, const Layout& layout,
+                                   const Functions& functions, std::uint32_t target) {
+  std::set<std::uint32_t> callers;
+  for (const std::uint32_t site : branches_to(image, layout, target)) {
+    const auto owner = functions.owner(site);
+    if (owner && *owner != target) callers.insert(*owner);
+  }
+  return callers;
+}
+
+// The single element of `candidates`; NotFound or Ambiguous otherwise.
+template <class Container>
+Result<std::uint32_t> only(const Container& candidates) {
+  if (candidates.empty()) return fail(Errc::NotFound);
+  if (candidates.size() > 1) return fail(Errc::Ambiguous);
+  return std::uint32_t{*candidates.begin()};
+}
+
 }  // namespace
+
+core::Result<CommandAddTargets> resolve_command_list_add(std::span<const std::byte> bytes,
+                                                         std::uint64_t image_base,
+                                                         const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  const auto names = find_strings(bytes, *layout, kAddLambdaName,
+                                  [](std::string_view s) { return s == kAddLambdaName; });
+  const auto lambda = only(functions_taking(image, *layout, functions, names));
+  if (!lambda) return stop(lambda.error(), "lambda name string");
+
+  const auto jump = only(branches_to(image, *layout, *lambda));
+  if (!jump) return stop(jump.error(), "jump to the lambda");
+
+  // Pointers in the data sections to the thunk that ends in that jump.
+  std::vector<std::uint32_t> slots;
+  for (const Range& range : layout->data) {
+    const std::uint64_t first = (std::uint64_t{range.begin} + 7) & ~std::uint64_t{7};
+    for (std::uint64_t at = first; at + 8 <= range.end; at += 8) {
+      const std::uint64_t pointed = image.u64(at) - image_base;
+      if (pointed <= *jump && *jump - pointed <= kMaxThunkPrefix) {
+        slots.push_back(static_cast<std::uint32_t>(at));
+      }
+    }
+  }
+  const auto slot = only(slots);
+  if (!slot) return stop(slot.error(), "pointer to the thunk");
+  if (*slot < 8) return stop(Errc::NotFound, "pointer to the thunk");
+
+  // The invoker is the second field of the vtable; code refers to the first.
+  const auto builder = only(functions_taking(image, *layout, functions, {*slot - 8}));
+  if (!builder) return stop(builder.error(), "function using the vtable");
+  const auto wrapper = only(callers_of(image, *layout, functions, *builder));
+  if (!wrapper) return stop(wrapper.error(), "caller of the vtable user");
+  const auto add = only(callers_of(image, *layout, functions, *wrapper));
+  if (!add) return stop(add.error(), "caller of the caller");
+  if (*add == *lambda || *add == *builder || *add == *wrapper) {
+    return stop(Errc::NotFound, "call chain loops");
+  }
+
+  const auto callers = callers_of(image, *layout, functions, *add);
+  if (callers.size() < kMinAddCallers) return stop(Errc::NotFound, "too few callers");
+
+  const auto paths = find_strings(bytes, *layout, kCrossCheckFile, [](std::string_view s) {
+    if (!s.ends_with(kCrossCheckFile)) return false;
+    if (s.size() == kCrossCheckFile.size()) return true;
+    const char before = s[s.size() - kCrossCheckFile.size() - 1];
+    return before == '\\' || before == '/';
+  });
+  const auto bulldozer = functions_taking(image, *layout, functions, paths);
+  if (std::ranges::none_of(bulldozer, [&](std::uint32_t f) { return callers.contains(f); })) {
+    return stop(Errc::NotFound, "no Bulldozer.cpp function calls it");
+  }
+
+  return CommandAddTargets{.add_rva = *add,
+                           .lambda_rva = *lambda,
+                           .callers = static_cast<std::uint32_t>(callers.size())};
+}
 
 core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes) {
   const Image image(bytes);

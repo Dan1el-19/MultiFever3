@@ -1,40 +1,109 @@
-// Developer tool: runs the resolver on a game executable without starting it.
+// Developer tool: runs the resolvers on a game executable without starting it.
 // Usage: mf3_resolve_check <path to TransportFever3.exe>
 
-#include <windows.h>
-
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <vector>
 
-#include "mf3/bridge/module_image.hpp"
 #include "mf3/bridge/symbol_resolver.hpp"
+
+namespace {
+
+struct MappedFile {
+  std::vector<std::byte> image;  // offset == RVA
+  std::uint64_t base = 0;        // preferred base: nothing is relocated
+};
+
+template <class T>
+T load(const std::vector<char>& file, std::size_t at) {
+  T value{};
+  if (at <= file.size() && file.size() - at >= sizeof value) {
+    std::memcpy(&value, file.data() + at, sizeof value);
+  }
+  return value;
+}
+
+// Lays the sections of a PE32+ file out like the loader does, without
+// relocating or executing anything.
+std::optional<MappedFile> map_file(const std::filesystem::path& path) {
+  std::ifstream stream(path, std::ios::binary);
+  const std::vector<char> file{std::istreambuf_iterator<char>(stream), {}};
+  const std::size_t pe = load<std::uint32_t>(file, 0x3C);
+  const std::size_t optional = pe + 24;
+  if (load<std::uint16_t>(file, 0) != 0x5A4D || load<std::uint16_t>(file, optional) != 0x20B) {
+    return std::nullopt;
+  }
+  MappedFile mapped;
+  mapped.base = load<std::uint64_t>(file, optional + 24);
+  mapped.image.resize(load<std::uint32_t>(file, optional + 56));
+  const auto copy = [&](std::size_t to, std::size_t from, std::size_t size) {
+    if (from >= file.size() || to >= mapped.image.size()) return;
+    size = std::min({size, file.size() - from, mapped.image.size() - to});
+    std::memcpy(mapped.image.data() + to, file.data() + from, size);
+  };
+  copy(0, 0, load<std::uint32_t>(file, optional + 60));
+  const std::size_t sections = optional + load<std::uint16_t>(file, pe + 20);
+  for (std::uint16_t i = 0; i < load<std::uint16_t>(file, pe + 6); ++i) {
+    const std::size_t header = sections + 40ULL * i;
+    copy(load<std::uint32_t>(file, header + 12), load<std::uint32_t>(file, header + 20),
+         std::min(load<std::uint32_t>(file, header + 8), load<std::uint32_t>(file, header + 16)));
+  }
+  return mapped;
+}
+
+long long elapsed_ms(std::chrono::steady_clock::time_point since) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                               since)
+      .count();
+}
+
+void print_error(const char* target, mf3::core::Errc error, long long ms) {
+  const auto reason = mf3::core::to_string(error);
+  std::printf("%s: %.*s (%lld ms)\n", target, static_cast<int>(reason.size()), reason.data(), ms);
+}
+
+}  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   if (argc != 2) {
     std::puts("usage: mf3_resolve_check <exe>");
     return 2;
   }
-  // Mapped like the loader maps it (offset == RVA), but never executed.
-  const HMODULE mapped =
-      LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
-  if (mapped == nullptr) {
-    std::printf("cannot map the file, error %lu\n", GetLastError());
+  const auto mapped = map_file(argv[1]);
+  if (!mapped) {
+    std::puts("not a readable PE32+ file");
     return 2;
   }
-  auto* base = reinterpret_cast<void*>(reinterpret_cast<ULONG_PTR>(mapped) & ~ULONG_PTR{3});
+  int status = 0;
 
-  const auto begin = std::chrono::steady_clock::now();
-  const auto found = mf3::bridge::resolve_makeseed(mf3::bridge::module_image(base));
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::steady_clock::now() - begin)
-                      .count();
-  if (!found) {
-    const auto reason = mf3::core::to_string(found.error());
-    std::printf("makeseed: %.*s (%lld ms)\n", static_cast<int>(reason.size()), reason.data(),
-                static_cast<long long>(ms));
-    return 1;
+  auto begin = std::chrono::steady_clock::now();
+  const auto seed = mf3::bridge::resolve_makeseed(mapped->image);
+  if (seed) {
+    std::printf("makeseed rva=0x%x lua_newstate rva=0x%x (%lld ms)\n", seed->makeseed_rva,
+                seed->lua_newstate_rva, elapsed_ms(begin));
+  } else {
+    print_error("makeseed", seed.error(), elapsed_ms(begin));
+    status = 1;
   }
-  std::printf("makeseed rva=0x%x lua_newstate rva=0x%x (%lld ms)\n", found->makeseed_rva,
-              found->lua_newstate_rva, static_cast<long long>(ms));
-  return 0;
+
+  begin = std::chrono::steady_clock::now();
+  const char* step = "";
+  const auto add = mf3::bridge::resolve_command_list_add(mapped->image, mapped->base, &step);
+  if (add) {
+    std::printf("CommandList::Add rva=0x%x lambda rva=0x%x callers=%u (%lld ms)\n", add->add_rva,
+                add->lambda_rva, add->callers, elapsed_ms(begin));
+  } else {
+    std::printf("CommandList::Add failed at: %s\n", step);
+    print_error("CommandList::Add", add.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  return status;
 }

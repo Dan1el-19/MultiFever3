@@ -1,5 +1,5 @@
 # Portable part of the bridge: tested on every platform.
-add_library(mf3_resolver STATIC src/symbol_resolver.cpp)
+add_library(mf3_resolver STATIC src/command_capture.cpp src/symbol_resolver.cpp)
 add_library(mf3::resolver ALIAS mf3_resolver)
 target_include_directories(mf3_resolver PUBLIC include)
 target_link_libraries(mf3_resolver PUBLIC mf3::core PRIVATE mf3_warnings)
@@ -7,7 +7,7 @@ mf3_enable_tidy(mf3_resolver)
 
 if(WIN32)
   find_package(safetyhook CONFIG REQUIRED)
-  add_library(mf3_activate STATIC src/activate.cpp)
+  add_library(mf3_activate STATIC src/activate.cpp src/command_log.cpp)
   add_library(mf3::activate ALIAS mf3_activate)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver

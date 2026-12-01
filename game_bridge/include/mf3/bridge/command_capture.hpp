@@ -1,0 +1,123 @@
+#pragma once
+
+// Diagnostic snapshot of one `CommandList::Add` call: what is copied out of the
+// game and how it is printed. Read only; the game memory is reached through a
+// caller-supplied reader that reports unreadable addresses.
+//
+// The layout constants come from static analysis of build 40444
+// (docs/spike_40444.md §8). They are used for logging only, never to find a hook
+// target, and every read is checked, so a changed layout yields odd log lines,
+// not a fault.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace mf3::bridge {
+
+constexpr std::size_t kCommandSize = 0x38;
+// `Command` +0 points to the std::variant with the command data.
+constexpr std::size_t kCommandDataSize = 0x9C0;
+constexpr std::size_t kCommandTypeOffset = 0x9B8;
+// `Command` +8: std::vector with 16 byte elements.
+constexpr std::size_t kVectorElementSize = 16;
+constexpr std::size_t kMaxVectorElements = 16;
+// Object a captured pointer leads to, when its first qword points into the image.
+constexpr std::size_t kMaxIndirect = 64;
+constexpr std::uint8_t kUnknownType = 0xFF;
+constexpr std::uint32_t kOutsideImage = 0xFFFFFFFF;
+
+// Copies `size` bytes at `address`; false when any of them cannot be read.
+using ReadFn = bool (*)(std::uint64_t address, void* out, std::size_t size) noexcept;
+
+// Registers and stack arguments at the entry of `CommandList::Add`.
+struct AddCall {
+  std::uint64_t list = 0;            // rcx: this
+  std::uint64_t command = 0;         // r8: Command&
+  std::uint64_t callback = 0;        // r9: std::function<void(const Command&)>&
+  std::uint64_t progress = 0;        // 5th argument: weak_ptr<CmdProgress>*
+  std::uint64_t return_address = 0;  // [rsp]
+};
+
+struct Indirect {
+  std::uint32_t offset = 0;  // byte offset of the pointer
+  bool in_data = false;      // in the variant data, otherwise in the Command
+  std::uint64_t vtable = 0;  // first qword of the pointed-to object
+};
+
+struct CommandSample {
+  AddCall call;
+  std::uint64_t sequence = 0;
+  std::uint32_t thread = 0;
+  std::uint32_t caller_rva = kOutsideImage;
+  std::uint32_t sample = 0;
+  std::uint8_t type = kUnknownType;
+
+  bool command_read = false;
+  std::array<std::byte, kCommandSize> command{};
+  std::uint64_t data_address = 0;
+  bool data_read = false;
+  std::array<std::byte, kCommandDataSize> data{};
+
+  std::uint64_t vector_count = 0;
+  std::size_t vector_bytes = 0;
+  std::array<std::byte, kVectorElementSize * kMaxVectorElements> vector{};
+
+  std::uint64_t callback_vtable = 0;
+  std::array<std::uint64_t, 2> progress{};
+
+  std::size_t indirect_count = 0;
+  std::array<Indirect, kMaxIndirect> indirect{};
+};
+
+// Index of the active variant alternative, kUnknownType if unreadable.
+[[nodiscard]] std::uint8_t read_command_type(std::uint64_t command, ReadFn read) noexcept;
+
+// Fills the memory snapshot of `sample` from `sample.call`. `image_base` and
+// `image_size` delimit the game module.
+void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
+                     ReadFn read) noexcept;
+
+// MSVC RTTI: name of the class whose vtable is at `vtable` (an address inside the
+// mapped `image` that starts at `image_base`). Empty when it is not a vtable.
+[[nodiscard]] std::string_view rtti_type_name(std::span<const std::byte> image,
+                                              std::uint64_t image_base,
+                                              std::uint64_t vtable) noexcept;
+
+// The log block of one sample: several lines, each ended by '\n'.
+[[nodiscard]] std::string format_sample(const CommandSample& sample,
+                                        std::span<const std::byte> image, std::uint64_t image_base,
+                                        std::uint32_t samples_per_key);
+
+// Counts calls per (caller, command type) in a fixed table: no allocation, so the
+// counts can still be read while the process shuts down. Not thread safe.
+class CommandSampler {
+ public:
+  static constexpr std::size_t kCapacity = 1024;
+  static constexpr std::uint32_t kSamplesPerKey = 3;
+
+  struct Entry {
+    std::uint32_t caller = 0;
+    std::uint8_t type = 0;
+    std::uint64_t count = 0;
+  };
+
+  // Calls recorded so far for this key including this one; 0 when the table is
+  // full and the key is new.
+  std::uint64_t record(std::uint32_t caller, std::uint8_t type) noexcept;
+
+  [[nodiscard]] std::span<const Entry> entries() const noexcept {
+    return std::span(entries_).first(used_);
+  }
+  [[nodiscard]] std::uint64_t total() const noexcept { return total_; }
+
+ private:
+  std::array<Entry, kCapacity> entries_{};
+  std::size_t used_ = 0;
+  std::uint64_t total_ = 0;
+};
+
+}  // namespace mf3::bridge

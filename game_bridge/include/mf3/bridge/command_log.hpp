@@ -1,0 +1,32 @@
+#pragma once
+
+// Windows only: diagnostic hook on `CommandList::Add` that logs the player's
+// commands. It only reads. It is not a critical target: when it cannot be
+// installed the failure is logged and the rest of the bridge keeps working.
+
+#include <cstddef>
+#include <span>
+#include <string_view>
+
+#include "mf3/bridge/activate.hpp"
+#include "mf3/bridge/symbol_resolver.hpp"
+
+namespace mf3::bridge {
+
+// Receives a block of '\n' terminated lines. Called from the writer thread (and
+// from flush_command_log), never from the hooked game thread.
+using SinkFn = void (*)(std::string_view block) noexcept;
+
+// Resolves `CommandList::Add` in `image` (a module mapped in this process) and
+// installs the hook. Succeeds at most once per process.
+[[nodiscard]] core::Result<CommandAddTargets> activate_command_log(std::span<std::byte> image,
+                                                                   LogFn log, SinkFn sink) noexcept;
+
+// Writes the queued samples and the call counts now.
+void flush_command_log() noexcept;
+
+// For DLL_PROCESS_DETACH at process exit: writes the call counts only, without
+// allocating and without waiting for a lock that a terminated thread may hold.
+void dump_command_counts_at_exit() noexcept;
+
+}  // namespace mf3::bridge
