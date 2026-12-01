@@ -60,7 +60,12 @@ end
 
 local function default_ctx(ctx)
   ctx = ctx or {}
-  if not ctx.list_len then ctx.list_len = function(l) return #l end end
+  if not ctx.list_len then
+    ctx.list_len = function(l)
+      if type(l) == "table" then return #l end
+      return nil
+    end
+  end
   if not ctx.list_get then ctx.list_get = function(l, i) return l[i] end end
   return ctx
 end
@@ -453,6 +458,7 @@ local function build_struct(api, name, value, ctx)
   local def = schema.structs[name]
   local ctor, err = resolve(api, def.ctor)
   if ctor == nil then return nil, err end
+  if safe_get(ctor, "new") == nil then return nil, "brak api.type." .. def.ctor .. ".new" end
   local obj
   if def.new == "positional" then
     local args = {}
@@ -542,7 +548,8 @@ function M.replay(api, bytes, ctx)
   local d, err = M.decode(bytes, ctx)
   if not d then return nil, err end
   local c = schema.by_id[d.id]
-  local args, e2 = M.build_args(api, d, ctx)
+  local built, args, e2 = pcall(M.build_args, api, d, ctx)
+  if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(args) end
   if not args then return nil, e2 end
   local holder = c.debug and api.cmd.debug or api.cmd
   local maker = holder and holder[c.maker]

@@ -88,4 +88,18 @@ function M.make(t, rng, c, alias_index)
   return data, values
 end
 
+--- Odwrotność make: z wartości po nazwach pól buduje dane takie jak z getterów
+--- (pole `sub` zawijane, nazwa gettera = pierwsza z listy `get`).
+function M.data_from_values(c, values)
+  local data = {}
+  for _, f in ipairs(c.fields) do
+    local v = values[f.name]
+    if v ~= nil then
+      local key = (f.get or { f.name })[1]
+      if f.sub then data[key] = { [f.sub] = v } else data[key] = v end
+    end
+  end
+  return data
+end
+
 return M
