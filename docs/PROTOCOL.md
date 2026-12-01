@@ -122,7 +122,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | `0x0206` | `RESYNC_READY` | C→H | `u64 transfer_id`, `u8 status` (`1 = LOADED_OK`, `0 = LOAD_FAILED`) |
 | `0x0207` | `RESYNC_ABORT` | H↔C | `u64 transfer_id`, `u16 reason_code` (jak `DISCONNECT`) |
 
-- `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`.
+- `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`, `4 = vehicles`, `5 = lines`, `6 = construction`, `7 = lua`, `0x100 = exec_digest` (skrót wykonanych komend, liczony przez `sync/`; `docs/SYNC_DESIGN.md` §7). Zmiana tylko wartości `sum_id`, format ramki bez zmian.
 - Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zatrzymuje emisję kolejnych ticków, zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i docelowo startuje resync całej sesji (sekcja 6). **Uwaga implementacyjna:** kodeki `RESYNC_*` istnieją w `core/`, ale **maszyna stanu resyncu po desyncu nie jest jeszcze zaimplementowana w `net/`** — obecnie po wykryciu desyncu host zatrzymuje symulację (`desync_detected = true`) i rozsyła `DESYNC_NOTICE`, a klient przechodzi w stan `DESYNCED` z otwartym połączeniem.
 - Zakres `0x03xx` zarezerwowany na v2 (Merkle), `0x0105` na v2 (PID).
 
