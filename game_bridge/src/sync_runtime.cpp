@@ -275,6 +275,22 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
     return;
   }
   log_status(now);
+  dump_flight_periodically();
+}
+
+void SyncRuntime::dump_flight_periodically() {
+  if (dumper_ == nullptr || opt_.flight_dump_every_ticks == 0) return;
+  const auto tick = driver_->last_completed_tick();
+  if (!tick) return;
+  if (!next_flight_dump_) next_flight_dump_ = *tick + opt_.flight_dump_every_ticks;
+  if (*tick < *next_flight_dump_) return;
+  next_flight_dump_ = *tick + opt_.flight_dump_every_ticks;
+  dumper_->submit(recorder_, "periodic");
+}
+
+void SyncRuntime::dump_flight_now(std::string_view reason) noexcept {
+  if (dumper_ == nullptr) return;
+  dumper_->write_now(recorder_, reason);
 }
 
 void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {

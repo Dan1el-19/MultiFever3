@@ -18,9 +18,4 @@ namespace mf3::bridge {
 [[nodiscard]] core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                                                const BridgeConfig& config) noexcept;
 
-// Called when the process exits (DllMain, process detach): writes the black box of a
-// session that is still running, on the calling thread (flight_dump.hpp). Does nothing when
-// sync is off, the recorder is empty or the same content is already on disk.
-void dump_flight_at_exit() noexcept;
-
 }  // namespace mf3::bridge

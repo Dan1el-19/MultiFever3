@@ -256,3 +256,74 @@ TEST_CASE("a halted session is dumped with its DESYNC note", "[flight][runtime][
   REQUIRE(back);
   CHECK(back->desync().has_value());
 }
+
+TEST_CASE("the runtime hands the black box over now and then, so a crash leaves a file",
+          "[flight][runtime]") {
+  struct Env final : ISyncEnv {
+    std::optional<std::int64_t> counter = 1000;
+    std::optional<std::int64_t> update_count() noexcept override { return counter; }
+    void log(std::string_view) noexcept override {}
+    void world_nonce(std::uint64_t) noexcept override {}
+  } env;
+  FakeOriginal original;
+  SyncOptions options;
+  options.mode = mf3::bridge::SyncMode::Loopback;
+  options.sum_interval_ticks = 5;
+  options.flight_dump_every_ticks = 20;
+  SyncRuntime runtime(std::move(options), env, original, real_read, real_write, ui_thread);
+  runtime.set_ui_thread(1);
+  MemorySink sink;
+  FlightDumper dumper(sink, 31, no_log());
+  runtime.set_flight_dumper(&dumper);
+
+  mf3::sync::TimeMs now = 0;
+  auto run = [&](int steps) {
+    for (int s = 0; s < steps; ++s) {
+      now += 50;
+      ++*env.counter;
+      runtime.pump(now);
+    }
+  };
+  run(10);  // a few ticks: not yet
+  dumper.wait_idle();
+  CHECK(sink.files.empty());
+  run(600);  // 5 Hz: many ticks
+  dumper.wait_idle();
+  REQUIRE(sink.files.count("flight_31.mf3l") == 1);
+  CHECK(runtime.status().state == RuntimeState::Running);  // the session was not touched
+  const auto written = dumper.stats().written;
+  CHECK(written >= 2);
+  CHECK(written < 20);  // every 20 ticks, not every pump
+
+  // The game is closing: written on the calling thread, once for the same content.
+  run(30);
+  dumper.wait_idle();
+  runtime.dump_flight_now("game closing");
+  CHECK(sink.writers.back() == std::this_thread::get_id());
+}
+
+TEST_CASE("no periodic dump when switched off", "[flight][runtime]") {
+  struct Env final : ISyncEnv {
+    std::optional<std::int64_t> counter = 1000;
+    std::optional<std::int64_t> update_count() noexcept override { return counter; }
+    void log(std::string_view) noexcept override {}
+    void world_nonce(std::uint64_t) noexcept override {}
+  } env;
+  FakeOriginal original;
+  SyncOptions options;
+  options.mode = mf3::bridge::SyncMode::Loopback;
+  options.flight_dump_every_ticks = 0;
+  SyncRuntime runtime(std::move(options), env, original, real_read, real_write, ui_thread);
+  runtime.set_ui_thread(1);
+  MemorySink sink;
+  FlightDumper dumper(sink, 32, no_log());
+  runtime.set_flight_dumper(&dumper);
+  mf3::sync::TimeMs now = 0;
+  for (int s = 0; s < 100; ++s) {
+    now += 50;
+    ++*env.counter;
+    runtime.pump(now);
+  }
+  dumper.wait_idle();
+  CHECK(sink.files.empty());
+}

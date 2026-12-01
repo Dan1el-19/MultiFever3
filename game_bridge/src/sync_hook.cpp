@@ -192,6 +192,14 @@ LRESULT CALLBACK get_message_proc(int code, WPARAM wparam, LPARAM lparam) {
   if (code >= 0) {
     g_wake_pending.store(false);
     SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+    // The game is closing: write the black box here, in the normal context of the UI
+    // thread, not in DllMain (loader lock, other modules may be gone). Whether the game
+    // sends WM_QUIT / WM_CLOSE through its message loop is not checked in the game; the
+    // periodic dump is the safety net.
+    if (runtime != nullptr && lparam != 0) {
+      const UINT message = reinterpret_cast<const MSG*>(lparam)->message;
+      if (message == WM_QUIT || message == WM_CLOSE) runtime->dump_flight_now("game closing");
+    }
     if (runtime != nullptr) {
       const DWORD last_error = GetLastError();
       runtime->pump(GetTickCount64());
@@ -248,13 +256,6 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
 }
 
 }  // namespace
-
-void dump_flight_at_exit() noexcept {
-  SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
-  if (runtime == nullptr || g_dumper == nullptr) return;
-  // The process is ending: the pump and the dumper's thread are gone, nothing is waited for.
-  static_cast<void>(g_dumper->write_now(runtime->recorder(), "game closed"));
-}
 
 core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                                  const BridgeConfig& config) noexcept {

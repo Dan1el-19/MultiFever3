@@ -45,6 +45,9 @@ struct SyncOptions {
   std::uint32_t input_delay_ticks = 2;
   std::uint32_t tick_rate_hz = 5;
   std::uint32_t sum_interval_ticks = 25;
+  // Hand the black box to the dumper every this many ticks (5 Hz: 300 = a minute), so a
+  // crash leaves a file; 0: only at the end of the session. Needs a dumper.
+  std::uint32_t flight_dump_every_ticks = 300;
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
@@ -81,6 +84,10 @@ class SyncRuntime {
   // Not owned; must outlive the runtime. Set before the first pump.
   void set_flight_dumper(FlightDumper* dumper) noexcept { dumper_ = dumper; }
 
+  // The game is closing (UI thread): writes the black box now, on this thread, because the
+  // process will not wait for a worker. Unchanged content is not written again.
+  void dump_flight_now(std::string_view reason) noexcept;
+
   // The Add detour asks here. Never throws.
   [[nodiscard]] mf3::sync::Verdict on_add(const AddCall& call) noexcept;
 
@@ -111,6 +118,7 @@ class SyncRuntime {
   void begin_driver();
   void handle(const mf3::sync::SyncEvent& event);
   void log_status(mf3::sync::TimeMs now);
+  void dump_flight_periodically();
   void say(const std::string& line) noexcept;
 
   SyncOptions opt_;
@@ -124,6 +132,7 @@ class SyncRuntime {
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   FlightDumper* dumper_ = nullptr;
+  std::optional<mf3::core::Tick> next_flight_dump_;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
   bool in_pump_ = false;
