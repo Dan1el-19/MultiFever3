@@ -40,6 +40,14 @@ void open_log() noexcept {
   CreateDirectoryW(directory.data(), nullptr);
   std::swprintf(g_log_path.data(), g_log_path.size(), L"%ls\\bridge.log", directory.data());
   std::swprintf(g_config_path.data(), g_config_path.size(), L"%ls\\config.txt", directory.data());
+  // MF3_CONFIG=<full path of a file> in the environment of one process replaces config.txt
+  // for that process: two game instances share %APPDATA% but need different `sync` modes.
+  Path override_path{};
+  const DWORD override_length = GetEnvironmentVariableW(L"MF3_CONFIG", override_path.data(),
+                                                        static_cast<DWORD>(override_path.size()));
+  if (override_length != 0 && override_length < override_path.size()) {
+    g_config_path = override_path;
+  }
   std::array<wchar_t, 1024> commands_path{};
   std::swprintf(commands_path.data(), commands_path.size(), L"%ls\\commands.log", directory.data());
   g_commands_log.configure(commands_path.data(), kCommandsLogLimit);

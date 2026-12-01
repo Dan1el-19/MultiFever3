@@ -89,7 +89,7 @@ Nie blokują zszycia; poprawiają dokładność.
 
 ## 11. Wpięcie w `mf3_bridge.dll`, etap A (stan: kod gotowy, testy w CI, **nie sprawdzone w grze**)
 
-Podstawa: `docs/re_notes/sync_spike_40444.md` (PR 12). Przełącznik w `mf3\config.txt`, **domyślnie wyłączony**: `sync=loopback|host|join` (inne wartości i brak klucza = wyłączone). Dodatkowe klucze: `sync_address` (join, domyślnie `127.0.0.1`), `sync_port` (27150), `sync_intercept=1` (host/join), `sync_steps_per_tick` (1), `sync_input_delay` (2).
+Podstawa: `docs/re_notes/sync_spike_40444.md` (PR 12). Przełącznik w `mf3\config.txt`, **domyślnie wyłączony**: `sync=loopback|host|join` (inne wartości i brak klucza = wyłączone). Zmienna środowiska `MF3_CONFIG=<pełna ścieżka pliku>` zastępuje `config.txt` dla jednego procesu (dwie instancje dzielą `%APPDATA%`, a potrzebują różnych trybów). Dodatkowe klucze: `sync_address` (join, domyślnie `127.0.0.1`), `sync_port` (27150), `sync_intercept=1` (host/join), `sync_steps_per_tick` (1), `sync_input_delay` (2).
 
 ### 11.1. Co jest zrobione
 
