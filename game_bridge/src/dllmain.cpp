@@ -78,6 +78,24 @@ void append_commands(std::string_view block) noexcept {
   CloseHandle(file);
 }
 
+// mf3\config.txt may contain "reseed=0"; reseeding is on without it.
+bool reseed_enabled() noexcept {
+  std::array<wchar_t, 1024> path{};
+  std::wcsncpy(path.data(), g_log_path.data(), path.size() - 1);
+  wchar_t* name = std::wcsrchr(path.data(), L'\\');
+  if (name == nullptr) return true;
+  std::wcsncpy(name + 1, L"config.txt",
+               path.size() - static_cast<std::size_t>(name + 1 - path.data()) - 1);
+  const HANDLE file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return true;
+  std::array<char, 1024> text{};
+  DWORD size = 0;
+  ReadFile(file, text.data(), static_cast<DWORD>(text.size() - 1), &size, nullptr);
+  CloseHandle(file);
+  return std::string_view(text.data(), size).find("reseed=0") == std::string_view::npos;
+}
+
 bool host_is_game() noexcept {
   Path path{};
   const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -107,7 +125,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   if (mf3::bridge::activate(image, mf3::bridge::kPocSeed, append_log)) {
     // Diagnostic only: its own failure is logged and leaves makeseed hooked.
     if (mf3::bridge::activate_command_log(image, append_log, append_commands)) {
-      static_cast<void>(mf3::bridge::activate_script_log(image, append_log));
+      if (mf3::bridge::activate_script_log(image, append_log) && reseed_enabled()) {
+        static_cast<void>(mf3::bridge::activate_reseed(image, append_log, 0));
+      }
     }
   }
   return TRUE;

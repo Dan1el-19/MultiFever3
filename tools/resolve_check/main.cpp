@@ -117,5 +117,22 @@ int wmain(int argc, wchar_t** argv) {
     print_error("scripts", scripts.error(), elapsed_ms(begin));
     status = 1;
   }
+  if (scripts) {
+    begin = std::chrono::steady_clock::now();
+    const auto reseed =
+        mf3::bridge::resolve_reseed_targets(mapped->image, mapped->base, *scripts, &step);
+    if (reseed) {
+      std::printf("reseed: %u callbacks, random call rva=0x%x randomseed call rva=0x%x (%lld ms)\n",
+                  reseed->callback_count, reseed->random_call_rva, reseed->random_seed_call_rva,
+                  elapsed_ms(begin));
+      for (std::uint32_t i = 0; i < reseed->callback_count; ++i) {
+        std::printf("  callback rva=0x%x\n", reseed->callbacks[i]);
+      }
+    } else {
+      std::printf("reseed failed at: %s\n", step);
+      print_error("reseed", reseed.error(), elapsed_ms(begin));
+      status = 1;
+    }
+  }
   return status;
 }

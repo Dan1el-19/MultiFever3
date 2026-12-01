@@ -29,6 +29,17 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 [[nodiscard]] core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image,
                                                               LogFn log) noexcept;
 
+// EXPERIMENTAL. Makes the draws of math.random in a script callback depend only
+// on the world, the script and the simulation counter: before a callback runs,
+// the generator of the Lua state it runs in is reseeded with
+// reseed_value(world nonce, script reference, counter), the first time the
+// callback draws (unless it seeds the generator itself). This WRITES to the
+// generator objects of the game. Needs the script log. Fail-closed: when a
+// target does not resolve nothing is hooked; a generator that does not look as
+// expected is left alone and counted.
+[[nodiscard]] core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn log,
+                                                          std::uint64_t world_nonce) noexcept;
+
 // Writes the queued samples and the call counts now.
 void flush_command_log() noexcept;
 

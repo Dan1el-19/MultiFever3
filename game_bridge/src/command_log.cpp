@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
@@ -12,6 +13,7 @@
 #include <string>
 
 #include "mf3/bridge/command_capture.hpp"
+#include "mf3/bridge/reseed.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -27,6 +29,9 @@ struct State {
   safetyhook::MidHook script_hook;
   safetyhook::MidHook update_hook;
   safetyhook::MidHook random_hook;
+  std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks> callback_hooks;
+  safetyhook::MidHook random_draw_hook;
+  safetyhook::MidHook random_seed_hook;
   HANDLE wake = nullptr;
 
   std::mutex data;  // guards everything below up to `output`
@@ -39,9 +44,27 @@ struct State {
   std::uint32_t last_update_thread = 0;
   std::uint64_t update_switches = 0;
 
+  std::atomic<std::uint64_t> update_calls{0};  // calls of the script update so far
+
+  // Reseeding. The counters are only read for the dump.
+  std::uint64_t world_nonce = 0;
+  std::atomic<std::uint64_t> reseed_callbacks{0};
+  std::atomic<std::uint64_t> reseed_applied{0};
+  std::atomic<std::uint64_t> reseed_refused{0};   // generator did not look as expected
+  std::atomic<std::uint64_t> reseed_explicit{0};  // the callback seeded it itself
+  std::atomic<std::uint64_t> reseed_unnamed{0};   // callback without a readable name
+  std::atomic<std::uint32_t> reseed_logged{0};
+
   std::mutex output;  // one writer at a time
   std::uint64_t dumped_total = 0;
 };
+
+// What the next draw of this thread has to be seeded with, if anything.
+struct PendingSeed {
+  bool pending = false;
+  std::uint32_t seed = 0;
+};
+thread_local PendingSeed t_pending;
 
 State* g_state = nullptr;
 
@@ -135,6 +158,7 @@ void on_update(safetyhook::Context& /*context*/) noexcept {
   State& state = *g_state;
   const DWORD last_error = GetLastError();
   try {
+    state.update_calls.fetch_add(1);
     const std::uint32_t thread = GetCurrentThreadId();
     std::uint64_t count = 0;
     {
@@ -162,6 +186,79 @@ void on_random_install(safetyhook::Context& context) noexcept {
   } catch (...) {  // NOLINT: a diagnostic must never take the game down
   }
   SetLastError(last_error);
+}
+
+// Entry of the functions that run a script callback: rcx points to the call's
+// arguments, whose second field is the script reference of the callback.
+void on_script_callback(safetyhook::Context& context) noexcept {
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    std::uint64_t reference = 0;
+    read_memory(context.rcx + 8, &reference, sizeof reference);
+    const std::string first = read_msvc_string(reference, read_memory);
+    const std::string second = read_msvc_string(reference + 0x20, read_memory);
+    state.reseed_callbacks.fetch_add(1);
+    if (first.empty() && second.empty()) {
+      state.reseed_unnamed.fetch_add(1);
+      t_pending.pending = false;
+    } else {
+      const std::uint64_t counter = state.update_calls.load();
+      t_pending = {.pending = true,
+                   .seed = reseed_value(state.world_nonce, first, second, counter)};
+      if (state.reseed_logged.fetch_add(1) < 400) {
+        queue_line(state, "reseed pending tid=%u counter=%llu seed=0x%08x ref=%s | %s",
+                   GetCurrentThreadId(), static_cast<unsigned long long>(counter), t_pending.seed,
+                   first.c_str(), second.c_str());
+      }
+    }
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
+    t_pending.pending = false;
+  }
+  SetLastError(last_error);
+}
+
+// Entry of the math.random closure: rcx is the closure, whose second field
+// points to the generator.
+void on_random_draw(safetyhook::Context& context) noexcept {
+  if (!t_pending.pending) return;
+  t_pending.pending = false;
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    std::uint64_t generator = 0;
+    std::uint64_t position = 0;
+    const bool looks_valid = read_memory(context.rcx + 8, &generator, sizeof generator) &&
+                             generator >= 0x10000 && (generator & 7U) == 0 &&
+                             read_memory(generator + kMtIndexOffset, &position, sizeof position) &&
+                             position <= kMtWords;
+    if (!looks_valid) {
+      state.reseed_refused.fetch_add(1);
+    } else {
+      std::array<std::uint32_t, kMtWords> words{};
+      mt19937_state(t_pending.seed, words);
+      const std::uint64_t fresh = kMtWords;
+      SIZE_T done = 0;
+      const HANDLE self = GetCurrentProcess();
+      if (WriteProcessMemory(self, reinterpret_cast<void*>(generator), words.data(),
+                             words.size() * sizeof(std::uint32_t), &done) != FALSE &&
+          WriteProcessMemory(self, reinterpret_cast<void*>(generator + kMtIndexOffset), &fresh,
+                             sizeof fresh, &done) != FALSE) {
+        state.reseed_applied.fetch_add(1);
+      } else {
+        state.reseed_refused.fetch_add(1);
+      }
+    }
+  } catch (...) {  // NOLINT: never take the game down
+  }
+  SetLastError(last_error);
+}
+
+// Entry of the math.randomseed closure: the script seeds the generator itself.
+void on_random_seed(safetyhook::Context& /*context*/) noexcept {
+  if (!t_pending.pending) return;
+  t_pending.pending = false;
+  g_state->reseed_explicit.fetch_add(1);
 }
 
 void queue_line(State& state, const char* format, ...) noexcept {
@@ -230,7 +327,18 @@ void write_counts(State& state) noexcept {
                          static_cast<unsigned long long>(entry.count)));
     }
   }
-  state.dumped_total = state.sampler.total() + state.scripts.total() + state.updates.total();
+  if (state.reseed_callbacks.load() != 0) {
+    emit(std::snprintf(
+        line.data(), line.size(),
+        "reseed callbacks=%llu applied=%llu refused=%llu explicit=%llu unnamed=%llu\n",
+        static_cast<unsigned long long>(state.reseed_callbacks.load()),
+        static_cast<unsigned long long>(state.reseed_applied.load()),
+        static_cast<unsigned long long>(state.reseed_refused.load()),
+        static_cast<unsigned long long>(state.reseed_explicit.load()),
+        static_cast<unsigned long long>(state.reseed_unnamed.load())));
+  }
+  state.dumped_total = state.sampler.total() + state.scripts.total() + state.updates.total() +
+                       state.reseed_callbacks.load();
 }
 
 DWORD WINAPI writer(void* /*unused*/) {
@@ -243,8 +351,8 @@ DWORD WINAPI writer(void* /*unused*/) {
       write_samples(state);
       if (GetTickCount64() - last_counts >= kCountsPeriodMs) {
         const std::lock_guard data(state.data);
-        const std::uint64_t total =
-            state.sampler.total() + state.scripts.total() + state.updates.total();
+        const std::uint64_t total = state.sampler.total() + state.scripts.total() +
+                                    state.updates.total() + state.reseed_callbacks.load();
         if (total != state.dumped_total) write_counts(state);
         last_counts = GetTickCount64();
       }
@@ -345,6 +453,66 @@ core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image, LogF
     return targets;
   } catch (...) {
     return disabled_scripts(core::Errc::BadValue, "unexpected exception");
+  }
+}
+
+core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn log,
+                                            std::uint64_t world_nonce) noexcept {
+  const auto disabled_reseed = [&](core::Errc error, const char* what) {
+    const auto reason = core::to_string(error);
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(), "reseed DISABLED: %s (%.*s)", what,
+                  static_cast<int>(reason.size()), reason.data());
+    log(line.data());
+    return core::fail(error);
+  };
+  try {
+    if (g_state == nullptr || !g_state->update_hook || g_state->random_draw_hook) {
+      return disabled_reseed(core::Errc::BadValue, "needs the script log, once");
+    }
+    State& state = *g_state;
+    const auto base = reinterpret_cast<std::uint64_t>(image.data());
+    const auto scripts = resolve_script_targets(image);
+    if (!scripts) return disabled_reseed(scripts.error(), "script targets");
+    const char* step = "image";
+    const auto targets = resolve_reseed_targets(image, base, *scripts, &step);
+    if (!targets) return disabled_reseed(targets.error(), step);
+
+    std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks> callbacks;
+    for (std::uint32_t i = 0; i < targets->callback_count; ++i) {
+      auto hook =
+          safetyhook::MidHook::create(image.data() + targets->callbacks[i], on_script_callback,
+                                      safetyhook::MidHook::StartDisabled);
+      if (!hook) return disabled_reseed(core::Errc::BadValue, "callback hook could not be created");
+      callbacks[i] = std::move(*hook);
+    }
+    auto draw = safetyhook::MidHook::create(image.data() + targets->random_call_rva, on_random_draw,
+                                            safetyhook::MidHook::StartDisabled);
+    auto seed = safetyhook::MidHook::create(image.data() + targets->random_seed_call_rva,
+                                            on_random_seed, safetyhook::MidHook::StartDisabled);
+    if (!draw || !seed) return disabled_reseed(core::Errc::BadValue, "closure hooks");
+
+    state.world_nonce = world_nonce;
+    state.callback_hooks = std::move(callbacks);
+    state.random_draw_hook = std::move(*draw);
+    state.random_seed_hook = std::move(*seed);
+    // The closures first: a pending seed is only ever consumed by them.
+    bool enabled =
+        state.random_draw_hook.enable().has_value() && state.random_seed_hook.enable().has_value();
+    for (std::uint32_t i = 0; enabled && i < targets->callback_count; ++i) {
+      enabled = state.callback_hooks[i].enable().has_value();
+    }
+    if (!enabled) return disabled_reseed(core::Errc::BadValue, "hooks could not be enabled");
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(),
+                  "reseed ACTIVE: %u callbacks, math.random call rva=0x%x randomseed call rva=0x%x "
+                  "nonce=%llu",
+                  targets->callback_count, targets->random_call_rva, targets->random_seed_call_rva,
+                  static_cast<unsigned long long>(world_nonce));
+    log(line.data());
+    return targets;
+  } catch (...) {
+    return disabled_reseed(core::Errc::BadValue, "unexpected exception");
   }
 }
 

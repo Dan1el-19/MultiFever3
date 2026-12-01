@@ -19,6 +19,7 @@ catch_discover_tests(mf3_core_tests)
 add_executable(mf3_bridge_tests
   bridge/test_command_capture.cpp
   bridge/test_command_resolver.cpp
+  bridge/test_reseed.cpp
   bridge/test_symbol_resolver.cpp)
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_bridge_tests)

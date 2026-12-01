@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "mf3/bridge/command_capture.hpp"
+
 namespace mf3::bridge {
 namespace {
 
@@ -31,6 +33,10 @@ constexpr std::string_view kCrossCheckFile = "Bulldozer.cpp";
 constexpr std::string_view kScriptDescLookup =
     "ResTypeRep<struct GameScriptDesc,int>::FindExisting";
 constexpr std::string_view kThreadPoolFile = "framework/core/ThreadPool.h";
+constexpr std::string_view kScriptCallbackMarker = "UseFunctionAndCallScriptCreateParamFn";
+constexpr std::string_view kScriptRepFile = "ScriptRep.cpp";
+// Slot of `_Do_call` in the vtable of a std::function implementation.
+constexpr std::uint64_t kDoCallSlotOffset = 16;
 
 // Bounds-checked little-endian reads; out of range reads yield nothing.
 class Image {
@@ -456,6 +462,92 @@ core::Result<ScriptTargets> resolve_script_targets(std::span<const std::byte> by
 
   return ScriptTargets{
       .update_rva = *update, .script_update_rva = *runner, .random_install_rva = *install};
+}
+
+core::Result<ReseedTargets> resolve_reseed_targets(std::span<const std::byte> bytes,
+                                                   std::uint64_t image_base,
+                                                   const ScriptTargets& scripts,
+                                                   const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+  const auto equals = [](std::string_view expected) {
+    return [expected](std::string_view s) { return s == expected; };
+  };
+
+  ReseedTargets targets;
+  // The callbacks: they call at least two functions of ScriptRep.cpp.
+  const auto markers = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kScriptCallbackMarker, equals(kScriptCallbackMarker)));
+  const auto script_rep = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kScriptRepFile,
+                   [](std::string_view s) { return s.ends_with(kScriptRepFile); }));
+  std::map<std::uint32_t, std::set<std::uint32_t>> calls;
+  for (const Range& range : layout->code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      const std::uint32_t target = image.rel32_target(rva + 1);
+      if (!script_rep.contains(target)) continue;
+      const auto owner = functions.owner(rva);
+      if (owner && markers.contains(*owner)) calls[*owner].insert(target);
+    }
+  }
+  for (const auto& [function, callees] : calls) {
+    if (callees.size() < 2) continue;
+    if (targets.callback_count == ReseedTargets::kMaxCallbacks) {
+      return stop(Errc::Ambiguous, "too many script callbacks");
+    }
+    targets.callbacks[targets.callback_count++] = function;
+  }
+  if (targets.callback_count == 0) return stop(Errc::NotFound, "script callbacks");
+
+  // The closures: leas of the installer in code order; a vtable is the nearest
+  // earlier lea of something that has RTTI.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> leas;  // site, target
+  for (const Range& range : functions.body(scripts.random_install_rva)) {
+    for (std::uint64_t at = range.begin; at + 7 <= range.end; ++at) {
+      if (image.u8(at + 1) != 0x8D) continue;
+      const std::uint8_t rex = image.u8(at);
+      if ((rex != 0x48 && rex != 0x4C) || (unsigned{image.u8(at + 2)} & 0xC7U) != 0x05U) continue;
+      leas.emplace_back(static_cast<std::uint32_t>(at),
+                        image.rel32_target(static_cast<std::uint32_t>(at + 3)));
+    }
+  }
+  std::ranges::sort(leas);
+  const auto closure_of = [&](std::string_view name) -> Result<std::uint32_t> {
+    const auto strings = find_strings(bytes, *layout, name, equals(name));
+    std::set<std::uint32_t> found;
+    for (std::size_t i = 0; i < leas.size(); ++i) {
+      if (!strings.contains(leas[i].second)) continue;
+      for (std::size_t j = i; j-- > 0;) {
+        if (rtti_type_name(bytes, image_base, image_base + leas[j].second).empty()) continue;
+        const std::uint64_t slot = image.u64(std::uint64_t{leas[j].second} + kDoCallSlotOffset);
+        const std::uint64_t rva = slot - image_base;
+        const bool executable = std::ranges::any_of(
+            layout->code, [&](const Range& code) { return rva >= code.begin && rva < code.end; });
+        if (executable) found.insert(static_cast<std::uint32_t>(rva));
+        break;
+      }
+    }
+    return only(found);
+  };
+  const auto random = closure_of("random");
+  if (!random) return stop(random.error(), "math.random closure");
+  const auto random_seed = closure_of("randomseed");
+  if (!random_seed) return stop(random_seed.error(), "math.randomseed closure");
+  if (*random == *random_seed) return stop(Errc::Ambiguous, "the two closures are one");
+  targets.random_call_rva = *random;
+  targets.random_seed_call_rva = *random_seed;
+  return targets;
 }
 
 core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes) {
