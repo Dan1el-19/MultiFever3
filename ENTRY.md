@@ -17,8 +17,8 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `net/` | `mf3_net`: warstwa sieciowa nad `mf3::core` (`FramedConnection` z priorytetami `Control > Lockstep > Bulk` i pół-zamknięciem `shutdown_write` + drenaż EOF, `TcpStream`/`TcpListener` WinSock2/BSD z `TCP_NODELAY=1`, nieblokującym `connect` i dual-stack `[::]`, `InMemoryNetwork`/`InMemoryStream`, `LockstepHost`/`LockstepClient`), niezależna od `mf3_bridge`. Decyzje: `docs/NET_DESIGN.md` | `mf3_core`, STL, `ws2_32` (Windows) | `ctest -R "framed|memory_transport|peer_loop|tcp"` (wszystkie presety CI) |
 | `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Na razie tylko hook `makeseed`. Planowane: SHA-256 (BCrypt), mostek Lua, integracja z `mf3_net` | `mf3_core`, `mf3_net` *(docelowo)*, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
-| `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
-| `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
+| `mod/` | `mod/mf3_codec/` (Lua 5.2: `wire`, `schema`, `codec`; kodek komend `api.cmd`, `docs/CMD_CODEC.md`). Planowane: mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `lua5.2 tests/lua/run.lua` (kodek), `tl check` + gra |
+| `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows); `tests/lua/` (kodek komend, własny runner) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
 | `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry). Planowane: generator `target_table.gen.hpp`, harness 2 instancji | Win32; Python 3, Ghidra | ręcznie na Windows |
 | `docs/` | architektura, protokół, spike, notatki RE | n/d | źródło prawdy |
 
@@ -71,6 +71,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a przy resyncu w `net/` (chunkowani
 | Nowy hook, cel runtime | `docs/ARCHITECTURE.md` §3.1, notatki w `docs/re_notes/` | `game_bridge/` (tabela celów, `symbol_resolver`) | kompilacja CI + test w grze |
 | Determinizm (`makeseed`, dryf) | `docs/ARCHITECTURE.md` §3.4, `docs/spike_40444.md` §9 | `game_bridge/src/` | `ctest -R "makeseed|resolver"` + test w grze |
 | Firmy (Faza 4) | `docs/ARCHITECTURE.md` §3.6 | `core/company/`, `game_bridge/company/` | testy + sesja 2 firm |
+| Kodek komend `api.cmd` (`cmd_data` kategorii API_CMD) | `docs/CMD_CODEC.md`, `docs/re_notes/command_layer_40444.md` | `mod/mf3_codec/`, `tests/lua/` | `lua5.2 tests/lua/run.lua` |
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 

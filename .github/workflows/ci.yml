@@ -22,6 +22,18 @@ jobs:
           files=$(git ls-files '*.cpp' '*.hpp' '*.h')
           if [ -n "$files" ]; then clang-format --dry-run --Werror $files; fi
 
+  lua-tests:
+    name: lua (mod/mf3_codec)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Lua 5.2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.2
+      - name: Tests
+        run: lua5.2 tests/lua/run.lua
+
   build:
     name: ${{ matrix.preset }}
     strategy:
