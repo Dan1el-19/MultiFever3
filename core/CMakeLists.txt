@@ -3,6 +3,7 @@ add_library(mf3_core STATIC
   src/barrier.cpp
   src/frame.cpp
   src/handshake.cpp
+  src/mod_manifest.cpp
   src/protocol.cpp
   src/sequencer.cpp
   src/state_sum.cpp
