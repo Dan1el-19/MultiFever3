@@ -14,7 +14,7 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | Ścieżka | Rola | Dozwolone zależności | Weryfikacja |
 | :--- | :--- | :--- | :--- |
 | `core/` | `mf3_core`: czyste C++23, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
-| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Na razie tylko hook `makeseed`. Planowane: WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
+| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Hook `makeseed`, logger komend na `CommandList::Add` (`mf3\commands.log`), logger skryptów i eksperymentalny reseed `math.random` (`mf3\config.txt`: `reseed=0`). Notatki: `docs/re_notes/command_layer_40444.md`. Planowane: WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
 | `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
 | `tests/` | testy Catch2: `core/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, Catch2 | `ctest` |
