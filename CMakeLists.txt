@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(MultiFever3
+  VERSION 0.1.0
+  DESCRIPTION "Multiplayer mod for Transport Fever 3"
+  LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(MF3_BUILD_TESTS "Build unit tests" ON)
+option(MF3_CLANG_TIDY "Run clang-tidy during the build (Clang/GCC builds only)" OFF)
+
+# Common warning policy, applied to every mf3 target via mf3_warnings.
+add_library(mf3_warnings INTERFACE)
+if(MSVC)
+  target_compile_options(mf3_warnings INTERFACE /W4 /WX /permissive-)
+else()
+  target_compile_options(mf3_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(MF3_CLANG_TIDY)
+  find_program(MF3_CLANG_TIDY_EXE NAMES clang-tidy REQUIRED)
+  set(CMAKE_CXX_CLANG_TIDY "${MF3_CLANG_TIDY_EXE}")
+endif()
+
+add_subdirectory(core)
+
+if(MF3_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

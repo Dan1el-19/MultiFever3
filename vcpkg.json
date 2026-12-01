@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "multifever3",
+  "version-string": "0.1.0",
+  "builtin-baseline": "ed403b337098c6dab8fbdf4dfdba9ec89612eb27",
+  "dependencies": [
+    "catch2"
+  ]
+}
