@@ -21,6 +21,10 @@ enum class EventKind : std::uint8_t {
   Update,          // GameScriptSystem::Update
   LuaState,        // a = wrapper, b = Lua state
   ReseedCallback,  // value = seed, extra = update counter (low 32 bits), a = script reference
+  GameTimeEntity,  // value = entity of the world's GameTime component (learned from the game)
+  GameTimeSample,  // value = 1 if readable, extra = Update call number (low 32 bits),
+                   // a = tickCount, b = updateCount (0 when not readable)
+  ReseedNonce,     // a = new world nonce of the reseeding
 };
 
 struct LogEvent {

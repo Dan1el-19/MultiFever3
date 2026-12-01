@@ -153,7 +153,7 @@ ctest --preset linux-clang
 2. Zrobione: spike na czystej kopii z GOG, wyniki w `docs/spike_40444.md`.
 3. Etap 4 (czysto chmurowy, można zacząć bez spike'u): harness host + klient na symulatorze gry, maszyna stanów sesji, transfer save'a, dziennik komend. Po dodaniu zstd dopisać wersję do `vcpkg.json` i `THIRD_PARTY_LICENSES.txt` (wybrać licencję BSD-3-Clause).
 4. Etap 5 (chmura, CI na Windows): szkielety `version.dll` i `mf3_bridge.dll` z rejestrem hooków fail-closed, bez celów.
-5. Zrobione: hook logujący i resolver `CommandList::Add`, mapa 63 typów komend z polami i offsetami, wyjaśnione `math.random` (`docs/re_notes/command_layer_40444.md`). Otwarte: serializacja `WorldBuildProposal`, licznik z `GameTime.updateCount` dla reseedu, test na dwóch instancjach, tabela celów i `sum_id` do `STATE_SUM`.
+5. Zrobione: hook logujący i resolver `CommandList::Add`, mapa 63 typów komend z polami i offsetami, wyjaśnione `math.random` (`docs/re_notes/command_layer_40444.md`). Kod gotowy, niesprawdzony w grze: licznik `GameTime.updateCount` i `set_reseed_world_nonce` dla reseedu. Otwarte: serializacja `WorldBuildProposal`, test reseedu na dwóch instancjach, `os.time`/`os.clock`/`os.date` (patrz `re_notes` §7), tabela celów i `sum_id` do `STATE_SUM`.
 
 ## 9. Zasady pracy (skrót)
 

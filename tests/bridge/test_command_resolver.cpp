@@ -241,3 +241,48 @@ TEST_CASE("the closures have to be found exactly", "[resolver][reseed]") {
     reseed_failure(pe, Errc::NotFound, "math.random closure", 0x180000000);
   }
 }
+
+TEST_CASE("the game time targets are found from their strings", "[resolver][gametime]") {
+  PeBuilder pe;
+  add_game_time(pe);
+
+  const auto found = mf3::bridge::resolve_game_time_targets(pe.bytes());
+
+  REQUIRE(found);
+  CHECK(found->changed_rva == kChanged);
+  CHECK(found->getter_rva == kComponentGetter);
+}
+
+TEST_CASE("every step of the game time chain has to be unique", "[resolver][gametime]") {
+  PeBuilder pe;
+  add_game_time(pe);
+  const auto failure = [&](Errc error, std::string_view step) {
+    const char* failed = "";
+    const auto found = mf3::bridge::resolve_game_time_targets(pe.bytes(), &failed);
+    REQUIRE_FALSE(found);
+    CHECK(found.error() == error);
+    CHECK(std::string_view(failed) == step);
+  };
+
+  SECTION("no GameTimeChanged string") {
+    pe.put8(kChangedString, 'X');
+    failure(Errc::NotFound, "GameTimeChanged string");
+  }
+  SECTION("no GetDate string") {
+    pe.put8(kDateString, 'X');
+    failure(Errc::NotFound, "GetDate string");
+  }
+  SECTION("two functions refer to GameTimeChanged") {
+    pe.function(kOtherCaller, kOtherCaller + 0x40);
+    pe.lea(kOtherCaller + 0x00, kChangedString);
+    failure(Errc::Ambiguous, "GameTimeChanged string");
+  }
+  SECTION("the two functions do not call the same getter first") {
+    pe.call(kDate + 0x10, kOtherGetter);
+    failure(Errc::Ambiguous, "component getter differs");
+  }
+  SECTION("GameTimeChanged calls nothing") {
+    pe.put8(kChanged + 0x10, 0x90);
+    failure(Errc::NotFound, "component getter call");
+  }
+}

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -23,6 +24,25 @@ constexpr std::size_t kMtWords = 624;
 constexpr std::size_t kMtIndexOffset = kMtWords * 4;
 // Size of the object: the words and the position.
 constexpr std::size_t kMtObjectSize = kMtIndexOffset + 8;
+
+// The GameTime component (Engine.Component.GameTime) as the game holds it, where the
+// simulation counter lives. [UNVERIFIED IN GAME, from static analysis of the build 40444
+// registration of the component for Lua; compare with the Lua values before relying on it,
+// docs/re_notes/command_layer_40444.md §6.]
+constexpr std::size_t kGameTimeTicksOffset = 0x3C;    // tickCount: also grows while paused
+constexpr std::size_t kGameTimeUpdatesOffset = 0x40;  // updateCount: stands while paused
+constexpr std::size_t kGameTimeSize = 0x48;           // bytes copied from the component
+
+struct GameTimeCounters {
+  std::int32_t ticks = 0;
+  std::int32_t updates = 0;
+};
+
+// The counters in a copy of the component, or nothing when they cannot be right:
+// negative, more updates than ticks (updates are a subset of ticks) or a tick count
+// that is not plausible for a game.
+[[nodiscard]] std::optional<GameTimeCounters> decode_game_time(
+    std::span<const std::byte, kGameTimeSize> component) noexcept;
 
 // What the next draw of a script depends on: the world, the script (the strings
 // of its script reference) and the simulation counter. Nothing about threads.
