@@ -110,7 +110,7 @@ Przy rozbieżności host zapisuje: dziennik komend z ostatnich N ticków i sumy 
 
 ## 7. Fazy i DoD
 
-- **Faza 0: spike (Windows).** DoD: wyniki `docs/SPIKE.md` w `docs/spike_40444.md`; decyzje: hook `api.cmd` w Lua vs natywnie, `makeseed`, lista celów runtime. Status: spike wykonany 2026-12-01, przechwyt komend natywny; proof of concept: proxy, bridge i hook `makeseed`.
+- **Faza 0: spike (Windows).** DoD: wyniki `docs/SPIKE.md` w `docs/spike_40444.md`; decyzje: hook `api.cmd` w Lua vs natywnie, `makeseed`, lista celów runtime. Status: spike wykonany 2026-12-01, przechwyt komend natywny; proof of concept (proxy, bridge, hook `makeseed`) sprawdzony w grze.
 - **Faza 1: szkielet i determinizm.** DoD: `core/` buduje się w CI (Linux/Windows) z testami; proxy ładuje `mf3_bridge.dll`; `symbol_resolver` rozwiązuje cele z tabeli w trybie fail-closed; pomiar dryfu na 2 instancjach i 2 CPU; dziennik komend i zrzut diffu (5.3).
 - **Faza 2: lockstep, wspólna firma.** DoD: jedno TCP, handshake z hashami, lockstep z barierą, UI Host/Join (`tl check` = 0), grywalna sesja 2 graczy w jednej firmie.
 - **Faza 3: detekcja desyncu i resync.** DoD: `STATE_SUM`, resync pełnego save'a po wymuszonej rozbieżności, test na 2 instancjach.
