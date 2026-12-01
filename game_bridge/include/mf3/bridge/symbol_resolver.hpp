@@ -46,4 +46,20 @@ constexpr std::uint32_t kMinAddCallers = 20;
 [[nodiscard]] core::Result<CommandAddTargets> resolve_command_list_add(
     std::span<const std::byte> image, std::uint64_t image_base, const char** failed_step = nullptr);
 
+// Where the game runs the update of one game script, and where it creates the
+// Lua state (with its random generator) of a thread. Diagnostics only.
+struct ScriptTargets {
+  std::uint32_t update_rva = 0;          // GameScriptSystem::Update (virtual)
+  std::uint32_t script_update_rva = 0;   // runs one script; called once per script
+  std::uint32_t random_install_rva = 0;  // installs math.random and randomseed in a state
+};
+
+// script_update: the one caller of "ResTypeRep<struct GameScriptDesc,int>::
+// FindExisting" that has a single caller, with a single caller, which refers to
+// framework/core/ThreadPool.h; its only caller is Update. random_install: the
+// one function that refers to both the strings "random" and "randomseed".
+// Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
+[[nodiscard]] core::Result<ScriptTargets> resolve_script_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge

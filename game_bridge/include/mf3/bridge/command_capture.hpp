@@ -111,6 +111,38 @@ void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint6
                                         std::span<const std::byte> image, std::uint64_t image_base,
                                         std::uint32_t samples_per_key);
 
+// The text of an MSVC std::string (16 byte buffer or pointer, size, capacity) at
+// `address`; empty when unreadable or longer than `max_size`.
+[[nodiscard]] std::string read_msvc_string(std::uint64_t address, ReadFn read,
+                                           std::size_t max_size = 256);
+
+// Counts events per pair of values (for instance thread and script) in a fixed
+// table: no allocation. Not thread safe.
+class PairCounter {
+ public:
+  static constexpr std::size_t kCapacity = 1024;
+
+  struct Entry {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    std::uint64_t count = 0;
+  };
+
+  // Events so far for this pair including this one; 0 when the table is full and
+  // the pair is new.
+  std::uint64_t record(std::uint32_t first, std::uint32_t second) noexcept;
+
+  [[nodiscard]] std::span<const Entry> entries() const noexcept {
+    return std::span(entries_).first(used_);
+  }
+  [[nodiscard]] std::uint64_t total() const noexcept { return total_; }
+
+ private:
+  std::array<Entry, kCapacity> entries_{};
+  std::size_t used_ = 0;
+  std::uint64_t total_ = 0;
+};
+
 // Counts calls per (caller, command type) in a fixed table: no allocation, so the
 // counts can still be read while the process shuts down. Not thread safe.
 class CommandSampler {

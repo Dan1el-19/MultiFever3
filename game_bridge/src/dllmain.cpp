@@ -106,7 +106,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   const auto image = mf3::bridge::module_image(GetModuleHandleW(nullptr));
   if (mf3::bridge::activate(image, mf3::bridge::kPocSeed, append_log)) {
     // Diagnostic only: its own failure is logged and leaves makeseed hooked.
-    static_cast<void>(mf3::bridge::activate_command_log(image, append_log, append_commands));
+    if (mf3::bridge::activate_command_log(image, append_log, append_commands)) {
+      static_cast<void>(mf3::bridge::activate_script_log(image, append_log));
+    }
   }
   return TRUE;
 }

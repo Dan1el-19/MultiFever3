@@ -1,6 +1,7 @@
 #include "mf3/bridge/symbol_resolver.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -27,6 +28,9 @@ constexpr std::uint8_t kJmpRipMemory = 0x25;
 constexpr std::uint32_t kMaxThunkPrefix = 15;
 constexpr std::string_view kAddLambdaName = "CommandList::Add::<lambda_1>::operator ()";
 constexpr std::string_view kCrossCheckFile = "Bulldozer.cpp";
+constexpr std::string_view kScriptDescLookup =
+    "ResTypeRep<struct GameScriptDesc,int>::FindExisting";
+constexpr std::string_view kThreadPoolFile = "framework/core/ThreadPool.h";
 
 // Bounds-checked little-endian reads; out of range reads yield nothing.
 class Image {
@@ -292,6 +296,25 @@ std::set<std::uint32_t> callers_of(const Image& image, const Layout& layout,
   return callers;
 }
 
+// For each of `targets`, the functions with a direct call or tail jump to it.
+std::map<std::uint32_t, std::set<std::uint32_t>> callers_of_each(
+    const Image& image, const Layout& layout, const Functions& functions,
+    const std::set<std::uint32_t>& targets) {
+  std::map<std::uint32_t, std::set<std::uint32_t>> callers;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      const std::uint32_t target = image.rel32_target(rva + 1);
+      if (!targets.contains(target)) continue;
+      const auto owner = functions.owner(rva);
+      if (owner && *owner != target) callers[target].insert(*owner);
+    }
+  }
+  return callers;
+}
+
 // The single element of `candidates`; NotFound or Ambiguous otherwise.
 template <class Container>
 Result<std::uint32_t> only(const Container& candidates) {
@@ -365,6 +388,74 @@ core::Result<CommandAddTargets> resolve_command_list_add(std::span<const std::by
   return CommandAddTargets{.add_rva = *add,
                            .lambda_rva = *lambda,
                            .callers = static_cast<std::uint32_t>(callers.size())};
+}
+
+core::Result<ScriptTargets> resolve_script_targets(std::span<const std::byte> bytes,
+                                                   const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  const auto equals = [](std::string_view expected) {
+    return [expected](std::string_view s) { return s == expected; };
+  };
+  const auto lookup = only(
+      functions_taking(image, *layout, functions,
+                       find_strings(bytes, *layout, kScriptDescLookup, equals(kScriptDescLookup))));
+  if (!lookup) return stop(lookup.error(), "script lookup string");
+  const auto pool_users = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kThreadPoolFile,
+                   [](std::string_view s) { return s.ends_with(kThreadPoolFile); }));
+
+  // Update -> (the loop starter, which refers to ThreadPool.h) -> the loop -> the
+  // script runner, each with exactly one caller.
+  const auto of_lookup = callers_of_each(image, *layout, functions, {*lookup});
+  const auto lookup_callers = of_lookup.find(*lookup);
+  if (lookup_callers == of_lookup.end()) return stop(Errc::NotFound, "callers of the lookup");
+  const std::set<std::uint32_t>& runners = lookup_callers->second;
+  const auto runner_callers = callers_of_each(image, *layout, functions, runners);
+  std::set<std::uint32_t> loops;
+  for (const auto& [runner, callers] : runner_callers) {
+    if (callers.size() == 1) loops.insert(*callers.begin());
+  }
+  const auto loop_callers = callers_of_each(image, *layout, functions, loops);
+  std::vector<std::uint32_t> found;  // runner
+  std::uint32_t starter = 0;
+  for (const auto& [runner, callers] : runner_callers) {
+    if (callers.size() != 1) continue;
+    const auto starters = loop_callers.find(*callers.begin());
+    if (starters == loop_callers.end() || starters->second.size() != 1) continue;
+    if (!pool_users.contains(*starters->second.begin())) continue;
+    found.push_back(runner);
+    starter = *starters->second.begin();
+  }
+  const auto runner = only(found);
+  if (!runner) return stop(runner.error(), "script runner chain");
+  const auto update_callers = callers_of_each(image, *layout, functions, {starter});
+  const auto update_found = update_callers.find(starter);
+  if (update_found == update_callers.end()) {
+    return stop(Errc::NotFound, "caller of the loop starter");
+  }
+  const auto update = only(update_found->second);
+  if (!update) return stop(update.error(), "caller of the loop starter");
+
+  const auto random = functions_taking(image, *layout, functions,
+                                       find_strings(bytes, *layout, "random", equals("random")));
+  const auto random_seed = functions_taking(
+      image, *layout, functions, find_strings(bytes, *layout, "randomseed", equals("randomseed")));
+  std::vector<std::uint32_t> both;
+  std::ranges::set_intersection(random, random_seed, std::back_inserter(both));
+  const auto install = only(both);
+  if (!install) return stop(install.error(), "math.random installer");
+
+  return ScriptTargets{
+      .update_rva = *update, .script_update_rva = *runner, .random_install_rva = *install};
 }
 
 core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes) {

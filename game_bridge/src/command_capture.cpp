@@ -240,6 +240,32 @@ std::string format_sample(const CommandSample& sample, std::span<const std::byte
   return out;
 }
 
+std::string read_msvc_string(std::uint64_t address, ReadFn read, std::size_t max_size) {
+  std::array<std::byte, 32> header{};
+  if (!read(address, header.data(), header.size())) return {};
+  const std::uint64_t size = load_u64(header, 16);
+  const std::uint64_t capacity = load_u64(header, 24);
+  if (size > max_size || capacity < size) return {};
+  std::string text(size, '\0');
+  if (size == 0) return text;
+  if (capacity < 16) {
+    std::memcpy(text.data(), header.data(), size);
+  } else if (!read(load_u64(header, 0), text.data(), size)) {
+    return {};
+  }
+  return text;
+}
+
+std::uint64_t PairCounter::record(std::uint32_t first, std::uint32_t second) noexcept {
+  ++total_;
+  for (Entry& entry : std::span(entries_).first(used_)) {
+    if (entry.first == first && entry.second == second) return ++entry.count;
+  }
+  if (used_ == kCapacity) return 0;
+  entries_[used_++] = {.first = first, .second = second, .count = 1};
+  return 1;
+}
+
 std::uint64_t CommandSampler::record(std::uint32_t caller, std::uint8_t type) noexcept {
   ++total_;
   for (Entry& entry : std::span(entries_).first(used_)) {

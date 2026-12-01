@@ -22,6 +22,13 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 [[nodiscard]] core::Result<CommandAddTargets> activate_command_log(std::span<std::byte> image,
                                                                    LogFn log, SinkFn sink) noexcept;
 
+// Diagnostics for the scripts: which thread runs which script, which thread runs
+// the script update, and when a thread gets its Lua state and random generator.
+// Needs the command log to be active (it shares its writer). On failure it is
+// logged, nothing is hooked and the command log keeps working.
+[[nodiscard]] core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image,
+                                                              LogFn log) noexcept;
+
 // Writes the queued samples and the call counts now.
 void flush_command_log() noexcept;
 

@@ -13,6 +13,7 @@
 #include "command_list_image.hpp"
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "script_image.hpp"
 
 namespace {
 
@@ -43,6 +44,12 @@ std::span<std::byte> executable_module() {
       VirtualAlloc(nullptr, kImageSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
   PeBuilder pe;
   add_command_list(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
+  add_scripts(pe);
+  // The script functions are real code too: seven nops and a return.
+  for (const std::uint32_t function : {kUpdate, kRunner, kInstaller}) {
+    for (std::uint32_t i = 0; i < 7; ++i) pe.put8(function + i, 0x90);
+    pe.put8(function + 7, 0xC3);
+  }
   std::uint32_t at = kAdd;
   for (int i = 0; i < 16; ++i) pe.put8(at++, 0x90);
   for (const std::uint32_t byte : {0x48U, 0x89U, 0xD0U, 0xC3U}) pe.put8(at++, byte);
@@ -51,6 +58,9 @@ std::span<std::byte> executable_module() {
 }
 
 using AddFn = void* (*)(void*, void*, void*, void*, void*);
+// The script runner takes eight arguments, the last four on the stack.
+using RunnerFn = void (*)(void*, void*, void*, void*, std::uint64_t, const void*, void*, void*);
+using VoidFn = void (*)(void*);
 
 }  // namespace
 
@@ -78,15 +88,54 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
   }
   flush_command_log();
 
-  const std::lock_guard lock(g_sink_mutex);
-  CHECK(command == command_before);
-  CHECK(occurrences(g_output, "add seq=") == 3);
-  CHECK(occurrences(g_output, " type=12 sample=3/3") == 1);
-  CHECK(occurrences(g_output, "progress 0xabcd 0x0") == 3);
-  CHECK(g_output.find("count caller=0xffffffff type=12 n=5") != std::string::npos);
-  CHECK(g_output.find("counts total=5 keys=1 dropped=0") != std::string::npos);
+  {
+    const std::lock_guard lock(g_sink_mutex);
+    CHECK(command == command_before);
+    CHECK(occurrences(g_output, "add seq=") == 3);
+    CHECK(occurrences(g_output, " type=12 sample=3/3") == 1);
+    CHECK(occurrences(g_output, "progress 0xabcd 0x0") == 3);
+    CHECK(g_output.find("count caller=0xffffffff type=12 n=5") != std::string::npos);
+    CHECK(g_output.find("counts total=5 keys=1 dropped=0") != std::string::npos);
+  }
   // A second activation would hook the hook: refused.
   REQUIRE_FALSE(activate_command_log(module, status, sink));
+
+  SECTION("the script hooks log threads, scripts and Lua states") {
+    {
+      const std::lock_guard lock(g_sink_mutex);
+      g_output.clear();
+    }
+    g_status.clear();
+    const auto scripts = mf3::bridge::activate_script_log(module, status);
+    REQUIRE(scripts);
+    REQUIRE(scripts->script_update_rva == kRunner);
+    REQUIRE(g_status.back().find("script log active") != std::string::npos);
+
+    // A resource name: two std::string, "ui/script" inline and an empty second one.
+    std::array<std::byte, 0x40> name{};
+    std::memcpy(name.data(), "ui/script", 9);
+    name[0x10] = std::byte{9};
+    name[0x18] = std::byte{15};
+    name[0x38] = std::byte{15};
+    const volatile RunnerFn runner = reinterpret_cast<RunnerFn>(module.data() + kRunner);
+    const volatile VoidFn update = reinterpret_cast<VoidFn>(module.data() + kUpdate);
+    const volatile VoidFn install = reinterpret_cast<VoidFn>(module.data() + kInstaller);
+    std::array<std::byte, 8> wrapper{};  // its first qword is the Lua state
+    for (int i = 0; i < 3; ++i)
+      runner(nullptr, nullptr, nullptr, nullptr, 7, name.data(), nullptr, nullptr);
+    update(nullptr);
+    install(wrapper.data());
+    flush_command_log();
+
+    const std::lock_guard lock(g_sink_mutex);
+    const std::string thread = "tid=" + std::to_string(GetCurrentThreadId());
+    CHECK(g_output.find("script first " + thread + " id=7 name=ui/script | ") != std::string::npos);
+    CHECK(g_output.find("scriptcount " + thread + " id=7 n=3") != std::string::npos);
+    CHECK(g_output.find("update first " + thread) != std::string::npos);
+    CHECK(g_output.find("updates total=1 switches=1") != std::string::npos);
+    CHECK(g_output.find("luastate " + thread) != std::string::npos);
+    REQUIRE_FALSE(mf3::bridge::activate_script_log(module, status));
+  }
 }
 
 TEST_CASE("an unresolved Add is reported and left alone", "[command_log_fail]") {

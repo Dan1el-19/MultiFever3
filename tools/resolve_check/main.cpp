@@ -105,5 +105,17 @@ int wmain(int argc, wchar_t** argv) {
     print_error("CommandList::Add", add.error(), elapsed_ms(begin));
     status = 1;
   }
+  begin = std::chrono::steady_clock::now();
+  const auto scripts = mf3::bridge::resolve_script_targets(mapped->image, &step);
+  if (scripts) {
+    std::printf(
+        "scripts: Update rva=0x%x script update rva=0x%x random install rva=0x%x (%lld ms)\n",
+        scripts->update_rva, scripts->script_update_rva, scripts->random_install_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("scripts failed at: %s\n", step);
+    print_error("scripts", scripts.error(), elapsed_ms(begin));
+    status = 1;
+  }
   return status;
 }

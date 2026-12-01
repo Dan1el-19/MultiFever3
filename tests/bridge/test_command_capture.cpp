@@ -159,6 +159,39 @@ TEST_CASE("unreadable memory yields a marked sample, not a fault", "[command]") 
   CHECK(text.find("caller=outside") != std::string::npos);
 }
 
+TEST_CASE("MSVC strings are read inline and from the heap", "[command]") {
+  g_heap.assign(0x400, std::byte{0});
+  // "abc" inline at 0x00, a 20 byte string at 0x40 pointing to 0x100, a cut one.
+  std::memcpy(g_heap.data(), "abc", 3);
+  put(g_heap, 0x10, 3);
+  put(g_heap, 0x18, 15);
+  put(g_heap, 0x40, kHeapBase + 0x100);
+  put(g_heap, 0x50, 20);
+  put(g_heap, 0x58, 31);
+  std::memcpy(g_heap.data() + 0x100, "twenty bytes of text", 20);
+  put(g_heap, 0x80 + 0x10, 1000);
+  put(g_heap, 0x80 + 0x18, 1000);
+
+  CHECK(read_msvc_string(kHeapBase, fake_read) == "abc");
+  CHECK(read_msvc_string(kHeapBase + 0x40, fake_read) == "twenty bytes of text");
+  CHECK(read_msvc_string(kHeapBase + 0x80, fake_read).empty());
+  CHECK(read_msvc_string(0x1234, fake_read).empty());
+}
+
+TEST_CASE("pairs are counted separately and the table is bounded", "[command]") {
+  PairCounter counter;
+
+  CHECK(counter.record(1, 2) == 1);
+  CHECK(counter.record(1, 2) == 2);
+  CHECK(counter.record(2, 1) == 1);
+  CHECK(counter.entries().size() == 2);
+  CHECK(counter.total() == 3);
+  for (std::uint32_t i = 0; i < PairCounter::kCapacity; ++i)
+    static_cast<void>(counter.record(i, 99));
+  CHECK(counter.record(0xFFFFFFF0, 99) == 0);
+  CHECK(counter.record(1, 2) == 3);
+}
+
 TEST_CASE("calls are counted per caller and command type", "[command]") {
   CommandSampler sampler;
 

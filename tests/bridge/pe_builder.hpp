@@ -49,7 +49,7 @@ class PeBuilder {
   // Registers a function in .pdata with plain (unchained) unwind info.
   void function(std::uint32_t begin, std::uint32_t end) {
     const std::uint32_t unwind = next_unwind_;
-    next_unwind_ += 0x20;
+    next_unwind_ += 0x10;
     put8(unwind, 0x01);
     pdata(begin, end, unwind);
   }
@@ -58,7 +58,7 @@ class PeBuilder {
   void chunk(std::uint32_t chunk_begin, std::uint32_t chunk_end, std::uint32_t begin,
              std::uint32_t end) {
     const std::uint32_t unwind = next_unwind_;
-    next_unwind_ += 0x20;
+    next_unwind_ += 0x10;
     put8(unwind, 0x01 | (0x4 << 3));  // UNW_FLAG_CHAININFO, no unwind codes
     put32(unwind + 4, begin);
     put32(unwind + 8, end);

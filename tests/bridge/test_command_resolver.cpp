@@ -3,6 +3,7 @@
 
 #include "command_list_image.hpp"
 #include "mf3/bridge/symbol_resolver.hpp"
+#include "script_image.hpp"
 
 namespace {
 
@@ -94,4 +95,56 @@ TEST_CASE("a malformed image is rejected", "[resolver][command]") {
   pe.put8(0, 0);
 
   require_failure(pe, Errc::BadValue, "image headers");
+}
+
+TEST_CASE("the script runner and the Lua installer are found from their strings",
+          "[resolver][script]") {
+  PeBuilder pe;
+  add_scripts(pe);
+
+  const auto found = mf3::bridge::resolve_script_targets(pe.bytes());
+
+  REQUIRE(found);
+  CHECK(found->update_rva == kUpdate);
+  CHECK(found->script_update_rva == kRunner);
+  CHECK(found->random_install_rva == kInstaller);
+}
+
+TEST_CASE("every step of the script chain has to be unique", "[resolver][script]") {
+  PeBuilder pe;
+  add_scripts(pe);
+  const auto failure = [&](Errc error, std::string_view step) {
+    const char* failed = "";
+    const auto found = mf3::bridge::resolve_script_targets(pe.bytes(), &failed);
+    REQUIRE_FALSE(found);
+    CHECK(found.error() == error);
+    CHECK(std::string_view(failed) == step);
+  };
+
+  SECTION("no lookup string") {
+    pe.put8(kLookupString, 'X');
+    failure(Errc::NotFound, "script lookup string");
+  }
+  SECTION("a second caller of the runner") {
+    pe.function(kOtherCaller, kOtherCaller + 0x40);
+    pe.call(kOtherCaller + 0x10, kRunner);
+    failure(Errc::NotFound, "script runner chain");
+  }
+  SECTION("the loop starter does not use the thread pool") {
+    for (std::uint32_t at = 3; at < 31; ++at) pe.put8(kPoolString + at, 'X');
+    failure(Errc::NotFound, "script runner chain");
+  }
+  SECTION("two callers of the loop starter") {
+    pe.function(kOtherCaller, kOtherCaller + 0x40);
+    pe.call(kOtherCaller + 0x10, kStarter);
+    failure(Errc::Ambiguous, "caller of the loop starter");
+  }
+  SECTION("two installers") {
+    pe.lea(kRandomUser + 0x18, kRandomSeedString);
+    failure(Errc::Ambiguous, "math.random installer");
+  }
+  SECTION("no installer") {
+    pe.put8(kRandomSeedString, 'X');
+    failure(Errc::NotFound, "math.random installer");
+  }
 }

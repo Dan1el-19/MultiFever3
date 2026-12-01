@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <array>
+#include <cstdarg>
 #include <cstdio>
 #include <deque>
 #include <memory>
@@ -23,12 +24,20 @@ struct State {
   std::span<const std::byte> image;
   SinkFn sink = nullptr;
   safetyhook::MidHook hook;
+  safetyhook::MidHook script_hook;
+  safetyhook::MidHook update_hook;
+  safetyhook::MidHook random_hook;
   HANDLE wake = nullptr;
 
   std::mutex data;  // guards everything below up to `output`
   CommandSampler sampler;
   std::deque<std::unique_ptr<CommandSample>> pending;
+  std::deque<std::string> lines;  // finished text lines of the script hooks
   std::uint64_t dropped = 0;
+  PairCounter scripts;  // (thread, script entity)
+  PairCounter updates;  // (thread, 0): callers of the script update
+  std::uint32_t last_update_thread = 0;
+  std::uint64_t update_switches = 0;
 
   std::mutex output;  // one writer at a time
   std::uint64_t dumped_total = 0;
@@ -92,17 +101,100 @@ void on_add(safetyhook::Context& context) noexcept {
   SetLastError(last_error);
 }
 
+void queue_line(State& state, const char* format, ...) noexcept;
+
+// Entry of the function that runs one script (many threads, every tick).
+void on_script_update(safetyhook::Context& context) noexcept {
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    const std::uint32_t thread = GetCurrentThreadId();
+    std::uint32_t script = 0;
+    std::uint64_t key = 0;
+    // 5th and 6th arguments: the script entity and the resource name of the script.
+    read_memory(context.rsp + 0x28, &script, sizeof script);
+    read_memory(context.rsp + 0x30, &key, sizeof key);
+    std::uint64_t count = 0;
+    {
+      const std::lock_guard lock(state.data);
+      count = state.scripts.record(thread, script);
+    }
+    if (count == 1) {
+      const std::string name = read_msvc_string(key, read_memory);
+      const std::string detail = read_msvc_string(key + 0x20, read_memory);
+      queue_line(state, "script first tid=%u id=%d name=%s | %s", thread,
+                 static_cast<std::int32_t>(script), name.c_str(), detail.c_str());
+    }
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
+  }
+  SetLastError(last_error);
+}
+
+// Entry of GameScriptSystem::Update.
+void on_update(safetyhook::Context& /*context*/) noexcept {
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    const std::uint32_t thread = GetCurrentThreadId();
+    std::uint64_t count = 0;
+    {
+      const std::lock_guard lock(state.data);
+      count = state.updates.record(thread, 0);
+      if (state.last_update_thread != thread) ++state.update_switches;
+      state.last_update_thread = thread;
+    }
+    if (count == 1) queue_line(state, "update first tid=%u", thread);
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
+  }
+  SetLastError(last_error);
+}
+
+// Entry of the function that installs math.random in a new Lua state.
+void on_random_install(safetyhook::Context& context) noexcept {
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    std::uint64_t lua_state = 0;
+    read_memory(context.rcx, &lua_state, sizeof lua_state);
+    queue_line(state, "luastate tid=%u wrapper=0x%llx state=0x%llx", GetCurrentThreadId(),
+               static_cast<unsigned long long>(context.rcx),
+               static_cast<unsigned long long>(lua_state));
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
+  }
+  SetLastError(last_error);
+}
+
+void queue_line(State& state, const char* format, ...) noexcept {
+  try {
+    std::array<char, 512> text{};
+    va_list args;
+    va_start(args, format);
+    const int size = std::vsnprintf(text.data(), text.size() - 1, format, args);
+    va_end(args);
+    if (size <= 0) return;
+    {
+      const std::lock_guard lock(state.data);
+      if (state.lines.size() < kMaxPending) state.lines.emplace_back(text.data());
+    }
+    SetEvent(state.wake);
+  } catch (...) {  // NOLINT: diagnostics only
+  }
+}
+
 // Caller holds `output`.
 void write_samples(State& state) {
   std::deque<std::unique_ptr<CommandSample>> batch;
+  std::deque<std::string> lines;
   {
     const std::lock_guard lock(state.data);
     batch.swap(state.pending);
+    lines.swap(state.lines);
   }
   const auto base = reinterpret_cast<std::uint64_t>(state.image.data());
   for (const auto& sample : batch) {
     state.sink(format_sample(*sample, state.image, base, CommandSampler::kSamplesPerKey));
   }
+  for (const std::string& line : lines) state.sink(line + '\n');
 }
 
 // Caller holds `output` and `data`. Allocation free.
@@ -119,7 +211,26 @@ void write_counts(State& state) noexcept {
     emit(std::snprintf(line.data(), line.size(), "count caller=0x%x type=%u n=%llu\n", entry.caller,
                        unsigned{entry.type}, static_cast<unsigned long long>(entry.count)));
   }
-  state.dumped_total = state.sampler.total();
+  if (state.scripts.total() != 0) {
+    emit(std::snprintf(line.data(), line.size(), "scripts total=%llu keys=%zu\n",
+                       static_cast<unsigned long long>(state.scripts.total()),
+                       state.scripts.entries().size()));
+    for (const PairCounter::Entry& entry : state.scripts.entries()) {
+      emit(std::snprintf(line.data(), line.size(), "scriptcount tid=%u id=%d n=%llu\n", entry.first,
+                         static_cast<std::int32_t>(entry.second),
+                         static_cast<unsigned long long>(entry.count)));
+    }
+  }
+  if (state.updates.total() != 0) {
+    emit(std::snprintf(line.data(), line.size(), "updates total=%llu switches=%llu\n",
+                       static_cast<unsigned long long>(state.updates.total()),
+                       static_cast<unsigned long long>(state.update_switches)));
+    for (const PairCounter::Entry& entry : state.updates.entries()) {
+      emit(std::snprintf(line.data(), line.size(), "updatecount tid=%u n=%llu\n", entry.first,
+                         static_cast<unsigned long long>(entry.count)));
+    }
+  }
+  state.dumped_total = state.sampler.total() + state.scripts.total() + state.updates.total();
 }
 
 DWORD WINAPI writer(void* /*unused*/) {
@@ -132,7 +243,9 @@ DWORD WINAPI writer(void* /*unused*/) {
       write_samples(state);
       if (GetTickCount64() - last_counts >= kCountsPeriodMs) {
         const std::lock_guard data(state.data);
-        if (state.sampler.total() != state.dumped_total) write_counts(state);
+        const std::uint64_t total =
+            state.sampler.total() + state.scripts.total() + state.updates.total();
+        if (total != state.dumped_total) write_counts(state);
         last_counts = GetTickCount64();
       }
     } catch (...) {  // NOLINT: keep logging after a failed block
@@ -187,6 +300,51 @@ core::Result<CommandAddTargets> activate_command_log(std::span<std::byte> image,
     return targets;
   } catch (...) {
     return disabled(log, core::Errc::BadValue, "unexpected exception");
+  }
+}
+
+core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image, LogFn log) noexcept {
+  const auto disabled_scripts = [&](core::Errc error, const char* what) {
+    const auto reason = core::to_string(error);
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(), "script log DISABLED: %s (%.*s)", what,
+                  static_cast<int>(reason.size()), reason.data());
+    log(line.data());
+    return core::fail(error);
+  };
+  try {
+    if (g_state == nullptr || g_state->script_hook) {
+      return disabled_scripts(core::Errc::BadValue, "needs the command log, once");
+    }
+    const char* step = "image";
+    const auto targets = resolve_script_targets(image, &step);
+    if (!targets) return disabled_scripts(targets.error(), step);
+    State& state = *g_state;
+    auto script = safetyhook::MidHook::create(image.data() + targets->script_update_rva,
+                                              on_script_update, safetyhook::MidHook::StartDisabled);
+    auto update = safetyhook::MidHook::create(image.data() + targets->update_rva, on_update,
+                                              safetyhook::MidHook::StartDisabled);
+    auto random =
+        safetyhook::MidHook::create(image.data() + targets->random_install_rva, on_random_install,
+                                    safetyhook::MidHook::StartDisabled);
+    if (!script || !update || !random) {
+      return disabled_scripts(core::Errc::BadValue, "hooks could not be created");
+    }
+    state.script_hook = std::move(*script);
+    state.update_hook = std::move(*update);
+    state.random_hook = std::move(*random);
+    if (!state.script_hook.enable() || !state.update_hook.enable() || !state.random_hook.enable()) {
+      return disabled_scripts(core::Errc::BadValue, "hooks could not be enabled");
+    }
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(),
+                  "script log active: Update rva=0x%x script update rva=0x%x random install "
+                  "rva=0x%x",
+                  targets->update_rva, targets->script_update_rva, targets->random_install_rva);
+    log(line.data());
+    return targets;
+  } catch (...) {
+    return disabled_scripts(core::Errc::BadValue, "unexpected exception");
   }
 }
 
