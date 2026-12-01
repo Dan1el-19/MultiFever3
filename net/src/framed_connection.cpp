@@ -120,7 +120,7 @@ mf3::core::Result<void> FramedConnection::flush(std::optional<std::uint64_t> now
   return {};
 }
 
-mf3::core::Result<void> FramedConnection::pump_incoming() {
+mf3::core::Result<void> FramedConnection::pump_incoming(std::size_t max_bytes) {
   if (peer_closed_ || close_state_ == CloseState::AwaitingEof ||
       close_state_ == CloseState::Closed) {
     return mf3::core::fail(mf3::core::Errc::Closed);
@@ -130,9 +130,12 @@ mf3::core::Result<void> FramedConnection::pump_incoming() {
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
 
-  std::array<std::uint8_t, 4096> buf{};
-  for (;;) {
-    const auto n = transport_->receive(buf);
+  constexpr std::size_t kReadBufSize = 65536;
+  std::array<std::uint8_t, kReadBufSize> buf{};
+  std::size_t total_read = 0;
+  while (total_read < max_bytes) {
+    const std::size_t want = std::min(buf.size(), max_bytes - total_read);
+    const auto n = transport_->receive(std::span<std::uint8_t>(buf).first(want));
     if (!n) {
       if (n.error() == mf3::core::Errc::Closed) {
         peer_closed_ = true;
@@ -143,6 +146,7 @@ mf3::core::Result<void> FramedConnection::pump_incoming() {
       break;
     }
     decoder_.feed(std::span<const std::uint8_t>(buf).first(*n));
+    total_read += *n;
   }
   return {};
 }

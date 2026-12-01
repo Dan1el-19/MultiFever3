@@ -79,6 +79,9 @@ jobs:
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
+      - name: Resync 50 MB loopback timing
+        run: ctest --preset ${{ matrix.preset }} -V -R "^resync 50 MB over loopback TCP$"
+
       - name: Upload Windows DLLs
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7

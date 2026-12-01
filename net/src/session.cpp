@@ -1,6 +1,10 @@
 #include "mf3/net/session.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <set>
+#include <string>
 #include <utility>
 
 namespace mf3::net {
@@ -19,12 +23,16 @@ using mf3::core::FirstFrameAction;
 using mf3::core::Frame;
 using mf3::core::FrameHeader;
 using mf3::core::FrameLimits;
+using mf3::core::Hash256;
 using mf3::core::HeartbeatPing;
 using mf3::core::HeartbeatPong;
 using mf3::core::HelloAccept;
 using mf3::core::HelloReject;
 using mf3::core::HelloReq;
 using mf3::core::HostHandshakeConfig;
+using mf3::core::ISaveReader;
+using mf3::core::ISaveWriter;
+using mf3::core::ISha256Stream;
 using mf3::core::JoinReady;
 using mf3::core::MsgType;
 using mf3::core::PeerInfo;
@@ -33,6 +41,13 @@ using mf3::core::PeerLeft;
 using mf3::core::Phase;
 using mf3::core::RejectReason;
 using mf3::core::Result;
+using mf3::core::ResyncAbort;
+using mf3::core::ResyncChunk;
+using mf3::core::ResyncCodec;
+using mf3::core::ResyncEnd;
+using mf3::core::ResyncReady;
+using mf3::core::ResyncStart;
+using mf3::core::SaveMetadata;
 using mf3::core::SequencerConfig;
 using mf3::core::SessionStart;
 using mf3::core::SimControlAction;
@@ -41,6 +56,13 @@ using mf3::core::StateSum;
 using mf3::core::Tick;
 using mf3::core::TickBundle;
 using mf3::core::TickDone;
+using mf3::core::WorldNonce;
+using mf3::core::ZstdStreamCompressor;
+using mf3::core::ZstdStreamDecompressor;
+
+constexpr std::size_t kMaxIncomingBytesPerPoll = std::size_t{2} * 1024 * 1024;
+constexpr std::size_t kResyncReadChunkSize = std::size_t{64} * 1024;
+constexpr std::size_t kResyncDecompressBufSize = std::size_t{64} * 1024;
 
 HostConfig sanitize_host_config(HostConfig cfg) noexcept {
   cfg.max_clients = std::min<std::uint32_t>(
@@ -48,6 +70,13 @@ HostConfig sanitize_host_config(HostConfig cfg) noexcept {
   cfg.max_cmd_data_bytes = std::min(cfg.max_cmd_data_bytes, mf3::core::kMaxCmdData);
   cfg.max_cmd_bytes_per_tick = std::min<std::uint32_t>(
       cfg.max_cmd_bytes_per_tick, static_cast<std::uint32_t>(mf3::core::kMaxBundleCmdBytes));
+  cfg.resync_chunk_bytes =
+      std::clamp<std::size_t>(cfg.resync_chunk_bytes, 1, mf3::core::kMaxResyncChunk);
+  cfg.resync_compression_level =
+      std::clamp(cfg.resync_compression_level, mf3::core::kMinResyncCompressionLevel,
+                 mf3::core::kMaxResyncCompressionLevel);
+  cfg.resync_max_chunks_per_poll = std::max<std::uint32_t>(1, cfg.resync_max_chunks_per_poll);
+  cfg.resync_send_high_water_bytes = std::max<std::size_t>(1, cfg.resync_send_high_water_bytes);
   return cfg;
 }
 
@@ -68,6 +97,53 @@ std::uint32_t make_desync_window(const HostConfig& cfg) noexcept {
 
 }  // namespace
 
+struct LockstepHost::ActiveResyncState {
+  enum class Stage : std::uint8_t {
+    Capturing,
+    Transferring,
+  };
+
+  struct PeerStream {
+    std::unique_ptr<ISaveReader> reader;
+    std::unique_ptr<ZstdStreamCompressor> compressor;
+    mf3::core::Bytes read_buf;
+    std::size_t read_pos = 0;
+    std::size_t read_len = 0;
+    bool reader_eof = false;
+    mf3::core::Bytes chunk_buf;
+    std::uint64_t uncompressed_read = 0;
+    std::uint64_t compressed_sent = 0;
+    TimeMs last_progress_ms = 0;
+  };
+
+  std::uint64_t transfer_id = 0;
+  WorldNonce old_nonce = 0;
+  WorldNonce new_nonce = 0;
+  Stage stage = Stage::Capturing;
+  TimeMs started_ms = 0;
+  TimeMs transfer_started_ms = 0;
+  SaveMetadata meta;
+  std::uint64_t last_compressed_bytes = 0;
+  std::map<ConnectionId, PeerStream> streams;
+  std::set<mf3::core::ClientId> reported_failures;
+};
+
+struct LockstepClient::ActiveClientResync {
+  std::uint64_t transfer_id = 0;
+  WorldNonce new_nonce = 0;
+  Tick new_start_tick = 0;
+  std::uint64_t expected_compressed_bytes = 0;
+  std::uint64_t expected_uncompressed_bytes = 0;
+  Hash256 expected_sha256{};
+  std::uint64_t received_compressed_bytes = 0;
+  std::uint64_t decompressed_bytes = 0;
+  TimeMs started_ms = 0;
+  TimeMs last_progress_ms = 0;
+  std::unique_ptr<ZstdStreamDecompressor> decompressor;
+  std::unique_ptr<ISha256Stream> sha256_stream;
+  std::unique_ptr<ISaveWriter> writer;
+};
+
 Result<void> validate_host_config(const HostConfig& config) noexcept {
   if (config.max_clients > mf3::core::kMaxPeersInHello) {
     return fail(Errc::TooLarge);
@@ -81,16 +157,48 @@ Result<void> validate_host_config(const HostConfig& config) noexcept {
   if (!mf3::core::is_valid_sim_speed(config.initial_sim_speed)) {
     return fail(Errc::BadValue);
   }
+  if (config.resync_chunk_bytes == 0) {
+    return fail(Errc::BadValue);
+  }
+  if (config.resync_chunk_bytes > mf3::core::kMaxResyncChunk) {
+    return fail(Errc::TooLarge);
+  }
+  if (config.resync_compression_level < mf3::core::kMinResyncCompressionLevel ||
+      config.resync_compression_level > mf3::core::kMaxResyncCompressionLevel) {
+    return fail(Errc::BadValue);
+  }
+  if (config.max_resync_save_bytes == 0 || config.max_resync_compressed_bytes == 0 ||
+      config.resync_max_chunks_per_poll == 0 || config.resync_send_high_water_bytes == 0) {
+    return fail(Errc::BadValue);
+  }
   return {};
 }
 
 // ---- LockstepHost ----------------------------------------------------------
 
-LockstepHost::LockstepHost(HostConfig config)
-    : cfg_(sanitize_host_config(config)),
+LockstepHost::LockstepHost(HostConfig config) : LockstepHost(std::move(config), nullptr) {}
+
+LockstepHost::LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider)
+    : cfg_(sanitize_host_config(std::move(config))),
       sequencer_(cfg_.world_session_nonce, cfg_.start_tick, make_sequencer_config(cfg_)),
       pacer_(cfg_.world_session_nonce, cfg_.max_lead_ticks),
-      desync_(cfg_.world_session_nonce, make_desync_window(cfg_)) {}
+      desync_(cfg_.world_session_nonce, make_desync_window(cfg_)),
+      save_provider_(save_provider) {}
+
+LockstepHost::~LockstepHost() {
+  if (active_resync_ != nullptr && save_provider_ != nullptr) {
+    save_provider_->release_snapshot(active_resync_->transfer_id);
+  }
+}
+
+bool LockstepHost::is_resync_phase(PeerPhase phase) noexcept {
+  return phase == PeerPhase::ResyncCapturing || phase == PeerPhase::ResyncStreaming ||
+         phase == PeerPhase::ResyncAwaitingReady || phase == PeerPhase::ResyncReady;
+}
+
+bool LockstepHost::is_active_session_phase(PeerPhase phase) noexcept {
+  return phase == PeerPhase::Running || is_resync_phase(phase);
+}
 
 HostHandshakeConfig LockstepHost::handshake_config() const noexcept {
   HostHandshakeConfig hc;
@@ -100,7 +208,8 @@ HostHandshakeConfig LockstepHost::handshake_config() const noexcept {
   hc.save_sha256 = cfg_.save_sha256;
   hc.max_clients = cfg_.max_clients;
   hc.fail_closed = cfg_.fail_closed;
-  hc.session_in_progress = sequencer_.next_tick() > cfg_.start_tick;
+  hc.session_in_progress =
+      session_started_ || sequencer_.next_tick() > cfg_.start_tick || resync_in_progress();
   return hc;
 }
 
@@ -140,7 +249,7 @@ void LockstepHost::poll(TimeMs now_ms) {
     }
     PeerSlot& slot = it->second;
     (void)slot.conn.flush(now_ms);
-    const auto pump_res = slot.conn.pump_incoming();
+    const auto pump_res = slot.conn.pump_incoming(kMaxIncomingBytesPerPoll);
 
     bool dropped = false;
     while (auto frame_res = slot.conn.poll_frame()) {
@@ -162,6 +271,14 @@ void LockstepHost::poll(TimeMs now_ms) {
   }
 
   check_timeouts_and_heartbeats(now_ms);
+
+  if (resync_pending_start_ && !resync_in_progress() && save_provider_ != nullptr) {
+    (void)start_resync(now_ms);
+  }
+  if (resync_in_progress()) {
+    pump_resync(now_ms);
+  }
+
   pump_draining(now_ms);
 }
 
@@ -242,6 +359,26 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
       handle_state_sum(slot, *msg, now_ms, dropped);
       return;
     }
+    case MsgType::ResyncReady: {
+      const auto msg = ResyncReady::decode(frame.payload);
+      if (!msg) {
+        drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad ResyncReady", now_ms);
+        dropped = true;
+        return;
+      }
+      handle_resync_ready(slot, *msg, now_ms, dropped);
+      return;
+    }
+    case MsgType::ResyncAbort: {
+      const auto msg = ResyncAbort::decode(frame.payload);
+      if (!msg) {
+        drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad ResyncAbort", now_ms);
+        dropped = true;
+        return;
+      }
+      handle_resync_abort(slot, *msg, now_ms, dropped);
+      return;
+    }
     case MsgType::HeartbeatPing: {
       const auto msg = HeartbeatPing::decode(frame.payload);
       if (!msg) {
@@ -284,8 +421,6 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
     case MsgType::ResyncStart:
     case MsgType::ResyncChunk:
     case MsgType::ResyncEnd:
-    case MsgType::ResyncReady:
-    case MsgType::ResyncAbort:
       drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected client message",
                 now_ms);
       dropped = true;
@@ -350,7 +485,7 @@ void LockstepHost::handle_join_ready(PeerSlot& slot, const JoinReady& msg, TimeM
     dropped = true;
     return;
   }
-  if (sequencer_.next_tick() > cfg_.start_tick) {
+  if (session_started_ || sequencer_.next_tick() > cfg_.start_tick || resync_in_progress()) {
     drop_peer(slot.conn_id, DisconnectReason::ResyncFailed, true, "session already in progress",
               now_ms);
     dropped = true;
@@ -411,6 +546,10 @@ void LockstepHost::handle_cmd_submit(PeerSlot& slot, const CmdSubmit& msg) {
     });
   };
 
+  if (resync_in_progress() || is_resync_phase(slot.phase)) {
+    reject_ack(CmdRejectReason::ResyncInProgress);
+    return;
+  }
   if (slot.phase != PeerPhase::Running) {
     reject_ack(CmdRejectReason::NotReady);
     return;
@@ -452,6 +591,10 @@ void LockstepHost::handle_sim_control_req(PeerSlot& slot, const SimControlReq& m
     });
   };
 
+  if (resync_in_progress() || is_resync_phase(slot.phase)) {
+    reject_ack(CmdRejectReason::ResyncInProgress);
+    return;
+  }
   if (slot.phase != PeerPhase::Running) {
     reject_ack(CmdRejectReason::NotReady);
     return;
@@ -497,6 +640,14 @@ void LockstepHost::handle_sim_control_req(PeerSlot& slot, const SimControlReq& m
 
 void LockstepHost::handle_tick_done(PeerSlot& slot, const TickDone& msg, TimeMs now_ms,
                                     bool& dropped) {
+  if (is_resync_phase(slot.phase)) {
+    if (active_resync_ != nullptr && msg.world_session_nonce == active_resync_->old_nonce) {
+      return;  // Ignore delayed in-flight TickDone from before resync started.
+    }
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "wrong nonce in TickDone", now_ms);
+    dropped = true;
+    return;
+  }
   if (slot.phase != PeerPhase::Running) {
     drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "TickDone before Running", now_ms);
     dropped = true;
@@ -515,6 +666,14 @@ void LockstepHost::handle_tick_done(PeerSlot& slot, const TickDone& msg, TimeMs 
 
 void LockstepHost::handle_state_sum(PeerSlot& slot, const StateSum& msg, TimeMs now_ms,
                                     bool& dropped) {
+  if (is_resync_phase(slot.phase)) {
+    if (active_resync_ != nullptr && msg.world_session_nonce == active_resync_->old_nonce) {
+      return;  // Ignore delayed in-flight StateSum from before resync started.
+    }
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "wrong nonce in StateSum", now_ms);
+    dropped = true;
+    return;
+  }
   if (slot.phase != PeerPhase::Running) {
     drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "StateSum before Running", now_ms);
     dropped = true;
@@ -529,6 +688,64 @@ void LockstepHost::handle_state_sum(PeerSlot& slot, const StateSum& msg, TimeMs 
   report_desync_findings(*findings);
 }
 
+void LockstepHost::handle_resync_ready(PeerSlot& slot, const ResyncReady& msg, TimeMs now_ms,
+                                       bool& dropped) {
+  if (active_resync_ == nullptr || active_resync_->stage != ActiveResyncState::Stage::Transferring ||
+      slot.phase != PeerPhase::ResyncAwaitingReady ||
+      msg.transfer_id != active_resync_->transfer_id) {
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected ResyncReady", now_ms);
+    dropped = true;
+    return;
+  }
+
+  const bool hash_matches = (msg.loaded_save_sha256 == active_resync_->meta.save_sha256);
+  if (!hash_matches && (msg.loaded_ok || msg.loaded_save_sha256 != Hash256{})) {
+    fail_resync_peer(slot.conn_id, DisconnectReason::ResyncHashMismatch,
+                     "resync save sha256 mismatch", now_ms);
+    dropped = true;
+    maybe_complete_resync(now_ms);
+    return;
+  }
+  if (!msg.loaded_ok || !hash_matches) {
+    fail_resync_peer(slot.conn_id, DisconnectReason::ResyncFailed, "client save load failed",
+                     now_ms);
+    dropped = true;
+    maybe_complete_resync(now_ms);
+    return;
+  }
+
+  slot.phase = PeerPhase::ResyncReady;
+  slot.phase_entered_ms = now_ms;
+  events_.emplace_back(HostResyncClientReady{
+      .transfer_id = active_resync_->transfer_id,
+      .client_id = slot.client_id,
+  });
+  maybe_complete_resync(now_ms);
+}
+
+void LockstepHost::handle_resync_abort(PeerSlot& slot, const ResyncAbort& msg, TimeMs now_ms,
+                                       bool& dropped) {
+  if (active_resync_ == nullptr || !is_resync_phase(slot.phase) ||
+      msg.transfer_id != active_resync_->transfer_id) {
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected ResyncAbort", now_ms);
+    dropped = true;
+    return;
+  }
+
+  const mf3::core::ClientId cid = slot.client_id;
+  active_resync_->streams.erase(slot.conn_id);
+  if (cid != 0 && active_resync_->reported_failures.insert(cid).second) {
+    events_.emplace_back(HostResyncClientFailed{
+        .transfer_id = active_resync_->transfer_id,
+        .client_id = cid,
+        .reason = msg.reason,
+    });
+  }
+  drop_peer(slot.conn_id, msg.reason, true, "client aborted resync", now_ms);
+  dropped = true;
+  maybe_complete_resync(now_ms);
+}
+
 void LockstepHost::handle_heartbeat_ping(PeerSlot& slot, const HeartbeatPing& msg) {
   HeartbeatPong pong;
   pong.echo_timestamp_us = msg.timestamp_us;
@@ -539,6 +756,7 @@ void LockstepHost::handle_heartbeat_ping(PeerSlot& slot, const HeartbeatPing& ms
 }
 
 void LockstepHost::handle_heartbeat_pong(PeerSlot& slot, const HeartbeatPong& msg, TimeMs now_ms) {
+  ++heartbeat_pongs_received_;
   const std::uint64_t now_us = now_ms * 1000ULL;
   if (now_us >= msg.echo_timestamp_us) {
     const std::uint64_t rtt_ms = (now_us - msg.echo_timestamp_us) / 1000ULL;
@@ -554,7 +772,7 @@ void LockstepHost::handle_disconnect_msg(PeerSlot& slot, const Disconnect& msg, 
 
 Result<Tick> LockstepHost::submit_local_command(mf3::core::CompanyId acting_company_id,
                                                 OpaqueCommand command) {
-  if (desync_detected_) {
+  if (desync_detected_ || resync_in_progress()) {
     return fail(Errc::OutOfOrder);
   }
   if (command.payload.size() > std::min(cfg_.max_cmd_data_bytes, mf3::core::kMaxCmdData)) {
@@ -579,27 +797,28 @@ Result<Tick> LockstepHost::submit_local_command(mf3::core::CompanyId acting_comp
 }
 
 Result<Tick> LockstepHost::set_pause(bool paused) {
-  if (desync_detected_) {
+  if (desync_detected_ || resync_in_progress()) {
     return fail(Errc::OutOfOrder);
   }
   return sequencer_.schedule_pause(paused);
 }
 
 Result<Tick> LockstepHost::set_speed(std::uint8_t speed) {
-  if (desync_detected_) {
+  if (desync_detected_ || resync_in_progress()) {
     return fail(Errc::OutOfOrder);
   }
   return sequencer_.schedule_speed(speed);
 }
 
 bool LockstepHost::can_advance_tick() const noexcept {
-  return !desync_detected_ && pacer_.can_emit(sequencer_.next_tick());
+  return !desync_detected_ && !resync_in_progress() && pacer_.can_emit(sequencer_.next_tick());
 }
 
 Result<TickBundle> LockstepHost::advance_tick() {
   if (!can_advance_tick()) {
     return fail(Errc::OutOfOrder);
   }
+  session_started_ = true;
   const bool prev_paused = sequencer_.paused();
   const std::uint8_t prev_speed = sequencer_.sim_speed();
 
@@ -630,6 +849,49 @@ Result<void> LockstepHost::record_local_state_sum(Tick tick,
   return {};
 }
 
+Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
+  if (save_provider_ == nullptr || resync_in_progress()) {
+    return fail(Errc::OutOfOrder);
+  }
+
+  const std::uint64_t tid = next_transfer_id_++;
+  const WorldNonce old_nonce = sequencer_.nonce();
+  WorldNonce new_nonce = old_nonce + 1;
+  if (new_nonce == 0) {
+    new_nonce = 1;
+  }
+
+  session_started_ = true;
+  resync_pending_start_ = false;
+  sequencer_.set_resync_in_progress(true);
+
+  const auto cap_res = save_provider_->begin_capture(tid, sequencer_.next_tick(), new_nonce);
+  if (!cap_res) {
+    sequencer_.set_resync_in_progress(false);
+    events_.emplace_back(
+        HostResyncAborted{.transfer_id = tid, .reason = DisconnectReason::ResyncFailed});
+    return fail(cap_res.error());
+  }
+
+  auto state = std::make_unique<ActiveResyncState>();
+  state->transfer_id = tid;
+  state->old_nonce = old_nonce;
+  state->new_nonce = new_nonce;
+  state->stage = ActiveResyncState::Stage::Capturing;
+  state->started_ms = now_ms;
+  active_resync_ = std::move(state);
+
+  for (auto& entry : peers_) {
+    if (entry.second.phase == PeerPhase::Running) {
+      entry.second.phase = PeerPhase::ResyncCapturing;
+      entry.second.phase_entered_ms = now_ms;
+    }
+  }
+
+  pump_resync(now_ms);
+  return tid;
+}
+
 Result<void> LockstepHost::kick(mf3::core::ClientId client_id, DisconnectReason reason,
                                 std::string_view message, std::optional<TimeMs> now_ms) {
   const auto map_it = client_to_conn_.find(client_id);
@@ -641,6 +903,13 @@ Result<void> LockstepHost::kick(mf3::core::ClientId client_id, DisconnectReason 
 }
 
 void LockstepHost::shutdown(std::string_view message, std::optional<TimeMs> now_ms) {
+  if (active_resync_ != nullptr && save_provider_ != nullptr) {
+    save_provider_->release_snapshot(active_resync_->transfer_id);
+  }
+  active_resync_.reset();
+  resync_pending_start_ = false;
+  sequencer_.set_resync_in_progress(false);
+
   std::vector<ConnectionId> ids;
   ids.reserve(peers_.size());
   for (const auto& entry : peers_) {
@@ -677,7 +946,7 @@ std::vector<PeerInfo> LockstepHost::active_peers() const {
   std::vector<PeerInfo> out;
   for (const auto& entry : peers_) {
     const PeerSlot& slot = entry.second;
-    if (slot.phase == PeerPhase::Running) {
+    if (is_active_session_phase(slot.phase)) {
       out.push_back(PeerInfo{
           .client_id = slot.client_id,
           .company_id = slot.company_id,
@@ -712,6 +981,398 @@ void LockstepHost::report_desync_findings(const std::vector<DesyncFinding>& find
         .sum_id = f.sum_id,
     });
   }
+  if (save_provider_ != nullptr && cfg_.auto_resync_on_desync && !resync_in_progress()) {
+    resync_pending_start_ = true;
+  }
+}
+
+void LockstepHost::pump_resync(TimeMs now_ms) {
+  if (active_resync_ == nullptr || save_provider_ == nullptr) {
+    return;
+  }
+
+  const std::uint64_t tid = active_resync_->transfer_id;
+
+  if (active_resync_->stage == ActiveResyncState::Stage::Capturing) {
+    if (cfg_.resync_capture_timeout_ms != 0 && now_ms >= active_resync_->started_ms &&
+        now_ms - active_resync_->started_ms >= cfg_.resync_capture_timeout_ms) {
+      abort_host_resync(DisconnectReason::ResyncTimeout, "save capture timed out", now_ms);
+      return;
+    }
+
+    const auto cap_res = save_provider_->poll_capture(tid);
+    if (!cap_res) {
+      abort_host_resync(DisconnectReason::ResyncFailed, "save capture failed", now_ms);
+      return;
+    }
+    if (!cap_res->has_value()) {
+      return;
+    }
+
+    const SaveMetadata meta = **cap_res;
+    if (meta.uncompressed_bytes > cfg_.max_resync_save_bytes) {
+      abort_host_resync(DisconnectReason::ResyncTooLarge, "captured save exceeds limit", now_ms);
+      return;
+    }
+
+    active_resync_->meta = meta;
+    active_resync_->stage = ActiveResyncState::Stage::Transferring;
+    active_resync_->transfer_started_ms = now_ms;
+
+    std::vector<ConnectionId> targets;
+    for (const auto& entry : peers_) {
+      if (entry.second.phase == PeerPhase::ResyncCapturing) {
+        targets.push_back(entry.first);
+      }
+    }
+
+    std::size_t started_peers = 0;
+    for (const ConnectionId conn_id : targets) {
+      const auto it = peers_.find(conn_id);
+      if (it == peers_.end()) {
+        continue;
+      }
+
+      auto reader = save_provider_->open_reader(tid);
+      auto compressor = ZstdStreamCompressor::create(cfg_.resync_compression_level,
+                                                     meta.uncompressed_bytes);
+      if (!reader || !compressor) {
+        fail_resync_peer(conn_id, DisconnectReason::ResyncFailed,
+                         "failed to open save resync stream", now_ms);
+        continue;
+      }
+
+      ActiveResyncState::PeerStream ps;
+      ps.reader = std::move(*reader);
+      ps.compressor = std::move(*compressor);
+      ps.read_buf.resize(kResyncReadChunkSize);
+      ps.chunk_buf.resize(cfg_.resync_chunk_bytes);
+      ps.last_progress_ms = now_ms;
+      active_resync_->streams.emplace(conn_id, std::move(ps));
+
+      ResyncStart start_msg;
+      start_msg.transfer_id = tid;
+      start_msg.codec = ResyncCodec::ZstdFrame;
+      start_msg.compressed_bytes = 0;  // streamed on the fly
+      start_msg.uncompressed_bytes = meta.uncompressed_bytes;
+      start_msg.new_world_session_nonce = active_resync_->new_nonce;
+      start_msg.new_start_tick = meta.start_tick;
+      start_msg.save_sha256 = meta.save_sha256;
+      (void)it->second.conn.send_message(Priority::Control, start_msg);
+      (void)it->second.conn.flush(now_ms);
+      it->second.phase = PeerPhase::ResyncStreaming;
+      it->second.phase_entered_ms = now_ms;
+      ++started_peers;
+    }
+
+    events_.emplace_back(HostResyncStarted{
+        .transfer_id = tid,
+        .new_world_session_nonce = active_resync_->new_nonce,
+        .new_start_tick = meta.start_tick,
+        .uncompressed_bytes = meta.uncompressed_bytes,
+        .save_sha256 = meta.save_sha256,
+        .peer_count = started_peers,
+    });
+
+    if (started_peers == 0) {
+      maybe_complete_resync(now_ms);
+      return;
+    }
+  }
+
+  if (active_resync_ == nullptr ||
+      active_resync_->stage != ActiveResyncState::Stage::Transferring) {
+    return;
+  }
+
+  std::vector<ConnectionId> streaming_ids;
+  for (const auto& entry : active_resync_->streams) {
+    streaming_ids.push_back(entry.first);
+  }
+
+  for (const ConnectionId conn_id : streaming_ids) {
+    const auto slot_it = peers_.find(conn_id);
+    const auto stream_it = active_resync_->streams.find(conn_id);
+    if (slot_it == peers_.end() || stream_it == active_resync_->streams.end()) {
+      continue;
+    }
+    PeerSlot& slot = slot_it->second;
+    ActiveResyncState::PeerStream& ps = stream_it->second;
+
+    const std::size_t prev_queued = slot.conn.queued_bytes();
+    (void)slot.conn.flush(now_ms);
+    if (slot.conn.queued_bytes() < prev_queued) {
+      ps.last_progress_ms = now_ms;
+    }
+
+    bool peer_failed = false;
+    DisconnectReason fail_reason = DisconnectReason::ResyncFailed;
+    std::string fail_text;
+
+    std::uint32_t chunks_emitted = 0;
+    while (chunks_emitted < cfg_.resync_max_chunks_per_poll &&
+           slot.conn.queued_bytes() < cfg_.resync_send_high_water_bytes) {
+      std::size_t chunk_filled = 0;
+      bool stream_finished = false;
+
+      while (chunk_filled < cfg_.resync_chunk_bytes) {
+        if (ps.read_pos >= ps.read_len && !ps.reader_eof) {
+          const auto read_res = ps.reader->read(ps.read_buf);
+          if (!read_res) {
+            peer_failed = true;
+            fail_reason = DisconnectReason::ResyncFailed;
+            fail_text = "save reader failed";
+            break;
+          }
+          if (*read_res == 0) {
+            ps.reader_eof = true;
+            if (ps.uncompressed_read != active_resync_->meta.uncompressed_bytes) {
+              peer_failed = true;
+              fail_reason = DisconnectReason::ResyncFailed;
+              fail_text = "save reader ended before declared size";
+              break;
+            }
+          } else {
+            ps.read_pos = 0;
+            ps.read_len = *read_res;
+            ps.uncompressed_read += *read_res;
+            if (ps.uncompressed_read > active_resync_->meta.uncompressed_bytes) {
+              peer_failed = true;
+              fail_reason = DisconnectReason::ResyncTooLarge;
+              fail_text = "save reader exceeded declared size";
+              break;
+            }
+          }
+        }
+
+        const std::span<const std::uint8_t> in_span =
+            ps.reader_eof
+                ? std::span<const std::uint8_t>{}
+                : std::span<const std::uint8_t>(ps.read_buf)
+                      .subspan(ps.read_pos, ps.read_len - ps.read_pos);
+        const auto out_span = std::span<std::uint8_t>(ps.chunk_buf).subspan(chunk_filled);
+        std::size_t consumed = 0;
+        const auto step = ps.compressor->compress(in_span, consumed, out_span, ps.reader_eof);
+        if (!step) {
+          peer_failed = true;
+          fail_reason = DisconnectReason::ResyncFailed;
+          fail_text = "zstd compression failed";
+          break;
+        }
+        ps.read_pos += consumed;
+        chunk_filled += step->bytes_written;
+        if (step->finished) {
+          stream_finished = true;
+          break;
+        }
+        if (consumed == 0 && step->bytes_written == 0 && !ps.reader_eof) {
+          break;
+        }
+      }
+
+      if (peer_failed) {
+        break;
+      }
+
+      if (chunk_filled > 0) {
+        if (ps.compressed_sent > cfg_.max_resync_compressed_bytes ||
+            chunk_filled > cfg_.max_resync_compressed_bytes - ps.compressed_sent) {
+          peer_failed = true;
+          fail_reason = DisconnectReason::ResyncTooLarge;
+          fail_text = "compressed save exceeds limit";
+          break;
+        }
+        ResyncChunk chunk_msg;
+        chunk_msg.transfer_id = tid;
+        chunk_msg.byte_offset = ps.compressed_sent;
+        chunk_msg.data.assign(ps.chunk_buf.begin(),
+                              ps.chunk_buf.begin() + static_cast<std::ptrdiff_t>(chunk_filled));
+        if (!slot.conn.send_message(Priority::Bulk, chunk_msg)) {
+          peer_failed = true;
+          fail_reason = DisconnectReason::ResyncFailed;
+          fail_text = "failed to enqueue ResyncChunk";
+          break;
+        }
+        ps.compressed_sent += chunk_filled;
+        ps.last_progress_ms = now_ms;
+        ++chunks_emitted;
+      }
+
+      if (stream_finished) {
+        active_resync_->last_compressed_bytes = ps.compressed_sent;
+        ResyncEnd end_msg;
+        end_msg.transfer_id = tid;
+        end_msg.compressed_bytes = ps.compressed_sent;
+        end_msg.save_sha256 = active_resync_->meta.save_sha256;
+        (void)slot.conn.send_message(Priority::Bulk, end_msg);
+        (void)slot.conn.flush(now_ms);
+        slot.phase = PeerPhase::ResyncAwaitingReady;
+        slot.phase_entered_ms = now_ms;
+        active_resync_->streams.erase(conn_id);
+        break;
+      }
+    }
+
+    if (peer_failed) {
+      fail_resync_peer(conn_id, fail_reason, fail_text, now_ms);
+      continue;
+    }
+
+    (void)slot.conn.flush(now_ms);
+  }
+
+  std::vector<ConnectionId> timed_out;
+  for (const auto& entry : peers_) {
+    const PeerSlot& slot = entry.second;
+    if (slot.phase == PeerPhase::ResyncStreaming) {
+      const auto stream_it = active_resync_->streams.find(entry.first);
+      const TimeMs last_prog =
+          stream_it != active_resync_->streams.end() ? stream_it->second.last_progress_ms
+                                                     : slot.phase_entered_ms;
+      const bool stalled = cfg_.resync_stall_timeout_ms != 0 && now_ms >= last_prog &&
+                           now_ms - last_prog >= cfg_.resync_stall_timeout_ms;
+      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
+                                 now_ms >= active_resync_->transfer_started_ms &&
+                                 now_ms - active_resync_->transfer_started_ms >=
+                                     cfg_.resync_total_timeout_ms;
+      if (stalled || total_expired) {
+        timed_out.push_back(entry.first);
+      }
+    } else if (slot.phase == PeerPhase::ResyncAwaitingReady) {
+      const bool load_expired = cfg_.resync_load_timeout_ms != 0 &&
+                                now_ms >= slot.phase_entered_ms &&
+                                now_ms - slot.phase_entered_ms >= cfg_.resync_load_timeout_ms;
+      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
+                                 now_ms >= active_resync_->transfer_started_ms &&
+                                 now_ms - active_resync_->transfer_started_ms >=
+                                     cfg_.resync_total_timeout_ms;
+      if (load_expired || total_expired) {
+        timed_out.push_back(entry.first);
+      }
+    }
+  }
+
+  for (const ConnectionId conn_id : timed_out) {
+    fail_resync_peer(conn_id, DisconnectReason::ResyncTimeout, "resync timed out", now_ms);
+  }
+
+  maybe_complete_resync(now_ms);
+}
+
+void LockstepHost::abort_host_resync(DisconnectReason reason, std::string_view text,
+                                     TimeMs now_ms) {
+  if (active_resync_ == nullptr) {
+    return;
+  }
+  const std::uint64_t tid = active_resync_->transfer_id;
+
+  std::vector<ConnectionId> affected;
+  for (const auto& entry : peers_) {
+    if (is_resync_phase(entry.second.phase)) {
+      affected.push_back(entry.first);
+    }
+  }
+  for (const ConnectionId conn_id : affected) {
+    fail_resync_peer(conn_id, reason, text, now_ms);
+  }
+
+  if (save_provider_ != nullptr) {
+    save_provider_->release_snapshot(tid);
+  }
+  active_resync_.reset();
+  resync_pending_start_ = false;
+  sequencer_.set_resync_in_progress(false);
+  events_.emplace_back(HostResyncAborted{.transfer_id = tid, .reason = reason});
+}
+
+void LockstepHost::fail_resync_peer(ConnectionId conn_id, DisconnectReason reason,
+                                    std::string_view text, TimeMs now_ms) {
+  const auto it = peers_.find(conn_id);
+  if (it == peers_.end()) {
+    return;
+  }
+  if (active_resync_ != nullptr) {
+    ResyncAbort abort_msg;
+    abort_msg.transfer_id = active_resync_->transfer_id;
+    abort_msg.reason = reason;
+    (void)it->second.conn.send_message(Priority::Control, abort_msg);
+
+    const mf3::core::ClientId cid = it->second.client_id;
+    if (cid != 0 && active_resync_->reported_failures.insert(cid).second) {
+      events_.emplace_back(HostResyncClientFailed{
+          .transfer_id = active_resync_->transfer_id,
+          .client_id = cid,
+          .reason = reason,
+      });
+    }
+    active_resync_->streams.erase(conn_id);
+  }
+  drop_peer(conn_id, reason, true, text, now_ms);
+}
+
+void LockstepHost::maybe_complete_resync(TimeMs now_ms) {
+  if (active_resync_ == nullptr ||
+      active_resync_->stage != ActiveResyncState::Stage::Transferring) {
+    return;
+  }
+
+  for (const auto& entry : peers_) {
+    const PeerPhase p = entry.second.phase;
+    if (p == PeerPhase::ResyncCapturing || p == PeerPhase::ResyncStreaming ||
+        p == PeerPhase::ResyncAwaitingReady) {
+      return;
+    }
+  }
+
+  const std::uint64_t tid = active_resync_->transfer_id;
+  const WorldNonce new_nonce = active_resync_->new_nonce;
+  const SaveMetadata meta = active_resync_->meta;
+  const std::uint64_t compressed_bytes = active_resync_->last_compressed_bytes;
+
+  cfg_.world_session_nonce = new_nonce;
+  cfg_.start_tick = meta.start_tick;
+  cfg_.save_sha256 = meta.save_sha256;
+  sequencer_.reset(new_nonce, meta.start_tick);
+  desync_.reset(new_nonce);
+  pacer_.reset(new_nonce);
+  desync_detected_ = false;
+  resync_pending_start_ = false;
+
+  std::size_t ready_clients = 0;
+  for (auto& entry : peers_) {
+    PeerSlot& slot = entry.second;
+    if (slot.phase != PeerPhase::ResyncReady) {
+      continue;
+    }
+    slot.phase = PeerPhase::Running;
+    slot.phase_entered_ms = now_ms;
+    slot.last_activity_ms = now_ms;
+    slot.last_ping_sent_ms = now_ms;
+    pacer_.add_client(slot.client_id, meta.start_tick);
+
+    SessionStart start;
+    start.world_session_nonce = new_nonce;
+    start.start_tick = meta.start_tick;
+    start.paused = sequencer_.paused();
+    start.sim_speed = sequencer_.sim_speed();
+    (void)slot.conn.send_message(Priority::Control, start);
+    (void)slot.conn.flush(now_ms);
+    ++ready_clients;
+  }
+
+  if (save_provider_ != nullptr) {
+    save_provider_->release_snapshot(tid);
+  }
+  active_resync_.reset();
+
+  events_.emplace_back(HostResyncCompleted{
+      .transfer_id = tid,
+      .new_world_session_nonce = new_nonce,
+      .new_start_tick = meta.start_tick,
+      .save_sha256 = meta.save_sha256,
+      .compressed_bytes = compressed_bytes,
+      .ready_clients = ready_clients,
+  });
 }
 
 void LockstepHost::reject_peer(ConnectionId conn_id, RejectReason reason, std::string_view text,
@@ -741,7 +1402,19 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
   }
 
   const mf3::core::ClientId cid = it->second.client_id;
-  const bool was_running = it->second.phase == PeerPhase::Running;
+  const PeerPhase old_phase = it->second.phase;
+  const bool was_active = is_active_session_phase(old_phase);
+
+  if (active_resync_ != nullptr && is_resync_phase(old_phase)) {
+    active_resync_->streams.erase(conn_id);
+    if (cid != 0 && active_resync_->reported_failures.insert(cid).second) {
+      events_.emplace_back(HostResyncClientFailed{
+          .transfer_id = active_resync_->transfer_id,
+          .client_id = cid,
+          .reason = reason,
+      });
+    }
+  }
 
   if (send_disconnect) {
     Disconnect disc;
@@ -760,13 +1433,13 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
     pacer_.remove_client(cid);
     events_.emplace_back(HostClientDisconnected{.client_id = cid, .reason = reason});
   }
-  if (was_running) {
+  if (was_active) {
     PeerLeft left;
     left.client_id = cid;
     left.reason = reason;
     left.leave_tick = sequencer_.next_tick();
-    broadcast_running(Priority::Control, left);
-    if (cfg_.pause_on_client_disconnect && !sequencer_.paused()) {
+    broadcast_session(Priority::Control, left);
+    if (old_phase == PeerPhase::Running && cfg_.pause_on_client_disconnect && !sequencer_.paused()) {
       (void)sequencer_.schedule_pause(true);
     }
   }
@@ -820,9 +1493,12 @@ void LockstepHost::check_timeouts_and_heartbeats(TimeMs now_ms) {
       continue;
     }
 
-    if (now_ms >= slot.last_activity_ms && now_ms - slot.last_activity_ms >= cfg_.idle_timeout_ms) {
-      expired.push_back(TimedOut{.id = entry.first, .send_disconnect = true});
-      continue;
+    if (!is_resync_phase(slot.phase)) {
+      if (now_ms >= slot.last_activity_ms &&
+          now_ms - slot.last_activity_ms >= cfg_.idle_timeout_ms) {
+        expired.push_back(TimedOut{.id = entry.first, .send_disconnect = true});
+        continue;
+      }
     }
 
     if (cfg_.heartbeat_interval_ms != 0 && now_ms >= slot.last_ping_sent_ms &&
@@ -831,7 +1507,7 @@ void LockstepHost::check_timeouts_and_heartbeats(TimeMs now_ms) {
       HeartbeatPing ping;
       ping.timestamp_us = now_ms * 1000ULL;
       (void)slot.conn.send_message(Priority::Control, ping);
-      (void)slot.conn.flush();
+      (void)slot.conn.flush(now_ms);
     }
   }
 
@@ -845,9 +1521,22 @@ void LockstepHost::check_timeouts_and_heartbeats(TimeMs now_ms) {
 
 LockstepClient::LockstepClient(std::unique_ptr<mf3::core::ITransport> transport,
                                ClientConfig config)
+    : LockstepClient(std::move(transport), std::move(config), nullptr, nullptr) {}
+
+LockstepClient::LockstepClient(std::unique_ptr<mf3::core::ITransport> transport,
+                               ClientConfig config, mf3::core::ISaveProvider* save_provider,
+                               const mf3::core::ISha256* sha256)
     : conn_(std::move(transport)),
       cfg_(std::move(config)),
-      barrier_(0, 0, cfg_.max_buffered_ticks) {}
+      barrier_(0, 0, cfg_.max_buffered_ticks),
+      save_provider_(save_provider),
+      sha256_(sha256) {}
+
+LockstepClient::~LockstepClient() {
+  if (resync_ != nullptr && resync_->writer != nullptr) {
+    resync_->writer->abort();
+  }
+}
 
 Result<void> LockstepClient::start(TimeMs now_ms) {
   if (state_ != ClientState::Idle) {
@@ -890,7 +1579,7 @@ void LockstepClient::poll(TimeMs now_ms) {
     return;
   }
 
-  const auto pump_res = conn_.pump_incoming();
+  const auto pump_res = conn_.pump_incoming(kMaxIncomingBytesPerPoll);
   while (auto frame_res = conn_.poll_frame()) {
     if (!frame_res->has_value()) {
       fail_protocol("frame decode error from host", now_ms);
@@ -903,6 +1592,13 @@ void LockstepClient::poll(TimeMs now_ms) {
   }
 
   if (!pump_res && state_ != ClientState::Disconnected && state_ != ClientState::Rejected) {
+    if (resync_ != nullptr && resync_->writer != nullptr) {
+      resync_->writer->abort();
+      const std::uint64_t tid = resync_->transfer_id;
+      resync_.reset();
+      events_.emplace_back(
+          ClientResyncFailed{.transfer_id = tid, .reason = DisconnectReason::Normal});
+    }
     transition_disconnected(DisconnectReason::Normal, "connection closed by host", false, now_ms);
     return;
   }
@@ -915,11 +1611,75 @@ void LockstepClient::poll(TimeMs now_ms) {
     return;
   }
 
-  if (state_ == ClientState::LoadingSave || state_ == ClientState::WaitingStart) {
+  if (state_ == ClientState::LoadingSave ||
+      (state_ == ClientState::WaitingStart && !resync_waiting_session_start_)) {
     if (cfg_.loading_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
         now_ms - phase_entered_ms_ >= cfg_.loading_timeout_ms) {
       transition_disconnected(DisconnectReason::Timeout, "save load timed out", true, now_ms);
     }
+    return;
+  }
+
+  if (state_ == ClientState::ResyncReceiving) {
+    if (resync_ != nullptr) {
+      const bool stalled = cfg_.resync_stall_timeout_ms != 0 &&
+                           now_ms >= resync_->last_progress_ms &&
+                           now_ms - resync_->last_progress_ms >= cfg_.resync_stall_timeout_ms;
+      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
+                                 now_ms >= resync_->started_ms &&
+                                 now_ms - resync_->started_ms >= cfg_.resync_total_timeout_ms;
+      if (stalled || total_expired) {
+        abort_resync(resync_->transfer_id, DisconnectReason::ResyncTimeout,
+                     "resync download timed out", now_ms);
+        return;
+      }
+    }
+    send_heartbeat_if_due(now_ms);
+    return;
+  }
+
+  if (state_ == ClientState::ResyncLoading) {
+    pump_resync_loading(now_ms);
+    if (state_ == ClientState::ResyncLoading && resync_ != nullptr) {
+      const bool load_expired = cfg_.resync_load_timeout_ms != 0 &&
+                                now_ms >= phase_entered_ms_ &&
+                                now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms;
+      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
+                                 now_ms >= resync_->started_ms &&
+                                 now_ms - resync_->started_ms >= cfg_.resync_total_timeout_ms;
+      if (load_expired || total_expired) {
+        abort_resync(resync_->transfer_id, DisconnectReason::ResyncTimeout, "resync load timed out",
+                     now_ms);
+        return;
+      }
+      send_heartbeat_if_due(now_ms);
+    } else if (state_ == ClientState::WaitingStart) {
+      send_heartbeat_if_due(now_ms);
+    }
+    return;
+  }
+
+  if (state_ == ClientState::WaitingStart && resync_waiting_session_start_) {
+    const bool wait_expired = cfg_.resync_load_timeout_ms != 0 &&
+                              now_ms >= phase_entered_ms_ &&
+                              now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms;
+    const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
+                               now_ms >= resync_started_ms_ &&
+                               now_ms - resync_started_ms_ >= cfg_.resync_total_timeout_ms;
+    if (wait_expired || total_expired) {
+      const std::uint64_t tid = completed_resync_transfer_id_;
+      resync_waiting_session_start_ = false;
+      Disconnect disc;
+      disc.reason = DisconnectReason::ResyncTimeout;
+      disc.message = "resync session start timed out";
+      (void)conn_.send_message(Priority::Control, disc);
+      events_.emplace_back(
+          ClientResyncFailed{.transfer_id = tid, .reason = DisconnectReason::ResyncTimeout});
+      transition_disconnected(DisconnectReason::ResyncTimeout, "resync session start timed out",
+                              true, now_ms);
+      return;
+    }
+    send_heartbeat_if_due(now_ms);
     return;
   }
 
@@ -930,6 +1690,10 @@ void LockstepClient::poll(TimeMs now_ms) {
     return;
   }
 
+  send_heartbeat_if_due(now_ms);
+}
+
+void LockstepClient::send_heartbeat_if_due(TimeMs now_ms) {
   if (cfg_.heartbeat_interval_ms != 0 && now_ms >= last_ping_sent_ms_ &&
       now_ms - last_ping_sent_ms_ >= cfg_.heartbeat_interval_ms) {
     last_ping_sent_ms_ = now_ms;
@@ -992,8 +1756,10 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
         fail_protocol("malformed CmdAck", now_ms);
         return;
       }
-      if (state_ == ClientState::Desynced) {
-        return;  // ignore in-flight acks arriving after DesyncNotice
+      if (state_ == ClientState::Desynced || state_ == ClientState::ResyncReceiving ||
+          state_ == ClientState::ResyncLoading ||
+          (state_ == ClientState::WaitingStart && resync_waiting_session_start_)) {
+        return;  // ignore in-flight acks arriving during desync/resync
       }
       events_.emplace_back(ClientCommandAcked{
           .client_seq = msg->client_seq,
@@ -1033,12 +1799,54 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
         fail_protocol("malformed DesyncNotice", now_ms);
         return;
       }
+      if (resync_in_progress() && previous_nonce_.has_value() &&
+          msg->world_session_nonce == *previous_nonce_) {
+        return;  // ignore late DesyncNotice for the pre-resync session
+      }
       if (msg->world_session_nonce != nonce_) {
         fail_protocol("wrong nonce in DesyncNotice", now_ms);
         return;
       }
-      state_ = ClientState::Desynced;
+      if (state_ == ClientState::Running) {
+        state_ = ClientState::Desynced;
+      }
       events_.emplace_back(ClientDesyncNoticed{.tick = msg->tick, .sum_id = msg->sum_id});
+      return;
+    }
+    case MsgType::ResyncStart: {
+      const auto msg = ResyncStart::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed ResyncStart", now_ms);
+        return;
+      }
+      handle_resync_start(*msg, now_ms);
+      return;
+    }
+    case MsgType::ResyncChunk: {
+      const auto msg = ResyncChunk::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed ResyncChunk", now_ms);
+        return;
+      }
+      handle_resync_chunk(*msg, now_ms);
+      return;
+    }
+    case MsgType::ResyncEnd: {
+      const auto msg = ResyncEnd::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed ResyncEnd", now_ms);
+        return;
+      }
+      handle_resync_end(*msg, now_ms);
+      return;
+    }
+    case MsgType::ResyncAbort: {
+      const auto msg = ResyncAbort::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed ResyncAbort", now_ms);
+        return;
+      }
+      handle_resync_abort(*msg, now_ms);
       return;
     }
     case MsgType::HeartbeatPing: {
@@ -1060,6 +1868,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
         fail_protocol("malformed HeartbeatPong", now_ms);
         return;
       }
+      ++heartbeat_pongs_received_;
       const std::uint64_t now_us = now_ms * 1000ULL;
       if (now_us >= msg->echo_timestamp_us) {
         const std::uint64_t rtt_ms = (now_us - msg->echo_timestamp_us) / 1000ULL;
@@ -1073,6 +1882,18 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
         fail_protocol("malformed Disconnect", now_ms);
         return;
       }
+      if (resync_ != nullptr) {
+        if (resync_->writer != nullptr) {
+          resync_->writer->abort();
+        }
+        const std::uint64_t tid = resync_->transfer_id;
+        resync_.reset();
+        events_.emplace_back(ClientResyncFailed{.transfer_id = tid, .reason = msg->reason});
+      } else if (resync_waiting_session_start_) {
+        resync_waiting_session_start_ = false;
+        events_.emplace_back(ClientResyncFailed{.transfer_id = completed_resync_transfer_id_,
+                                                .reason = msg->reason});
+      }
       transition_disconnected(msg->reason, msg->message, false, now_ms);
       return;
     }
@@ -1083,11 +1904,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::TickDone:
     case MsgType::SimControlReq:
     case MsgType::StateSum:
-    case MsgType::ResyncStart:
-    case MsgType::ResyncChunk:
-    case MsgType::ResyncEnd:
     case MsgType::ResyncReady:
-    case MsgType::ResyncAbort:
       fail_protocol("unexpected message from host", now_ms);
       return;
   }
@@ -1148,6 +1965,10 @@ void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms
     fail_protocol("wrong nonce in SessionStart", now_ms);
     return;
   }
+  const bool from_resync = resync_waiting_session_start_;
+  resync_waiting_session_start_ = false;
+  previous_nonce_.reset();
+
   barrier_.reset(nonce_, msg.start_tick);
   paused_ = msg.paused;
   sim_speed_ = msg.sim_speed;
@@ -1160,14 +1981,26 @@ void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms
       .paused = paused_,
       .sim_speed = sim_speed_,
   });
+  if (from_resync) {
+    events_.emplace_back(ClientResyncCompleted{
+        .transfer_id = completed_resync_transfer_id_,
+        .new_world_session_nonce = nonce_,
+        .new_start_tick = msg.start_tick,
+        .save_sha256 = expected_save_sha256_,
+        .compressed_bytes = completed_resync_compressed_bytes_,
+    });
+  }
 }
 
 void LockstepClient::handle_tick_bundle(TickBundle bundle, TimeMs now_ms) {
-  if (state_ == ClientState::Desynced) {
-    // DesyncNotice can arrive ahead of or interleaved with in-flight bundles
-    // from the same session. Ignore stale same-nonce bundles instead of raising
-    // ProtoError so the connection stays usable for a subsequent Resync*.
-    if (bundle.world_session_nonce != nonce_) {
+  if (state_ == ClientState::Desynced || state_ == ClientState::ResyncReceiving ||
+      state_ == ClientState::ResyncLoading ||
+      (state_ == ClientState::WaitingStart && resync_waiting_session_start_)) {
+    // DesyncNotice/ResyncStart can arrive ahead of or interleaved with in-flight
+    // bundles from the pre-resync session. Ignore stale bundles from the
+    // previous session nonce instead of raising ProtoError.
+    const WorldNonce stale_nonce = previous_nonce_.value_or(nonce_);
+    if (bundle.world_session_nonce != stale_nonce) {
       fail_protocol("wrong nonce in TickBundle", now_ms);
     }
     return;
@@ -1179,6 +2012,261 @@ void LockstepClient::handle_tick_bundle(TickBundle bundle, TimeMs now_ms) {
   if (!barrier_.on_bundle(std::move(bundle))) {
     fail_protocol("TickBarrier rejected TickBundle", now_ms);
   }
+}
+
+void LockstepClient::handle_resync_start(const ResyncStart& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Desynced && state_ != ClientState::Running) {
+    fail_protocol("unexpected ResyncStart", now_ms);
+    return;
+  }
+  if (msg.transfer_id == 0 || msg.new_world_session_nonce == 0 ||
+      msg.new_world_session_nonce == nonce_) {
+    fail_protocol("invalid ResyncStart metadata", now_ms);
+    return;
+  }
+  if (save_provider_ == nullptr || sha256_ == nullptr) {
+    abort_resync(msg.transfer_id, DisconnectReason::ResyncFailed, "resync provider not configured",
+                 now_ms);
+    return;
+  }
+  if (msg.uncompressed_bytes > cfg_.max_resync_save_bytes ||
+      (msg.compressed_bytes != 0 && msg.compressed_bytes > cfg_.max_resync_compressed_bytes)) {
+    abort_resync(msg.transfer_id, DisconnectReason::ResyncTooLarge, "resync save exceeds limit",
+                 now_ms);
+    return;
+  }
+
+  auto decompressor = ZstdStreamDecompressor::create(msg.uncompressed_bytes);
+  auto sha_stream = sha256_->create_stream();
+  const SaveMetadata expected_meta{
+      .start_tick = msg.new_start_tick,
+      .uncompressed_bytes = msg.uncompressed_bytes,
+      .save_sha256 = msg.save_sha256,
+  };
+  auto writer =
+      save_provider_->begin_receive(msg.transfer_id, expected_meta, msg.new_world_session_nonce);
+  if (!decompressor || sha_stream == nullptr || !writer) {
+    if (writer && *writer != nullptr) {
+      (*writer)->abort();
+    }
+    abort_resync(msg.transfer_id, DisconnectReason::ResyncFailed,
+                 "failed to initialize resync receiver", now_ms);
+    return;
+  }
+
+  auto r = std::make_unique<ActiveClientResync>();
+  r->transfer_id = msg.transfer_id;
+  r->new_nonce = msg.new_world_session_nonce;
+  r->new_start_tick = msg.new_start_tick;
+  r->expected_compressed_bytes = msg.compressed_bytes;
+  r->expected_uncompressed_bytes = msg.uncompressed_bytes;
+  r->expected_sha256 = msg.save_sha256;
+  r->started_ms = now_ms;
+  r->last_progress_ms = now_ms;
+  r->decompressor = std::move(*decompressor);
+  r->sha256_stream = std::move(sha_stream);
+  r->writer = std::move(*writer);
+
+  previous_nonce_ = nonce_;
+  resync_ = std::move(r);
+  state_ = ClientState::ResyncReceiving;
+  phase_entered_ms_ = now_ms;
+
+  events_.emplace_back(ClientResyncStarted{
+      .transfer_id = msg.transfer_id,
+      .new_world_session_nonce = msg.new_world_session_nonce,
+      .new_start_tick = msg.new_start_tick,
+      .uncompressed_bytes = msg.uncompressed_bytes,
+      .save_sha256 = msg.save_sha256,
+  });
+}
+
+void LockstepClient::handle_resync_chunk(const ResyncChunk& msg, TimeMs now_ms) {
+  if (state_ != ClientState::ResyncReceiving || resync_ == nullptr ||
+      msg.transfer_id != resync_->transfer_id || msg.data.empty() ||
+      msg.byte_offset != resync_->received_compressed_bytes) {
+    fail_protocol("unexpected or out-of-order ResyncChunk", now_ms);
+    return;
+  }
+
+  if (msg.data.size() > cfg_.max_resync_compressed_bytes - resync_->received_compressed_bytes ||
+      (resync_->expected_compressed_bytes != 0 &&
+       msg.data.size() > resync_->expected_compressed_bytes - resync_->received_compressed_bytes)) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncTooLarge,
+                 "resync compressed stream exceeds limit", now_ms);
+    return;
+  }
+
+  std::array<std::uint8_t, kResyncDecompressBufSize> out_buf{};
+  std::size_t in_pos = 0;
+  while (in_pos < msg.data.size() || !resync_->decompressor->frame_finished()) {
+    const auto in_span = std::span<const std::uint8_t>(msg.data).subspan(in_pos);
+    std::size_t consumed = 0;
+    const auto step = resync_->decompressor->decompress(in_span, consumed, out_buf);
+    if (!step) {
+      const DisconnectReason reason = step.error() == Errc::TooLarge
+                                          ? DisconnectReason::ResyncTooLarge
+                                          : DisconnectReason::ResyncFailed;
+      abort_resync(resync_->transfer_id, reason, "resync decompression failed", now_ms);
+      return;
+    }
+    in_pos += consumed;
+    if (step->bytes_written > 0) {
+      const auto plain = std::span<const std::uint8_t>(out_buf).first(step->bytes_written);
+      resync_->sha256_stream->update(plain);
+      if (const auto wres = resync_->writer->write(plain); !wres) {
+        abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "save writer failed",
+                     now_ms);
+        return;
+      }
+      resync_->decompressed_bytes += step->bytes_written;
+    }
+    if (step->frame_finished) {
+      break;
+    }
+    if (in_pos >= msg.data.size() && step->bytes_written == 0) {
+      break;
+    }
+  }
+
+  resync_->received_compressed_bytes += msg.data.size();
+  resync_->last_progress_ms = now_ms;
+}
+
+void LockstepClient::handle_resync_end(const ResyncEnd& msg, TimeMs now_ms) {
+  if (state_ != ClientState::ResyncReceiving || resync_ == nullptr ||
+      msg.transfer_id != resync_->transfer_id) {
+    fail_protocol("unexpected ResyncEnd", now_ms);
+    return;
+  }
+
+  if (msg.save_sha256 != resync_->expected_sha256) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncHashMismatch,
+                 "resync metadata sha256 mismatch", now_ms);
+    return;
+  }
+  if (msg.compressed_bytes != resync_->received_compressed_bytes ||
+      (resync_->expected_compressed_bytes != 0 &&
+       msg.compressed_bytes != resync_->expected_compressed_bytes) ||
+      !resync_->decompressor->frame_finished() ||
+      resync_->decompressed_bytes != resync_->expected_uncompressed_bytes) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "resync stream incomplete",
+                 now_ms);
+    return;
+  }
+
+  const Hash256 computed = resync_->sha256_stream->finalize();
+  if (computed != resync_->expected_sha256) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncHashMismatch,
+                 "resync save sha256 mismatch", now_ms);
+    return;
+  }
+
+  const SaveMetadata meta{
+      .start_tick = resync_->new_start_tick,
+      .uncompressed_bytes = resync_->expected_uncompressed_bytes,
+      .save_sha256 = computed,
+  };
+  if (const auto bres = resync_->writer->begin_load(meta, resync_->new_nonce); !bres) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed,
+                 "failed to begin save load", now_ms);
+    return;
+  }
+
+  state_ = ClientState::ResyncLoading;
+  phase_entered_ms_ = now_ms;
+  pump_resync_loading(now_ms);
+}
+
+void LockstepClient::pump_resync_loading(TimeMs now_ms) {
+  if (state_ != ClientState::ResyncLoading || resync_ == nullptr) {
+    return;
+  }
+
+  const auto poll_res = resync_->writer->poll_load();
+  if (!poll_res) {
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "save load failed", now_ms);
+    return;
+  }
+  if (!poll_res->has_value()) {
+    return;
+  }
+
+  const Hash256 loaded_hash = **poll_res;
+  const bool ok = (loaded_hash == resync_->expected_sha256);
+
+  ResyncReady ready;
+  ready.transfer_id = resync_->transfer_id;
+  ready.loaded_ok = ok;
+  ready.loaded_save_sha256 = loaded_hash;
+  (void)conn_.send_message(Priority::Control, ready);
+  (void)conn_.flush(now_ms);
+
+  if (!ok) {
+    const std::uint64_t tid = resync_->transfer_id;
+    resync_->writer->abort();
+    resync_.reset();
+    events_.emplace_back(
+        ClientResyncFailed{.transfer_id = tid, .reason = DisconnectReason::ResyncHashMismatch});
+    transition_disconnected(DisconnectReason::ResyncHashMismatch, "loaded save sha256 mismatch",
+                            true, now_ms);
+    return;
+  }
+
+  nonce_ = resync_->new_nonce;
+  expected_save_sha256_ = resync_->expected_sha256;
+  completed_resync_transfer_id_ = resync_->transfer_id;
+  completed_resync_compressed_bytes_ = resync_->received_compressed_bytes;
+  resync_started_ms_ = resync_->started_ms;
+  resync_waiting_session_start_ = true;
+  resync_.reset();
+
+  state_ = ClientState::WaitingStart;
+  phase_entered_ms_ = now_ms;
+}
+
+void LockstepClient::handle_resync_abort(const ResyncAbort& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Desynced && state_ != ClientState::ResyncReceiving &&
+      state_ != ClientState::ResyncLoading &&
+      !(state_ == ClientState::WaitingStart && resync_waiting_session_start_)) {
+    fail_protocol("unexpected ResyncAbort", now_ms);
+    return;
+  }
+  if (resync_ != nullptr) {
+    if (msg.transfer_id != resync_->transfer_id) {
+      fail_protocol("mismatched transfer_id in ResyncAbort", now_ms);
+      return;
+    }
+    if (resync_->writer != nullptr) {
+      resync_->writer->abort();
+    }
+    resync_.reset();
+  }
+  resync_waiting_session_start_ = false;
+  events_.emplace_back(ClientResyncFailed{.transfer_id = msg.transfer_id, .reason = msg.reason});
+  transition_disconnected(msg.reason, "resync aborted by host", false, now_ms);
+}
+
+void LockstepClient::abort_resync(std::uint64_t transfer_id, DisconnectReason reason,
+                                  std::string_view message, TimeMs now_ms) {
+  if (resync_ != nullptr && resync_->writer != nullptr) {
+    resync_->writer->abort();
+  }
+  resync_.reset();
+  resync_waiting_session_start_ = false;
+
+  ResyncAbort abort_msg;
+  abort_msg.transfer_id = transfer_id;
+  abort_msg.reason = reason;
+  (void)conn_.send_message(Priority::Control, abort_msg);
+
+  Disconnect disc;
+  disc.reason = reason;
+  disc.message = std::string(message);
+  (void)conn_.send_message(Priority::Control, disc);
+
+  events_.emplace_back(ClientResyncFailed{.transfer_id = transfer_id, .reason = reason});
+  transition_disconnected(reason, message, true, now_ms);
 }
 
 Result<void> LockstepClient::notify_save_loaded(const mf3::core::Hash256& loaded_save_sha256,
@@ -1311,6 +2399,11 @@ void LockstepClient::disconnect(DisconnectReason reason, std::string_view messag
       state_ == ClientState::Rejected) {
     return;
   }
+  if (resync_ != nullptr && resync_->writer != nullptr) {
+    resync_->writer->abort();
+  }
+  resync_.reset();
+  resync_waiting_session_start_ = false;
   Disconnect disc;
   disc.reason = reason;
   disc.message = std::string(message);
@@ -1325,6 +2418,19 @@ std::vector<ClientEvent> LockstepClient::take_events() {
 }
 
 void LockstepClient::fail_protocol(std::string_view message, std::optional<TimeMs> now_ms) {
+  if (resync_ != nullptr) {
+    if (resync_->writer != nullptr) {
+      resync_->writer->abort();
+    }
+    const std::uint64_t tid = resync_->transfer_id;
+    resync_.reset();
+    events_.emplace_back(
+        ClientResyncFailed{.transfer_id = tid, .reason = DisconnectReason::ProtoError});
+  } else if (resync_waiting_session_start_) {
+    resync_waiting_session_start_ = false;
+    events_.emplace_back(ClientResyncFailed{.transfer_id = completed_resync_transfer_id_,
+                                            .reason = DisconnectReason::ProtoError});
+  }
   Disconnect disc;
   disc.reason = DisconnectReason::ProtoError;
   disc.message = std::string(message);

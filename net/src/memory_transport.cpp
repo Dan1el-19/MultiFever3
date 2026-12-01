@@ -20,7 +20,9 @@ struct InMemoryStream::State {
     std::uint64_t bytes_sent = 0;
     std::uint64_t bytes_received = 0;
     TimeMs last_deliver_at = 0;
-    std::deque<std::uint8_t> inbox;
+    std::deque<mf3::core::Bytes> inbox;
+    std::size_t inbox_offset = 0;
+    std::size_t inbox_bytes = 0;
   };
 
   struct InFlight {
@@ -56,8 +58,9 @@ struct InMemoryStream::State {
       }
       if (item.is_eof) {
         it->second.peer_closed_arrived = true;
-      } else {
-        it->second.inbox.insert(it->second.inbox.end(), item.data.begin(), item.data.end());
+      } else if (!item.data.empty()) {
+        it->second.inbox_bytes += item.data.size();
+        it->second.inbox.push_back(std::move(item.data));
       }
     }
 
@@ -78,6 +81,8 @@ InMemoryStream::~InMemoryStream() {
   if (const auto it = state_->streams.find(id_); it != state_->streams.end()) {
     it->second.alive = false;
     it->second.inbox.clear();
+    it->second.inbox_offset = 0;
+    it->second.inbox_bytes = 0;
   }
 }
 
@@ -123,20 +128,30 @@ mf3::core::Result<std::size_t> InMemoryStream::receive(std::span<std::uint8_t> b
     return mf3::core::fail(mf3::core::Errc::Closed);
   }
   auto& slot = it->second;
-  if (slot.inbox.empty()) {
+  if (slot.inbox_bytes == 0) {
     if (slot.peer_closed_arrived) {
       return mf3::core::fail(mf3::core::Errc::Closed);
     }
     return std::size_t{0};
   }
 
-  const std::size_t n = std::min({buffer.size(), slot.inbox.size(), slot.cfg.max_receive_bytes});
-  for (std::size_t i = 0; i < n; ++i) {
-    buffer[i] = slot.inbox.front();
-    slot.inbox.pop_front();
+  const std::size_t n = std::min({buffer.size(), slot.inbox_bytes, slot.cfg.max_receive_bytes});
+  std::size_t copied = 0;
+  while (copied < n && !slot.inbox.empty()) {
+    auto& front = slot.inbox.front();
+    const std::size_t avail = front.size() - slot.inbox_offset;
+    const std::size_t take = std::min(n - copied, avail);
+    std::copy_n(front.data() + slot.inbox_offset, take, buffer.data() + copied);
+    copied += take;
+    slot.inbox_offset += take;
+    if (slot.inbox_offset >= front.size()) {
+      slot.inbox.pop_front();
+      slot.inbox_offset = 0;
+    }
   }
-  slot.bytes_received += n;
-  return n;
+  slot.inbox_bytes -= copied;
+  slot.bytes_received += copied;
+  return copied;
 }
 
 void InMemoryStream::shutdown_write() noexcept {
@@ -250,9 +265,13 @@ void InMemoryNetwork::drop_link(const InMemoryStream& stream) {
   const std::uint32_t id_b = it->second.peer_id;
   it->second.peer_closed_arrived = true;
   it->second.inbox.clear();
+  it->second.inbox_offset = 0;
+  it->second.inbox_bytes = 0;
   if (const auto peer_it = state_->streams.find(id_b); peer_it != state_->streams.end()) {
     peer_it->second.peer_closed_arrived = true;
     peer_it->second.inbox.clear();
+    peer_it->second.inbox_offset = 0;
+    peer_it->second.inbox_bytes = 0;
   }
   std::erase_if(state_->in_flight, [&](const InMemoryStream::State::InFlight& item) {
     return item.dst_id == id_a || item.dst_id == id_b;

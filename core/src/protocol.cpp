@@ -169,7 +169,7 @@ Result<Disconnect> Disconnect::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   Disconnect m;
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::FailClosedLocal)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
@@ -203,7 +203,7 @@ Result<PeerLeft> PeerLeft::decode(std::span<const std::uint8_t> payload) {
   PeerLeft m;
   m.client_id = r.u32();
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::FailClosedLocal)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
@@ -460,6 +460,8 @@ void ResyncStart::encode(ByteWriter& w) const {
   w.u64(compressed_bytes);
   w.u64(uncompressed_bytes);
   w.u64(new_world_session_nonce);
+  w.u64(new_start_tick);
+  w.hash(save_sha256);
 }
 
 Result<ResyncStart> ResyncStart::decode(std::span<const std::uint8_t> payload) {
@@ -474,6 +476,8 @@ Result<ResyncStart> ResyncStart::decode(std::span<const std::uint8_t> payload) {
   m.compressed_bytes = r.u64();
   m.uncompressed_bytes = r.u64();
   m.new_world_session_nonce = r.u64();
+  m.new_start_tick = r.u64();
+  m.save_sha256 = r.hash();
   return done(r, m);
 }
 
@@ -493,18 +497,25 @@ Result<ResyncChunk> ResyncChunk::decode(std::span<const std::uint8_t> payload) {
   return done(r, m);
 }
 
-void ResyncEnd::encode(ByteWriter& w) const { w.u64(transfer_id); }
+void ResyncEnd::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u64(compressed_bytes);
+  w.hash(save_sha256);
+}
 
 Result<ResyncEnd> ResyncEnd::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   ResyncEnd m;
   m.transfer_id = r.u64();
+  m.compressed_bytes = r.u64();
+  m.save_sha256 = r.hash();
   return done(r, m);
 }
 
 void ResyncReady::encode(ByteWriter& w) const {
   w.u64(transfer_id);
   w.u8(loaded_ok ? 1 : 0);
+  w.hash(loaded_save_sha256);
 }
 
 Result<ResyncReady> ResyncReady::decode(std::span<const std::uint8_t> payload) {
@@ -512,6 +523,7 @@ Result<ResyncReady> ResyncReady::decode(std::span<const std::uint8_t> payload) {
   ResyncReady m;
   m.transfer_id = r.u64();
   m.loaded_ok = read_bool(r);
+  m.loaded_save_sha256 = r.hash();
   return done(r, m);
 }
 
@@ -525,7 +537,7 @@ Result<ResyncAbort> ResyncAbort::decode(std::span<const std::uint8_t> payload) {
   ResyncAbort m;
   m.transfer_id = r.u64();
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::FailClosedLocal)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
