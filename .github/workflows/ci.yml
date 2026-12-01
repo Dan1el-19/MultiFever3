@@ -66,3 +66,13 @@ jobs:
 
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+
+      - name: Upload Windows DLLs
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mf3-windows-x64
+          path: |
+            build/${{ matrix.preset }}/proxy/version.dll
+            build/${{ matrix.preset }}/game_bridge/mf3_bridge.dll
+          if-no-files-found: error

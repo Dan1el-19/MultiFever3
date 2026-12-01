@@ -1,0 +1,6 @@
+add_executable(mf3_resolve_check main.cpp)
+target_compile_features(mf3_resolve_check PRIVATE cxx_std_23)
+target_link_libraries(mf3_resolve_check PRIVATE mf3::resolver mf3_warnings)
+if(MINGW)
+  target_link_options(mf3_resolve_check PRIVATE -static -municode)
+endif()

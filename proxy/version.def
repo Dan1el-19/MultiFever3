@@ -1,0 +1,19 @@
+LIBRARY version
+EXPORTS
+  GetFileVersionInfoA=mf3_GetFileVersionInfoA
+  GetFileVersionInfoByHandle=mf3_GetFileVersionInfoByHandle
+  GetFileVersionInfoExA=mf3_GetFileVersionInfoExA
+  GetFileVersionInfoExW=mf3_GetFileVersionInfoExW
+  GetFileVersionInfoSizeA=mf3_GetFileVersionInfoSizeA
+  GetFileVersionInfoSizeExA=mf3_GetFileVersionInfoSizeExA
+  GetFileVersionInfoSizeExW=mf3_GetFileVersionInfoSizeExW
+  GetFileVersionInfoSizeW=mf3_GetFileVersionInfoSizeW
+  GetFileVersionInfoW=mf3_GetFileVersionInfoW
+  VerFindFileA=mf3_VerFindFileA
+  VerFindFileW=mf3_VerFindFileW
+  VerInstallFileA=mf3_VerInstallFileA
+  VerInstallFileW=mf3_VerInstallFileW
+  VerLanguageNameA=mf3_VerLanguageNameA
+  VerLanguageNameW=mf3_VerLanguageNameW
+  VerQueryValueA=mf3_VerQueryValueA
+  VerQueryValueW=mf3_VerQueryValueW

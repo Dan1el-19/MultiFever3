@@ -102,7 +102,10 @@ Spike został wykonany raz w grze (wyniki wstępne w 5.4), ale na kopii, która 
 | Sieć | brak API w indeksie; transport prawdopodobnie natywnie (`game_bridge/`) lub osobny proces; pomysł: pliki przez `saveUserdata`/`loadUserdata` jako łącznik | hipoteza |
 | Determinizm | nieopisany | nieznane |
 
-### 5.4. Wstępne wyniki spike'a w grze (do powtórzenia na czystej kopii z GOG)
+### 5.4. Spike na czystej kopii GOG (wykonany)
+Wyniki i decyzje: `docs/spike_40444.md`. Poniższa tabela w §5.5 to wcześniejsze, wstępne wyniki; nieaktualne są wiersze o `sendCommand` i `math.random` (`spike_40444.md` §4 i §5).
+
+### 5.5. Wstępne wyniki (archiwalne)
 Wyniki z jednego uruchomienia sondy; nie traktować jako ostatecznych do czasu powtórki.
 
 | Pytanie | Wynik |
@@ -118,10 +121,10 @@ Lua kontra kod natywny: duża część sterowania grą wygląda na wykonalną w 
 ## 6. Otwarte pytania i ryzyka
 
 1. **Determinizm.** Czy dwie instancje na różnych CPU zachowują się identycznie (matematyka zmiennoprzecinkowa, kolejność `pairs()`, PRNG)? Pierwszy kod w grze ma mierzyć dryf na 2 instancjach i 2 CPU. CORE-MATH i przekierowanie IAT dopiero po pomiarze.
-2. **Przechwytywanie komend w Lua.** Wstępny wynik spike'a (5.4): `api.cmd.sendCommand` jest chroniony i nie da się go owinąć w Lua, więc potrzebny hook natywny (większy zakres `game_bridge/`). Do potwierdzenia na GOG.
-3. **Inline `makeseed`.** W Lua 5.2 `luai_makeseed` używa `time(NULL)` i adresów (ASLR). Funkcja jest `static` w `lstate.c` i może być zinlinowana, wtedy hook wymaga innej techniki. Wpływ seeda na kolejność `pairs()` to wniosek, niezweryfikowany w `ltable.c`; wstępny wynik spike'a (5.4): TF3 używa Lua 5.2, a kolejność `pairs()` zmienia się między restartami, więc `makeseed` jest potrzebny. Do potwierdzenia na GOG.
-4. **EULA.** Nie sprawdzono, czy EULA ogranicza reverse engineering. Steam EULA (`store.steampowered.com/eula/3493540_eula_0`): licencja osobista i ograniczona; sekcja 5 pozwala na mody niekomercyjne, sekcja 7 zakazuje cheatów szkodzących usługom; narzędzie czytające nie znalazło zapisu o reverse engineeringu w sekcjach 1, 2, 5, 7. To nie jest zgoda ani porada prawna. Przeczytać pełny tekst przed analizą binarki.
-5. **RTTI w exe.** Czy `ecs::Engine` i `ecs::ComponentManager` są odnajdywalne przez RTTI. Bez RTTI zmienia się mechanizm tabeli celów.
+2. **Przechwytywanie komend.** Rozstrzygnięte: przechwyt natywny na `CommandList::Add`; potwierdzenie w grze otwarte (`spike_40444.md` §4 i §8).
+3. **`makeseed`.** Rozstrzygnięte: osobna funkcja, hook sprawdzony w grze, jedna kolejność `pairs()` dla kluczy tekstowych (`spike_40444.md` §5.1 i §9). Otwarte: różnice `math.random` w stanach `gs_update`.
+4. **EULA.** W EULA zaszytej w grze nie znaleziono zapisu o reverse engineeringu, właściciel zezwolił na analizę (`spike_40444.md` §7). To nie jest porada prawna.
+5. **RTTI w exe.** Włączone; `ecs::Engine` i `ecs::ComponentManager` bez własnego RTTI, kotwicą są stringi asercji (`spike_40444.md` §7 i §9).
 6. **Pauza symulacji przez oficjalne API** (bariera ticków): czy jest dostępna dla modów i czy działa deterministycznie.
 7. **Wielkość save'ów** (160–394 MB wg pierwotnej spec, niepotwierdzone) i czas resyncu przez jedno połączenie TCP.
 8. **Zakres współrzędnych świata** (Q24.8 w `bbox`) i format `cmd_data`: zależą od sygnatur `api.cmd`.
@@ -147,10 +150,10 @@ ctest --preset linux-clang
 ## 8. Kolejne kroki
 
 1. Zrecenzować i zmergować ten PR.
-2. Zdobyć legalną, czystą kopię TF3 na Windowsie (GOG) i wykonać spike wg `docs/SPIKE.md`. Przed częścią D przeczytać EULA. Wyniki zapisać w `docs/re_notes/` i zaktualizować tabele w `docs/ARCHITECTURE.md` §8 oraz sekcjach 5–6 tego dokumentu.
+2. Zrobione: spike na czystej kopii z GOG, wyniki w `docs/spike_40444.md`.
 3. Etap 4 (czysto chmurowy, można zacząć bez spike'u): harness host + klient na symulatorze gry, maszyna stanów sesji, transfer save'a, dziennik komend. Po dodaniu zstd dopisać wersję do `vcpkg.json` i `THIRD_PARTY_LICENSES.txt` (wybrać licencję BSD-3-Clause).
 4. Etap 5 (chmura, CI na Windows): szkielety `version.dll` i `mf3_bridge.dll` z rejestrem hooków fail-closed, bez celów.
-5. Po spike'u: rozstrzygnąć Lua kontra hook natywny, listę celów runtime (nazwy RTTI, stringi asercji, funkcje Lua; bez offsetów) i `sum_id` do `STATE_SUM`.
+5. Po spike'u: hook logujący i resolver `CommandList::Add`, serializacja `Command`, tabela celów i `sum_id` do `STATE_SUM` (`spike_40444.md` §9 i §10).
 
 ## 9. Zasady pracy (skrót)
 

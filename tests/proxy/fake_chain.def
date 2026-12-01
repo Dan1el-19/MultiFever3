@@ -1,0 +1,2 @@
+EXPORTS
+  GetFileVersionInfoSizeW=mf3_fake_size

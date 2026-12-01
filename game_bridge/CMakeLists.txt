@@ -1,0 +1,22 @@
+# Portable part of the bridge: tested on every platform.
+add_library(mf3_resolver STATIC src/symbol_resolver.cpp)
+add_library(mf3::resolver ALIAS mf3_resolver)
+target_include_directories(mf3_resolver PUBLIC include)
+target_link_libraries(mf3_resolver PUBLIC mf3::core PRIVATE mf3_warnings)
+mf3_enable_tidy(mf3_resolver)
+
+if(WIN32)
+  find_package(safetyhook CONFIG REQUIRED)
+  add_library(mf3_activate STATIC src/activate.cpp)
+  add_library(mf3::activate ALIAS mf3_activate)
+  target_link_libraries(mf3_activate
+    PUBLIC mf3::resolver
+    PRIVATE safetyhook::safetyhook mf3_warnings)
+
+  add_library(mf3_bridge SHARED src/dllmain.cpp)
+  set_target_properties(mf3_bridge PROPERTIES PREFIX "")
+  target_link_libraries(mf3_bridge PRIVATE mf3::activate mf3_warnings)
+  if(MINGW)
+    target_link_options(mf3_bridge PRIVATE -static)
+  endif()
+endif()
