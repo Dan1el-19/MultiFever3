@@ -4,7 +4,8 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 ## 1. Kolejność czytania
 
-0. `docs/HANDOFF.md`: stan prac, historia decyzji, plan, ryzyka, kolejne kroki.
+0. `docs/STATUS.md`: **stan prac, postęp, otwarte PR, kolejność dalszych kroków do v1, zasady pracy.** Zacznij tutaj.
+0a. `docs/DECISIONS.md`: rejestr decyzji (co, kiedy, dlaczego). `docs/testing/README.md`: plan testów w grze. `docs/HANDOFF.md`: historyczne pierwsze przekazanie (częściowo nieaktualne, patrz banner w pliku).
 1. `AGENTS.md`: zakazy, clean-room, build.
 2. Ten plik: znajdź zadanie w tabeli routingu (sekcja 4).
 3. Specyfikacje: `docs/ARCHITECTURE.md` (decyzje, fazy), `docs/PROTOCOL.md` (ramki), `docs/SPIKE.md` (plan spike'a), `docs/spike_40444.md` (wyniki).
@@ -15,13 +16,13 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | :--- | :--- | :--- | :--- |
 | `core/` | `mf3_core`: czyste C++23, jedyny kanoniczny protokół i prymitywy lockstepu, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
 | `net/` | `mf3_net`: warstwa sieciowa nad `mf3::core` (`FramedConnection` z priorytetami `Control > Lockstep > Bulk` i pół-zamknięciem `shutdown_write` + drenaż EOF, `TcpStream`/`TcpListener` WinSock2/BSD z `TCP_NODELAY=1`, nieblokującym `connect` i dual-stack `[::]`, `InMemoryNetwork`/`InMemoryStream`, `LockstepHost`/`LockstepClient`), niezależna od `mf3_bridge`. Decyzje: `docs/NET_DESIGN.md` | `mf3_core`, STL, `ws2_32` (Windows) | `ctest -R "framed|memory_transport|peer_loop|tcp"` (wszystkie presety CI) |
-| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Hook `makeseed`; logger komend na `CommandList::Add` (`mf3\commands.log`), logger skryptów i eksperymentalny reseed `math.random` (seed = nonce świata + `GameTime.updateCount` czytany z gry, bez licznika zastępczego; nonce ustawia sesja przez `set_reseed_world_nonce`) są domyślnie wyłączone i włącza je `mf3\config.txt` (`log_commands=1`, `log_scripts=1`, `reseed=1`; brak lub błąd pliku = wyłączone). Notatki: `docs/re_notes/command_layer_40444.md`, `docs/re_notes/sync_spike_40444.md` (wątki `Add`, `speedup`, wstrzymanie `Add`, dwie instancje). Planowane: SHA-256 (BCrypt), mostek Lua, integracja z `mf3_net` | `mf3_core`, `mf3_net` *(docelowo)*, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
+| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Hook `makeseed`; logger komend na `CommandList::Add` (`mf3\commands.log`), logger skryptów i eksperymentalny reseed `math.random` (seed = nonce świata + `GameTime.updateCount` czytany z gry, bez licznika zastępczego; nonce ustawia sesja przez `set_reseed_world_nonce`) są domyślnie wyłączone i włącza je `mf3\config.txt` (`log_commands=1`, `log_scripts=1`, `reseed=1`; brak lub błąd pliku = wyłączone). Notatki: `docs/re_notes/command_layer_40444.md`, `docs/re_notes/sync_spike_40444.md` (wątki `Add`, `speedup`, wstrzymanie `Add`, dwie instancje). Kolektor manifestu modów i DLC (`mod_collect`, `mod_json`, niepodpięty) i SHA-256 przez BCrypt (`bcrypt_sha256`, Windows). Planowane: mostek Lua, integracja z `mf3_net` i `mf3_sync` (PR 14, otwarty) | `mf3_core`, `mf3_net` *(docelowo)*, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
 | `sync/` | `mf3_sync`: zszycie gra↔sieć (przenośne): `CommandGate` (werdykt hooka `Add`, kolejka), `SyncDriver` (pętla ticków: wykonanie z bundla, kroki gry, sumy per lane), porty `HostPort`/`ClientPort`/`ReplayPort`, `FlightRecorder` (czarna skrzynka i log do replayu). Interfejsy do strony gry w `ports.hpp`. Projekt: `docs/SYNC_DESIGN.md` | `mf3_core`, `mf3_net`, `mf3_resolver` | `mf3_sync_tests` (w `ctest`) |
 | `mod/` | `mod/mf3_codec/` (Lua 5.2: `wire`, `schema`, `codec`; kodek komend `api.cmd`, `docs/CMD_CODEC.md`). Planowane: mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `lua5.2 tests/lua/run.lua` (kodek), `tl check` + gra |
 | `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows); `tests/lua/` (kodek komend, własny runner) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
 | `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry), `mf3_logdiff` (Python: porównanie zapisów MF3L i logów dwóch instancji, wynik OK/DESYNC; `docs/LOGDIFF.md`), `mf3_dev.ps1` (instalacja DLL/modów, config, logi, start 1-2 instancji; `docs/MF3_DEV.md`). Planowane: generator `target_table.gen.hpp` | Win32; Python 3, PowerShell, Ghidra | `python3 -I -m unittest discover -s tests/tools` (`mf3_logdiff`), `Invoke-Pester tests/powershell` (`mf3_dev`, CI job `powershell`), reszta ręcznie na Windows |
-| `docs/` | architektura, protokół, spike, notatki RE | n/d | źródło prawdy |
+| `docs/` | stan (`docs/STATUS.md`), decyzje (`docs/DECISIONS.md`), architektura, protokół, spike, notatki RE, plan testów w grze (`docs/testing/`, w tym mody-sondy `docs/testing/mods/`), przeglądy PR (`docs/reviews/`) | n/d | źródło prawdy |
 
 ### 2a. Zawartość `core/` (`core/include/mf3/core/`, implementacje w `core/src/`)
 
@@ -75,6 +76,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a przy resyncu w `net/` (chunkowani
 | Firmy (Faza 4) | `docs/ARCHITECTURE.md` §3.6 | `core/company/`, `game_bridge/company/` | testy + sesja 2 firm |
 | Kodek komend `api.cmd` (`cmd_data` kategorii API_CMD) | `docs/CMD_CODEC.md`, `docs/re_notes/command_layer_40444.md` | `mod/mf3_codec/`, `tests/lua/` | `lua5.2 tests/lua/run.lua` |
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
+| Test w grze (sesja z lokalnym agentem) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 
 ## 5. Kontrakty między warstwami
@@ -87,7 +89,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a przy resyncu w `net/` (chunkowani
 
 Fazy po kolei, szczegóły w `docs/ARCHITECTURE.md` §7.
 
-- **Faza 0: spike (Windows).** Wyniki do `docs/re_notes/`. Oczekuje na czystą instalację gry.
+- **Faza 0: spike (Windows).** Wykonany na czystej instalacji GOG (build 40444); wyniki w `docs/spike_40444.md` i `docs/re_notes/`. Aktualny stan faz: `docs/STATUS.md`.
 - **Faza 1: szkielet i determinizm.** `core/` w CI, proxy, `symbol_resolver` fail-closed, pomiar dryfu, dziennik komend, zrzut diffu.
 - **Faza 2: lockstep, wspólna firma.** Jedno TCP, handshake z hashami, bariera, UI Host/Join, sesja 2 graczy.
 - **Faza 3: desync i resync.** `STATE_SUM`, resync pełnego save'a.

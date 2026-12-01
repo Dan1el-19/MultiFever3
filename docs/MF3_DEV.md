@@ -26,8 +26,8 @@ Jeśli polityka wykonywania blokuje skrypt: `powershell -ExecutionPolicy Bypass 
 .\tools\mf3_dev.ps1 install -Run 123456789               # konkretny run CI
 .\tools\mf3_dev.ps1 install -From C:\build\artifact      # folder (szuka version.dll i mf3_bridge.dll rekurencyjnie)
 .\tools\mf3_dev.ps1 install -From C:\Downloads\mf3-windows-x64.zip
-.\tools\mf3_dev.ps1 install -Pr 14 -Mod .\spike\mf3_spike,.\ui_probe\mf3_ui_probe
-.\tools\mf3_dev.ps1 install -Mod .\spike\mf3_spike       # sam mod
+.\tools\mf3_dev.ps1 install -Pr 14 -Mod .\docs\testing\mods\mf3_spike,.\docs\testing\mods\mf3_ostime
+.\tools\mf3_dev.ps1 install -Mod .\docs\testing\mods\mf3_ostime   # sam mod
 ```
 
 `-Pr` i `-Run` wymagają `gh` (GitHub CLI) z `gh auth login`; `-Repo` zmienia repozytorium (domyślnie `Dan1el-19/MultiFever3`). Dla `-Pr` brany jest najnowszy run głowy PR, który ma jeszcze niewygasły artefakt (także gdy inny job CI padł). Każdy plik: kopia oryginału (jeśli istniał), kopiowanie, weryfikacja SHA-256. Ponowna instalacja tego samego pliku nic nie zmienia. Mod to folder z `mod.json` w korzeniu; trafia do `mods\<nazwa folderu>`, istniejący mod o tej nazwie jest zachowany w kopii.
@@ -81,7 +81,7 @@ Pokazuje SHA-256 DLL w katalogu gry i czy zgadzają się ze stanem po instalacji
 ## Typowy przebieg
 
 ```powershell
-.\tools\mf3_dev.ps1 install -Pr 14 -Mod .\spike\mf3_spike
+.\tools\mf3_dev.ps1 install -Pr 14 -Mod .\docs\testing\mods\mf3_spike
 .\tools\mf3_dev.ps1 clean-logs
 .\tools\mf3_dev.ps1 config -Preset loopback
 .\tools\mf3_dev.ps1 start

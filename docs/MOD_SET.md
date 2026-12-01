@@ -25,7 +25,7 @@ Gracze z różnym zestawem, wersją, zawartością, kolejnością lub DLC dostaj
 | Wpięcie skrótu do `HostHandshakeConfig` / `SessionConfig` | wołający dostaje `Hash256` z `mod_manifest_hash`; `core/net` i `net/` bez zmian | do zrobienia przy podpięciu |
 | Ostrzeżenie skanera przy starcie sesji | `tools/mod_scan` (biblioteka `mf3::modscan`) wołana z mostu | narzędzie gotowe, podpięcie otwarte |
 
-Stara funkcja `mod_set_hash` / `canonical_mod_set` / `ModFileEntry` w `core/net/handshake.*` (v1: posortowane pliki, bez kolejności i DLC) zostaje nietknięta i staje się nieużywana po podpięciu v2. Co z nią zrobić, decyduje agent prowadzący `net/` (prompt: `/mnt/project-files/modset/prompt_dla_agenta_net.md`).
+Stara funkcja `mod_set_hash` / `canonical_mod_set` / `ModFileEntry` w `core/net/handshake.*` (v1: posortowane pliki, bez kolejności i DLC) zostaje nietknięta i staje się nieużywana po podpięciu v2. Co z nią zrobić, decyduje agent prowadzący `net/` (prompt: `docs/testing/archive/modset_net_agent.md`).
 
 ## 3. Kanoniczny format v2
 

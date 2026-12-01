@@ -1,0 +1,75 @@
+# Testy w grze: plan sesji
+
+Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swoim PC (Windows, GOG, build 40444), a przy nim lokalny agent Claude Code, który prowadzi kroki, zbiera logi i pisze raport. Wszystkie oczekujące testy są złożone w **jedną sesję**, żeby nie uruchamiać gry kilka razy.
+
+- **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
+- Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
+- Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).
+
+## 1. Zasady (dla każdego testu)
+
+1. Gra: `C:\GOG Games\Transport Fever 3`. **Innych instalacji (np. `F:\`) nie ruszać.**
+2. Praca na **KOPII zapisu**; z gry wychodzić **BEZ zapisu**. Plików exe/dll gry nie modyfikujemy (poza podmianą `version.dll` i `mf3_bridge.dll` przez `mf3_dev.ps1`).
+3. **Nie poprawiać kodu w trakcie testu.** Co nie działa, opisać (z liniami `bridge.log`); to jest cel testu.
+4. **Nie zgadywać.** Czego nie ustalono: "nie ustalono" + co sprawdzono. Oznaczenia [GRA], [STAT], [HIPOTEZA].
+5. Surowe logi zostają lokalnie (`C:\Users\Daniel\mf3_re\...`), do raportu tylko wycinki. Raport po polsku, krótko.
+6. Jeśli coś się wywróci: zapisać wynik (ostatnie 30 linii `bridge.log`, godzina) i przejść do następnego niezależnego kroku.
+7. Na końcu **`tools/mf3_dev.ps1 restore`** (przywraca DLL, mody i `config.txt` sprzed testów). Uwaga: w grze Daniela jest teraz **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów: `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`); przed normalną grą przywrócić backup.
+8. Eksperymenty bridge'a są domyślnie wyłączone; test włącza je jawnie przez `mf3\config.txt` albo `MF3_CONFIG` (osobny plik per instancja).
+
+## 2. Kolejność w sesji (wspólny plan)
+
+| Krok | Kto | Co | Część w `session_prompt.md` |
+| :--- | :--- | :--- | :--- |
+| 1. **Bez gry** | agent sam | podmiana na NOWY artefakt PR 14 (`mf3_dev.ps1 install -Pr 14`) | I §0 |
+| | | resolver `os.*` na kopii exe (`mf3_resolve_check`, gałąź PR 19) + pytania do Ghidry (`getLocalTime`) | IV A, IV C |
+| | | odczyt plików gry `gui/` dla UI (pole tekstowe, ponowne otwarcie okna, rozmiar okna) | III dodatek (część "bez gry") |
+| 2. **Gra A**, Daniel gra, agent prowadzi | Daniel + agent | zszycie, próba A: loopback, jedna instancja (ok. 10 min) | I §1 |
+| | | UI, część C: panel `mf3_ui_probe` w grze, przycisk `Ping`, typ 27 w `commands.log`, userdata | III C + dodatek |
+| | | sonda listy aktywnych modów z wczytanego zapisu (blok `+ Active mods:`) | II dopisek A-D |
+| 3. **Gra B** (osobne uruchomienie, build PR 19) | Daniel + agent | czas w Lua: mod `mf3_ostime`, `reseed=1`, kryteria z listy | IV B |
+| 4. **Gra C**: dwie instancje na localhost | Daniel + agent | zszycie, próba B (sesja cieniowa) + `mf3_logdiff`; próba C (`sync_intercept=1`, prędkość przez sieć) | I §2, §3 |
+| 5. **Koniec** | agent | `mf3_dev.ps1 restore`, jeden raport z sekcjami I-IV | I §4 |
+
+**Priorytet przy braku czasu: I.A, potem III.C, potem I.B.** (kolejność z końca dnia 2026-12-01).
+
+## 3. Co sprawdza który test i co z wynikiem robić
+
+| Test | PR / temat | Pytanie | Co dalej po wyniku |
+| :--- | :--- | :--- | :--- |
+| **I.A** zszycie, próba A | 14 | Czy przytrzymane akcje wykonują się poprawnie (z opóźnieniem ok. 0,4 s), bez zawieszeń narzędzi budowy; czy `pending` wraca do 0; czy komenda w pauzie się wykonuje; czy powstaje `flight_<pid>.mf3l` i przy jakim powodzie zapisu po wyjściu | poprawki wg wyników w PR 14, merge; następny krok techniczny to most C++↔Lua i krokowanie (`STATUS.md` §4.2) |
+| **I.B** zszycie, próba B | 14 | Czy sesja cieniowa rusza w obu instancjach; dryf ticków (kalibracja `steps_per_tick_1x`); wynik `mf3_logdiff` | kalibracja kroków; uwaga: `commands.log` drugiej instancji może się nie zapisywać (`STATUS.md` §5) |
+| **I.C** zszycie, próba C | 14 | Czy pauza/prędkość z joina dociera do hosta i odwrotnie; co widać przy próbie budowy (`encode_failed type=52`), czy Esc ratuje narzędzie | potwierdzenie sensu przechwytu prędkości; wymóg kodera typu 52 |
+| **III.C** UI | 18 (projekt), `mf3_ui_probe` | Czy okno MF3 pojawia się po wczytaniu zapisu, działa `Ping`, jak UI rozmawia z bridge (typ 27 w `Add`, `saveUserdata`/`loadUserdata`) | zatwierdzenie lub zmiana kontraktu `UI_DESIGN.md` §5; kod moda do repo (`mod/`) |
+| **II** lista modów | 15, 21 | Co jest "listą sesji" (zapis czy zmiany w oknie wczytywania), jak ją odczytać w działającej grze (log, pamięć, parsowanie `.sav`) | zamknięcie N1 w `MOD_SET.md` i podpięcie kolektora |
+| **IV** czas w Lua | 19 | Czy `os.time/clock/date` w skryptach dają czas gry u obu instancji, w pauzie stoją, gra się nie wywraca | merge PR 19 lub poprawki; `getLocalTime` jako osobny punkt |
+
+## 4. Gdzie zapisać wyniki
+
+| Wynik | Miejsce |
+| :--- | :--- |
+| Raport zszycia (I) | `docs/re_notes/sync_stage_a_40444.md` (jeszcze nie istnieje: powstanie po teście), osobna gałąź, PR do `main` bez zmian kodu |
+| Fakty o modach (II) | `docs/re_notes/modset_40444.md` (jeszcze nie istnieje; dopisek z sondy listy modów w tym samym pliku) |
+| UI (III) | `ui_discovery.md`, zrzut ekranu i kod `mf3_ui_probe` lokalnie u Daniela; wnioski do `docs/UI_DESIGN.md` §6 |
+| Czas w Lua (IV) | `docs/re_notes/lua_os_time_40444.md` (nowy §6, na gałęzi PR 19) |
+| Surowe logi i pliki | `C:\Users\Daniel\mf3_re\...` (lokalnie, poza repo) |
+
+Po sesji zaktualizuj `docs/STATUS.md` (tabela PR, sekcja 4) i, jeśli zapadły decyzje, `docs/DECISIONS.md`.
+
+## 5. Mody-sondy w repo (`mods/`)
+
+Struktura jak w grze: `mod.json` bezpośrednio w katalogu moda; do instalacji `tools/mf3_dev.ps1 install -Mod docs\testing\mods\<nazwa>` (kopiuje do `%APPDATA%\Transport Fever 3\mods\<nazwa>`). Mody tylko czytają i drukują (`print` do `stdout.txt`).
+
+| Mod | Do czego | Uwagi |
+| :--- | :--- | :--- |
+| `mods/mf3_ostime` | test IV (czas w Lua, linie `MF3OSTIME`) | włączyć w grze w MODS; kryteria w `session_prompt.md` IV B |
+| `mods/mf3_spike` | sonda Lua ze spike'a (linie `MF3PROBE`, `tickCount`/`updateCount`) | na czas testów `sync` **wyłączać**, żeby nie zakłócał; instrukcja i zbieranie: `archive/spike_probe_README.md`, `archive/collect.ps1`, `archive/console_probe.lua` |
+| `mf3_ui_probe` | test III (panel UI) | **tylko lokalnie u Daniela**, nie ma go w repo |
+
+## 6. Pułapki znane z poprzednich sesji
+
+- Wynik `OK` z `mf3_logdiff` w sesji cieniowej jeszcze nic nie dowodzi: `sim_tick` to liczba zamówionych kroków, nie prawdziwa suma stanu (`docs/LOGDIFF.md` §4).
+- Handshake w trybach `host/join` PR 14 nie liczy hashy (zera): niezgodny zapis NIE zostanie odrzucony. Obie instancje muszą wczytać TĘ SAMĄ kopię zapisu.
+- Obie instancje dzielą `%APPDATA%`: osobny plik konfiguracji przez `MF3_CONFIG` (robi to `mf3_dev.ps1 start -Instances 2`), `stdout.txt` jest wspólny i nadpisywany; `commands.log` drugiej instancji może się nie zapisywać.
+- `stdout.txt` jest nadpisywany przy każdym starcie gry: zbieraj logi (`mf3_dev.ps1 collect`) przed kolejnym uruchomieniem.
+- Gra domyślnie wysyła zrzuty awarii (`uploadCrashDumps` w `settings.lua`).
