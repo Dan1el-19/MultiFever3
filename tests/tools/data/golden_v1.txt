@@ -1,0 +1,16 @@
+mf3 flight record: nonce=7 ticks=5
+DESYNC at tick 4, first diverging lane 1 (finance)
+tick 0 paused=0 speed=1 cmds=2
+  cmd company=1 client=0 seq=1 kind=1 len=3 fnv=d0aa6218672cf5ab
+  cmd company=2 client=2 seq=9 kind=2 len=40 fnv=da4158e6053a09f5
+tick 1 paused=1 speed=2 cmds=0
+tick 2 paused=0 speed=4 cmds=0
+  sum 1(finance)=0000000000000064
+  sum 3(sim_tick)=0000000000000002
+  sum 256(exec_digest)=0000deadbeefcafe
+tick 3 paused=0 speed=1 cmds=0
+tick 4 paused=0 speed=1 cmds=1
+  cmd company=1 client=0 seq=2 kind=1 len=0 fnv=cbf29ce484222325
+  sum 1(finance)=00000000000000fa
+  sum 3(sim_tick)=0000000000000004
+  sum 256(exec_digest)=0123456789abcdef

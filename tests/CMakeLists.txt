@@ -41,6 +41,7 @@ add_executable(mf3_sync_tests
   sync/test_pacing.cpp
   sync/test_sync_driver.cpp)
 target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
+target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
 add_executable(mf3_modset_tests modset/test_mod_manifest.cpp)
