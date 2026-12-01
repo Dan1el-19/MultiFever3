@@ -245,7 +245,9 @@ function Reader:f64()
     if mant == 0 then
       x = huge
     else
-      return 0 / 0 -- kanoniczny NaN (bity znaku i ładunku odrzucone)
+      -- tylko kanoniczny cichy NaN 7FF8000000000000; inny wzorzec bitów = błąd (fail-closed)
+      if sign ~= 1 or mant ~= 2 ^ 51 then return self:fail("niekanoniczny NaN") end
+      return 0 / 0
     end
   elseif expo == 0 then
     x = math.ldexp(mant, -1074)

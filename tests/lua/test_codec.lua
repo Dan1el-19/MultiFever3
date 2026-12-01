@@ -105,6 +105,22 @@ return function(t)
     t.is_nil_err(b, err, "zbyt głęboka")
   end)
 
+  test("decode: niekanoniczny NaN w `num` i `any` odrzucony, kanoniczny przyjęty", function()
+    -- GameSetCloudCoverage (id 16): jedno pole num
+    local ok = codec.decode("\1\16\0" .. t.unhex("000000000000F87F"))
+    t.truthy(ok and ok.values.cloudCoverage ~= ok.values.cloudCoverage, "NaN kanoniczny")
+    eq(t.hex(codec.encode(16, { cloudCoverage = 0 / 0 })), t.hex("\1\16\0" .. t.unhex("000000000000F87F")))
+    eq(t.hex(codec.encode(16, { cloudCoverage = -(0 / 0) })), t.hex("\1\16\0" .. t.unhex("000000000000F87F")))
+    for _, hex in ipairs({ "010000000000F87F", "000000000000F8FF", "010000000000F07F" }) do
+      local d, err = codec.decode("\1\16\0" .. t.unhex(hex))
+      t.is_nil_err(d, err, "niekanoniczny NaN")
+    end
+    -- ScriptingSendEvent.param (any, tag 3 = f64)
+    local body = "\1\27\0" .. string.rep("\0\0\0\0", 3) .. "\3" .. t.unhex("010000000000F87F")
+    local d, err = codec.decode(body)
+    t.is_nil_err(d, err, "niekanoniczny NaN")
+  end)
+
   test("encode: błędy danych wejściowych", function()
     local b, err = codec.encode(10, { entity = 1.5, name = "x", forceSameEntity = false })
     t.is_nil_err(b, err, "EntitySetName.entity")

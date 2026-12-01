@@ -72,6 +72,7 @@ return function(t)
           local c = schema.by_id[d.id]
           local b2, e2 = codec.encode(d.id, samples.data_from_values(c, d.values))
           t.truthy(b2, c.name .. ": re-encode: " .. tostring(e2))
+          eq(t.hex(b2), t.hex(b), c.name .. ": udane decode musi być kanoniczne (encode(decode(x)) == x)")
           local d2 = codec.decode(b2)
           t.truthy(d2, c.name .. ": re-decode")
           t.deep_eq(d2.values, d.values, c.name)

@@ -24,7 +24,7 @@ u16  type_id              (indeks wariantu CmdData, 0..62)
 | :--- | :--- |
 | `entity` | `i32` (Engine.Entity) |
 | `int` | `i64` dopełnienie do dwóch; po stronie zapisu i odczytu tylko `\|v\| <= 2^53` (Lua 5.2 liczy na doublach) |
-| `num` | `f64`: surowe bity IEEE-754; NaN kanoniczny `7FF8000000000000`; dekoder przyjmuje każdy NaN i zwraca kanoniczny, więc dla ładunku z niekanonicznym NaN `encode(decode(x)) ~= x` (host przekazuje oryginalne bajty, więc nie wpływa to na determinizm) |
+| `num` | `f64`: surowe bity IEEE-754; NaN tylko kanoniczny `7FF8000000000000` (`encode` zawsze go kanonizuje, także dla -NaN); dekoder odrzuca każdy inny wzorzec NaN (znak, ładunek, sygnalizujący) jako błąd (fail-closed), więc udane `decode` -> `encode` zwraca dokładnie te same bajty |
 | `bool` | `u8`, dokładnie 0 lub 1 |
 | `str` | `u32 len` + bajty (dowolne, także 0x00) |
 | `list<T>` | `u32 count` + elementy; `count * min_rozmiar_elementu <= pozostałe bajty` (sprawdzane przed alokacją) |
@@ -38,7 +38,7 @@ Limity i ochrona dekodera (każda naruszona = błąd, nigdy wyjątek ani duża a
 
 - cały ładunek `<= MAX_CMD_DATA = 512 KiB` (stała z `PROTOCOL.md`), dekoder wymaga zużycia dokładnie całego bufora;
 - `any`: głębokość `<= 16` tabel, `<= 65536` węzłów, klucze w kolejności kanonicznej bez powtórzeń, NaN jako klucz odrzucony, `nil` w części tablicowej i jako wartość odrzucone;
-- ten sam obiekt zawsze koduje się do tych samych bajtów (kolejność kluczy `any` nie zależy od `pairs()`), a udane `decode` -> `encode` jest idempotentne (sprawdza fuzz).
+- ten sam obiekt zawsze koduje się do tych samych bajtów (kolejność kluczy `any` nie zależy od `pairs()`), a udane `decode` -> `encode` zwraca dokładnie te same bajty (sprawdza fuzz na zmutowanych ładunkach).
 
 ## 3. Wersjonowanie schematu
 

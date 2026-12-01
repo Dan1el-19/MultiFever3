@@ -24,9 +24,19 @@ return function(t)
   test("f64: NaN kanoniczny, inf, -0", function()
     eq(t.hex(wire.f64_bytes(0 / 0)), "000000000000F87F")
     eq(t.hex(wire.f64_bytes(-(0 / 0))), "000000000000F87F")
-    local r = wire.reader(t.unhex("010000000000F07F")) -- NaN z ładunkiem
-    local x = r:f64()
-    t.truthy(x ~= x, "NaN")
+    local x = wire.reader(t.unhex("000000000000F87F")):f64()
+    t.truthy(x ~= x, "NaN kanoniczny przyjęty")
+    -- niekanoniczne NaN: ładunek, sygnalizujący, znak, ładunek w górnych bitach: błąd (fail-closed)
+    for _, hex in ipairs({ "010000000000F07F", "010000000000F87F", "000000000000F07F", "000000000000F8FF",
+                           "0000000000F0F87F", "FFFFFFFFFFFFFF7F", "FFFFFFFFFFFFFFFF", "000000000001F87F" }) do
+      local r = wire.reader(t.unhex(hex))
+      local v = r:f64()
+      if hex == "000000000000F07F" then
+        t.truthy(v == math.huge, "+inf") -- nie NaN: mantysa 0
+      else
+        t.truthy(v == nil and r.err and r.err:find("NaN", 1, true), "niekanoniczny NaN " .. hex .. " odrzucony")
+      end
+    end
     t.truthy(wire.reader(t.unhex("000000000000F0FF")):f64() == -math.huge)
   end)
 
