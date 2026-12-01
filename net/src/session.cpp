@@ -176,10 +176,10 @@ Result<void> validate_host_config(const HostConfig& config) noexcept {
 
 // ---- LockstepHost ----------------------------------------------------------
 
-LockstepHost::LockstepHost(HostConfig config) : LockstepHost(std::move(config), nullptr) {}
+LockstepHost::LockstepHost(HostConfig config) : LockstepHost(config, nullptr) {}
 
 LockstepHost::LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider)
-    : cfg_(sanitize_host_config(std::move(config))),
+    : cfg_(sanitize_host_config(config)),
       sequencer_(cfg_.world_session_nonce, cfg_.start_tick, make_sequencer_config(cfg_)),
       pacer_(cfg_.world_session_nonce, cfg_.max_lead_ticks),
       desync_(cfg_.world_session_nonce, make_desync_window(cfg_)),
@@ -2184,11 +2184,12 @@ void LockstepClient::pump_resync_loading(TimeMs now_ms) {
     abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "save load failed", now_ms);
     return;
   }
-  if (!poll_res->has_value()) {
+  const std::optional<Hash256>& loaded_opt = *poll_res;
+  if (!loaded_opt.has_value()) {
     return;
   }
 
-  const Hash256 loaded_hash = **poll_res;
+  const Hash256 loaded_hash = *loaded_opt;
   const bool ok = (loaded_hash == resync_->expected_sha256);
 
   ResyncReady ready;
