@@ -83,7 +83,7 @@ Fazy produktu (DoD) są w `docs/ARCHITECTURE.md` §7: Faza 0 spike, Faza 1 szkie
 Instrukcja w `docs/SPIKE.md` (części A–D: tealdef, sonda Lua w grze, determinizm `pairs()`, analiza binarki w Ghidrze). Cel: rozstrzygnąć, czy komendy da się przechwytywać w Lua, czy `luai_makeseed` da się zahookować i jest potrzebny, jakie cele runtime trafią do tabeli celów.
 
 ### 5.2. Status
-Spike nie został wykonany w grze. Wymaga legalnej, czystej kopii TF3 na Windowsie: kopia o niejasnym pochodzeniu została odrzucona, a konfiguracja MPFever przy instalacji nie pasuje do pracy clean-room. Plan: wersja ze sklepu GOG ([strona gry](https://www.gog.com/en/game/transport_fever_3): gra w sprzedaży, oznaczenie "DRM-free", sprawdzone 2026-12-01). Przed częścią D przeczytać EULA (patrz 6.4).
+Spike został wykonany raz w grze (wyniki wstępne w 5.4), ale na kopii, która nie spełnia wymogu clean-room, więc zostanie powtórzony od nowa na czystej kopii z GOG. Wymaga legalnej, czystej kopii TF3 na Windowsie: kopia o niejasnym pochodzeniu została odrzucona, a konfiguracja MPFever przy instalacji nie pasuje do pracy clean-room. Plan: wersja ze sklepu GOG ([strona gry](https://www.gog.com/en/game/transport_fever_3): gra w sprzedaży, oznaczenie "DRM-free", sprawdzone 2026-12-01). Przed częścią D przeczytać EULA (patrz 6.4).
 
 ### 5.3. Wstępne wyniki z publicznej dokumentacji (niesprawdzone w grze)
 Źródło: oficjalna dokumentacja skryptowa TF3 (`wiki.transportfever3.com/script-doc/...`). Strony czytane przez narzędzie streszczające, dwie najdłuższe tylko częściowo.
@@ -102,13 +102,24 @@ Spike nie został wykonany w grze. Wymaga legalnej, czystej kopii TF3 na Windows
 | Sieć | brak API w indeksie; transport prawdopodobnie natywnie (`game_bridge/`) lub osobny proces; pomysł: pliki przez `saveUserdata`/`loadUserdata` jako łącznik | hipoteza |
 | Determinizm | nieopisany | nieznane |
 
+### 5.4. Wstępne wyniki spike'a w grze (do powtórzenia na czystej kopii z GOG)
+Wyniki z jednego uruchomienia sondy; nie traktować jako ostatecznych do czasu powtórki.
+
+| Pytanie | Wynik |
+| :--- | :--- |
+| Wersja Lua | Lua 5.2 |
+| Sandbox | brak `io` i sieci w Lua |
+| Kolejność `pairs()` | niedeterministyczna między restartami gry, więc potrzebny hook `luai_makeseed` |
+| `math.random` | deterministyczne |
+| `api.cmd.sendCommand` | chroniony, nie da się go owinąć w Lua; przechwycenie komend wymaga hooka natywnego |
+
 Lua kontra kod natywny: duża część sterowania grą wygląda na wykonalną w Lua, ale trzy rzeczy rozstrzygające o architekturze są nieznane: przechwycenie komend z UI, determinizm i sieć.
 
 ## 6. Otwarte pytania i ryzyka
 
 1. **Determinizm.** Czy dwie instancje na różnych CPU zachowują się identycznie (matematyka zmiennoprzecinkowa, kolejność `pairs()`, PRNG)? Pierwszy kod w grze ma mierzyć dryf na 2 instancjach i 2 CPU. CORE-MATH i przekierowanie IAT dopiero po pomiarze.
-2. **Przechwytywanie komend w Lua.** Czy `api.cmd.sendCommand` da się owinąć i czy komendy z UI przez niego przechodzą? Dokumentacja nie pokazuje haka na cudze komendy. Jeśli nie, potrzebny hook natywny (większy zakres `game_bridge/`).
-3. **Inline `makeseed`.** W Lua 5.2 `luai_makeseed` używa `time(NULL)` i adresów (ASLR). Funkcja jest `static` w `lstate.c` i może być zinlinowana, wtedy hook wymaga innej techniki. Wpływ seeda na kolejność `pairs()` to wniosek, niezweryfikowany w `ltable.c`; zmienność kolejności zgłaszano dla Lua 5.4, nie potwierdzono dla 5.2 ani dla TF3. Czy TF3 w ogóle używa Lua 5.2: **[DO WERYFIKACJI]**.
+2. **Przechwytywanie komend w Lua.** Wstępny wynik spike'a (5.4): `api.cmd.sendCommand` jest chroniony i nie da się go owinąć w Lua, więc potrzebny hook natywny (większy zakres `game_bridge/`). Do potwierdzenia na GOG.
+3. **Inline `makeseed`.** W Lua 5.2 `luai_makeseed` używa `time(NULL)` i adresów (ASLR). Funkcja jest `static` w `lstate.c` i może być zinlinowana, wtedy hook wymaga innej techniki. Wpływ seeda na kolejność `pairs()` to wniosek, niezweryfikowany w `ltable.c`; wstępny wynik spike'a (5.4): TF3 używa Lua 5.2, a kolejność `pairs()` zmienia się między restartami, więc `makeseed` jest potrzebny. Do potwierdzenia na GOG.
 4. **EULA.** Nie sprawdzono, czy EULA ogranicza reverse engineering. Steam EULA (`store.steampowered.com/eula/3493540_eula_0`): licencja osobista i ograniczona; sekcja 5 pozwala na mody niekomercyjne, sekcja 7 zakazuje cheatów szkodzących usługom; narzędzie czytające nie znalazło zapisu o reverse engineeringu w sekcjach 1, 2, 5, 7. To nie jest zgoda ani porada prawna. Przeczytać pełny tekst przed analizą binarki.
 5. **RTTI w exe.** Czy `ecs::Engine` i `ecs::ComponentManager` są odnajdywalne przez RTTI. Bez RTTI zmienia się mechanizm tabeli celów.
 6. **Pauza symulacji przez oficjalne API** (bariera ticków): czy jest dostępna dla modów i czy działa deterministycznie.
