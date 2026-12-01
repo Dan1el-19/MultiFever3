@@ -1,0 +1,564 @@
+-- mf3_codec.codec: serializacja i odtwarzanie komend api.cmd (Lua 5.2).
+--
+-- Format cmd_data (kategoria API_CMD w CMD_SUBMIT, docs/CMD_CODEC.md):
+--   u8  codec_version (schema.CODEC_VERSION)
+--   u16 type_id       (indeks wariantu CmdData z command_layer_40444.md, 0..62)
+--   pola komendy w kolejności ze schema.commands[type_id].fields
+-- Dekoder wymaga zużycia dokładnie całego bufora i kanonicznej kolejności kluczy tabel
+-- (encode(decode(x)) == x), więc ten sam ładunek daje ten sam stan u wszystkich klientów.
+--
+-- Kodek nie ma stanu globalnego i nie zakłada niczego o api poza tym, co jest wprost
+-- opisane w tealdef (api.type.*, api.cmd.make*Cmd, api.cmd.sendCommand).
+
+local wire = require("mf3_codec.wire")
+local schema = require("mf3_codec.schema")
+
+local M = {}
+
+M.MAX_CMD_DATA = 512 * 1024 -- sufit z PROTOCOL.md (MAX_CMD_DATA)
+M.MAX_ANY_DEPTH = 16
+M.MAX_ANY_NODES = 65536
+
+local unpack = table.unpack or unpack
+local floor = math.floor
+
+-- ------------------------------------------------------------------ pomocnicze
+
+local function size_min(spec)
+  if type(spec) == "string" then
+    if spec == "entity" then return 4 end
+    if spec == "int" or spec == "num" then return 8 end
+    if spec == "str" then return 4 end
+    return 1 -- bool, any
+  end
+  local kind = spec[1]
+  if kind == "list" then return 4 end
+  if kind == "opt" or kind == "enum" then return 1 end
+  if kind == "flags" then return 4 end
+  if kind == "struct" then
+    local total = 0
+    for _, f in ipairs(schema.structs[spec[2]].fields) do total = total + size_min(f[2]) end
+    return total
+  end
+  error("nieznany spec: " .. tostring(kind))
+end
+
+local function safe_get(obj, key)
+  local ok, v = pcall(function() return obj[key] end)
+  if ok then return v end
+  return nil
+end
+
+local function bytes_less(a, b)
+  local n = #a < #b and #a or #b
+  for i = 1, n do
+    local x, y = a:byte(i), b:byte(i)
+    if x ~= y then return x < y end
+  end
+  return #a < #b
+end
+
+local function default_ctx(ctx)
+  ctx = ctx or {}
+  if not ctx.list_len then
+    ctx.list_len = function(l)
+      if type(l) == "table" then return #l end
+      return nil
+    end
+  end
+  if not ctx.list_get then ctx.list_get = function(l, i) return l[i] end end
+  return ctx
+end
+
+local function enum_index(def, name)
+  for i = 1, #def.names do
+    if def.names[i] == name then return i - 1 end
+  end
+  return nil
+end
+
+--- api.type.<a>.<b>... ; zwraca nil, opis gdy brak.
+local function resolve(api, path)
+  local cur = api and api.type
+  if cur == nil then return nil, "brak api.type" end
+  for part in path:gmatch("[^.]+") do
+    cur = safe_get(cur, part)
+    if cur == nil then return nil, "brak api.type." .. path end
+  end
+  return cur
+end
+
+-- ------------------------------------------------------------- znakowane `any`
+
+local ANY_NIL, ANY_FALSE, ANY_TRUE, ANY_NUM, ANY_STR, ANY_TABLE = 0, 1, 2, 3, 4, 5
+
+local function enc_any(w, v, depth, budget)
+  budget.n = budget.n + 1
+  if budget.n > M.MAX_ANY_NODES then return false, "za dużo węzłów any" end
+  local t = type(v)
+  if v == nil then
+    w:u8(ANY_NIL)
+  elseif t == "boolean" then
+    w:u8(v and ANY_TRUE or ANY_FALSE)
+  elseif t == "number" then
+    w:u8(ANY_NUM)
+    w:f64(v)
+  elseif t == "string" then
+    w:u8(ANY_STR)
+    w:str(v)
+  elseif t == "table" then
+    if depth >= M.MAX_ANY_DEPTH then return false, "tabela zbyt głęboka (cykl?)" end
+    local n = 0
+    while v[n + 1] ~= nil do n = n + 1 end
+    local nums, strs = {}, {}
+    for k in pairs(v) do
+      local kt = type(k)
+      if kt == "number" then
+        if not (k == floor(k) and k >= 1 and k <= n) then nums[#nums + 1] = k end
+      elseif kt == "string" then
+        strs[#strs + 1] = k
+      else
+        return false, "klucz tabeli typu " .. kt .. " nieobsługiwany"
+      end
+    end
+    table.sort(nums)
+    table.sort(strs, bytes_less)
+    w:u8(ANY_TABLE)
+    w:u32(n)
+    for i = 1, n do
+      local ok, err = enc_any(w, v[i], depth + 1, budget)
+      if not ok then return false, "[" .. i .. "]" .. err end
+    end
+    w:u32(#nums + #strs)
+    for _, k in ipairs(nums) do
+      w:u8(ANY_NUM)
+      w:f64(k)
+      local ok, err = enc_any(w, v[k], depth + 1, budget)
+      if not ok then return false, "[" .. tostring(k) .. "]" .. err end
+    end
+    for _, k in ipairs(strs) do
+      w:u8(ANY_STR)
+      w:str(k)
+      local ok, err = enc_any(w, v[k], depth + 1, budget)
+      if not ok then return false, "." .. k .. err end
+    end
+  else
+    return false, ": typ " .. t .. " nieobsługiwany w any"
+  end
+  if w.err then return false, ": " .. w.err end
+  return true
+end
+
+local function dec_any(r, depth, budget)
+  budget.n = budget.n + 1
+  if budget.n > M.MAX_ANY_NODES then return false, "za dużo węzłów any" end
+  local tag = r:u8()
+  if tag == nil then return false, r.err end
+  if tag == ANY_NIL then return true, nil end
+  if tag == ANY_FALSE then return true, false end
+  if tag == ANY_TRUE then return true, true end
+  if tag == ANY_NUM then
+    local v = r:f64()
+    if v == nil then return false, r.err end
+    return true, v
+  end
+  if tag == ANY_STR then
+    local v = r:str()
+    if v == nil then return false, r.err end
+    return true, v
+  end
+  if tag == ANY_TABLE then
+    if depth >= M.MAX_ANY_DEPTH then return false, "tabela zbyt głęboka" end
+    local n = r:count(1)
+    if n == nil then return false, r.err end
+    local t = {}
+    for i = 1, n do
+      local ok, v = dec_any(r, depth + 1, budget)
+      if not ok then return false, v end
+      if v == nil then return false, "nil w części tablicowej" end
+      t[i] = v
+    end
+    local h = r:count(2)
+    if h == nil then return false, r.err end
+    local prev_kind, prev
+    for _ = 1, h do
+      local ktag = r:u8()
+      if ktag == nil then return false, r.err end
+      local key
+      if ktag == ANY_NUM then
+        key = r:f64()
+        if key == nil then return false, r.err end
+        if key ~= key then return false, "NaN jako klucz" end
+        if key == floor(key) and key >= 1 and key <= n then return false, "klucz w części tablicowej" end
+        if prev_kind == ANY_STR then return false, "klucze poza kolejnością kanoniczną" end
+        if prev_kind == ANY_NUM and not (key > prev) then return false, "klucze poza kolejnością kanoniczną" end
+      elseif ktag == ANY_STR then
+        key = r:str()
+        if key == nil then return false, r.err end
+        if prev_kind == ANY_STR and not bytes_less(prev, key) then
+          return false, "klucze poza kolejnością kanoniczną"
+        end
+      else
+        return false, "klucz o złym tagu " .. ktag
+      end
+      prev_kind, prev = ktag, key
+      local ok, v = dec_any(r, depth + 1, budget)
+      if not ok then return false, v end
+      if v == nil then return false, "nil jako wartość klucza" end
+      t[key] = v
+    end
+    return true, t
+  end
+  return false, "nieznany tag any " .. tag
+end
+
+-- --------------------------------------------------------------------- kodowanie
+
+local enc
+
+local function enc_struct(w, name, raw, ctx)
+  local def = schema.structs[name]
+  if raw == nil then return false, ": brak wartości (" .. name .. ")" end
+  for _, f in ipairs(def.fields) do
+    local ok, err = enc(w, f[2], safe_get(raw, f[1]), ctx)
+    if not ok then return false, "." .. f[1] .. err end
+  end
+  return true
+end
+
+-- wartość enuma z gry (userdata/liczba) -> nazwa; bez api (testy) wartość jest nazwą
+local function enum_name(def, raw, ctx)
+  if ctx.api then
+    local holder, err = resolve(ctx.api, def.path)
+    if holder == nil then return nil, err end
+    for _, n in ipairs(def.names) do
+      if raw == safe_get(holder, n) then return n end
+    end
+    return nil
+  end
+  if type(raw) == "string" and enum_index(def, raw) then return raw end
+  return nil
+end
+
+enc = function(w, spec, raw, ctx)
+  local ok
+  if type(spec) == "string" then
+    if spec == "entity" then
+      ok = w:i32(raw)
+    elseif spec == "int" then
+      ok = w:i64(raw)
+    elseif spec == "num" then
+      ok = w:f64(raw)
+    elseif spec == "bool" then
+      ok = w:bool(raw)
+    elseif spec == "str" then
+      ok = w:str(raw)
+    elseif spec == "any" then
+      return enc_any(w, raw, 0, { n = 0 })
+    else
+      error("nieznany prymityw " .. spec)
+    end
+    if not ok then return false, ": " .. w.err end
+    return true
+  end
+  local kind, arg = spec[1], spec[2]
+  if kind == "list" then
+    if raw == nil then return false, ": brak listy" end
+    local n = ctx.list_len(raw)
+    if type(n) ~= "number" then return false, ": nie da się odczytać długości listy" end
+    if not w:u32(n) then return false, ": " .. w.err end
+    for i = 1, n do
+      local ok2, err = enc(w, arg, ctx.list_get(raw, i), ctx)
+      if not ok2 then return false, "[" .. i .. "]" .. err end
+    end
+    return true
+  elseif kind == "opt" then
+    if raw == nil then
+      w:u8(0)
+      return true
+    end
+    w:u8(1)
+    return enc(w, arg, raw, ctx)
+  elseif kind == "struct" then
+    return enc_struct(w, arg, raw, ctx)
+  elseif kind == "enum" then
+    local def = schema.enums[arg]
+    local nm, err = enum_name(def, raw, ctx)
+    if not nm then return false, ": wartość enuma " .. arg .. " nieznana" .. (err and (" (" .. err .. ")") or "") end
+    w:u8(enum_index(def, nm))
+    return true
+  elseif kind == "flags" then
+    if raw == nil then return false, ": brak mapy flag" end
+    local def = schema.enums[arg]
+    local holder
+    if ctx.api then
+      local err
+      holder, err = resolve(ctx.api, def.path)
+      if holder == nil then return false, ": " .. err end
+    end
+    local mask, bit = 0, 1
+    for _, n in ipairs(def.names) do
+      local v
+      if holder then v = safe_get(raw, safe_get(holder, n)) else v = safe_get(raw, n) end
+      if v == true then
+        mask = mask + bit
+      elseif v ~= false and v ~= nil then
+        return false, ": flaga " .. n .. " nie jest bool"
+      end
+      bit = bit * 2
+    end
+    w:u32(mask)
+    return true
+  end
+  error("nieznany spec " .. tostring(kind))
+end
+
+local function field_raw(c, f, data)
+  local names = f.get or { f.name }
+  local v
+  for _, n in ipairs(names) do
+    v = safe_get(data, n)
+    if v ~= nil then break end
+  end
+  if f.sub and v ~= nil then v = safe_get(v, f.sub) end
+  return v
+end
+
+--- Koduje komendę typu `id` z danych `data` (userdata z getterami albo zwykła tabela).
+--- ctx (opcjonalny): api, list_len(l), list_get(l,i), max_len.
+--- Zwraca bajty albo nil, opis_błędu.
+function M.encode(id, data, ctx)
+  ctx = default_ctx(ctx)
+  local c = schema.by_id[id]
+  if not c then return nil, "nieznany typ komendy " .. tostring(id) end
+  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  local w = wire.writer()
+  w:u8(schema.CODEC_VERSION)
+  w:u16(id)
+  for _, f in ipairs(c.fields) do
+    local ok, err = enc(w, f.type, field_raw(c, f, data), ctx)
+    if not ok then return nil, c.name .. "." .. f.name .. err end
+  end
+  if w.err then return nil, c.name .. ": " .. w.err end
+  local bytes = w:bytes()
+  if #bytes > (ctx.max_len or M.MAX_CMD_DATA) then
+    return nil, c.name .. ": ładunek " .. #bytes .. " B przekracza limit " .. (ctx.max_len or M.MAX_CMD_DATA)
+  end
+  return bytes
+end
+
+-- --------------------------------------------------------------------- dekodowanie
+
+local dec
+
+local function dec_struct(r, name, ctx)
+  local def = schema.structs[name]
+  local out = {}
+  for _, f in ipairs(def.fields) do
+    local ok, v = dec(r, f[2], ctx)
+    if not ok then return false, "." .. f[1] .. v end
+    out[f[1]] = v
+  end
+  return true, out
+end
+
+dec = function(r, spec, ctx)
+  if type(spec) == "string" then
+    local v
+    if spec == "entity" then
+      v = r:i32()
+    elseif spec == "int" then
+      v = r:i64()
+    elseif spec == "num" then
+      v = r:f64()
+    elseif spec == "bool" then
+      v = r:bool()
+    elseif spec == "str" then
+      v = r:str(M.MAX_CMD_DATA)
+    elseif spec == "any" then
+      return dec_any(r, 0, { n = 0 })
+    else
+      error("nieznany prymityw " .. spec)
+    end
+    if v == nil then return false, ": " .. r.err end
+    return true, v
+  end
+  local kind, arg = spec[1], spec[2]
+  if kind == "list" then
+    local n = r:count(size_min(arg))
+    if n == nil then return false, ": " .. r.err end
+    local out = {}
+    for i = 1, n do
+      local ok, v = dec(r, arg, ctx)
+      if not ok then return false, "[" .. i .. "]" .. v end
+      out[i] = v
+    end
+    return true, out
+  elseif kind == "opt" then
+    local flag = r:u8()
+    if flag == nil then return false, ": " .. r.err end
+    if flag == 0 then return true, nil end
+    if flag ~= 1 then return false, ": opt musi być 0 albo 1" end
+    return dec(r, arg, ctx)
+  elseif kind == "struct" then
+    return dec_struct(r, arg, ctx)
+  elseif kind == "enum" then
+    local def = schema.enums[arg]
+    local i = r:u8()
+    if i == nil then return false, ": " .. r.err end
+    if i >= #def.names then return false, ": indeks enuma " .. arg .. " poza zakresem" end
+    return true, def.names[i + 1]
+  elseif kind == "flags" then
+    local def = schema.enums[arg]
+    local mask = r:u32()
+    if mask == nil then return false, ": " .. r.err end
+    if mask >= 2 ^ #def.names then return false, ": nieznane bity flag " .. arg end
+    local out = {}
+    for _, n in ipairs(def.names) do
+      out[n] = (mask % 2) == 1
+      mask = floor(mask / 2)
+    end
+    return true, out
+  end
+  error("nieznany spec " .. tostring(kind))
+end
+
+--- Dekoduje ładunek. Zwraca { id=, name=, kind=, values={pole=wartość} } albo nil, błąd.
+--- Wartości to zwykłe tabele Lua (struktury jako tabele pól, enumy jako nazwy).
+function M.decode(bytes, ctx)
+  ctx = default_ctx(ctx)
+  if type(bytes) ~= "string" then return nil, "ładunek nie jest napisem" end
+  if #bytes > (ctx.max_len or M.MAX_CMD_DATA) then return nil, "ładunek przekracza limit" end
+  local r = wire.reader(bytes)
+  local ver = r:u8()
+  if ver == nil then return nil, r.err end
+  if ver ~= schema.CODEC_VERSION then
+    return nil, "wersja kodeka " .. ver .. " zamiast " .. schema.CODEC_VERSION
+  end
+  local id = r:u16()
+  if id == nil then return nil, r.err end
+  local c = schema.by_id[id]
+  if not c then return nil, "nieznany typ komendy " .. id end
+  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  local values = {}
+  for _, f in ipairs(c.fields) do
+    local ok, v = dec(r, f.type, ctx)
+    if not ok then return nil, c.name .. "." .. f.name .. v end
+    values[f.name] = v
+  end
+  if r:remaining() ~= 0 then return nil, c.name .. ": " .. r:remaining() .. " zbędnych bajtów na końcu" end
+  return { id = id, name = c.name, kind = c.kind, values = values }
+end
+
+-- ------------------------------------------------------------------ odtwarzanie
+
+local build
+
+local function build_struct(api, name, value, ctx)
+  local def = schema.structs[name]
+  local ctor, err = resolve(api, def.ctor)
+  if ctor == nil then return nil, err end
+  if safe_get(ctor, "new") == nil then return nil, "brak api.type." .. def.ctor .. ".new" end
+  local obj
+  if def.new == "positional" then
+    local args = {}
+    for i, f in ipairs(def.fields) do
+      local v, e = build(api, f[2], value[f[1]], ctx)
+      if e then return nil, "." .. f[1] .. e end
+      args[i] = v
+    end
+    obj = ctor.new(unpack(args, 1, #def.fields))
+  else
+    obj = ctor.new()
+    for _, f in ipairs(def.fields) do
+      local v, e = build(api, f[2], value[f[1]], ctx)
+      if e then return nil, "." .. f[1] .. e end
+      if ctx.assign then ctx.assign(obj, f[1], v) else obj[f[1]] = v end
+    end
+  end
+  return obj
+end
+
+--- Zwraca wartość albo nil, błąd (wartość nil dla opt None zwraca nil bez błędu).
+build = function(api, spec, value, ctx)
+  if type(spec) == "string" then return value end
+  local kind, arg = spec[1], spec[2]
+  if kind == "list" then
+    local out = {}
+    for i = 1, #value do
+      local v, e = build(api, arg, value[i], ctx)
+      if e then return nil, "[" .. i .. "]" .. e end
+      out[i] = v
+    end
+    return out
+  elseif kind == "opt" then
+    if value == nil then return nil end
+    return build(api, arg, value, ctx)
+  elseif kind == "struct" then
+    return build_struct(api, arg, value, ctx)
+  elseif kind == "enum" then
+    local holder, err = resolve(api, schema.enums[arg].path)
+    if holder == nil then return nil, ": " .. err end
+    local v = safe_get(holder, value)
+    if v == nil then return nil, ": brak wartości enuma " .. arg .. "." .. value end
+    return v
+  elseif kind == "flags" then
+    local def = schema.enums[arg]
+    local holder, err = resolve(api, def.path)
+    if holder == nil then return nil, ": " .. err end
+    local out = {}
+    for _, n in ipairs(def.names) do
+      local key = safe_get(holder, n)
+      if key == nil then return nil, ": brak wartości enuma " .. arg .. "." .. n end
+      out[key] = value[n] and true or false
+    end
+    return out
+  end
+  error("nieznany spec " .. tostring(kind))
+end
+
+--- Zamienia zdekodowane wartości na listę argumentów fabryki make*Cmd.
+--- Zwraca { n = liczba, [1..n] = argumenty } albo nil, błąd.
+function M.build_args(api, decoded, ctx)
+  ctx = ctx or {}
+  local c = schema.by_id[decoded.id]
+  local order = c.args
+  local byname = {}
+  for _, f in ipairs(c.fields) do byname[f.name] = f end
+  if not order then
+    order = {}
+    for i, f in ipairs(c.fields) do order[i] = f.name end
+  end
+  local args = { n = #order }
+  for i, name in ipairs(order) do
+    local f = byname[name]
+    local v, e = build(api, f.type, decoded.values[name], ctx)
+    if e then return nil, c.name .. "." .. name .. e end
+    args[i] = v
+  end
+  return args
+end
+
+--- Dekoduje ładunek, tworzy komendę fabryką make*Cmd i wysyła ją api.cmd.sendCommand
+--- (stan silnika wykonuje komendę natychmiast; callbacków nie używamy: w grze 40444
+--- sendCommand z callbackiem w stanie silnika kończy się błędem, docs/spike_40444.md).
+--- Zwraca true, nazwa_komendy albo nil, błąd.
+function M.replay(api, bytes, ctx)
+  ctx = default_ctx(ctx)
+  local d, err = M.decode(bytes, ctx)
+  if not d then return nil, err end
+  local c = schema.by_id[d.id]
+  local built, args, e2 = pcall(M.build_args, api, d, ctx)
+  if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(args) end
+  if not args then return nil, e2 end
+  local holder = c.debug and api.cmd.debug or api.cmd
+  local maker = holder and holder[c.maker]
+  if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
+  local ok, cmdobj = pcall(maker, unpack(args, 1, args.n))
+  if not ok then return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(cmdobj) end
+  local sent, serr = pcall(api.cmd.sendCommand, cmdobj)
+  if not sent then return nil, c.name .. ": sendCommand rzucił błąd: " .. tostring(serr) end
+  return true, c.name
+end
+
+return M

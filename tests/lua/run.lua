@@ -1,0 +1,12 @@
+-- Uruchamianie: lua5.2 tests/lua/run.lua   (z katalogu głównego repo)
+-- Minimalny runner bez zależności; kod wyjścia 1 przy jakiejkolwiek porażce.
+local here = (arg and arg[0] or "tests/lua/run.lua"):match("^(.*)[/\\]run%.lua$") or "."
+package.path = here .. "/?.lua;" .. here .. "/../../mod/?.lua;" .. package.path
+
+local t = require("harness")
+local files = { "test_wire", "test_schema", "test_codec", "test_replay", "test_fuzz" }
+for _, f in ipairs(files) do
+  io.write("== ", f, "\n")
+  require(f)(t)
+end
+os.exit(t.summary() and 0 or 1)
