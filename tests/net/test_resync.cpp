@@ -811,8 +811,12 @@ TEST_CASE("resync rejects bad SHA-256 hashes with ResyncHashMismatch", "[net][re
 
     step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6,
                       1, Tick{5});
-    for (int i = 0; i < 80 && (host.resync_in_progress() || client2.state() != ClientState::Disconnected);
-         ++i) {
+    for (int i = 0; i < 80; ++i) {
+      const bool settled = !host.resync_in_progress() && client1.state() == ClientState::Running &&
+                           client2.state() == ClientState::Disconnected;
+      if (settled) {
+        break;
+      }
       pump_mem(net, host, clients, 10);
     }
 

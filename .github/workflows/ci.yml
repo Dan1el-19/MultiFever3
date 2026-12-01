@@ -60,6 +60,7 @@ jobs:
           baseline=$(grep -o '"builtin-baseline": *"[0-9a-f]\{40\}"' vcpkg.json | grep -o '[0-9a-f]\{40\}')
           echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
           git -C "$VCPKG_INSTALLATION_ROOT" fetch --depth=1 origin "$baseline"
+          git -C "$VCPKG_INSTALLATION_ROOT" checkout --force "$baseline"
 
       - uses: actions/cache@v6
         with:
