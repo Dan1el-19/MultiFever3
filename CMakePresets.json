@@ -38,14 +38,27 @@
       "displayName": "Windows, MSVC (run from a VS developer shell)",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "cl"
+        "CMAKE_CXX_COMPILER": "cl",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md"
+      }
+    },
+    {
+      "name": "windows-mingw",
+      "inherits": "base",
+      "displayName": "Windows, llvm-mingw (clang)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "x86_64-w64-mingw32-clang++",
+        "VCPKG_TARGET_TRIPLET": "x64-mingw-static",
+        "VCPKG_HOST_TRIPLET": "x64-mingw-static"
       }
     }
   ],
   "buildPresets": [
     { "name": "linux-clang", "configurePreset": "linux-clang" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
-    { "name": "windows-msvc", "configurePreset": "windows-msvc" }
+    { "name": "windows-msvc", "configurePreset": "windows-msvc" },
+    { "name": "windows-mingw", "configurePreset": "windows-mingw" }
   ],
   "testPresets": [
     {
@@ -55,6 +68,7 @@
     },
     { "name": "linux-clang", "inherits": "base", "configurePreset": "linux-clang" },
     { "name": "linux-gcc", "inherits": "base", "configurePreset": "linux-gcc" },
-    { "name": "windows-msvc", "inherits": "base", "configurePreset": "windows-msvc" }
+    { "name": "windows-msvc", "inherits": "base", "configurePreset": "windows-msvc" },
+    { "name": "windows-mingw", "inherits": "base", "configurePreset": "windows-mingw" }
   ]
 }

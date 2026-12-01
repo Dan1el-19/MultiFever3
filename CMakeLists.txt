@@ -15,6 +15,9 @@ option(MF3_CLANG_TIDY "Run clang-tidy during the build (Clang/GCC builds only)" 
 
 # Common warning policy, applied to every mf3 target via mf3_warnings.
 add_library(mf3_warnings INTERFACE)
+if(WIN32)
+  target_compile_definitions(mf3_warnings INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 if(MSVC)
   target_compile_options(mf3_warnings INTERFACE /W4 /WX /permissive-)
 else()
@@ -33,6 +36,11 @@ function(mf3_enable_tidy target)
 endfunction()
 
 add_subdirectory(core)
+add_subdirectory(game_bridge)
+if(WIN32)
+  add_subdirectory(proxy)
+  add_subdirectory(tools/resolve_check)
+endif()
 
 if(MF3_BUILD_TESTS)
   enable_testing()

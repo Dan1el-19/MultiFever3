@@ -49,7 +49,7 @@ Praca i buildy odbywają się w chmurze (Linux), CI w GitHub Actions dla Linux (
 cmake --preset linux-clang
 cmake --build --preset linux-clang
 ctest --preset linux-clang --output-on-failure
-# analogicznie: linux-gcc; Windows: windows-msvc
+# analogicznie: linux-gcc; Windows: windows-msvc (VS) albo windows-mingw (llvm-mingw, bez Visual Studio)
 ```
 
 Po zmianie w `core/` uruchom co najmniej jeden preset Linux lokalnie, a CI sprawdza resztę. Po zmianie w `mod/`: `tl check` (gdy powstanie konfiguracja). Zmian w `game_bridge/` nie da się uruchomić w chmurze: kompiluje je CI na Windows, a test w grze (2 instancje) wymaga Windows z grą i jest robiony przez właściciela.

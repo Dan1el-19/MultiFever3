@@ -31,6 +31,8 @@ enum class Errc : std::uint8_t {
   DuplicateSum,    // the same sum_id appears twice in one StateSum
   UnknownClient,   // client id not registered
   Closed,          // transport closed by the peer
+  NotFound,        // a runtime target has no candidate
+  Ambiguous,       // a runtime target has more than one candidate
 };
 
 // An error value convertible to any Result<T>: `return fail(Errc::Truncated);`.
@@ -107,6 +109,10 @@ class [[nodiscard]] Result<void> {
       return "unknown client";
     case Errc::Closed:
       return "closed";
+    case Errc::NotFound:
+      return "not found";
+    case Errc::Ambiguous:
+      return "ambiguous";
   }
   return "unknown";
 }

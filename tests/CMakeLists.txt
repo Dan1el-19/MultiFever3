@@ -11,6 +11,43 @@ add_executable(mf3_core_tests
   core/test_protocol.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
+  core/test_types.cpp
   core/test_version.cpp)
 target_link_libraries(mf3_core_tests PRIVATE mf3::core mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_core_tests)
+
+add_executable(mf3_bridge_tests bridge/test_symbol_resolver.cpp)
+target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
+catch_discover_tests(mf3_bridge_tests)
+
+if(WIN32)
+  add_library(mf3_fake_chain SHARED proxy/fake_chain.cpp proxy/fake_chain.def)
+  add_library(mf3_fake_bridge SHARED proxy/fake_bridge.cpp)
+  foreach(double mf3_fake_chain mf3_fake_bridge)
+    target_link_libraries(${double} PRIVATE mf3_warnings)
+    if(MINGW)
+      target_link_options(${double} PRIVATE -static)
+    endif()
+  endforeach()
+
+  add_executable(mf3_proxy_tests proxy/test_version_proxy.cpp)
+  target_link_libraries(mf3_proxy_tests PRIVATE mf3_warnings Catch2::Catch2WithMain)
+  target_compile_definitions(mf3_proxy_tests PRIVATE
+    MF3_PROXY_DLL="$<TARGET_FILE:mf3_version_proxy>"
+    MF3_FAKE_CHAIN_DLL="$<TARGET_FILE:mf3_fake_chain>"
+    MF3_FAKE_BRIDGE_DLL="$<TARGET_FILE:mf3_fake_bridge>")
+  add_dependencies(mf3_proxy_tests mf3_version_proxy mf3_fake_chain mf3_fake_bridge)
+  if(MINGW)
+    target_link_options(mf3_proxy_tests PRIVATE -static)
+    target_link_options(mf3_core_tests PRIVATE -static)
+    target_link_options(mf3_bridge_tests PRIVATE -static)
+  endif()
+  catch_discover_tests(mf3_proxy_tests)
+
+  add_executable(mf3_activate_tests bridge/test_activate.cpp)
+  target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
+  if(MINGW)
+    target_link_options(mf3_activate_tests PRIVATE -static)
+  endif()
+  catch_discover_tests(mf3_activate_tests)
+endif()
