@@ -21,10 +21,16 @@ else()
   target_compile_options(mf3_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+# clang-tidy runs on production targets only (see mf3_enable_tidy), not on tests.
 if(MF3_CLANG_TIDY)
   find_program(MF3_CLANG_TIDY_EXE NAMES clang-tidy REQUIRED)
-  set(CMAKE_CXX_CLANG_TIDY "${MF3_CLANG_TIDY_EXE}")
 endif()
+
+function(mf3_enable_tidy target)
+  if(MF3_CLANG_TIDY)
+    set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${MF3_CLANG_TIDY_EXE}")
+  endif()
+endfunction()
 
 add_subdirectory(core)
 

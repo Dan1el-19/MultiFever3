@@ -23,8 +23,8 @@ Wiążące reguły dla każdego agenta pracującego w tym repozytorium. Najpierw
 
 ## 3. Standardy kodu
 
-- C++23. `core/`: MSVC `/W4 /WX`, Clang i GCC `-Wall -Wextra -Wpedantic -Werror`. Formatowanie: `.clang-format`, analiza: `.clang-tidy`.
-- Wyjątki nie przekraczają granicy hooków i `extern "C"` (`noexcept` na detourach i callbackach). W `core/` i `game_bridge/` preferuj `std::expected<T, Error>`.
+- C++23. `core/`: MSVC `/W4 /WX`, Clang i GCC `-Wall -Wextra -Wpedantic -Werror`. Formatowanie: `.clang-format`, analiza: `.clang-tidy` (preset `linux-clang`, tylko targety produkcyjne przez `mf3_enable_tidy`, nie testy).
+- Wyjątki nie przekraczają granicy hooków i `extern "C"` (`noexcept` na detourach i callbackach). Błędy w `core/` i `game_bridge/` zwracaj jako `mf3::core::Result<T>` (własny, minimalny odpowiednik `std::expected<T, Errc>`; `std::expected` nie jest dostępne w Clang 18 z libstdc++ 13, sprawdzone lokalnie: `__cpp_concepts` = 201907). Błędy to wartości `Errc` zwracane przez `fail()`; nie rzucamy wyjątków.
 - Brak niedeterminizmu w ścieżce symulacji: zakaz `std::unordered_*` tam, gdzie kolejność iteracji wpływa na logikę lub hash (posortowane wektory lub `std::map`).
 - Sieć: little-endian, pola stałej szerokości, **bez floatów**. Każdy `count`/`len` sprawdzany względem `payload_len` przed alokacją.
 - Teal: `tl check` bez błędów i ostrzeżeń; sygnatury wywołań C++ z Lua w `mod/tealdef/mf3_native.d.tl`.

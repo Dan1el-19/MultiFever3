@@ -1,0 +1,223 @@
+#include <catch2/catch_template_test_macros.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "mf3/core/net/protocol.hpp"
+
+using namespace mf3::core;
+
+namespace {
+
+template <class T>
+Bytes payload_of(const T& m) {
+  auto p = encode_payload(m);
+  REQUIRE(p.has_value());
+  return *p;
+}
+
+template <class T>
+void require_round_trip(const T& m) {
+  const Bytes p = payload_of(m);
+  const auto back = T::decode(p);
+  REQUIRE(back.has_value());
+  REQUIRE(*back == m);
+  // Any strict prefix must fail, never read out of bounds.
+  for (std::size_t n = 0; n < p.size(); ++n) {
+    REQUIRE_FALSE(T::decode(std::span<const std::uint8_t>(p).first(n)).has_value());
+  }
+  // Any extra byte must be rejected.
+  Bytes longer = p;
+  longer.push_back(0);
+  REQUIRE(T::decode(longer).error() == Errc::TrailingBytes);
+}
+
+Hash256 filled(std::uint8_t v) {
+  Hash256 h{};
+  h.fill(v);
+  return h;
+}
+
+}  // namespace
+
+TEST_CASE("every message round-trips and rejects truncation and trailing bytes", "[protocol]") {
+  HelloReq hello;
+  hello.game_build = 40444;
+  hello.mf3_version = 0x000102;
+  hello.hook_set_sha256 = filled(0x11);
+  hello.mod_set_sha256 = filled(0x22);
+  hello.player_name = "Daniel";
+  hello.client_caps = 0;
+  require_round_trip(hello);
+
+  HelloAccept acc;
+  acc.client_id = 2;
+  acc.assigned_company_id = 1;
+  acc.world_session_nonce = 0x1122334455667788ULL;
+  acc.lua_seed = 0xAABBCCDDEEFF0011ULL;
+  acc.state_sum_interval_ticks = 60;
+  acc.tick_rate_hz = 20;
+  require_round_trip(acc);
+
+  require_round_trip(HelloReject{RejectReason::HookHashMismatch, "hooks differ"});
+  require_round_trip(HeartbeatPing{123456789});
+  require_round_trip(HeartbeatPong{123456789, 42});
+  require_round_trip(Disconnect{DisconnectReason::Timeout, "silent"});
+
+  CmdSubmit cmd;
+  cmd.world_session_nonce = 9;
+  cmd.client_seq = 77;
+  cmd.acting_company_id = 3;
+  cmd.cmd_kind = CmdKind::ApiCmd;
+  cmd.cmd_data = {9, 8, 7};
+  require_round_trip(cmd);
+  cmd.bbox = BBoxQ8{-256, 0, 512, 1024, 2048, 4096};
+  require_round_trip(cmd);
+
+  require_round_trip(CmdAck{77, true, CmdRejectReason::None, 1005});
+  require_round_trip(CmdAck{78, false, CmdRejectReason::BboxConflict, 0});
+
+  TickBundle bundle;
+  bundle.world_session_nonce = 9;
+  bundle.target_tick = 100;
+  bundle.granted_tick = 102;
+  bundle.cmds.push_back({3, 1, 77, CmdKind::ApiCmd, {1, 2}});
+  bundle.cmds.push_back({3, 2, 5, CmdKind::ApiCmd, {}});
+  require_round_trip(bundle);
+  require_round_trip(TickBundle{9, 100, 100, {}});
+
+  require_round_trip(TickDone{9, 100});
+
+  StateSum sum;
+  sum.world_session_nonce = 9;
+  sum.tick = 600;
+  sum.sums = {{1, 5000000}, {2, 12345}, {3, 600}};
+  require_round_trip(sum);
+
+  require_round_trip(DesyncNotice{9, 600, 2});
+  require_round_trip(ResyncStart{1, ResyncCodec::ZstdFrame, 1000, 5000, 10});
+  require_round_trip(ResyncChunk{1, 262144, {1, 2, 3, 4}});
+  require_round_trip(ResyncEnd{1});
+  require_round_trip(ResyncReady{1, true});
+  require_round_trip(ResyncAbort{1, DisconnectReason::ResyncFailed});
+}
+
+TEST_CASE("decode rejects values outside their domain", "[protocol]") {
+  SECTION("unknown reject reason") {
+    Bytes p = payload_of(HelloReject{RejectReason::ServerFull, ""});
+    p[0] = 8;
+    REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
+    p[0] = 0;
+    REQUIRE(HelloReject::decode(p).error() == Errc::BadValue);
+  }
+  SECTION("unknown disconnect reason") {
+    Bytes p = payload_of(Disconnect{DisconnectReason::Normal, ""});
+    p[0] = 99;
+    REQUIRE(Disconnect::decode(p).error() == Errc::BadValue);
+  }
+  SECTION("ack must be consistent: accepted iff reject_reason is None") {
+    Bytes p = payload_of(CmdAck{1, true, CmdRejectReason::None, 5});
+    p[8 + 1] = 4;  // reject_reason low byte (after client_seq u64 and accepted u8)
+    REQUIRE(CmdAck::decode(p).error() == Errc::BadValue);
+    Bytes q = payload_of(CmdAck{1, false, CmdRejectReason::QueueFull, 0});
+    q[8 + 1] = 0;
+    REQUIRE(CmdAck::decode(q).error() == Errc::BadValue);
+  }
+  SECTION("boolean bytes must be 0 or 1") {
+    Bytes p = payload_of(ResyncReady{1, true});
+    p[8] = 2;
+    REQUIRE(ResyncReady::decode(p).error() == Errc::BadValue);
+  }
+  SECTION("has_bbox must be 0 or 1") {
+    CmdSubmit c;
+    c.cmd_kind = CmdKind::ApiCmd;
+    Bytes p = payload_of(c);
+    p[8 + 8 + 4 + 2] = 2;
+    REQUIRE(CmdSubmit::decode(p).error() == Errc::BadValue);
+  }
+  SECTION("unknown resync codec") {
+    Bytes p = payload_of(ResyncStart{1, ResyncCodec::ZstdFrame, 1, 1, 1});
+    p[8] = 2;
+    REQUIRE(ResyncStart::decode(p).error() == Errc::BadValue);
+  }
+  SECTION("granted_tick below target_tick") {
+    Bytes p = payload_of(TickBundle{1, 100, 100, {}});
+    p[16] = 99;  // granted_tick low byte
+    REQUIRE(TickBundle::decode(p).error() == Errc::BadValue);
+  }
+}
+
+TEST_CASE("decode enforces size limits before allocating", "[protocol]") {
+  SECTION("player name over 64 bytes") {
+    HelloReq h;
+    h.player_name = std::string(kMaxPlayerName + 1, 'a');
+    REQUIRE(HelloReq::decode(payload_of(h)).error() == Errc::TooLarge);
+    h.player_name = std::string(kMaxPlayerName, 'a');
+    REQUIRE(HelloReq::decode(payload_of(h)).has_value());
+  }
+  SECTION("command data over the per-command cap") {
+    CmdSubmit c;
+    c.cmd_kind = CmdKind::ApiCmd;
+    c.cmd_data.assign(kMaxCmdData + 1, 0);
+    REQUIRE(CmdSubmit::decode(payload_of(c)).error() == Errc::TooLarge);
+    c.cmd_data.assign(kMaxCmdData, 0);
+    REQUIRE(CmdSubmit::decode(payload_of(c)).has_value());
+  }
+  SECTION("bundle claiming more commands than the cap") {
+    Bytes p;
+    ByteWriter w(p);
+    w.u64(1);
+    w.u64(1);
+    w.u64(1);
+    w.u32(static_cast<std::uint32_t>(kMaxBundleCommands + 1));
+    REQUIRE(TickBundle::decode(p).error() == Errc::TooLarge);
+  }
+  SECTION("bundle count that cannot fit the remaining bytes") {
+    Bytes p;
+    ByteWriter w(p);
+    w.u64(1);
+    w.u64(1);
+    w.u64(1);
+    w.u32(1000);  // 1000 elements, no bytes follow
+    REQUIRE(TickBundle::decode(p).error() == Errc::Truncated);
+  }
+  SECTION("state sum count over the cap") {
+    Bytes p;
+    ByteWriter w(p);
+    w.u64(1);
+    w.u64(1);
+    w.u32(static_cast<std::uint32_t>(kMaxStateSums + 1));
+    REQUIRE(StateSum::decode(p).error() == Errc::TooLarge);
+  }
+  SECTION("resync chunk over 256 KiB") {
+    ResyncChunk c;
+    c.data.assign(kMaxResyncChunk + 1, 0);
+    REQUIRE(ResyncChunk::decode(payload_of(c)).error() == Errc::TooLarge);
+    c.data.assign(kMaxResyncChunk, 0);
+    REQUIRE(ResyncChunk::decode(payload_of(c)).has_value());
+  }
+  SECTION("text longer than the message cap") {
+    HelloReject r{RejectReason::ServerFull, std::string(kMaxMessageText + 1, 'x')};
+    REQUIRE(HelloReject::decode(payload_of(r)).error() == Errc::TooLarge);
+  }
+}
+
+TEST_CASE("encode fails when a string cannot fit its length prefix", "[protocol]") {
+  Disconnect d{DisconnectReason::Normal, std::string(70000, 'x')};
+  REQUIRE(encode_payload(d).error() == Errc::TooLarge);
+}
+
+TEST_CASE("encode_message produces a decodable frame", "[protocol]") {
+  const TickDone done{5, 99};
+  const auto frame = encode_message(done);
+  REQUIRE(frame.has_value());
+
+  FrameDecoder d;
+  d.set_phase(Phase::Established);
+  d.feed(*frame);
+  const auto r = d.poll();
+  REQUIRE(r.has_value());
+  REQUIRE(r->has_value());
+  REQUIRE((*r)->header.msg_type == MsgType::TickDone);
+  const auto back = TickDone::decode((*r)->payload);
+  REQUIRE(back.has_value());
+  REQUIRE(*back == done);
+}
