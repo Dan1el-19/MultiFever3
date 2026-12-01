@@ -70,7 +70,7 @@ Kolejność prac: spike na Windowsie → v1 ze wspólną firmą → Separate Com
 ### 3.7. Mody i UI (`mod/`)
 - Skrypty w Teal (`.tl`), ładowane natywnie przez TF3; lokalnie `tl check` z `tlconfig.lua`.
 - UI przez `ModEntryPointExtension`. Bez hookowania Vulkana, bez ImGui, bez bundlerów JS/TS.
-- v1: identyczny zestaw modów u wszystkich (`mod_set_sha256`).
+- v1: identyczny zestaw modów u wszystkich (`mod_set_sha256`): kolejność ładowania, wersje i zawartość modów oraz aktywne DLC (`docs/MOD_SET.md`). Przy starcie sesji statyczny skan Lua modów daje ostrzeżenie (`tools/mod_scan`), nie blokadę.
 
 ## 4. Struktura repozytorium (docelowa)
 
