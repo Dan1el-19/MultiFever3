@@ -278,8 +278,10 @@ void sink_line(State& state, const char* format, ...) noexcept {
     va_start(args, format);
     const int size = std::vsnprintf(text.data(), text.size() - 1, format, args);
     va_end(args);
+    TRACE("line formatted");
     if (size <= 0) return;
     state.sink(std::string(text.data()) + '\n');
+    TRACE("line sunk");
   } catch (...) {  // NOLINT: diagnostics only
   }
 }
@@ -308,8 +310,11 @@ void handle_event(State& state, const LogEvent& event) noexcept {
                 static_cast<unsigned long long>(event.a), static_cast<unsigned long long>(event.b));
       break;
     case EventKind::ReseedCallback: {
+      TRACE("reseed event");
       const std::string first = read_msvc_string(event.a, read_memory);
+      TRACE("reseed first");
       const std::string second = read_msvc_string(event.a + 0x20, read_memory);
+      TRACE("reseed second");
       sink_line(state, "reseed pending tid=%u counter=%llu seed=0x%08x ref=%s | %s", event.thread,
                 static_cast<unsigned long long>(event.b), event.value, first.c_str(),
                 second.c_str());
