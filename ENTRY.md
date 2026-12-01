@@ -13,11 +13,12 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 | Ścieżka | Rola | Dozwolone zależności | Weryfikacja |
 | :--- | :--- | :--- | :--- |
-| `core/` | `mf3_core`: czyste C++23, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
-| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Hook `makeseed`, logger komend na `CommandList::Add` (`mf3\commands.log`), logger skryptów i eksperymentalny reseed `math.random` (`mf3\config.txt`: `reseed=0`). Notatki: `docs/re_notes/command_layer_40444.md`. Planowane: WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
+| `core/` | `mf3_core`: czyste C++23, jedyny kanoniczny protokół i prymitywy lockstepu, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
+| `net/` | `mf3_net`: warstwa sieciowa nad `mf3::core` (`FramedConnection` z priorytetami `Control > Lockstep > Bulk` i pół-zamknięciem `shutdown_write` + drenaż EOF, `TcpStream`/`TcpListener` WinSock2/BSD z `TCP_NODELAY=1`, nieblokującym `connect` i dual-stack `[::]`, `InMemoryNetwork`/`InMemoryStream`, `LockstepHost`/`LockstepClient`), niezależna od `mf3_bridge`. Decyzje: `docs/NET_DESIGN.md` | `mf3_core`, STL, `ws2_32` (Windows) | `ctest -R "framed|memory_transport|peer_loop|tcp"` (wszystkie presety CI) |
+| `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Hook `makeseed`; logger komend na `CommandList::Add` (`mf3\commands.log`), logger skryptów i eksperymentalny reseed `math.random` są domyślnie wyłączone i włącza je `mf3\config.txt` (`log_commands=1`, `log_scripts=1`, `reseed=1`; brak lub błąd pliku = wyłączone). Notatki: `docs/re_notes/command_layer_40444.md`. Planowane: SHA-256 (BCrypt), mostek Lua, integracja z `mf3_net` | `mf3_core`, `mf3_net` *(docelowo)*, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
 | `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
-| `tests/` | testy Catch2: `core/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, Catch2 | `ctest` |
+| `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
 | `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry). Planowane: generator `target_table.gen.hpp`, harness 2 instancji | Win32; Python 3, Ghidra | ręcznie na Windows |
 | `docs/` | architektura, protokół, spike, notatki RE | n/d | źródło prawdy |
 
@@ -31,13 +32,13 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `net/frame.hpp` | nagłówek 16 B, `encode_frame`, strumieniowy `FrameDecoder` (limity pre-handshake/established) |
 | `net/protocol.hpp` | struktury i kodeki wszystkich wiadomości z `docs/PROTOCOL.md` |
 | `net/handshake.hpp` | `classify_first_frame`, `check_hello`, kanoniczne bajty i skróty zestawu hooków/modów |
-| `net/transport.hpp` | `ITransport` (jedno połączenie TCP) |
+| `net/transport.hpp` | `ITransport` (jedno połączenie TCP + pół-zamknięcie `shutdown_write`; implementacje WinSock2/BSD i in-memory w `net/`, loopback w `tests/support/`) |
 | `lockstep/sequencer.hpp` | `Sequencer`: host przyjmuje `CMD_SUBMIT`, planuje tick, emituje `TICK_BUNDLE` |
 | `lockstep/barrier.hpp` | `TickBarrier` (klient: bariera ticków), `HostPacer` (host: limit przewagi nad najwolniejszym klientem) |
 | `sync/state_sum.hpp` | `DesyncDetector` (porównanie sum hosta i klientów), `is_sum_tick` |
 | `sync/interfaces.hpp`, `company/context.hpp` | `IStateHasher`, `IStatePatcher`, `ICompanyContext`: puste interfejsy pod v2 / Fazę 4 |
 
-Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika komend i zrzutu diffu, logiki połączenia (timeouty, heartbeat).
+Nie ma jeszcze: maszyny stanu transferu save'a przy resyncu w `net/` (chunkowanie, zstd — na razie host zatrzymuje się po `DESYNC_NOTICE`), dziennika komend i zrzutu diffu. Maszyna stanów sesji (handshake, heartbeat, timeouty, pauza/prędkość) i adapter TCP (WinSock2/BSD) żyją w `net/`.
 
 ## 3. Przepływ danych (v1)
 
@@ -64,7 +65,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika ko
 | Zadanie dotyczy | Czytaj najpierw | Edytuj | Test |
 | :--- | :--- | :--- | :--- |
 | Ramki, handshake, serializacja | `docs/PROTOCOL.md` | `core/include/mf3/core/net/`, `core/src/` | `ctest -R "frame|protocol|handshake|byte_io"` |
-| Gniazda, `ITransport` | `docs/PROTOCOL.md` §1–2 | `game_bridge/net/` (interfejs w `core/net/transport.hpp`) | loopback z `tests/support/` |
+| Gniazda, `ITransport`, sesja | `docs/PROTOCOL.md` §1–2, `docs/NET_DESIGN.md` | `net/` (interfejs `ITransport` w `core/include/mf3/core/net/transport.hpp`) | `ctest -R "framed\|memory_transport\|tcp\|peer_loop"` |
 | Kolejka komend, bariera | `docs/ARCHITECTURE.md` §3.3 | `core/{include/mf3/core,src}/lockstep` | `ctest -R "sequencer|barrier|pacer|lockstep"` |
 | Sumy stanu, resync | `docs/PROTOCOL.md` §3.3, §6 | `core/{include/mf3/core,src}/sync` | `ctest -R state_sum` |
 | Nowy hook, cel runtime | `docs/ARCHITECTURE.md` §3.1, notatki w `docs/re_notes/` | `game_bridge/` (tabela celów, `symbol_resolver`) | kompilacja CI + test w grze |

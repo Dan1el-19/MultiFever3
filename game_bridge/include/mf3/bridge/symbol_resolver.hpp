@@ -68,18 +68,20 @@ struct ScriptTargets {
 // math.random and math.randomseed.
 struct ReseedTargets {
   static constexpr std::size_t kMaxCallbacks = 16;
+  // The build the reseeding was written for has exactly this many callback
+  // functions (docs/re_notes/command_layer_40444.md); any other count is refused.
+  static constexpr std::uint32_t kExpectedCallbacks = 9;
   std::array<std::uint32_t, kMaxCallbacks> callbacks{};
   std::uint32_t callback_count = 0;
   std::uint32_t random_call_rva = 0;       // _Do_call of the math.random closure
   std::uint32_t random_seed_call_rva = 0;  // _Do_call of the math.randomseed closure
 };
 
-// callbacks: the functions that refer to "UseFunctionAndCallScriptCreateParamFn"
-// and call at least two functions that refer to ScriptRep.cpp. The closures: in
-// the installer, the vtable taken just before each of the strings "random" and
-// "randomseed" (a vtable has RTTI), slot 2.
-// `image_base` is the address the absolute pointers in `image` refer to.
-// Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
+// callbacks: exactly kExpectedCallbacks functions that refer to
+// "UseFunctionAndCallScriptCreateParamFn" and call at least two functions that refer to
+// ScriptRep.cpp. The closures: in the installer, the vtable taken just before each of the strings
+// "random" and "randomseed" (a vtable has RTTI), slot 2. `image_base` is the address the absolute
+// pointers in `image` refer to. Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
 [[nodiscard]] core::Result<ReseedTargets> resolve_reseed_targets(
     std::span<const std::byte> image, std::uint64_t image_base, const ScriptTargets& scripts,
     const char** failed_step = nullptr);

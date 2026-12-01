@@ -9,7 +9,8 @@
 namespace mf3::core {
 
 // One non-blocking, ordered, reliable byte stream (a single TCP connection).
-// Implementations: WinSock2 in game_bridge/, an in-memory loopback in tests.
+// Implementations: WinSock2/BSD sockets (TcpStream) and InMemoryStream in net/,
+// plus LoopbackTransport in tests/support/.
 class ITransport {
  public:
   ITransport() = default;
@@ -25,6 +26,11 @@ class ITransport {
   // Returns the number of bytes written to `buffer`; 0 means no data right now.
   // Errc::Closed once the peer has closed and everything was read.
   [[nodiscard]] virtual Result<std::size_t> receive(std::span<std::uint8_t> buffer) = 0;
+
+  // Half-closes the write side (TCP FIN via shutdown(SD_SEND / SHUT_WR)) while
+  // keeping receive() open to drain incoming bytes until the peer sends EOF.
+  // Minimal test doubles default to full close().
+  virtual void shutdown_write() noexcept { close(); }
 
   [[nodiscard]] virtual bool is_open() const noexcept = 0;
   virtual void close() noexcept = 0;

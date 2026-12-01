@@ -1,5 +1,6 @@
-// mf3_bridge.dll, proof of concept: forces a fixed Lua hash seed in the game and
-// logs the commands passing through CommandList::Add (diagnostic, read only).
+// mf3_bridge.dll, proof of concept: forces a fixed Lua hash seed in the game. The
+// diagnostics (command and script logs) and the reseeding experiment are off
+// unless mf3\config.txt switches them on.
 // Loaded by the version.dll proxy before the game's entry point runs.
 
 #include <windows.h>
@@ -12,14 +13,21 @@
 
 #include "mf3/bridge/activate.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/config.hpp"
 #include "mf3/bridge/module_image.hpp"
+#include "mf3/bridge/rotating_log.hpp"
 
 namespace {
 
 using Path = std::array<wchar_t, 1024>;
 
+// commands.log (also the script and reseed lines) stays below about 8 MiB, plus
+// the previous generation in commands.log.1.
+constexpr std::uint64_t kCommandsLogLimit = std::uint64_t{8} << 20U;
+
 Path g_log_path{};
-Path g_commands_path{};
+Path g_config_path{};
+mf3::bridge::RotatingLog g_commands_log;
 
 // %APPDATA%\Transport Fever 3\mf3\bridge.log (the game's user data folder).
 void open_log() noexcept {
@@ -31,8 +39,10 @@ void open_log() noexcept {
   std::swprintf(directory.data(), directory.size(), L"%ls\\Transport Fever 3\\mf3", appdata.data());
   CreateDirectoryW(directory.data(), nullptr);
   std::swprintf(g_log_path.data(), g_log_path.size(), L"%ls\\bridge.log", directory.data());
-  std::swprintf(g_commands_path.data(), g_commands_path.size(), L"%ls\\commands.log",
-                directory.data());
+  std::swprintf(g_config_path.data(), g_config_path.size(), L"%ls\\config.txt", directory.data());
+  std::array<wchar_t, 1024> commands_path{};
+  std::swprintf(commands_path.data(), commands_path.size(), L"%ls\\commands.log", directory.data());
+  g_commands_log.configure(commands_path.data(), kCommandsLogLimit);
 }
 
 void append_log(const char* line) noexcept {
@@ -56,10 +66,6 @@ void append_log(const char* line) noexcept {
 
 // Appends a block of lines to commands.log, each prefixed like in bridge.log.
 void append_commands(std::string_view block) noexcept {
-  if (g_commands_path.front() == L'\0') return;
-  const HANDLE file = CreateFileW(g_commands_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) return;
   SYSTEMTIME now{};
   GetSystemTime(&now);
   std::array<char, 64> prefix{};
@@ -67,33 +73,25 @@ void append_commands(std::string_view block) noexcept {
       std::snprintf(prefix.data(), prefix.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu ",
                     now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                     now.wMilliseconds, GetCurrentProcessId());
-  while (size > 0 && !block.empty()) {
-    const auto end = block.find('\n');
-    const auto line = block.substr(0, end == std::string_view::npos ? block.size() : end + 1);
-    DWORD written = 0;
-    WriteFile(file, prefix.data(), static_cast<DWORD>(size), &written, nullptr);
-    WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
-    block.remove_prefix(line.size());
+  if (size > 0) {
+    g_commands_log.append(std::string_view(prefix.data(), static_cast<std::size_t>(size)), block);
   }
-  CloseHandle(file);
 }
 
-// mf3\config.txt may contain "reseed=0"; reseeding is on without it.
-bool reseed_enabled() noexcept {
-  std::array<wchar_t, 1024> path{};
-  std::wcsncpy(path.data(), g_log_path.data(), path.size() - 1);
-  wchar_t* name = std::wcsrchr(path.data(), L'\\');
-  if (name == nullptr) return true;
-  std::wcsncpy(name + 1, L"config.txt",
-               path.size() - static_cast<std::size_t>(name + 1 - path.data()) - 1);
-  const HANDLE file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) return true;
-  std::array<char, 1024> text{};
+// mf3\config.txt (config.hpp). Everything is off when the file is missing,
+// unreadable or too long.
+mf3::bridge::BridgeConfig read_config() noexcept {
+  if (g_config_path.front() == L'\0') return {};
+  const HANDLE file =
+      CreateFileW(g_config_path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return {};
+  std::array<char, mf3::bridge::kMaxConfigBytes + 1> text{};
   DWORD size = 0;
-  ReadFile(file, text.data(), static_cast<DWORD>(text.size() - 1), &size, nullptr);
+  const BOOL read = ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &size, nullptr);
   CloseHandle(file);
-  return std::string_view(text.data(), size).find("reseed=0") == std::string_view::npos;
+  if (read == FALSE || size > mf3::bridge::kMaxConfigBytes) return {};
+  return mf3::bridge::parse_config(std::string_view(text.data(), size));
 }
 
 bool host_is_game() noexcept {
@@ -123,12 +121,13 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   // A failure leaves the game untouched; the reason is in the log.
   const auto image = mf3::bridge::module_image(GetModuleHandleW(nullptr));
   if (mf3::bridge::activate(image, mf3::bridge::kPocSeed, append_log)) {
-    // Diagnostic only: its own failure is logged and leaves makeseed hooked.
-    if (mf3::bridge::activate_command_log(image, append_log, append_commands)) {
-      if (mf3::bridge::activate_script_log(image, append_log) && reseed_enabled()) {
-        static_cast<void>(mf3::bridge::activate_reseed(image, append_log, 0));
-      }
-    }
+    // The diagnostics and the experiments are off unless the config asks for them.
+    const auto config = read_config();
+    std::array<char, 128> line{};
+    std::snprintf(line.data(), line.size(), "config: log_commands=%d log_scripts=%d reseed=%d",
+                  config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0);
+    append_log(line.data());
+    mf3::bridge::activate_extras(image, append_log, append_commands, config);
   }
   return TRUE;
 }

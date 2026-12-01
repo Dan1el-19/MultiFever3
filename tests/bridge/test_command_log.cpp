@@ -13,6 +13,7 @@
 #include "command_list_image.hpp"
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/reseed.hpp"
 #include "script_image.hpp"
 
 namespace {
@@ -20,6 +21,7 @@ namespace {
 using namespace mf3::test;
 using mf3::bridge::activate_command_log;
 using mf3::bridge::flush_command_log;
+using mf3::bridge::ReseedTargets;
 
 std::vector<std::string> g_status;
 void status(const char* line) noexcept { g_status.emplace_back(line); }
@@ -45,10 +47,21 @@ std::span<std::byte> executable_module() {
   PeBuilder pe;
   add_command_list(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   add_scripts(pe);
+  add_reseed(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   // The script functions are real code too: seven nops and a return.
   for (const std::uint32_t function : {kUpdate, kRunner, kInstaller}) {
     for (std::uint32_t i = 0; i < 7; ++i) pe.put8(function + i, 0x90);
     pe.put8(function + 7, 0xC3);
+  }
+  // The closures of math.random and math.randomseed: sixteen nops and a return.
+  for (const std::uint32_t function : {kRandomCall, kSeedCall}) {
+    for (std::uint32_t i = 0; i < 16; ++i) pe.put8(function + i, 0x90);
+    pe.put8(function + 16, 0xC3);
+  }
+  // The script callbacks begin with the lea that the resolver looks for (seven
+  // bytes) and return right after it.
+  for (std::uint32_t i = 0; i < ReseedTargets::kExpectedCallbacks; ++i) {
+    pe.put8(kFirstCallback + kCallbackSize * i + 7, 0xC3);
   }
   std::uint32_t at = kAdd;
   for (int i = 0; i < 16; ++i) pe.put8(at++, 0x90);
@@ -127,15 +140,75 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     install(wrapper.data());
     flush_command_log();
 
-    const std::lock_guard lock(g_sink_mutex);
     const std::string thread = "tid=" + std::to_string(GetCurrentThreadId());
-    CHECK(g_output.find("script first " + thread + " id=7 name=ui/script | ") != std::string::npos);
-    CHECK(g_output.find("scriptcount " + thread + " id=7 n=3") != std::string::npos);
-    CHECK(g_output.find("update first " + thread) != std::string::npos);
-    CHECK(g_output.find("updates total=1 switches=1") != std::string::npos);
-    CHECK(g_output.find("luastate " + thread) != std::string::npos);
+    {
+      const std::lock_guard lock(g_sink_mutex);
+      CHECK(g_output.find("script first " + thread + " id=7 name=ui/script | ") !=
+            std::string::npos);
+      CHECK(g_output.find("scriptcount " + thread + " id=7 n=3") != std::string::npos);
+      CHECK(g_output.find("update first " + thread) != std::string::npos);
+      CHECK(g_output.find("updates total=1 switches=1") != std::string::npos);
+      CHECK(g_output.find("luastate " + thread) != std::string::npos);
+    }
     REQUIRE_FALSE(mf3::bridge::activate_script_log(module, status));
+
+    // The reseeding. Another game build: refused, nothing hooked.
+    g_status.clear();
+    REQUIRE_FALSE(mf3::bridge::activate_reseed(module, status, *scripts, 0));
+    REQUIRE(g_status.size() == 1);
+    CHECK(g_status.front().find("reseed DISABLED") != std::string::npos);
+
+    const auto build = mf3::bridge::read_build_fingerprint(module);
+    REQUIRE(build);
+    g_status.clear();
+    const auto reseed = mf3::bridge::activate_reseed(module, status, *scripts, 0, *build);
+    INFO(g_status.back());
+    REQUIRE(reseed);
+    CHECK(reseed->callback_count == ReseedTargets::kExpectedCallbacks);
+    CHECK(g_status.back().find("reseed ACTIVE") != std::string::npos);
+    REQUIRE_FALSE(mf3::bridge::activate_reseed(module, status, *scripts, 0, *build));
+
+    // A callback announces a seed, but it has returned when the generator is
+    // drawn from: the seed is stale and the generator stays as it was.
+    std::array<std::byte, 0x40> reference{};
+    std::memcpy(reference.data(), "mod", 3);
+    reference[0x10] = std::byte{3};
+    reference[0x18] = std::byte{15};
+    reference[0x38] = std::byte{15};
+    const std::array<std::uint64_t, 2> arguments{0,
+                                                 reinterpret_cast<std::uint64_t>(reference.data())};
+    std::vector<std::byte> generator(mf3::bridge::kMtObjectSize);
+    const std::uint32_t word = 0x12345678;
+    std::memcpy(generator.data(), &word, sizeof word);
+    const std::uint64_t position = 5;
+    std::memcpy(generator.data() + mf3::bridge::kMtIndexOffset, &position, sizeof position);
+    const std::array<std::uint64_t, 2> closure{0,
+                                               reinterpret_cast<std::uint64_t>(generator.data())};
+    const auto before = generator;
+    const volatile VoidFn script_callback =
+        reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
+    const volatile VoidFn random = reinterpret_cast<VoidFn>(module.data() + kRandomCall);
+    script_callback(const_cast<std::uint64_t*>(arguments.data()));
+    random(const_cast<std::uint64_t*>(closure.data()));
+    random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
+    flush_command_log();
+
+    const std::lock_guard sink_lock(g_sink_mutex);
+    CHECK(generator == before);
+    CHECK(g_output.find("reseed pending tid=" + std::to_string(GetCurrentThreadId())) !=
+          std::string::npos);
+    CHECK(g_output.find("reseed callbacks=1 applied=0 refused=0 explicit=0 unnamed=0 stale=1") !=
+          std::string::npos);
   }
+}
+
+TEST_CASE("with every switch off nothing is installed", "[command_log_fail]") {
+  PeBuilder pe;
+  g_status.clear();
+
+  mf3::bridge::activate_extras(pe.bytes(), status, sink, {});
+
+  CHECK(g_status.empty());
 }
 
 TEST_CASE("an unresolved Add is reported and left alone", "[command_log_fail]") {

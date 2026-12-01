@@ -36,6 +36,7 @@ function(mf3_enable_tidy target)
 endfunction()
 
 add_subdirectory(core)
+add_subdirectory(net)
 add_subdirectory(game_bridge)
 if(WIN32)
   add_subdirectory(proxy)

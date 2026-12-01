@@ -21,10 +21,16 @@ enum class MsgType : std::uint16_t {
   HeartbeatPing = 0x0004,
   HeartbeatPong = 0x0005,
   Disconnect = 0x0006,
+  PeerJoined = 0x0007,
+  PeerLeft = 0x0008,
+  JoinReady = 0x0009,
+  SessionStart = 0x000A,
   CmdSubmit = 0x0101,
   CmdAck = 0x0102,
   TickBundle = 0x0103,
   TickDone = 0x0104,
+  // 0x0105 reserved for v2 PID pacing.
+  SimControlReq = 0x0106,
   StateSum = 0x0201,
   DesyncNotice = 0x0202,
   ResyncStart = 0x0203,
@@ -65,7 +71,8 @@ enum class Phase : std::uint8_t {
 // Serializes header + payload. Fails with TooLarge above `max_payload`.
 [[nodiscard]] Result<Bytes> encode_frame(
     MsgType type, std::span<const std::uint8_t> payload,
-    std::uint32_t max_payload = FrameLimits{}.established_max_payload);
+    std::uint32_t max_payload = FrameLimits{}.established_max_payload,
+    std::uint16_t proto_ver = kProtoVersion);
 
 // Incremental stream decoder. Feed whatever the transport delivers (any
 // fragmentation) and poll for complete frames. The header is validated as soon

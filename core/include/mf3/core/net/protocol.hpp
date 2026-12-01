@@ -20,15 +20,37 @@
 
 namespace mf3::core {
 
-inline constexpr std::size_t kMaxPlayerName = 64;                   // bytes
-inline constexpr std::size_t kMaxMessageText = 512;                 // bytes, reject/disconnect text
-inline constexpr std::size_t kMaxCmdData = std::size_t{16} * 1024;  // bytes per command
-inline constexpr std::size_t kMaxBundleCommands = 4096;             // commands per TICK_BUNDLE
-inline constexpr std::size_t kMaxStateSums = 1024;                  // entries per STATE_SUM
+inline constexpr std::size_t kMaxPlayerName = 64;    // bytes
+inline constexpr std::size_t kMaxMessageText = 512;  // bytes, reject/disconnect text
+// Fixed fields of HELLO_ACCEPT (82 B) + worst-case PeerInfo (4+4+2+64 = 74 B)
+// must always fit within FrameLimits::pre_handshake_max_payload (4096 B).
+inline constexpr std::size_t kHelloAcceptFixedBytes = 82;
+inline constexpr std::size_t kMaxPeerInfoBytes = 4 + 4 + 2 + kMaxPlayerName;
+inline constexpr std::size_t kMaxPeersInHello =
+    (FrameLimits{}.pre_handshake_max_payload - kHelloAcceptFixedBytes) /
+    kMaxPeerInfoBytes;  // 54 active peers in HELLO_ACCEPT
+inline constexpr std::size_t kMaxCmdData =
+    std::size_t{512} * 1024;                             // protocol constant: max bytes per command
+inline constexpr std::size_t kMaxBundleCommands = 4096;  // commands per TICK_BUNDLE
+inline constexpr std::size_t kMaxBundleCmdBytes =
+    std::size_t{512} * 1024;                        // command payload bytes per TICK_BUNDLE
+inline constexpr std::size_t kMaxStateSums = 1024;  // entries per STATE_SUM
 inline constexpr std::size_t kMaxResyncChunk =
     std::size_t{256} * 1024;  // bytes of data per RESYNC_CHUNK
 
+[[nodiscard]] constexpr bool is_valid_sim_speed(std::uint8_t speed) noexcept {
+  return speed == 0 || speed == 1 || speed == 2 || speed == 4;
+}
+
 // ---- Session ---------------------------------------------------------------
+
+struct PeerInfo {
+  ClientId client_id = 0;
+  CompanyId company_id = 0;
+  std::string player_name;
+
+  friend bool operator==(const PeerInfo&, const PeerInfo&) = default;
+};
 
 struct HelloReq {
   static constexpr MsgType kType = MsgType::HelloReq;
@@ -36,6 +58,7 @@ struct HelloReq {
   std::uint32_t mf3_version = 0;  // major<<16 | minor<<8 | patch
   Hash256 hook_set_sha256{};
   Hash256 mod_set_sha256{};
+  Hash256 save_sha256{};
   std::string player_name;
   std::uint32_t client_caps = 0;  // reserved, send 0, ignore unknown bits
 
@@ -51,7 +74,13 @@ struct HelloAccept {
   WorldNonce world_session_nonce = 0;
   std::uint64_t lua_seed = 0;
   std::uint32_t state_sum_interval_ticks = 0;
-  std::uint32_t tick_rate_hz = 0;
+  std::uint32_t tick_rate_hz = 5;
+  Hash256 save_sha256{};
+  Tick start_tick = 0;
+  std::uint32_t input_delay_ticks = 2;
+  bool paused = false;
+  std::uint8_t sim_speed = 1;
+  std::vector<PeerInfo> peers;
 
   void encode(ByteWriter& w) const;
   static Result<HelloAccept> decode(std::span<const std::uint8_t> payload);
@@ -66,6 +95,8 @@ enum class RejectReason : std::uint16_t {
   ServerFull = 5,
   FailClosed = 6,
   BadHandshake = 7,
+  SaveMismatch = 8,
+  SessionInProgress = 9,
 };
 
 struct HelloReject {
@@ -117,6 +148,50 @@ struct Disconnect {
   friend bool operator==(const Disconnect&, const Disconnect&) = default;
 };
 
+struct PeerJoined {
+  static constexpr MsgType kType = MsgType::PeerJoined;
+  PeerInfo peer;
+  Tick join_tick = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<PeerJoined> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const PeerJoined&, const PeerJoined&) = default;
+};
+
+struct PeerLeft {
+  static constexpr MsgType kType = MsgType::PeerLeft;
+  ClientId client_id = 0;
+  DisconnectReason reason = DisconnectReason::Normal;
+  Tick leave_tick = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<PeerLeft> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const PeerLeft&, const PeerLeft&) = default;
+};
+
+struct JoinReady {
+  static constexpr MsgType kType = MsgType::JoinReady;
+  WorldNonce world_session_nonce = 0;
+  Hash256 loaded_save_sha256{};
+  bool ok = false;
+
+  void encode(ByteWriter& w) const;
+  static Result<JoinReady> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const JoinReady&, const JoinReady&) = default;
+};
+
+struct SessionStart {
+  static constexpr MsgType kType = MsgType::SessionStart;
+  WorldNonce world_session_nonce = 0;
+  Tick start_tick = 0;
+  bool paused = false;
+  std::uint8_t sim_speed = 1;
+
+  void encode(ByteWriter& w) const;
+  static Result<SessionStart> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const SessionStart&, const SessionStart&) = default;
+};
+
 // ---- Lockstep --------------------------------------------------------------
 
 // Raw u16 on the wire. 0 is invalid; unknown values are accepted by the codec
@@ -124,6 +199,7 @@ struct Disconnect {
 enum class CmdKind : std::uint16_t {
   Invalid = 0,
   ApiCmd = 1,
+  NativeCmd = 2,
 };
 
 // Axis-aligned box {min_x, min_y, min_z, max_x, max_y, max_z} in Q24.8 (1/256 m).
@@ -151,6 +227,11 @@ enum class CmdRejectReason : std::uint16_t {
   UnknownCmd = 4,
   ResyncInProgress = 5,
   QueueFull = 6,
+  OutOfOrderSeq = 7,
+  PermissionDenied = 8,
+  NotReady = 9,
+  DesyncHalted = 10,
+  PayloadTooLarge = 11,
 };
 
 struct CmdAck {
@@ -183,6 +264,8 @@ struct TickBundle {
   WorldNonce world_session_nonce = 0;
   Tick target_tick = 0;
   Tick granted_tick = 0;
+  bool paused = false;
+  std::uint8_t sim_speed = 1;
   std::vector<BundleCmd> cmds;
 
   void encode(ByteWriter& w) const;
@@ -198,6 +281,23 @@ struct TickDone {
   void encode(ByteWriter& w) const;
   static Result<TickDone> decode(std::span<const std::uint8_t> payload);
   friend bool operator==(const TickDone&, const TickDone&) = default;
+};
+
+enum class SimControlAction : std::uint8_t {
+  SetPause = 1,
+  SetSpeed = 2,
+};
+
+struct SimControlReq {
+  static constexpr MsgType kType = MsgType::SimControlReq;
+  WorldNonce world_session_nonce = 0;
+  std::uint64_t client_seq = 0;
+  SimControlAction action = SimControlAction::SetPause;
+  std::uint8_t value = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<SimControlReq> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const SimControlReq&, const SimControlReq&) = default;
 };
 
 // ---- Desync detection and resync ------------------------------------------
@@ -306,12 +406,13 @@ template <class T>
 // Complete frame (16-byte header + payload).
 template <class T>
 [[nodiscard]] Result<Bytes> encode_message(
-    const T& msg, std::uint32_t max_payload = FrameLimits{}.established_max_payload) {
+    const T& msg, std::uint32_t max_payload = FrameLimits{}.established_max_payload,
+    std::uint16_t proto_ver = kProtoVersion) {
   auto payload = encode_payload(msg);
   if (!payload) {
     return fail(payload.error());
   }
-  return encode_frame(T::kType, *payload, max_payload);
+  return encode_frame(T::kType, *payload, max_payload, proto_ver);
 }
 
 }  // namespace mf3::core

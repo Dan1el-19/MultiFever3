@@ -109,10 +109,24 @@ TEST_CASE("per-tick limits reject with QueueFull", "[sequencer]") {
   // Bytes limit: 4 + 7 > 10.
   REQUIRE(s.submit(1, cmd(1, 4, 1, Bytes(4, 0))).accepted);
   REQUIRE(s.submit(1, cmd(1, 5, 1, Bytes(7, 0))).reject_reason == CmdRejectReason::QueueFull);
-  // A single command over the byte limit is rejected without leaving state behind.
+  // A single command over the per-tick byte limit is rejected with QueueFull.
   (void)s.emit_next();
   REQUIRE(s.submit(1, cmd(1, 6, 1, Bytes(11, 0))).reject_reason == CmdRejectReason::QueueFull);
   REQUIRE(s.emit_next().cmds.empty());
+}
+
+TEST_CASE("per-command host policy rejects with PayloadTooLarge, not QueueFull", "[sequencer]") {
+  SequencerConfig cfg;
+  cfg.input_delay_ticks = 0;
+  cfg.max_cmd_bytes = 8;
+  cfg.max_cmd_bytes_per_tick = 1024;
+  Sequencer s(1, 0, cfg);
+
+  REQUIRE(s.submit(1, cmd(1, 1, 1, Bytes(8, 0xAA))).accepted);
+  const CmdAck over = s.submit(1, cmd(1, 2, 1, Bytes(9, 0xBB)));
+  REQUIRE_FALSE(over.accepted);
+  REQUIRE(over.reject_reason == CmdRejectReason::PayloadTooLarge);
+  REQUIRE(over.scheduled_tick == 0);
 }
 
 TEST_CASE("a full bundle fits the 1 MiB frame limit", "[sequencer]") {
@@ -147,4 +161,28 @@ TEST_CASE("reset starts a new world session", "[sequencer]") {
   for (int i = 0; i < 4; ++i) {
     REQUIRE(s.emit_next().cmds.empty());  // old pending command was dropped
   }
+}
+
+TEST_CASE("sequencer schedules pause and speed transitions deterministically", "[sequencer]") {
+  Sequencer s(1, 0, SequencerConfig{.input_delay_ticks = 2});
+  REQUIRE_FALSE(s.paused());
+  REQUIRE(s.sim_speed() == 1);
+
+  const auto speed_tick = s.schedule_speed(4);
+  REQUIRE(speed_tick.has_value());
+  REQUIRE(*speed_tick == 2);
+  REQUIRE(s.schedule_speed(3).error() == Errc::BadValue);
+
+  REQUIRE(s.emit_next().sim_speed == 1);
+  REQUIRE(s.emit_next().sim_speed == 1);
+  const TickBundle at2 = s.emit_next();
+  REQUIRE(at2.target_tick == 2);
+  REQUIRE(at2.sim_speed == 4);
+
+  const auto pause_tick = s.schedule_pause(true);
+  REQUIRE(pause_tick.has_value());
+  REQUIRE(*pause_tick == 3);
+  const TickBundle at3 = s.emit_next();
+  REQUIRE(at3.paused);
+  REQUIRE(at3.sim_speed == 4);
 }

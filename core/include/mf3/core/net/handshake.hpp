@@ -18,8 +18,10 @@ struct HostHandshakeConfig {
   std::uint32_t game_build = 0;
   Hash256 hook_set_sha256{};
   Hash256 mod_set_sha256{};
+  Hash256 save_sha256{};
   std::uint32_t max_clients = 0;
-  bool fail_closed = false;  // host's own hooks failed validation
+  bool fail_closed = false;          // host's own hooks failed validation
+  bool session_in_progress = false;  // session already advanced past start_tick (no hot-join in v1)
 };
 
 enum class FirstFrameAction : std::uint8_t {
@@ -33,8 +35,9 @@ enum class FirstFrameAction : std::uint8_t {
 [[nodiscard]] FirstFrameAction classify_first_frame(const FrameHeader& h) noexcept;
 
 // Validates a decoded HELLO_REQ: the reject reason, or nullopt to accept.
-// Order of checks: fail-closed, malformed name, server full, game build, hook
-// set, mod set. Unknown client_caps bits are ignored.
+// Order of checks: fail-closed, malformed name, session in progress, server full
+// (clamped to kMaxPeersInHello for 4 KiB pre-handshake), game build, hook set,
+// mod set, save hash. Unknown client_caps bits are ignored.
 [[nodiscard]] std::optional<RejectReason> check_hello(const HelloReq& req,
                                                       const HostHandshakeConfig& cfg,
                                                       std::uint32_t connected_clients);
