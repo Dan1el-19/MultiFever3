@@ -1,0 +1,67 @@
+# AGENTS.md: zasady pracy agentów AI w `MultiFever3`
+
+Wiążące reguły dla każdego agenta pracującego w tym repozytorium. Najpierw przeczytaj `ENTRY.md`. Wersja zgodna z architekturą v1 (`docs/ARCHITECTURE.md`).
+
+## 1. Kontekst, licencja, clean-room
+
+- Cel: mod multiplayer do *Transport Fever 3*. Windows x64, IP-only, bez Steamworks, bez launchera.
+- Prefiks nazw: `mf3_` / `mf3::` (`mf3_core`, `mf3_bridge.dll`, `mf3_native`).
+- Język natywny: C++23. Rust odrzucony, nie proponować.
+- **Clean-room (krytyczne):** ZAKAZ kopiowania, parafrazowania i adaptowania kodu `MPFever` (GPL-3.0), `SwiftFever`, `FeverLink3`, w całości, bez wyjątku wersji. Dozwolone źródła: kod z tego repo, oficjalne `base/tealdef` i `api/tealdef`, oficjalna dokumentacja TF3, własne wyniki spike'u (`docs/re_notes/`). Nie wklejaj kodu z tych projektów nawet "do wglądu".
+- Licencja repo: obecnie GPL-3.0 (`LICENSE`). Spec zakładała własną licencję autora. Decyzja otwarta: nie zmieniaj `LICENSE` bez polecenia właściciela.
+- **Zależności:** tylko licencje permisywne (BSL-1.0, MIT, BSD-3-Clause, Apache-2.0). Zakaz GPL/LGPL/AGPL. Jeśli biblioteka ma podwójną licencję (np. zstd: BSD-3-Clause OR GPL-2.0), wybierz permisywną i zapisz wybór. Każda nowa zależność: wpis w `THIRD_PARTY_LICENSES.txt` z wersją i licencją, sprawdzonymi w aktualnym źródle (nie z pamięci).
+
+## 2. Twarde granice architektoniczne
+
+1. **`core/` vs `game_bridge/`.** `core/` to czyste, przenośne C++23 (MSVC, Clang, GCC). ZAKAZ `<windows.h>`, `<winsock2.h>`, nagłówków SafetyHook/Zydis i czegokolwiek specyficznego dla `TransportFever3.exe` w `core/`. Protokół, ramki, kolejka lockstepu, bariera, sumy stanu, logika resyncu i diagnostyka żyją w `core/` i mają testy w `tests/core/`. Interfejsy pod v2 (`IStateHasher`, `IStatePatcher`) to czyste interfejsy bez implementacji.
+2. **Transport.** Jedno połączenie TCP. Wolno tylko WinSock2 / gniazda BSD za cienką warstwą `ITransport`. ZAKAZ: ENet, GameNetworkingSockets, OpenSSL, Protobuf, Steamworks, MsQuic. SHA-256 przez BCrypt w `game_bridge/`; `core/` zna tylko `Hash256` i interfejs hashowania.
+3. **Hooki i fail-closed.** Hooki inline wyłącznie przez SafetyHook. ZAKAZ twardych adresów, offsetów i AOB. Cele opisane są nazwami klas RTTI, stringami asercji i nazwami funkcji Lua rozwiązywanymi w runtime (`symbol_resolver`). Błąd któregokolwiek krytycznego celu ⇒ cały moduł w stanie fail-closed (blokada Host/Join, log, komunikat w UI). Zakaz cichego wyłączania pojedynczych hooków. Hash aktywnych hooków jest w handshake.
+4. **Brak modyfikacji pamięci gry w v1.** Korekty stanu tylko przez resync save'a hosta. ZAKAZ `memcpy`/zapisów do struktur gry.
+5. **Firmy.** `acting_company_id` w każdej komendzie od początku. ZAKAZ globalnego nadpisywania `getPlayer()` bez strażnika RAII (`ScopedCompanyContext`, Faza 4).
+6. **Skrypty gry (Teal/Lua).** Piszemy w Teal (`.tl`). ZAKAZ zmiennych globalnych (używaj `local`; wyjątek: `function data()` w plikach zasobów). UI wyłącznie przez `ModEntryPointExtension`. ZAKAZ hookowania Vulkana, ImGui, bundlerów JS/TS.
+7. **Fakty niepotwierdzone** (Lua 5.2, RTTI w exe, determinizm `pairs()`, możliwość owinięcia `api.cmd`) traktuj jako hipotezy do weryfikacji w spike'u. Nie zakładaj ich w kodzie bez oznaczenia i nie zgaduj sygnatur ani układów struktur.
+
+## 3. Standardy kodu
+
+- C++23. `core/`: MSVC `/W4 /WX`, Clang i GCC `-Wall -Wextra -Wpedantic -Werror`. Formatowanie: `.clang-format`, analiza: `.clang-tidy`.
+- Wyjątki nie przekraczają granicy hooków i `extern "C"` (`noexcept` na detourach i callbackach). W `core/` i `game_bridge/` preferuj `std::expected<T, Error>`.
+- Brak niedeterminizmu w ścieżce symulacji: zakaz `std::unordered_*` tam, gdzie kolejność iteracji wpływa na logikę lub hash (posortowane wektory lub `std::map`).
+- Sieć: little-endian, pola stałej szerokości, **bez floatów**. Każdy `count`/`len` sprawdzany względem `payload_len` przed alokacją.
+- Teal: `tl check` bez błędów i ostrzeżeń; sygnatury wywołań C++ z Lua w `mod/tealdef/mf3_native.d.tl`.
+
+## 4. Build i weryfikacja (chmura)
+
+Praca i buildy odbywają się w chmurze (Linux), CI w GitHub Actions dla Linux (clang, gcc) i Windows (MSVC). Wersje przypięte (sprawdzone 2026-12-01 w aktualnych źródłach):
+
+| Element | Wersja | Licencja |
+| :--- | :--- | :--- |
+| Catch2 | 3.16.1 | BSL-1.0 |
+| zstd | 1.6.0 | BSD-3-Clause OR GPL-2.0-only (wybór: BSD-3-Clause) |
+| SafetyHook | 0.7.0 | BSL-1.0 |
+| Zydis | 4.1.1 | MIT |
+| vcpkg (tag) | 2026.10.16 | MIT |
+| Runnery CI | `ubuntu-24.04`, `windows-2025` | n/d |
+
+`ubuntu-latest` migruje na 26.04 (zapowiedź GitHub z 2026-09-17), dlatego CI przypina `ubuntu-24.04`.
+
+```bash
+# Rdzeń core/ (Linux, szybka pętla)
+cmake --preset linux-clang
+cmake --build --preset linux-clang
+ctest --preset linux-clang --output-on-failure
+# analogicznie: linux-gcc; Windows: windows-msvc
+```
+
+Po zmianie w `core/` uruchom co najmniej jeden preset Linux lokalnie, a CI sprawdza resztę. Po zmianie w `mod/`: `tl check` (gdy powstanie konfiguracja). Zmian w `game_bridge/` nie da się uruchomić w chmurze: kompiluje je CI na Windows, a test w grze (2 instancje) wymaga Windows z grą i jest robiony przez właściciela.
+
+Przy porażce testów uruchamiaj ponownie tylko to, co padło.
+
+## 5. Protokół pracy
+
+1. Przed pierwszą linią kodu: `ENTRY.md` (routing), nagłówki docelowego modułu.
+2. Brak informacji o binarce TF3: NIE zgaduj. Dopisz symbol do listy "potrzebne ze spike'u" i zatrzymaj się.
+3. Wersje, licencje i zachowanie zewnętrznych narzędzi weryfikuj w aktualnych źródłach web. Brak potwierdzenia: napisz to wprost.
+4. Minimalny zakres zmian. Bez pobocznych refaktorów.
+5. Nowa logika w `core/` = nowy test w `tests/core/` (dla błędu najpierw test reprodukujący).
+6. Nowy plik, typ wiadomości lub funkcja `mf3_native`: zaktualizuj w tym samym commicie `ENTRY.md` oraz `docs/PROTOCOL.md` lub `mod/tealdef/mf3_native.d.tl`.
+7. Komunikacja z właścicielem: po polsku, zwięźle.

@@ -1,0 +1,10 @@
+MultiFever3: zależności zewnętrzne
+(wersje i licencje sprawdzone 2026-12-01 w manifestach portów vcpkg i repozytoriach projektów)
+
+Catch2 3.16.1      BSL-1.0 (port vcpkg deklaruje "BSL-1.0 AND BSD-3-Clause")   https://github.com/catchorg/Catch2
+zstd 1.6.0         BSD-3-Clause OR GPL-2.0-only; wybrano BSD-3-Clause          https://github.com/facebook/zstd
+SafetyHook 0.7.0   BSL-1.0                                                      https://github.com/cursey/safetyhook
+Zydis 4.1.1        MIT                                                          https://github.com/zyantific/zydis
+
+Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT).
+Pełne teksty licencji dołączane przy pierwszym użyciu zależności w kodzie.
