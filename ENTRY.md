@@ -14,10 +14,11 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | Ścieżka | Rola | Dozwolone zależności | Weryfikacja |
 | :--- | :--- | :--- | :--- |
 | `core/` | `mf3_core`: czyste C++23, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
+| `net/` | `mf3_net`: niezależna od transportu i `mf3_bridge` warstwa sieciowa (`ITransport`, `InMemoryNetwork`, kodek z nieprzezroczystym `OpaqueCommand`, `LockstepHost`, `LockstepClient`); specyfikacja i porównanie transportów w `docs/NET_DESIGN.md` | `mf3_core`, STL | `ctest -R "codec|memory_transport|peer_loop"` (wszystkie presety CI) |
 | `game_bridge/` | `mf3_resolver` (przenośny `symbol_resolver`), `mf3_activate` (hooki, fail-closed), `mf3_bridge.dll`. Na razie tylko hook `makeseed`. Planowane: WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, SafetyHook, Zydis | `ctest` (resolver wszędzie, aktywacja na Windows) + test w grze |
 | `proxy/` | `version.dll`: ładuje `mf3_bridge.dll`, przekazuje eksporty do `version_chain.dll` obok siebie albo do systemowego | Win32 | `ctest` na Windows + start gry |
 | `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
-| `tests/` | testy Catch2: `core/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, Catch2 | `ctest` |
+| `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
 | `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry). Planowane: generator `target_table.gen.hpp`, harness 2 instancji | Win32; Python 3, Ghidra | ręcznie na Windows |
 | `docs/` | architektura, protokół, spike, notatki RE | n/d | źródło prawdy |
 

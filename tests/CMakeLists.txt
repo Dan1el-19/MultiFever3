@@ -16,6 +16,13 @@ add_executable(mf3_core_tests
 target_link_libraries(mf3_core_tests PRIVATE mf3::core mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_core_tests)
 
+add_executable(mf3_net_tests
+  net/test_codec.cpp
+  net/test_memory_transport.cpp
+  net/test_peer_loop.cpp)
+target_link_libraries(mf3_net_tests PRIVATE mf3::net mf3_warnings Catch2::Catch2WithMain)
+catch_discover_tests(mf3_net_tests)
+
 add_executable(mf3_bridge_tests bridge/test_symbol_resolver.cpp)
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_bridge_tests)
@@ -40,6 +47,7 @@ if(WIN32)
   if(MINGW)
     target_link_options(mf3_proxy_tests PRIVATE -static)
     target_link_options(mf3_core_tests PRIVATE -static)
+    target_link_options(mf3_net_tests PRIVATE -static)
     target_link_options(mf3_bridge_tests PRIVATE -static)
   endif()
   catch_discover_tests(mf3_proxy_tests)
