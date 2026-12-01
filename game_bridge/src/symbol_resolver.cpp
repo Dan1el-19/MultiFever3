@@ -17,6 +17,11 @@ using core::Result;
 constexpr std::uint32_t kMaxMakeSeedSize = 0x200;
 constexpr std::uint32_t kExecutable = 0x20000000;
 constexpr int kMaxUnwindChain = 32;
+// x64 opcodes and ModRM bytes; typed so they convert to uint8_t without warnings.
+constexpr std::uint8_t kCallRel32 = 0xE8;
+constexpr std::uint8_t kGroup5 = 0xFF;
+constexpr std::uint8_t kCallRipMemory = 0x15;
+constexpr std::uint8_t kJmpRipMemory = 0x25;
 
 // Bounds-checked little-endian reads; out of range reads yield nothing.
 class Image {
@@ -219,14 +224,15 @@ core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes)
   const Image image(bytes);
   const Result<Layout> layout = parse_headers(image);
   if (!layout) return fail(layout.error());
-  const auto slot = import_slot(image, layout->import_dir, "_time64");
-  if (!slot) return fail(Errc::NotFound);
+  const auto time_slot = import_slot(image, layout->import_dir, "_time64");
+  if (!time_slot) return fail(Errc::NotFound);
+  const std::uint32_t slot = *time_slot;
   const Functions functions(image, *layout);
 
   // Import thunks (`jmp [slot]`, optionally with a REX.W prefix).
   std::set<std::uint32_t> thunks;
-  for_each_opcode(image, *layout, 0xFF, 0x25, 6, [&](std::uint32_t at) {
-    if (image.rel32_target(at + 2) != *slot) return;
+  for_each_opcode(image, *layout, kGroup5, kJmpRipMemory, 6, [&](std::uint32_t at) {
+    if (image.rel32_target(at + 2) != slot) return;
     thunks.insert(at);
     if (at > 0 && image.u8(at - 1) == 0x48) thunks.insert(at - 1);
   });
@@ -236,15 +242,15 @@ core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes)
   const auto add_candidate = [&](std::uint32_t site) {
     if (const auto start = functions.owner(site)) candidates.insert(*start);
   };
-  for_each_opcode(image, *layout, 0xFF, 0x15, 6, [&](std::uint32_t at) {
-    if (image.rel32_target(at + 2) == *slot) add_candidate(at);
+  for_each_opcode(image, *layout, kGroup5, kCallRipMemory, 6, [&](std::uint32_t at) {
+    if (image.rel32_target(at + 2) == slot) add_candidate(at);
   });
-  for_each_opcode(image, *layout, 0xE8, std::nullopt, 5, [&](std::uint32_t at) {
+  for_each_opcode(image, *layout, kCallRel32, std::nullopt, 5, [&](std::uint32_t at) {
     if (thunks.contains(image.rel32_target(at + 1))) add_candidate(at);
   });
 
   std::map<std::uint32_t, std::vector<std::uint32_t>> call_sites;
-  for_each_opcode(image, *layout, 0xE8, std::nullopt, 5, [&](std::uint32_t at) {
+  for_each_opcode(image, *layout, kCallRel32, std::nullopt, 5, [&](std::uint32_t at) {
     const std::uint32_t target = image.rel32_target(at + 1);
     if (candidates.contains(target)) call_sites[target].push_back(at);
   });
@@ -253,13 +259,14 @@ core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes)
   for (const std::uint32_t candidate : candidates) {
     const auto sites = call_sites.find(candidate);
     if (sites == call_sites.end() || sites->second.size() != 1) continue;
-    const auto caller = functions.owner(sites->second.front());
-    if (!caller || *caller == candidate) continue;
+    const auto owner = functions.owner(sites->second.front());
+    if (!owner || *owner == candidate) continue;
+    const std::uint32_t caller = *owner;
     std::uint64_t size = 0;
     for (const Range& r : functions.body(candidate)) size += r.end - r.begin;
     if (size > kMaxMakeSeedSize) continue;
-    if (!takes_address_of(image, functions.body(candidate), *caller)) continue;
-    matches.push_back({.makeseed_rva = candidate, .lua_newstate_rva = *caller});
+    if (!takes_address_of(image, functions.body(candidate), caller)) continue;
+    matches.push_back({.makeseed_rva = candidate, .lua_newstate_rva = caller});
   }
 
   if (matches.empty()) return fail(Errc::NotFound);
