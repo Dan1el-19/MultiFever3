@@ -14,10 +14,15 @@ bool is_known_msg_type(std::uint16_t raw) noexcept {
     case MsgType::HeartbeatPing:
     case MsgType::HeartbeatPong:
     case MsgType::Disconnect:
+    case MsgType::PeerJoined:
+    case MsgType::PeerLeft:
+    case MsgType::JoinReady:
+    case MsgType::SessionStart:
     case MsgType::CmdSubmit:
     case MsgType::CmdAck:
     case MsgType::TickBundle:
     case MsgType::TickDone:
+    case MsgType::SimControlReq:
     case MsgType::StateSum:
     case MsgType::DesyncNotice:
     case MsgType::ResyncStart:
@@ -50,11 +55,12 @@ std::array<std::uint8_t, kHeaderSize> encode_header(const FrameHeader& h) noexce
 }
 
 Result<Bytes> encode_frame(MsgType type, std::span<const std::uint8_t> payload,
-                           std::uint32_t max_payload) {
+                           std::uint32_t max_payload, std::uint16_t proto_ver) {
   if (payload.size() > max_payload) {
     return fail(Errc::TooLarge);
   }
   FrameHeader h;
+  h.proto_ver = proto_ver;
   h.msg_type = type;
   h.payload_len = static_cast<std::uint32_t>(payload.size());
   const auto head = encode_header(h);

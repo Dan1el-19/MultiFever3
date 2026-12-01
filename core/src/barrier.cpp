@@ -38,6 +38,20 @@ std::span<const BundleCmd> TickBarrier::commands_for_next() const noexcept {
   return front.cmds;
 }
 
+bool TickBarrier::paused_for_next() const noexcept {
+  if (!may_simulate() || bundles_.empty()) {
+    return false;
+  }
+  return bundles_.front().paused;
+}
+
+std::uint8_t TickBarrier::sim_speed_for_next() const noexcept {
+  if (!may_simulate() || bundles_.empty()) {
+    return 1;
+  }
+  return bundles_.front().sim_speed;
+}
+
 Result<TickDone> TickBarrier::complete_tick() {
   if (!may_simulate()) {
     return fail(Errc::OutOfOrder);
@@ -50,6 +64,13 @@ Result<TickDone> TickBarrier::complete_tick() {
     bundles_.pop_front();
   }
   return done;
+}
+
+void TickBarrier::reset(WorldNonce nonce, Tick first_tick) {
+  nonce_ = nonce;
+  next_tick_ = first_tick;
+  granted_end_ = first_tick;
+  bundles_.clear();
 }
 
 void HostPacer::add_client(ClientId id, Tick first_tick) { next_tick_[id] = first_tick; }
@@ -85,6 +106,19 @@ std::optional<Tick> HostPacer::slowest_next_tick() const noexcept {
   const auto it = std::ranges::min_element(
       next_tick_, [](const auto& a, const auto& b) { return a.second < b.second; });
   return it->second;
+}
+
+std::optional<Tick> HostPacer::next_tick_of(ClientId id) const noexcept {
+  const auto it = next_tick_.find(id);
+  if (it == next_tick_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+void HostPacer::reset(WorldNonce nonce) {
+  nonce_ = nonce;
+  next_tick_.clear();
 }
 
 }  // namespace mf3::core

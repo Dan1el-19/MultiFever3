@@ -19,7 +19,11 @@ CmdAck reject(const CmdSubmit& cmd, CmdRejectReason why) {
 }  // namespace
 
 Sequencer::Sequencer(WorldNonce nonce, Tick first_tick, SequencerConfig cfg)
-    : nonce_(nonce), next_tick_(first_tick), cfg_(cfg) {}
+    : nonce_(nonce),
+      next_tick_(first_tick),
+      cfg_(cfg),
+      paused_(cfg.initial_paused),
+      sim_speed_(is_valid_sim_speed(cfg.initial_sim_speed) ? cfg.initial_sim_speed : 1) {}
 
 CmdAck Sequencer::submit(ClientId from, const CmdSubmit& cmd) {
   if (resync_) {
@@ -28,8 +32,14 @@ CmdAck Sequencer::submit(ClientId from, const CmdSubmit& cmd) {
   if (cmd.world_session_nonce != nonce_) {
     return reject(cmd, CmdRejectReason::InvalidNonce);
   }
-  if (cmd.cmd_kind != CmdKind::ApiCmd) {
+  if (cmd.cmd_kind != CmdKind::ApiCmd && cmd.cmd_kind != CmdKind::NativeCmd) {
     return reject(cmd, CmdRejectReason::UnknownCmd);
+  }
+  // TODO(B3 / Phase 4): validate cmd.acting_company_id ownership against client's
+  // assigned company (reject with CmdRejectReason::OwnershipDenied).
+  const std::size_t effective_cmd_cap = std::min(cfg_.max_cmd_bytes, kMaxCmdData);
+  if (cmd.cmd_data.size() > effective_cmd_cap) {
+    return reject(cmd, CmdRejectReason::PayloadTooLarge);
   }
 
   const Tick tick = next_tick_ + cfg_.input_delay_ticks;
@@ -59,11 +69,41 @@ CmdAck Sequencer::submit(ClientId from, const CmdSubmit& cmd) {
   return ack;
 }
 
+Result<Tick> Sequencer::schedule_pause(bool paused) {
+  if (resync_) {
+    return fail(Errc::OutOfOrder);
+  }
+  const Tick scheduled = paused ? next_tick_ : next_tick_ + cfg_.input_delay_ticks;
+  pending_sim_[scheduled].paused = paused;
+  return scheduled;
+}
+
+Result<Tick> Sequencer::schedule_speed(std::uint8_t speed) {
+  if (resync_) {
+    return fail(Errc::OutOfOrder);
+  }
+  if (!is_valid_sim_speed(speed)) {
+    return fail(Errc::BadValue);
+  }
+  const Tick scheduled = next_tick_ + cfg_.input_delay_ticks;
+  pending_sim_[scheduled].sim_speed = speed;
+  return scheduled;
+}
+
 TickBundle Sequencer::emit_next() {
+  if (const auto sim_it = pending_sim_.find(next_tick_); sim_it != pending_sim_.end()) {
+    const PendingSimChange change = sim_it->second;
+    pending_sim_.erase(sim_it);
+    paused_ = change.paused.value_or(paused_);
+    sim_speed_ = change.sim_speed.value_or(sim_speed_);
+  }
+
   TickBundle b;
   b.world_session_nonce = nonce_;
   b.target_tick = next_tick_;
   b.granted_tick = next_tick_;
+  b.paused = paused_;
+  b.sim_speed = sim_speed_;
 
   if (const auto it = pending_.find(next_tick_); it != pending_.end()) {
     b.cmds = std::move(it->second.cmds);
@@ -81,6 +121,7 @@ void Sequencer::reset(WorldNonce nonce, Tick first_tick) {
   nonce_ = nonce;
   next_tick_ = first_tick;
   pending_.clear();
+  pending_sim_.clear();
   resync_ = false;
 }
 

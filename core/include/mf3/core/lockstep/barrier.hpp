@@ -31,10 +31,14 @@ class TickBarrier {
   // Commands to apply at the start of next_tick(); empty if none or if the
   // barrier is closed.
   [[nodiscard]] std::span<const BundleCmd> commands_for_next() const noexcept;
+  [[nodiscard]] bool paused_for_next() const noexcept;
+  [[nodiscard]] std::uint8_t sim_speed_for_next() const noexcept;
 
   // Marks next_tick() as simulated and returns the TICK_DONE to send.
   // OutOfOrder if the barrier is closed.
   [[nodiscard]] Result<TickDone> complete_tick();
+
+  void reset(WorldNonce nonce, Tick first_tick);
 
   [[nodiscard]] Tick next_tick() const noexcept { return next_tick_; }
   [[nodiscard]] WorldNonce nonce() const noexcept { return nonce_; }
@@ -69,6 +73,8 @@ class HostPacer {
 
   // Lowest next tick over all clients; nullopt with no clients.
   [[nodiscard]] std::optional<Tick> slowest_next_tick() const noexcept;
+  [[nodiscard]] std::optional<Tick> next_tick_of(ClientId id) const noexcept;
+  void reset(WorldNonce nonce);
 
  private:
   WorldNonce nonce_;
