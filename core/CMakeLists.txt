@@ -6,6 +6,7 @@ add_library(mf3_core STATIC
   src/frame.cpp
   src/handshake.cpp
   src/hash.cpp
+  src/mod_manifest.cpp
   src/protocol.cpp
   src/resync_codec.cpp
   src/sequencer.cpp

@@ -46,6 +46,14 @@ add_executable(mf3_sync_tests
 target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_sync_tests)
 
+add_executable(mf3_modset_tests modset/test_mod_manifest.cpp)
+target_link_libraries(mf3_modset_tests PRIVATE mf3::core mf3_warnings Catch2::Catch2WithMain)
+catch_discover_tests(mf3_modset_tests)
+
+add_executable(mf3_modscan_tests modscan/test_lua_scan.cpp modscan/test_scan_directory.cpp)
+target_link_libraries(mf3_modscan_tests PRIVATE mf3::modscan mf3_warnings Catch2::Catch2WithMain)
+catch_discover_tests(mf3_modscan_tests)
+
 if(WIN32)
   add_library(mf3_fake_chain SHARED proxy/fake_chain.cpp proxy/fake_chain.def)
   add_library(mf3_fake_bridge SHARED proxy/fake_bridge.cpp)
@@ -69,6 +77,8 @@ if(WIN32)
     target_link_options(mf3_net_tests PRIVATE -static)
     target_link_options(mf3_bridge_tests PRIVATE -static)
     target_link_options(mf3_sync_tests PRIVATE -static)
+    target_link_options(mf3_modset_tests PRIVATE -static)
+    target_link_options(mf3_modscan_tests PRIVATE -static)
   endif()
   catch_discover_tests(mf3_proxy_tests)
 
