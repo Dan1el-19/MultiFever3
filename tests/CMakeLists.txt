@@ -35,6 +35,14 @@ add_executable(mf3_bridge_tests
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_bridge_tests)
 
+add_executable(mf3_sync_tests
+  sync/test_command_gate.cpp
+  sync/test_flight_recorder.cpp
+  sync/test_pacing.cpp
+  sync/test_sync_driver.cpp)
+target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
+catch_discover_tests(mf3_sync_tests)
+
 if(WIN32)
   add_library(mf3_fake_chain SHARED proxy/fake_chain.cpp proxy/fake_chain.def)
   add_library(mf3_fake_bridge SHARED proxy/fake_bridge.cpp)
@@ -57,6 +65,7 @@ if(WIN32)
     target_link_options(mf3_core_tests PRIVATE -static)
     target_link_options(mf3_net_tests PRIVATE -static)
     target_link_options(mf3_bridge_tests PRIVATE -static)
+    target_link_options(mf3_sync_tests PRIVATE -static)
   endif()
   catch_discover_tests(mf3_proxy_tests)
 
