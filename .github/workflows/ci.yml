@@ -36,14 +36,18 @@ jobs:
             os: windows-2025
     runs-on: ${{ matrix.os }}
     env:
-      VCPKG_ROOT: ${{ matrix.os == 'windows-2025' && 'C:\vcpkg' || '/usr/local/share/vcpkg' }}
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
     steps:
       - uses: actions/checkout@v7
 
-      - name: Prepare vcpkg binary cache
+      - name: Prepare vcpkg
         shell: bash
-        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          # The runner's vcpkg clone is shallow; fetch the baseline pinned in vcpkg.json.
+          baseline=$(grep -o '"builtin-baseline": *"[0-9a-f]\{40\}"' vcpkg.json | grep -o '[0-9a-f]\{40\}')
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          git -C "$VCPKG_INSTALLATION_ROOT" fetch --depth=1 origin "$baseline"
 
       - uses: actions/cache@v6
         with:
