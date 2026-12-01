@@ -123,7 +123,7 @@ Przy rozbieżności host zapisuje: dziennik komend z ostatnich N ticków i sumy 
 | TF3 używa Lua 5.2 | potwierdzone: 5.2.2 |
 | RTTI w exe | włączone; `ecs::Engine` i `ecs::ComponentManager` bez własnego RTTI |
 | `api.cmd` da się owinąć w Lua i przechodzą przez niego komendy UI | częściowo: akcje interfejsu tak, budowa drogi nie |
-| `pairs()` niedeterministyczne między procesami | potwierdzone |
+| `pairs()` niedeterministyczne między procesami | potwierdzone; z hookiem `makeseed` jedna kolejność dla kluczy tekstowych (5 uruchomień, 1 komputer, `docs/spike_40444.md` §5.1) |
 | `makeseed` wydzielona funkcja | potwierdzone (analiza statyczna) |
 | Budowy z C++ i `api.cmd` przechodzą przez `CommandList::Add` | analiza statyczna; test w grze otwarty |
 | Rozmiar save'a, zakres współrzędnych świata | częściowo: mała nowa mapa 18,7 MB |
