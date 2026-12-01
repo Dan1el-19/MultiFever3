@@ -39,7 +39,7 @@ Praca i buildy odbywają się w chmurze (Linux), CI w GitHub Actions dla Linux (
 | zstd | 1.6.0 | BSD-3-Clause OR GPL-2.0-only (wybór: BSD-3-Clause) |
 | SafetyHook | 0.7.0 | BSL-1.0 |
 | Zydis | 4.1.1 | MIT |
-| vcpkg (tag) | 2026.10.16 | MIT |
+| vcpkg (baseline w `vcpkg.json`) | ed403b3 (master, 2026-12-01) | MIT |
 | Runnery CI | `ubuntu-24.04`, `windows-2025` | n/d |
 
 `ubuntu-latest` migruje na 26.04 (zapowiedź GitHub z 2026-09-17), dlatego CI przypina `ubuntu-24.04`.
