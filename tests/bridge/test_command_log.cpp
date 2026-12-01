@@ -5,7 +5,6 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -141,13 +140,16 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     install(wrapper.data());
     flush_command_log();
 
-    const std::lock_guard lock(g_sink_mutex);
     const std::string thread = "tid=" + std::to_string(GetCurrentThreadId());
-    CHECK(g_output.find("script first " + thread + " id=7 name=ui/script | ") != std::string::npos);
-    CHECK(g_output.find("scriptcount " + thread + " id=7 n=3") != std::string::npos);
-    CHECK(g_output.find("update first " + thread) != std::string::npos);
-    CHECK(g_output.find("updates total=1 switches=1") != std::string::npos);
-    CHECK(g_output.find("luastate " + thread) != std::string::npos);
+    {
+      const std::lock_guard lock(g_sink_mutex);
+      CHECK(g_output.find("script first " + thread + " id=7 name=ui/script | ") !=
+            std::string::npos);
+      CHECK(g_output.find("scriptcount " + thread + " id=7 n=3") != std::string::npos);
+      CHECK(g_output.find("update first " + thread) != std::string::npos);
+      CHECK(g_output.find("updates total=1 switches=1") != std::string::npos);
+      CHECK(g_output.find("luastate " + thread) != std::string::npos);
+    }
     REQUIRE_FALSE(mf3::bridge::activate_script_log(module, status));
 
     // The reseeding. Another game build: refused, nothing hooked.
@@ -186,15 +188,10 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     const volatile VoidFn script_callback =
         reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
     const volatile VoidFn random = reinterpret_cast<VoidFn>(module.data() + kRandomCall);
-    std::fputs("STEP before callback\n", stderr);
     script_callback(const_cast<std::uint64_t*>(arguments.data()));
-    std::fputs("STEP after callback\n", stderr);
     random(const_cast<std::uint64_t*>(closure.data()));
-    std::fputs("STEP after random 1\n", stderr);
     random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
-    std::fputs("STEP after random 2\n", stderr);
     flush_command_log();
-    std::fputs("STEP after flush\n", stderr);
 
     const std::lock_guard sink_lock(g_sink_mutex);
     CHECK(generator == before);

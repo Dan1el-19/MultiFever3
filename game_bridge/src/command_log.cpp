@@ -20,8 +20,6 @@
 namespace mf3::bridge {
 namespace {
 
-#define TRACE(text) std::fputs("TRACE " text "\n", stderr)
-
 constexpr std::size_t kMaxPending = 256;
 constexpr DWORD kWriterPeriodMs = 100;
 constexpr ULONGLONG kCountsPeriodMs = 60'000;
@@ -278,17 +276,14 @@ void sink_line(State& state, const char* format, ...) noexcept {
     va_start(args, format);
     const int size = std::vsnprintf(text.data(), text.size() - 1, format, args);
     va_end(args);
-    TRACE("line formatted");
     if (size <= 0) return;
     state.sink(std::string(text.data()) + '\n');
-    TRACE("line sunk");
   } catch (...) {  // NOLINT: diagnostics only
   }
 }
 
 // Caller holds `output`. Counts, reads the strings and writes the lines.
 void handle_event(State& state, const LogEvent& event) noexcept {
-  TRACE("event");
   switch (event.kind) {
     case EventKind::ScriptRun:
       if (state.scripts.record(event.thread, event.value) == 1) {
@@ -310,11 +305,8 @@ void handle_event(State& state, const LogEvent& event) noexcept {
                 static_cast<unsigned long long>(event.a), static_cast<unsigned long long>(event.b));
       break;
     case EventKind::ReseedCallback: {
-      TRACE("reseed event");
       const std::string first = read_msvc_string(event.a, read_memory);
-      TRACE("reseed first");
       const std::string second = read_msvc_string(event.a + 0x20, read_memory);
-      TRACE("reseed second");
       sink_line(state, "reseed pending tid=%u counter=%llu seed=0x%08x ref=%s | %s", event.thread,
                 static_cast<unsigned long long>(event.b), event.value, first.c_str(),
                 second.c_str());
@@ -330,7 +322,6 @@ void write_samples(State& state) {
        count = state.events.drain(batch)) {
     for (const LogEvent& event : std::span(batch).first(count)) handle_event(state, event);
   }
-  TRACE("events done");
   std::deque<std::unique_ptr<CommandSample>> samples;
   {
     const std::lock_guard lock(state.data);
@@ -349,7 +340,7 @@ std::uint64_t counted_total(const State& state, const CommandSampler& sampler) n
 
 // Caller holds `output` (and, if `sampler` is the state's, `data`). Allocation free.
 void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dropped) noexcept {
-  std::array<char, 128> line{};
+  std::array<char, 256> line{};
   const auto emit = [&](int size) {
     if (size > 0) state.sink({line.data(), static_cast<std::size_t>(size)});
   };
@@ -382,7 +373,6 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
     }
   }
   if (state.reseed_callbacks.load() != 0) {
-    TRACE("reseed counts");
     emit(std::snprintf(
         line.data(), line.size(),
         "reseed callbacks=%llu applied=%llu refused=%llu explicit=%llu unnamed=%llu stale=%llu\n",
@@ -399,7 +389,6 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
 // Caller holds `output`: the counts of the sampler are copied, the file is written
 // without holding `data`.
 void write_counts_now(State& state) {
-  TRACE("counts now");
   const auto sampler = std::make_unique<CommandSampler>();
   std::uint64_t dropped = 0;
   {
@@ -407,9 +396,7 @@ void write_counts_now(State& state) {
     *sampler = state.sampler;
     dropped = state.dropped;
   }
-  TRACE("counts copied");
   write_counts(state, *sampler, dropped);
-  TRACE("counts written");
 }
 
 DWORD WINAPI writer(void* /*unused*/) {
@@ -649,7 +636,6 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
 void flush_command_log() noexcept {
   if (g_state == nullptr) return;
   try {
-    TRACE("flush");
     const std::lock_guard output(g_state->output);
     write_samples(*g_state);
     write_counts_now(*g_state);
