@@ -20,6 +20,11 @@ if(WIN32)
     PUBLIC mf3::resolver
     PRIVATE safetyhook::safetyhook mf3_warnings)
 
+  # SHA-256 and streaming file hashing through BCrypt (Windows only).
+  add_library(mf3_bcrypt STATIC src/bcrypt_sha256.cpp)
+  add_library(mf3::bcrypt ALIAS mf3_bcrypt)
+  target_link_libraries(mf3_bcrypt PUBLIC mf3::resolver bcrypt PRIVATE mf3_warnings)
+
   add_library(mf3_bridge SHARED src/dllmain.cpp)
   set_target_properties(mf3_bridge PROPERTIES PREFIX "")
   target_link_libraries(mf3_bridge PRIVATE mf3::activate mf3_warnings)

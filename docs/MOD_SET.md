@@ -1,6 +1,6 @@
 # `mod_set_sha256` v2: mody, kolejność, DLC
 
-Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) i kolektor manifestu z dysku (`game_bridge/`) są gotowe i przetestowane; otwarte pozostaje **skąd w działającej grze wziąć listę aktywnych modów** (sekcja 4) oraz strumieniowy skrót plików przez BCrypt.
+Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) i kolektor manifestu z dysku (`game_bridge/`) są gotowe i przetestowane; strumieniowy SHA-256 przez BCrypt jest w `mf3::bcrypt` (Windows). Otwarte pozostaje **skąd w działającej grze wziąć listę aktywnych modów** (sekcja 4, N1).
 
 Oznaczenia: **[GRA]** zaobserwowane w grze (logi spike'a), **[STAT]** analiza statyczna, **[NIEUSTALONE]** brak potwierdzenia.
 
@@ -18,10 +18,10 @@ Gracze z różnym zestawem, wersją, zawartością, kolejnością lub DLC dostaj
 | Element | Miejsce | Stan |
 | :--- | :--- | :--- |
 | Kanoniczne bajty i skrót (czysta funkcja) | `core/include/mf3/core/modset/mod_manifest.hpp`, `core/src/mod_manifest.cpp` | gotowe, testy `tests/modset/` |
-| SHA-256 | `ISha256` (BCrypt w `game_bridge/`, bez zmian) | istnieje |
+| Interfejs SHA-256 | `ISha256` w `core/hash.hpp` | istnieje |
 | Odnalezienie pakietów na dysku, wybór aktywnych, skrót plików → `ModSetManifest` | `game_bridge/include/mf3/bridge/mod_collect.hpp`, `mod_json.hpp` (biblioteka `mf3::resolver`, przenośne `std::filesystem`, testy `tests/bridge/test_mod_collect.cpp`, `test_mod_json.cpp`) | gotowe |
 | **Lista aktywnych modów** (kolejność + `modParams`) z wczytanego zapisu | do ustalenia (sekcja 4, pkt N1) | **niezrobione** |
-| Strumieniowy skrót pliku przez BCrypt (`IFileHasher`) | Windows, `game_bridge/` | **niezrobione** (jest `WholeFileHasher`: cały plik w pamięci, limit 256 MiB) |
+| SHA-256 przez BCrypt (`ISha256`) i strumieniowy skrót pliku (`IFileHasher`, kawałki 1 MiB) | `game_bridge/include/mf3/bridge/bcrypt_sha256.hpp` (cel `mf3::bcrypt`, tylko Windows) | gotowe; testy `tests/bridge/test_bcrypt_sha256.cpp` (znane odpowiedzi, granice kawałków) biegną tylko na Windows w CI. Ten sam kod produkcyjny `ISha256` dla całego mostu |
 | Wpięcie skrótu do `HostHandshakeConfig` / `SessionConfig` | wołający dostaje `Hash256` z `mod_manifest_hash`; `core/net` i `net/` bez zmian | do zrobienia przy podpięciu |
 | Ostrzeżenie skanera przy starcie sesji | `tools/mod_scan` (biblioteka `mf3::modscan`) wołana z mostu | narzędzie gotowe, podpięcie otwarte |
 
@@ -72,7 +72,7 @@ Ten sam `id` jako mod i jako DLC daje inny skrót (osobne listy).
 - N2. Kształt `modParams` w zapisie i jego kanoniczna postać: kolektor przyjmuje je jako nieprzejrzyste bajty (`ActiveMod::params`) i skraca SHA-256; dostawca listy musi dać postać identyczną u wszystkich (dla zapisu o równym `save_sha256` wystarczą bajty z samego zapisu).
 - N3. Czy lista `GameModDesc` w zapisie obejmuje DLC (`modSource`). Kolektor działa w obu przypadkach: wymienione DLC trafia do `dlcs`, nie do `mods`.
 - N4. Logika `GalaxyUserProfileBackend::Impl::GetDlcMods` (RTTI `0x3e9a523`) nie jest w pełni ustalona (w `.exe` brak `IsDlcInstalled`); wczytanie zapisu bez DLC: nie ustalono (tylko odczyt, bez ruszania plików gry).
-- N5. Wielkość pakietów: `WholeFileHasher` czyta cały plik do pamięci (limit 256 MiB na plik). Zawartość `content/` DLC nie była mierzona; strumieniowy skrót przez BCrypt jest do zrobienia, jeśli pliki są większe lub start sesji trwa za długo (nie mierzono).
+- N5. Czas liczenia skrótu przy starcie sesji dla dużych `content/` DLC nie był mierzony (pliki idą strumieniowo, bez limitu pamięci). Jeśli za wolno: skrót per pakiet w pamięci podręcznej po (ścieżka, rozmiar, czas modyfikacji); dopiero po pomiarze.
 - N6. Test w grze (jedna sesja z innymi testami): czy skrót z dwóch instancji tej samej instalacji jest identyczny, i czy zmiana kolejności lub pliku daje `MOD_MISMATCH`.
 
 ## 5. Skaner modów (`tools/mod_scan`)

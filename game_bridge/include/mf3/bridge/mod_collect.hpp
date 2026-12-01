@@ -65,8 +65,8 @@ struct FileDigest {
   mf3::core::Hash256 sha256{};
 };
 
-// Port for hashing a file. The Windows build is meant to stream it through BCrypt (not
-// written yet: the whole-file version below is enough for tests and small packages).
+// Port for hashing a file. Production: BcryptSha256 (bcrypt_sha256.hpp, Windows) streams the
+// file in chunks. WholeFileHasher below (whole file in memory) is for tests and portable use.
 class IFileHasher {
  public:
   IFileHasher() = default;
