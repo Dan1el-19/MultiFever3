@@ -1,0 +1,61 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "mf3/core/net/protocol.hpp"
+#include "mf3/core/types.hpp"
+
+namespace mf3::core {
+
+// True on ticks where STATE_SUM is exchanged. interval 0 disables the check.
+[[nodiscard]] constexpr bool is_sum_tick(Tick tick, std::uint32_t interval_ticks) noexcept {
+  return interval_ticks != 0 && tick % interval_ticks == 0;
+}
+
+struct DesyncFinding {
+  ClientId client = 0;
+  Tick tick = 0;
+  std::uint16_t sum_id = 0;  // first diverging sum
+
+  friend bool operator==(const DesyncFinding&, const DesyncFinding&) = default;
+};
+
+// Host-side desync detector. Compares the host's cheap state sums with each
+// client's for the same tick. Sums and clients may arrive in any order; a
+// comparison happens as soon as both sides for a tick are known. A sum that is
+// present on one side only counts as a mismatch. Entries older than `window`
+// ticks (behind the newest tick seen) are dropped.
+class DesyncDetector {
+ public:
+  explicit DesyncDetector(WorldNonce nonce, std::uint32_t window_ticks = 64)
+      : nonce_(nonce), window_(window_ticks) {}
+
+  // Errors: WrongNonce, DuplicateSum. The vector holds one finding per client
+  // whose sums for that tick already arrived and differ.
+  [[nodiscard]] Result<std::vector<DesyncFinding>> record_host(const StateSum& sums);
+
+  // Errors: WrongNonce, DuplicateSum. The vector is empty or has one finding.
+  [[nodiscard]] Result<std::vector<DesyncFinding>> record_client(ClientId client,
+                                                                 const StateSum& sums);
+
+  // A new world session (after resync): forget everything.
+  void reset(WorldNonce nonce);
+
+ private:
+  using Sums = std::vector<SumEntry>;  // sorted by sum_id, unique
+
+  void prune();
+
+  WorldNonce nonce_;
+  std::uint32_t window_;
+  Tick newest_ = 0;
+  std::map<Tick, Sums> host_;
+  std::map<std::pair<Tick, ClientId>, Sums> waiting_clients_;  // host sums not seen yet
+};
+
+}  // namespace mf3::core

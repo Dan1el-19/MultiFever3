@@ -12,13 +12,31 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 | Ścieżka | Rola | Dozwolone zależności | Weryfikacja |
 | :--- | :--- | :--- | :--- |
-| `core/` | `mf3_core`: czyste C++23: typy, ramki, protokół, `ITransport`, kolejka lockstepu, bariera, sumy stanu, resync, diagnostyka, interfejsy pod v2 | STL, zstd | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
+| `core/` | `mf3_core`: czyste C++23, patrz sekcja 2a | STL (zstd dopiero z transferem save'a) | `ctest --preset linux-clang` (+ gcc, MSVC w CI) |
 | `game_bridge/` *(planowane)* | `mf3_bridge.dll`: SafetyHook, `symbol_resolver`, WinSock2, SHA-256 (BCrypt), mostek Lua | `mf3_core`, Win32, `ws2_32`, `bcrypt`, SafetyHook, Zydis | kompilacja w CI (Windows) + test w grze (Windows) |
 | `proxy/` *(planowane)* | `version.dll` ładujący `mf3_bridge.dll` | Win32 | kompilacja w CI + start gry |
 | `mod/` *(planowane)* | mod TF3 w Teal, UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `tl check` + gra |
 | `tests/` | testy Catch2 dla `core/`, loopback TCP | `mf3_core`, Catch2 | `ctest` |
 | `tools/` *(planowane)* | generator `target_table.gen.hpp` z Ghidry, harness 2 instancji | Python 3, Ghidra, PowerShell | ręcznie na Windows |
 | `docs/` | architektura, protokół, spike, notatki RE | n/d | źródło prawdy |
+
+### 2a. Zawartość `core/` (`core/include/mf3/core/`, implementacje w `core/src/`)
+
+| Plik | Rola |
+| :--- | :--- |
+| `types.hpp` | `ClientId`, `Tick`, `WorldNonce`, `Hash256`, `Errc`, `Result<T>`, `fail()` |
+| `hash.hpp` | `ISha256` (BCrypt w `game_bridge/`, atrapa w testach) |
+| `net/byte_io.hpp` | `ByteWriter` i `ByteReader` (little-endian, błąd lepki, limity przed alokacją) |
+| `net/frame.hpp` | nagłówek 16 B, `encode_frame`, strumieniowy `FrameDecoder` (limity pre-handshake/established) |
+| `net/protocol.hpp` | struktury i kodeki wszystkich wiadomości z `docs/PROTOCOL.md` |
+| `net/handshake.hpp` | `classify_first_frame`, `check_hello`, kanoniczne bajty i skróty zestawu hooków/modów |
+| `net/transport.hpp` | `ITransport` (jedno połączenie TCP) |
+| `lockstep/sequencer.hpp` | `Sequencer`: host przyjmuje `CMD_SUBMIT`, planuje tick, emituje `TICK_BUNDLE` |
+| `lockstep/barrier.hpp` | `TickBarrier` (klient: bariera ticków), `HostPacer` (host: limit przewagi nad najwolniejszym klientem) |
+| `sync/state_sum.hpp` | `DesyncDetector` (porównanie sum hosta i klientów), `is_sum_tick` |
+| `sync/interfaces.hpp`, `company/context.hpp` | `IStateHasher`, `IStatePatcher`, `ICompanyContext`: puste interfejsy pod v2 / Fazę 4 |
+
+Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika komend i zrzutu diffu, logiki połączenia (timeouty, heartbeat).
 
 ## 3. Przepływ danych (v1)
 
@@ -44,10 +62,10 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 
 | Zadanie dotyczy | Czytaj najpierw | Edytuj | Test |
 | :--- | :--- | :--- | :--- |
-| Ramki, handshake, serializacja | `docs/PROTOCOL.md` | `core/net/` | testy ramek w `tests/core/` |
-| Gniazda, `ITransport` | `docs/PROTOCOL.md` §1–2 | `core/net/transport`, `game_bridge/net/` | loopback w `tests/integration/` |
-| Kolejka komend, bariera | `docs/ARCHITECTURE.md` §3.3 | `core/lockstep/` | testy w `tests/core/` |
-| Sumy stanu, resync | `docs/PROTOCOL.md` §3.3, §6 | `core/sync/` | testy w `tests/core/` |
+| Ramki, handshake, serializacja | `docs/PROTOCOL.md` | `core/include/mf3/core/net/`, `core/src/` | `ctest -R "frame|protocol|handshake|byte_io"` |
+| Gniazda, `ITransport` | `docs/PROTOCOL.md` §1–2 | `game_bridge/net/` (interfejs w `core/net/transport.hpp`) | loopback z `tests/support/` |
+| Kolejka komend, bariera | `docs/ARCHITECTURE.md` §3.3 | `core/{include/mf3/core,src}/lockstep` | `ctest -R "sequencer|barrier|pacer|lockstep"` |
+| Sumy stanu, resync | `docs/PROTOCOL.md` §3.3, §6 | `core/{include/mf3/core,src}/sync` | `ctest -R state_sum` |
 | Nowy hook, cel runtime | `docs/ARCHITECTURE.md` §3.1, notatki w `docs/re_notes/` | `game_bridge/` (tabela celów, `symbol_resolver`) | kompilacja CI + test w grze |
 | Determinizm (`makeseed`, dryf) | `docs/ARCHITECTURE.md` §3.4 | `game_bridge/hooks/` | harness 2 instancji |
 | Firmy (Faza 4) | `docs/ARCHITECTURE.md` §3.6 | `core/company/`, `game_bridge/company/` | testy + sesja 2 firm |

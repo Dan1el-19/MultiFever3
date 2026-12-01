@@ -1,0 +1,317 @@
+#pragma once
+
+// Message structs and codecs for docs/PROTOCOL.md (v1). Every struct has
+//   static constexpr MsgType kType;
+//   void encode(ByteWriter&) const;
+//   static Result<T> decode(std::span<const std::uint8_t> payload);
+// decode() is strict: unknown enum values, oversized lengths/counts and
+// trailing bytes are errors.
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "mf3/core/net/byte_io.hpp"
+#include "mf3/core/net/frame.hpp"
+#include "mf3/core/types.hpp"
+
+namespace mf3::core {
+
+inline constexpr std::size_t kMaxPlayerName = 64;                   // bytes
+inline constexpr std::size_t kMaxMessageText = 512;                 // bytes, reject/disconnect text
+inline constexpr std::size_t kMaxCmdData = std::size_t{16} * 1024;  // bytes per command
+inline constexpr std::size_t kMaxBundleCommands = 4096;             // commands per TICK_BUNDLE
+inline constexpr std::size_t kMaxStateSums = 1024;                  // entries per STATE_SUM
+inline constexpr std::size_t kMaxResyncChunk =
+    std::size_t{256} * 1024;  // bytes of data per RESYNC_CHUNK
+
+// ---- Session ---------------------------------------------------------------
+
+struct HelloReq {
+  static constexpr MsgType kType = MsgType::HelloReq;
+  std::uint32_t game_build = 0;
+  std::uint32_t mf3_version = 0;  // major<<16 | minor<<8 | patch
+  Hash256 hook_set_sha256{};
+  Hash256 mod_set_sha256{};
+  std::string player_name;
+  std::uint32_t client_caps = 0;  // reserved, send 0, ignore unknown bits
+
+  void encode(ByteWriter& w) const;
+  static Result<HelloReq> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const HelloReq&, const HelloReq&) = default;
+};
+
+struct HelloAccept {
+  static constexpr MsgType kType = MsgType::HelloAccept;
+  ClientId client_id = 0;
+  CompanyId assigned_company_id = 0;
+  WorldNonce world_session_nonce = 0;
+  std::uint64_t lua_seed = 0;
+  std::uint32_t state_sum_interval_ticks = 0;
+  std::uint32_t tick_rate_hz = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<HelloAccept> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const HelloAccept&, const HelloAccept&) = default;
+};
+
+enum class RejectReason : std::uint16_t {
+  ProtoMismatch = 1,
+  BuildMismatch = 2,
+  HookHashMismatch = 3,
+  ModMismatch = 4,
+  ServerFull = 5,
+  FailClosed = 6,
+  BadHandshake = 7,
+};
+
+struct HelloReject {
+  static constexpr MsgType kType = MsgType::HelloReject;
+  RejectReason reason = RejectReason::BadHandshake;
+  std::string message;
+
+  void encode(ByteWriter& w) const;
+  static Result<HelloReject> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const HelloReject&, const HelloReject&) = default;
+};
+
+struct HeartbeatPing {
+  static constexpr MsgType kType = MsgType::HeartbeatPing;
+  std::uint64_t timestamp_us = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<HeartbeatPing> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const HeartbeatPing&, const HeartbeatPing&) = default;
+};
+
+struct HeartbeatPong {
+  static constexpr MsgType kType = MsgType::HeartbeatPong;
+  std::uint64_t echo_timestamp_us = 0;
+  Tick completed_tick = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<HeartbeatPong> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const HeartbeatPong&, const HeartbeatPong&) = default;
+};
+
+enum class DisconnectReason : std::uint16_t {
+  Normal = 1,
+  ProtoError = 2,
+  Timeout = 3,
+  ResyncFailed = 4,
+  HostShutdown = 5,
+  Kicked = 6,
+  FailClosedLocal = 7,
+};
+
+struct Disconnect {
+  static constexpr MsgType kType = MsgType::Disconnect;
+  DisconnectReason reason = DisconnectReason::Normal;
+  std::string message;
+
+  void encode(ByteWriter& w) const;
+  static Result<Disconnect> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const Disconnect&, const Disconnect&) = default;
+};
+
+// ---- Lockstep --------------------------------------------------------------
+
+// Raw u16 on the wire. 0 is invalid; unknown values are accepted by the codec
+// and answered with UnknownCmd by the sequencer.
+enum class CmdKind : std::uint16_t {
+  Invalid = 0,
+  ApiCmd = 1,
+};
+
+// Axis-aligned box {min_x, min_y, min_z, max_x, max_y, max_z} in Q24.8 (1/256 m).
+using BBoxQ8 = std::array<std::int32_t, 6>;
+
+struct CmdSubmit {
+  static constexpr MsgType kType = MsgType::CmdSubmit;
+  WorldNonce world_session_nonce = 0;
+  std::uint64_t client_seq = 0;
+  CompanyId acting_company_id = 0;
+  CmdKind cmd_kind = CmdKind::Invalid;
+  std::optional<BBoxQ8> bbox;
+  Bytes cmd_data;
+
+  void encode(ByteWriter& w) const;
+  static Result<CmdSubmit> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const CmdSubmit&, const CmdSubmit&) = default;
+};
+
+enum class CmdRejectReason : std::uint16_t {
+  None = 0,
+  OwnershipDenied = 1,
+  BboxConflict = 2,
+  InvalidNonce = 3,
+  UnknownCmd = 4,
+  ResyncInProgress = 5,
+  QueueFull = 6,
+};
+
+struct CmdAck {
+  static constexpr MsgType kType = MsgType::CmdAck;
+  std::uint64_t client_seq = 0;
+  bool accepted = false;
+  CmdRejectReason reject_reason = CmdRejectReason::None;  // None iff accepted
+  Tick scheduled_tick = 0;                                // 0 when rejected
+
+  void encode(ByteWriter& w) const;
+  static Result<CmdAck> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const CmdAck&, const CmdAck&) = default;
+};
+
+struct BundleCmd {
+  CompanyId acting_company_id = 0;
+  ClientId client_id = 0;
+  std::uint64_t client_seq = 0;
+  CmdKind cmd_kind = CmdKind::Invalid;
+  Bytes cmd_data;
+
+  friend bool operator==(const BundleCmd&, const BundleCmd&) = default;
+};
+
+// Commands apply at the start of `target_tick`. Ticks in (target_tick,
+// granted_tick] carry no commands. The client may complete ticks up to
+// granted_tick. v1 hosts send granted_tick == target_tick.
+struct TickBundle {
+  static constexpr MsgType kType = MsgType::TickBundle;
+  WorldNonce world_session_nonce = 0;
+  Tick target_tick = 0;
+  Tick granted_tick = 0;
+  std::vector<BundleCmd> cmds;
+
+  void encode(ByteWriter& w) const;
+  static Result<TickBundle> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const TickBundle&, const TickBundle&) = default;
+};
+
+struct TickDone {
+  static constexpr MsgType kType = MsgType::TickDone;
+  WorldNonce world_session_nonce = 0;
+  Tick completed_tick = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<TickDone> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const TickDone&, const TickDone&) = default;
+};
+
+// ---- Desync detection and resync ------------------------------------------
+
+struct SumEntry {
+  std::uint16_t sum_id = 0;
+  std::uint64_t value = 0;
+
+  friend bool operator==(const SumEntry&, const SumEntry&) = default;
+};
+
+struct StateSum {
+  static constexpr MsgType kType = MsgType::StateSum;
+  WorldNonce world_session_nonce = 0;
+  Tick tick = 0;
+  std::vector<SumEntry> sums;
+
+  void encode(ByteWriter& w) const;
+  static Result<StateSum> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const StateSum&, const StateSum&) = default;
+};
+
+struct DesyncNotice {
+  static constexpr MsgType kType = MsgType::DesyncNotice;
+  WorldNonce world_session_nonce = 0;
+  Tick tick = 0;
+  std::uint16_t sum_id = 0;  // first diverging sum
+
+  void encode(ByteWriter& w) const;
+  static Result<DesyncNotice> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const DesyncNotice&, const DesyncNotice&) = default;
+};
+
+enum class ResyncCodec : std::uint8_t {
+  ZstdFrame = 1,  // one zstd frame with content checksum
+};
+
+struct ResyncStart {
+  static constexpr MsgType kType = MsgType::ResyncStart;
+  std::uint64_t transfer_id = 0;
+  ResyncCodec codec = ResyncCodec::ZstdFrame;
+  std::uint64_t compressed_bytes = 0;
+  std::uint64_t uncompressed_bytes = 0;
+  WorldNonce new_world_session_nonce = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<ResyncStart> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ResyncStart&, const ResyncStart&) = default;
+};
+
+struct ResyncChunk {
+  static constexpr MsgType kType = MsgType::ResyncChunk;
+  std::uint64_t transfer_id = 0;
+  std::uint64_t byte_offset = 0;
+  Bytes data;  // at most kMaxResyncChunk
+
+  void encode(ByteWriter& w) const;
+  static Result<ResyncChunk> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ResyncChunk&, const ResyncChunk&) = default;
+};
+
+struct ResyncEnd {
+  static constexpr MsgType kType = MsgType::ResyncEnd;
+  std::uint64_t transfer_id = 0;
+
+  void encode(ByteWriter& w) const;
+  static Result<ResyncEnd> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ResyncEnd&, const ResyncEnd&) = default;
+};
+
+struct ResyncReady {
+  static constexpr MsgType kType = MsgType::ResyncReady;
+  std::uint64_t transfer_id = 0;
+  bool loaded_ok = false;
+
+  void encode(ByteWriter& w) const;
+  static Result<ResyncReady> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ResyncReady&, const ResyncReady&) = default;
+};
+
+struct ResyncAbort {
+  static constexpr MsgType kType = MsgType::ResyncAbort;
+  std::uint64_t transfer_id = 0;
+  DisconnectReason reason = DisconnectReason::ResyncFailed;
+
+  void encode(ByteWriter& w) const;
+  static Result<ResyncAbort> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ResyncAbort&, const ResyncAbort&) = default;
+};
+
+// ---- Helpers ---------------------------------------------------------------
+
+// Payload only (no frame header). TooLarge if a string/blob does not fit its
+// length prefix.
+template <class T>
+[[nodiscard]] Result<Bytes> encode_payload(const T& msg) {
+  Bytes out;
+  ByteWriter w(out);
+  msg.encode(w);
+  if (!w.ok()) {
+    return fail(Errc::TooLarge);
+  }
+  return out;
+}
+
+// Complete frame (16-byte header + payload).
+template <class T>
+[[nodiscard]] Result<Bytes> encode_message(
+    const T& msg, std::uint32_t max_payload = FrameLimits{}.established_max_payload) {
+  auto payload = encode_payload(msg);
+  if (!payload) {
+    return fail(payload.error());
+  }
+  return encode_frame(T::kType, *payload, max_payload);
+}
+
+}  // namespace mf3::core

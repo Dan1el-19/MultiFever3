@@ -40,6 +40,8 @@ Pierwsza ramka od klienta musi być `HELLO_REQ`, w ciągu 5 s od akceptacji TCP 
 
 ## 3. Typy wiadomości
 
+Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`): `player_name` ≤ 64 B, tekst w `HELLO_REJECT`/`DISCONNECT` ≤ 512 B, `cmd_data` ≤ 16 KiB, `TICK_BUNDLE` ≤ 4096 komend, `STATE_SUM` ≤ 1024 wpisów, `RESYNC_CHUNK.data` ≤ 256 KiB. Host nie przyjmuje komend ponad 4096 sztuk ani 512 KiB danych na tick (`QUEUE_FULL`), więc bundle zawsze mieści się w limicie ramki 1 MiB. `CMD_ACK`: `accepted = 1` wtedy i tylko wtedy, gdy `reject_reason = 0`. Wartości bool to dokładnie `0` lub `1`.
+
 ### 3.1. Sesja (`0x00xx`)
 
 | Kod | Nazwa | Kier. | Ładunek |
@@ -93,7 +95,7 @@ Pierwsza ramka od klienta musi być `HELLO_REQ`, w ciągu 5 s od akceptacji TCP 
 - `cmd_kind`: `0` zarezerwowane (nieprawidłowe), `1 = API_CMD` (nieprzezroczysta, serializowana komenda `api.cmd`). Format `cmd_data` oraz ewentualne dalsze rodzaje: **[DO WERYFIKACJI w spike'u: czy `api.cmd` da się owinąć w Lua, jakie są sygnatury komend]**.
 - `CMD_ACK.reject_reason` (gdy `accepted = 0`): `1 = OWNERSHIP_DENIED`, `2 = BBOX_CONFLICT`, `3 = INVALID_NONCE`, `4 = UNKNOWN_CMD`, `5 = RESYNC_IN_PROGRESS`, `6 = QUEUE_FULL`. Przy `accepted = 1` `reject_reason = 0`.
 - `scheduled_tick`: przy odrzuceniu `0`.
-- `TICK_BUNDLE` jest wysyłany dla każdego ticku (także pusty, `cmd_count = 0`). Komendy w bundlu wykonują się na `target_tick`. `granted_tick ≥ target_tick` to najwyższy tick, który klient może ukończyć bez kolejnego bundla (opóźnienie wejścia = `granted_tick - target_tick`, parametr hosta). Klient po dojściu do `granted_tick` wstrzymuje symulację przez oficjalne API gry i wznawia po następnym bundlu. Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1.
+- `TICK_BUNDLE` jest wysyłany dla każdego ticku (także pusty, `cmd_count = 0`). Komendy w bundlu wykonują się na początku `target_tick`. Ticki z przedziału `(target_tick, granted_tick]` nie mają komend, a klient może ukończyć tick `t` dopiero po odebraniu bundla z `target_tick ≤ t ≤ granted_tick`. Bundle muszą przychodzić bez luk: `target_tick` kolejnego bundla = `granted_tick + 1` poprzedniego. Host v1 wysyła `granted_tick = target_tick`; pole zarezerwowane pod grupowanie pustych ticków. Opóźnienie wejścia to parametr hosta: komenda przyjęta, gdy następny niewysłany tick to `T`, dostaje `scheduled_tick = T + input_delay_ticks`. Klient bez bundla dla następnego ticku wstrzymuje symulację przez oficjalne API gry i wznawia po następnym bundlu. Host nie wysyła bundla dalej niż `max_lead_ticks` przed najwolniejszym klientem (wg `TICK_DONE`). Brak PID: bariera ticków jest jedynym mechanizmem tempa w v1.
 - Komendy w bundlu są sortowane deterministycznie: `(acting_company_id, client_id, client_seq)` rosnąco.
 - Bundle o niezgodnym `world_session_nonce` klient odrzuca i zgłasza `DISCONNECT(PROTO_ERROR)`.
 
