@@ -64,16 +64,16 @@ Właściciel przygotował cztery pliki (`AGENTS`, `ENTRY`, `ARCHITECTURE`, `PROT
 
 ## 4. Plan etapów
 
-Plan ma sześć etapów. Etapy 1–3 są wykonane i zmergowane. Treść etapów 4–6 poniżej to propozycja spisana z architektury i faz (`docs/ARCHITECTURE.md` §7): **potwierdzić z właścicielem przed startem**.
+Plan ma sześć etapów, zaakceptowany przez właściciela. Kolejność trybów: najpierw wspólna firma, potem Separate Companies.
 
 | Etap | Zakres | Stan |
 | :--- | :--- | :--- |
 | 1 | Dokumenty v1 | zrobiony (PR #1) |
 | 2 | Szkielet repo, CMake, vcpkg, CI | zrobiony (PR #2) |
 | 3 | `core/`: ramki, handshake, sekwencer, bariera, sumy desyncu, interfejsy v2 | zrobiony (PR #3) |
-| 4 *(propozycja)* | Dokończenie `core/`: maszyna stanów sesji (heartbeat, timeouty z `PROTOCOL.md` §5), transfer save'a (chunkowanie, zstd z sumą kontrolną ramki), dziennik komend i zrzut diffu desyncu | nie zaczęty |
-| 5 *(propozycja)* | `game_bridge/` i `proxy/` jako szkielet kompilowany w CI na Windows: `version.dll` proxy, SafetyHook, `symbol_resolver` (fail-closed), WinSock2 `ITransport`, BCrypt `ISha256`, generator `target_table.gen.hpp` | nie zaczęty, wymaga wyników spike'u dla listy celów |
-| 6 *(propozycja)* | Integracja w grze: przechwycenie `api.cmd`, UI Host/Join w Teal, pomiar dryfu na 2 instancjach, sesja 2 graczy we wspólnej firmie; potem Separate Companies | wymaga Windows z legalną kopią gry |
+| 4 | Harness: host i klient na symulatorze gry (bez gry), z testami rozłączeń, desyncu i resyncu. Obejmuje dokończenie `core/`: maszynę stanów sesji (heartbeat, timeouty z `PROTOCOL.md` §5), transfer save'a (chunkowanie, zstd z sumą kontrolną ramki), dziennik komend i zrzut diffu desyncu | nie zaczęty |
+| 5 | Szkielety Windows budowane w CI: `version.dll` (proxy) i `mf3_bridge.dll` z rejestrem hooków w trybie fail-closed, jeszcze bez celów hooków | nie zaczęty |
+| 6 | Po spike'u na legalnej kopii gry: pomiar dryfu na 2 instancjach, potem hooki (tabela celów, `symbol_resolver`, przechwycenie `api.cmd`) i mod w Teal (UI Host/Join); sesja 2 graczy we wspólnej firmie, następnie Separate Companies | wymaga Windows z legalną kopią gry |
 
 Fazy produktu (DoD) są w `docs/ARCHITECTURE.md` §7: Faza 0 spike, Faza 1 szkielet i determinizm, Faza 2 lockstep ze wspólną firmą, Faza 3 desync i resync, Faza 4 Separate Companies.
 
@@ -83,7 +83,7 @@ Fazy produktu (DoD) są w `docs/ARCHITECTURE.md` §7: Faza 0 spike, Faza 1 szkie
 Instrukcja w `docs/SPIKE.md` (części A–D: tealdef, sonda Lua w grze, determinizm `pairs()`, analiza binarki w Ghidrze). Cel: rozstrzygnąć, czy komendy da się przechwytywać w Lua, czy `luai_makeseed` da się zahookować i jest potrzebny, jakie cele runtime trafią do tabeli celów.
 
 ### 5.2. Status
-Spike nie został wykonany w grze. Wymaga legalnej, czystej kopii TF3 na Windowsie: kopia o niejasnym pochodzeniu została odrzucona, a konfiguracja MPFever przy instalacji nie pasuje do pracy clean-room. Plan właściciela: wersja ze sklepu GOG (według właściciela bez DRM, co potwierdził na stronie sklepu; ja tego nie weryfikowałem). Przed częścią D przeczytać EULA (patrz 6.4).
+Spike nie został wykonany w grze. Wymaga legalnej, czystej kopii TF3 na Windowsie: kopia o niejasnym pochodzeniu została odrzucona, a konfiguracja MPFever przy instalacji nie pasuje do pracy clean-room. Plan: wersja ze sklepu GOG ([strona gry](https://www.gog.com/en/game/transport_fever_3): gra w sprzedaży, oznaczenie "DRM-free", sprawdzone 2026-12-01). Przed częścią D przeczytać EULA (patrz 6.4).
 
 ### 5.3. Wstępne wyniki z publicznej dokumentacji (niesprawdzone w grze)
 Źródło: oficjalna dokumentacja skryptowa TF3 (`wiki.transportfever3.com/script-doc/...`). Strony czytane przez narzędzie streszczające, dwie najdłuższe tylko częściowo.
@@ -137,8 +137,8 @@ ctest --preset linux-clang
 
 1. Zrecenzować i zmergować ten PR.
 2. Zdobyć legalną, czystą kopię TF3 na Windowsie (GOG) i wykonać spike wg `docs/SPIKE.md`. Przed częścią D przeczytać EULA. Wyniki zapisać w `docs/re_notes/` i zaktualizować tabele w `docs/ARCHITECTURE.md` §8 oraz sekcjach 5–6 tego dokumentu.
-3. Zatwierdzić zakres etapów 4–6 (sekcja 4) z właścicielem.
-4. Etap 4 (czysto chmurowy, można zacząć bez spike'u): maszyna stanów sesji, transfer save'a, dziennik komend. Po dodaniu zstd dopisać wersję do `vcpkg.json` i `THIRD_PARTY_LICENSES.txt` (wybrać licencję BSD-3-Clause).
+3. Etap 4 (czysto chmurowy, można zacząć bez spike'u): harness host + klient na symulatorze gry, maszyna stanów sesji, transfer save'a, dziennik komend. Po dodaniu zstd dopisać wersję do `vcpkg.json` i `THIRD_PARTY_LICENSES.txt` (wybrać licencję BSD-3-Clause).
+4. Etap 5 (chmura, CI na Windows): szkielety `version.dll` i `mf3_bridge.dll` z rejestrem hooków fail-closed, bez celów.
 5. Po spike'u: rozstrzygnąć Lua kontra hook natywny, listę celów runtime (nazwy RTTI, stringi asercji, funkcje Lua; bez offsetów) i `sum_id` do `STATE_SUM`.
 
 ## 9. Zasady pracy (skrót)
