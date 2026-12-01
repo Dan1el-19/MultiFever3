@@ -34,6 +34,36 @@ jobs:
       - name: Tests
         run: lua5.2 tests/lua/run.lua
 
+  powershell:
+    name: powershell (tools/mf3_dev)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: PSScriptAnalyzer (PowerShell 7)
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path tools/mf3_dev.ps1 -Settings tools/PSScriptAnalyzerSettings.psd1
+          if ($results) {
+            $results | Format-List RuleName, Severity, Line, Message | Out-String -Width 200 | Write-Host
+            exit 1
+          }
+
+      - name: Pester (PowerShell 7)
+        shell: pwsh
+        run: |
+          Install-Module -Name Pester -RequiredVersion 5.9.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.9.1
+          Invoke-Pester -Path tests/powershell -CI -Output Detailed
+
+      - name: Pester (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          Install-Module -Name Pester -RequiredVersion 5.9.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.9.1
+          Invoke-Pester -Path tests/powershell -CI -Output Detailed
+
   build:
     name: ${{ matrix.preset }}
     strategy:
