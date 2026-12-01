@@ -3,6 +3,8 @@ add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/mod_collect.cpp
+  src/mod_json.cpp
   src/reseed.cpp
   src/symbol_resolver.cpp)
 add_library(mf3::resolver ALIAS mf3_resolver)

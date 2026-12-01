@@ -30,6 +30,8 @@ add_executable(mf3_bridge_tests
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
   bridge/test_event_queue.cpp
+  bridge/test_mod_collect.cpp
+  bridge/test_mod_json.cpp
   bridge/test_reseed.cpp
   bridge/test_symbol_resolver.cpp)
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)

@@ -1,6 +1,6 @@
 # `mod_set_sha256` v2: mody, kolejność, DLC
 
-Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) jest gotowa i przetestowana; zbieranie danych w grze (`game_bridge/`) jest otwarte, bo kilka faktów nie jest ustalonych (sekcja 4).
+Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) i kolektor manifestu z dysku (`game_bridge/`) są gotowe i przetestowane; otwarte pozostaje **skąd w działającej grze wziąć listę aktywnych modów** (sekcja 4) oraz strumieniowy skrót plików przez BCrypt.
 
 Oznaczenia: **[GRA]** zaobserwowane w grze (logi spike'a), **[STAT]** analiza statyczna, **[NIEUSTALONE]** brak potwierdzenia.
 
@@ -19,7 +19,9 @@ Gracze z różnym zestawem, wersją, zawartością, kolejnością lub DLC dostaj
 | :--- | :--- | :--- |
 | Kanoniczne bajty i skrót (czysta funkcja) | `core/include/mf3/core/modset/mod_manifest.hpp`, `core/src/mod_manifest.cpp` | gotowe, testy `tests/modset/` |
 | SHA-256 | `ISha256` (BCrypt w `game_bridge/`, bez zmian) | istnieje |
-| Zebranie manifestu (lista modów, kolejność, DLC, pliki, skróty plików) | `game_bridge/` (nowy moduł, przenośne `std::filesystem`, testowalne w CI) | **niezrobione** (sekcja 4) |
+| Odnalezienie pakietów na dysku, wybór aktywnych, skrót plików → `ModSetManifest` | `game_bridge/include/mf3/bridge/mod_collect.hpp`, `mod_json.hpp` (biblioteka `mf3::resolver`, przenośne `std::filesystem`, testy `tests/bridge/test_mod_collect.cpp`, `test_mod_json.cpp`) | gotowe |
+| **Lista aktywnych modów** (kolejność + `modParams`) z wczytanego zapisu | do ustalenia (sekcja 4, pkt N1) | **niezrobione** |
+| Strumieniowy skrót pliku przez BCrypt (`IFileHasher`) | Windows, `game_bridge/` | **niezrobione** (jest `WholeFileHasher`: cały plik w pamięci, limit 256 MiB) |
 | Wpięcie skrótu do `HostHandshakeConfig` / `SessionConfig` | wołający dostaje `Hash256` z `mod_manifest_hash`; `core/net` i `net/` bez zmian | do zrobienia przy podpięciu |
 | Ostrzeżenie skanera przy starcie sesji | `tools/mod_scan` (biblioteka `mf3::modscan`) wołana z mostu | narzędzie gotowe, podpięcie otwarte |
 
@@ -50,23 +52,28 @@ Ten sam `id` jako mod i jako DLC daje inny skrót (osobne listy).
 
 ## 4. Co wiadomo, a co nie
 
-### Ustalone (z notatek spike'a, build 40444, GOG)
-- Trzy źródła w grze **[GRA]** (log `UpdateBaseFileSystemMods`): `BuiltInMods` (`<gra>\mods\release\<id>`), `DLC` (`<gra>\dlcs\<id>`), `UserMods` (`%APPDATA%\Transport Fever 3\mods\<folder>`). W GOG są dwa DLC: `urbangames_deluxe_upgrade_pack`, `urbangames_preorder_pack`.
-- Id w systemie plików gry to `modId_revision` (np. `mf3_spike_1`, `urbangames_tycoon_1`); DLC i część wbudowanych bez przyrostka **[GRA]**.
-- Pakiet ma `mod.json` (`modId`, `revision`, `severityAdd`, `severityRemove`, `visible`, `cosmetic`, skrypty `preRun/run/postRunScript`), `_metadata/modinfo.json`, `content/`; DLC dodatkowo `_content.json`, `maps/`, `tealdef/`, `texture_metadata_cache.lua`. Log: "Reading content cache from json for dir '.../content/'" **[GRA]**, więc `_content.json` to prawdopodobnie cache listy plików **[HIPOTEZA]**.
-- Wykrywanie DLC w kodzie gry idzie przez backend GOG Galaxy (`GalaxyUserProfileBackend::GetDlcMods`, `UserProfile::RefreshMods`) **[STAT]**.
-- Kolejność wierszy `new ModHubMod was installed` w logu **nie jest** kolejnością ładowania (wygląda na kolejność tablicy mieszającej) **[GRA, wniosek]**; nie używać jej jako kolejności.
-- Sandbox Lua: `io`, `loadfile`, `dofile`, `package.loadlib` nie istnieją; `os` ma tylko `clock`, `date`, `difftime`, `getenv`, `time` **[GRA]** (`docs/spike_40444.md` sekcja 3). Skaner ostrzega mimo to (mod może być pisany pod inny build lub kod martwy).
+Źródło: spike (`docs/spike_40444.md`, logi) i statyczna część testu modów (raport lokalnego agenta z 2026-12-01: `modset_40444_static.md`, dekompilacja `ghidra_modset.c`; surowe pliki u Daniela w `C:\Users\Daniel\mf3_re\modset\`, w repo ich nie ma).
 
-### Nieustalone (potrzebne od lokalnego agenta: `/mnt/project-files/modset/prompt_dla_lokalnego_agenta.md`)
-1. **Skąd brać listę aktywnych modów i ich kolejność w czasie gry**: plik (`settings.lua`? `profile.lua`? inny?), zapis gry, czy API Lua/natywne. Nie ma żadnej notatki o strukturze `settings.lua` w tym obszarze.
-2. Czy **kolejność ładowania** w ogóle istnieje jako ustawienie gracza (lista z priorytetami) i czy trafia do zapisu gry (wtedy wspólny zapis mógłby ją nieść).
-3. Co znaczy „aktywny” dla moda i dla DLC: sam fakt obecności folderu, wpis użytkownika, czy własność w GOG.
-4. **Parametry modów** (`allModParams`): gdzie są i w jakim formacie (do `params_sha256`).
-5. Które pliki pakietu liczyć (cała zawartość czy `mod.json` + `content/`; czy `_content.json` wystarcza zamiast skrótów każdego pliku; pliki generowane lokalnie, np. `texture_metadata_cache.lua`, mogą różnić się między maszynami).
-6. Znaczenie `revision` (czy gra używa go jako wersji i czy różni się od `modId` suffix).
+### Ustalone
+- **Prawda dla sesji = lista aktywnych modów wczytanego zapisu**, nie `settings.lua` **[STAT]**. Zapis `.sav` (zstd, po rozpakowaniu `tf**`, v605) ma uporządkowany wektor `GameModDesc` (`modId`, `modSource`, `modhubModId`, `name`, `severityRemove`) oraz zserializowaną mapę `modParams`. Gra loguje uporządkowaną listę dopiero przy wczytaniu zapisu (blok `+ Active mods:`). Przy równym `save_sha256` kolejność i parametry są więc z założenia identyczne; skrót nadal je zawiera (obrona w głębi), a realnie weryfikuje **zainstalowaną zawartość** i DLC.
+- `settings.lua` → `mainMenuState.activeModsState` (uporządkowana tablica) i `activeModsParamsState`: to wybór gracza w menu, **nie** źródło dla sesji. `profile.lua` listy modów nie trzyma.
+- Kolejność w UI jest ręczna (`moveMod`, numer pozycji, walidacja `loadBefore`) **[STAT]**.
+- Mapowanie `VFS`: `UserProfile::RefreshMods` → `UpdateBaseFileSystemMods` montuje **wszystkie** zainstalowane pakiety w kolejności tablicy mieszającej, niezależnie od aktywności; kolejność wierszy `new ModHubMod was installed` nie jest kolejnością ładowania **[STAT/GRA]**.
+- Trzy źródła **[GRA]**: wbudowane `<gra>\mods\release\<folder>` (13 szt.; **nie** są automatycznie aktywne, w próbnym zapisie aktywny był tylko `urbangames_no_costs_1`), DLC `<gra>\dlcs\<folder>`, mody użytkownika `%APPDATA%\Transport Fever 3\mods\<folder>`.
+- **DLC**: oba (`urbangames_deluxe_upgrade_pack`, `urbangames_preorder_pack`) mają w `mod.json` `"autoActivate": true`, `"cosmetic": true`, `"severityRemove": "Warning"` i są aktywne mimo „mod.io backend for Galaxy is disabled". Reguła kolektora: DLC aktywne = `autoActivate` albo wymienione w liście aktywnych.
+- **Id** = `modId` z `mod.json`. Przyrostek `_1` (`urbangames_tycoon_1`) jest wpisany ręcznie w `modId`; silnik go nie dokleja, kampania i DLC go nie mają. Wszystkie pakiety mają `"revision": 1`. Folder nie jest id (kolektor mapuje po `modId`).
+- **Pakiet**: stabilne `mod.json` + `content/`. Generowane/cache, wykluczone: `_content.json` (indeks ścieżek, rozmiarów i offsetów ZIP, bez skrótów; brak go w modach użytkownika), `texture_metadata_cache.lua`, globalny `%APPDATA%\Transport Fever 3\mods\texture_cache\` (folder bez `mod.json`, kolektor go pomija). Nie liczymy też `_metadata/`, `maps/`, `tealdef/`.
+- **Parametry modów**: mechanizm istnieje (`mod.json:params`), w instalacji używa go tylko `base\mod.json` (38 parametrów); trafiają do `settings.lua` (`activeModsParamsState`, klucz `""` = ustawienia bazowe gry) i do zapisu (`modParams`).
+- Sandbox Lua: `io`, `loadfile`, `dofile`, `package.loadlib` nie istnieją; `os` ma tylko `clock`, `date`, `difftime`, `getenv`, `time` **[GRA]**. Skaner ostrzega mimo to.
+- Skaner na prawdziwej instalacji: 28 plików, 0 ostrzeżeń w oficjalnych modach, 6 w `mf3_spike` (5× `MF3-S002`, 1× `MF3-S003`).
 
-Dopóki 1-5 nie są ustalone, kolektor w `game_bridge/` nie powstaje (żadnego zgadywania ścieżek i formatów).
+### Nieustalone
+- **N1. Jak w działającej grze odczytać listę aktywnych modów z wczytanego zapisu** (kolejność + `modParams`): parsowanie `.sav` (układ `GameModDesc` znany tylko z grubsza, offset `0x5d`, v605 jest wersją tego builda), przechwycenie bloku `+ Active mods:` (`0x32dc30`) albo odczyt struktury z pamięci. Do czasu rozstrzygnięcia `build_manifest` dostaje listę jako argument (`ActiveMod`).
+- N2. Kształt `modParams` w zapisie i jego kanoniczna postać: kolektor przyjmuje je jako nieprzejrzyste bajty (`ActiveMod::params`) i skraca SHA-256; dostawca listy musi dać postać identyczną u wszystkich (dla zapisu o równym `save_sha256` wystarczą bajty z samego zapisu).
+- N3. Czy lista `GameModDesc` w zapisie obejmuje DLC (`modSource`). Kolektor działa w obu przypadkach: wymienione DLC trafia do `dlcs`, nie do `mods`.
+- N4. Logika `GalaxyUserProfileBackend::Impl::GetDlcMods` (RTTI `0x3e9a523`) nie jest w pełni ustalona (w `.exe` brak `IsDlcInstalled`); wczytanie zapisu bez DLC: nie ustalono (tylko odczyt, bez ruszania plików gry).
+- N5. Wielkość pakietów: `WholeFileHasher` czyta cały plik do pamięci (limit 256 MiB na plik). Zawartość `content/` DLC nie była mierzona; strumieniowy skrót przez BCrypt jest do zrobienia, jeśli pliki są większe lub start sesji trwa za długo (nie mierzono).
+- N6. Test w grze (jedna sesja z innymi testami): czy skrót z dwóch instancji tej samej instalacji jest identyczny, i czy zmiana kolejności lub pliku daje `MOD_MISMATCH`.
 
 ## 5. Skaner modów (`tools/mod_scan`)
 
