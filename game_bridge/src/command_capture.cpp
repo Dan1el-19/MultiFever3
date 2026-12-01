@@ -67,6 +67,31 @@ void find_indirect(CommandSample& sample, std::span<const std::byte> bytes, bool
   }
 }
 
+// Copies what the vectors of the command data hold, within the budget.
+void copy_vectors(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
+                  ReadFn read) noexcept {
+  const auto data = std::span<const std::byte>(sample.data).first(kCommandTypeOffset);
+  for (std::size_t at = 0; at + 24 <= data.size() && sample.vectors_count < kMaxVectors; at += 8) {
+    const std::uint64_t begin = load_u64(data, at);
+    const std::uint64_t end = load_u64(data, at + 8);
+    const std::uint64_t capacity = load_u64(data, at + 16);
+    if (begin < 0x10000 || (begin & 3U) != 0 || (capacity >> 47U) != 0 || end <= begin ||
+        capacity < end || capacity - begin > kMaxSaneVector || begin - image_base < image_size) {
+      continue;
+    }
+    VectorCopy copy{.offset = static_cast<std::uint32_t>(at),
+                    .size = end - begin,
+                    .at = static_cast<std::uint32_t>(sample.vector_pool_used)};
+    const std::size_t wanted = std::min<std::uint64_t>(copy.size, kVectorBudget - copy.at);
+    if (wanted != 0 && read(begin, sample.vector_pool.data() + copy.at, wanted)) {
+      copy.copied = static_cast<std::uint32_t>(wanted);
+      sample.vector_pool_used += wanted;
+    }
+    sample.vectors[sample.vectors_count++] = copy;
+    at += 16;  // the loop adds the third pointer
+  }
+}
+
 void append_direct(std::string& out, std::string_view where, std::span<const std::byte> bytes,
                    std::span<const std::byte> image, std::uint64_t image_base) {
   for (std::size_t at = 0; at + 8 <= bytes.size(); at += 8) {
@@ -114,7 +139,10 @@ void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint6
   if (sample.command_read) {
     find_indirect(sample, sample.command, false, image_base, image_size, read);
   }
-  if (sample.data_read) find_indirect(sample, sample.data, true, image_base, image_size, read);
+  if (sample.data_read) {
+    find_indirect(sample, sample.data, true, image_base, image_size, read);
+    copy_vectors(sample, image_base, image_size, read);
+  }
 }
 
 std::string_view rtti_type_name(std::span<const std::byte> image, std::uint64_t image_base,
@@ -140,7 +168,7 @@ std::string_view rtti_type_name(std::span<const std::byte> image, std::uint64_t 
 std::string format_sample(const CommandSample& sample, std::span<const std::byte> image,
                           std::uint64_t image_base, std::uint32_t samples_per_key) {
   std::string out;
-  out.reserve(2 * kCommandDataSize + 2048);
+  out.reserve(2 * (kCommandDataSize + sample.vector_pool_used) + 4096);
   out += "add seq=" + std::to_string(sample.sequence);
   out += " tid=" + std::to_string(sample.thread);
   out += " caller=";
@@ -191,6 +219,14 @@ std::string format_sample(const CommandSample& sample, std::span<const std::byte
     } else {
       out += name;
     }
+    out += '\n';
+  }
+
+  for (const VectorCopy& copy : std::span(sample.vectors).first(sample.vectors_count)) {
+    out += "vector data+";
+    append_hex_number(out, copy.offset);
+    out += " size=" + std::to_string(copy.size) + " copied=" + std::to_string(copy.copied) + ' ';
+    append_hex_bytes(out, std::span(sample.vector_pool).subspan(copy.at, copy.copied));
     out += '\n';
   }
 

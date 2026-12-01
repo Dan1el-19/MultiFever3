@@ -61,6 +61,9 @@ CommandSample sample_of_fake_command() {
   put(g_heap, 0x1100, kImageBase + kVtableRva);
   put(g_heap, 0x1200 + 0x38, kHeapBase + 0x1100);
   put(g_heap, 0x1300, 0xAAAA);
+  put(g_heap, 0x100 + 0x40, kHeapBase + 0x1000);  // a vector member of the data
+  put(g_heap, 0x100 + 0x48, kHeapBase + 0x1010);
+  put(g_heap, 0x100 + 0x50, kHeapBase + 0x1020);
 
   CommandSample sample;
   sample.call = {
@@ -95,6 +98,10 @@ TEST_CASE("a command is copied with its data, vector and RTTI", "[command]") {
   CHECK(sample.vector_bytes == 32);
   CHECK(sample.callback_vtable == kImageBase + kVtableRva);
   CHECK(sample.progress[0] == 0xAAAA);
+  REQUIRE(sample.vectors_count == 1);
+  CHECK(sample.vectors[0].offset == 0x40);
+  CHECK(sample.vectors[0].size == 16);
+  CHECK(sample.vectors[0].copied == 16);
   REQUIRE(sample.indirect_count == 1);
   CHECK(sample.indirect[0].offset == 0x28);
   CHECK(sample.indirect[0].in_data);
@@ -104,7 +111,35 @@ TEST_CASE("a command is copied with its data, vector and RTTI", "[command]") {
   CHECK(text.find("vec count=2 8877665544332211") != std::string::npos);
   CHECK(text.find("rtti data+0x20 .?AUExample@CmdData@@") != std::string::npos);
   CHECK(text.find("rtti data+0x28 -> .?AUExample@CmdData@@") != std::string::npos);
+  CHECK(text.find("vector data+0x40 size=16 copied=16 8877665544332211") != std::string::npos);
   CHECK(text.find("\ndata 0000") != std::string::npos);
+}
+
+TEST_CASE("vector contents are copied only up to the budget", "[command]") {
+  g_heap.assign(0x10000, std::byte{0});
+  put(g_heap, 0x00, kHeapBase + 0x100);  // data
+  const auto vector = [](std::size_t at, std::uint64_t begin, std::uint64_t size) {
+    put(g_heap, 0x100 + at, begin);
+    put(g_heap, 0x100 + at + 8, begin + size);
+    put(g_heap, 0x100 + at + 16, begin + size);
+  };
+  vector(0x00, kHeapBase + 0x2000, 0x3000);
+  vector(0x18, kHeapBase + 0x6000, 0x3000);  // only the first 0x1000 fit
+  vector(0x30, kHeapBase + 0x9000, 0x100);   // nothing left
+  vector(0x48, 0x50000000, 0x100);           // unreadable
+  vector(0x60, kImageBase + 0x100, 0x20);    // inside the module: not a heap vector
+
+  CommandSample sample;
+  sample.call = {.command = kHeapBase};
+  capture_command(sample, kImageBase, 0x400, fake_read);
+
+  REQUIRE(sample.vectors_count == 4);
+  CHECK(sample.vectors[0].copied == 0x3000);
+  CHECK(sample.vectors[1].copied == kVectorBudget - 0x3000);
+  CHECK(sample.vectors[1].size == 0x3000);
+  CHECK(sample.vectors[2].copied == 0);
+  CHECK(sample.vectors[3].copied == 0);
+  CHECK(sample.vector_pool_used == kVectorBudget);
 }
 
 TEST_CASE("unreadable memory yields a marked sample, not a fault", "[command]") {

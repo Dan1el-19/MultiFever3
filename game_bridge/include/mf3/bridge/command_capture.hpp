@@ -24,7 +24,12 @@ constexpr std::size_t kCommandDataSize = 0x9C0;
 constexpr std::size_t kCommandTypeOffset = 0x9B8;
 // `Command` +8: std::vector with 16 byte elements.
 constexpr std::size_t kVectorElementSize = 16;
-constexpr std::size_t kMaxVectorElements = 16;
+constexpr std::size_t kMaxVectorElements = 64;
+// Contents of the std::vector members of the command data, one level deep: at
+// most this many bytes per command, from at most this many vectors. The largest
+// build command seen needed about 11 KB.
+constexpr std::size_t kVectorBudget = std::size_t{16} * 1024;
+constexpr std::size_t kMaxVectors = 64;
 // Object a captured pointer leads to, when its first qword points into the image.
 constexpr std::size_t kMaxIndirect = 64;
 constexpr std::uint8_t kUnknownType = 0xFF;
@@ -46,6 +51,15 @@ struct Indirect {
   std::uint32_t offset = 0;  // byte offset of the pointer
   bool in_data = false;      // in the variant data, otherwise in the Command
   std::uint64_t vtable = 0;  // first qword of the pointed-to object
+};
+
+// Something in the command data that looks like a non-empty std::vector: three
+// pointers begin <= end <= capacity outside the game module.
+struct VectorCopy {
+  std::uint32_t offset = 0;  // of the begin pointer in the variant data
+  std::uint64_t size = 0;    // end - begin in bytes
+  std::uint32_t at = 0;      // position of the copy in `vector_pool`
+  std::uint32_t copied = 0;  // 0 when unreadable or over the budget
 };
 
 struct CommandSample {
@@ -71,6 +85,11 @@ struct CommandSample {
 
   std::size_t indirect_count = 0;
   std::array<Indirect, kMaxIndirect> indirect{};
+
+  std::size_t vectors_count = 0;
+  std::array<VectorCopy, kMaxVectors> vectors{};
+  std::size_t vector_pool_used = 0;
+  std::array<std::byte, kVectorBudget> vector_pool{};
 };
 
 // Index of the active variant alternative, kUnknownType if unreadable.
