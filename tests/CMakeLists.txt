@@ -77,3 +77,14 @@ if(WIN32)
   endif()
   catch_discover_tests(mf3_activate_tests)
 endif()
+
+add_executable(mf3_syncbridge_tests
+  bridge/test_deferred_add.cpp
+  bridge/test_sync_ports.cpp
+  bridge/test_sync_runtime.cpp)
+target_link_libraries(mf3_syncbridge_tests PRIVATE mf3::syncbridge mf3_warnings
+  Catch2::Catch2WithMain)
+if(MINGW)
+  target_link_options(mf3_syncbridge_tests PRIVATE -static)
+endif()
+catch_discover_tests(mf3_syncbridge_tests)

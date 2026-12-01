@@ -124,8 +124,10 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     // The diagnostics and the experiments are off unless the config asks for them.
     const auto config = read_config();
     std::array<char, 128> line{};
-    std::snprintf(line.data(), line.size(), "config: log_commands=%d log_scripts=%d reseed=%d",
-                  config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0);
+    std::snprintf(line.data(), line.size(),
+                  "config: log_commands=%d log_scripts=%d reseed=%d sync=%d",
+                  config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0,
+                  static_cast<int>(config.sync));
     append_log(line.data());
     mf3::bridge::activate_extras(image, append_log, append_commands, config);
   }

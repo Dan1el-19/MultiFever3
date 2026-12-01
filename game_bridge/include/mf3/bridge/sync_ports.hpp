@@ -1,0 +1,148 @@
+#pragma once
+
+// The game side of the lockstep stitch (sync/include/mf3/sync/ports.hpp) as far as it can
+// be built on what is known about build 40444. Portable: the game is reached through
+// ISyncEnv, ReadFn and DeferredStore, so all of it is tested without the game.
+//
+// What is NOT here (needs a bridge to the game's Lua or more reverse engineering, see
+// docs/SYNC_DESIGN.md §11): encoding a command into the codec of mod/mf3_codec, executing a
+// command that came from another peer, freezing the simulation and stepping it exactly.
+
+#include <atomic>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+#include "mf3/bridge/deferred_add.hpp"
+#include "mf3/sync/ports.hpp"
+
+namespace mf3::bridge {
+
+// Command variant index of GameSetSpeed (command_layer_40444.md §3); data: int32 speedup at 0.
+constexpr std::uint8_t kGameSetSpeedType = 17;
+
+// What the runtime needs from the process around it.
+class ISyncEnv {
+ public:
+  virtual ~ISyncEnv() = default;
+  // GameTime.updateCount of the world, nothing when it cannot be read (no world, counter
+  // not learned yet). Must be callable from the UI thread.
+  [[nodiscard]] virtual std::optional<std::int64_t> update_count() noexcept = 0;
+  virtual void log(std::string_view line) noexcept = 0;
+  // The session's world nonce, once it is known (for the reseeding of the Lua generators).
+  virtual void world_nonce(std::uint64_t /*nonce*/) noexcept {}
+};
+
+// Player input comes from the UI thread (the spike saw every Add there, 14 of 14);
+// whatever calls Add from another thread is not player input and passes through, counted.
+// Until the UI thread is known every command counts as the player's (the conservative side).
+class UiThreadClassifier final : public mf3::sync::IOriginClassifier {
+ public:
+  using CurrentThreadFn = std::uint32_t (*)() noexcept;
+
+  explicit UiThreadClassifier(CurrentThreadFn current) noexcept : current_(current) {}
+
+  void set_ui_thread(std::uint32_t id) noexcept { ui_.store(id, std::memory_order_release); }
+  [[nodiscard]] std::uint32_t ui_thread() const noexcept {
+    return ui_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] std::uint64_t other_thread_calls() const noexcept {
+    return other_.load(std::memory_order_relaxed);
+  }
+
+  [[nodiscard]] mf3::sync::Origin classify(mf3::sync::EntryPoint entry,
+                                           const AddCall& call) noexcept override;
+
+ private:
+  CurrentThreadFn current_;
+  std::atomic<std::uint32_t> ui_{0};
+  std::atomic<std::uint64_t> other_{0};
+};
+
+enum class EncoderMode : std::uint8_t {
+  // Only what can be sent without a codec: GameSetSpeed (as a speed change). Every other
+  // command is refused (EncodeFailed), i.e. suppressed and reported, never run locally.
+  Strict,
+  // Every command is deferred and sent as an opaque ticket {type, token}. Meaningful only
+  // when nobody else executes the bundle (loopback): it tests the deferral.
+  Opaque,
+};
+
+class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
+ public:
+  NativeCommandEncoder(DeferredStore& store, ReadFn read, EncoderMode mode) noexcept
+      : store_(store), read_(read), mode_(mode) {}
+
+  [[nodiscard]] mf3::core::Result<mf3::sync::Encoded> encode(const AddCall& call,
+                                                             std::uint8_t type) override;
+
+ private:
+  DeferredStore& store_;
+  ReadFn read_;
+  EncoderMode mode_;
+};
+
+// Runs the commands of a bundle. A local one releases its deferred Add; one that came from
+// another peer cannot be rebuilt yet (no bridge to the codec) and fails, which the driver
+// folds into the exec digest, so it ends as a detected desync, not silently.
+class DeferredExecutor final : public mf3::sync::ICommandExecutor {
+ public:
+  explicit DeferredExecutor(DeferredStore& store) noexcept : store_(store) {}
+
+  [[nodiscard]] mf3::core::Result<void> execute(const mf3::core::BundleCmd& cmd,
+                                                const mf3::sync::ExecContext& ctx) override;
+
+  [[nodiscard]] std::uint64_t remote_refused() const noexcept { return remote_refused_; }
+
+ private:
+  DeferredStore& store_;
+  std::uint64_t remote_refused_ = 0;
+};
+
+// The mapping of lockstep ticks onto the game's clock, as far as it is a measurement.
+//
+// A tick is a round of the session and is NOT the game's update counter: while the game is
+// paused the counter stands still and the ticks go on (5 Hz), so commands of a paused tick
+// run at once, in the order of the sequencer. The game is not frozen or stepped by mf3
+// yet (free running), so a tick does not wait for the game: steps_finished() is always true.
+// Outside a pause every tick expects `steps` more updates; at the start of each such tick
+// the clock records how far the real counter is from the expected one (the drift), which
+// calibrates steps_per_tick_1x and shows how far free running is from lockstep.
+class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IStateSampler {
+ public:
+  static constexpr std::uint64_t kLogEverySteppedTicks = 25;
+
+  explicit GameClock(ISyncEnv& env) noexcept : env_(env) {}
+
+  void freeze() override;
+  [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
+  [[nodiscard]] bool steps_finished() const override { return true; }
+  void show_sim_state(bool paused, std::uint8_t speed) override;
+
+  // kLaneSimTick: the updates the session has asked for, the same on every peer by
+  // construction (the observed counter is not: the game is free running).
+  [[nodiscard]] std::vector<mf3::core::SumEntry> sample(mf3::core::Tick tick) override;
+
+  [[nodiscard]] std::uint64_t expected_updates() const noexcept { return expected_; }
+  [[nodiscard]] std::uint64_t stepped_ticks() const noexcept { return stepped_ticks_; }
+  [[nodiscard]] std::optional<std::int64_t> last_drift() const noexcept { return last_drift_; }
+  [[nodiscard]] std::int64_t max_abs_drift() const noexcept { return max_abs_drift_; }
+  // The counter went backwards: another world was loaded, the session is void.
+  [[nodiscard]] bool world_changed() const noexcept { return world_changed_; }
+  [[nodiscard]] bool paused() const noexcept { return paused_; }
+  [[nodiscard]] std::uint8_t speed() const noexcept { return speed_; }
+
+ private:
+  ISyncEnv& env_;
+  std::optional<std::int64_t> base_;
+  std::optional<std::int64_t> last_seen_;
+  std::uint64_t expected_ = 0;
+  std::uint64_t stepped_ticks_ = 0;
+  std::optional<std::int64_t> last_drift_;
+  std::int64_t max_abs_drift_ = 0;
+  bool world_changed_ = false;
+  bool paused_ = false;
+  std::uint8_t speed_ = 1;
+};
+
+}  // namespace mf3::bridge

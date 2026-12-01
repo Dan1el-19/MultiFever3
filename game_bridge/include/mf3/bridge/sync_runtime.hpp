@@ -1,0 +1,135 @@
+#pragma once
+
+// The lockstep stitch for one game process: owns the command gate, the deferral of Add,
+// the session (host, client or loopback) and the SyncDriver, and is driven from the UI
+// thread of the game (`pump`) and from the Add detour (`on_add`). Portable: all game
+// access goes through ISyncEnv, IAddOriginal, ReadFn and WriteFn.
+//
+// Threads. `on_add` runs on whichever thread calls Add (the UI thread, in practice) and
+// only touches the gate and the deferral store, which lock. Everything else, session and
+// driver included, runs inside `pump` on ONE thread: the UI thread, the one Add must be
+// called from, because executing a command releases the original Add.
+//
+// Lifecycle: WaitingForWorld (until the GameTime counter is readable) -> Connecting (host:
+// waits for the client, join: connects) -> Running -> Stopped. Stopped is final: the gate
+// goes back to pass-through and every pending command is released into the game, so the
+// game goes on as single player.
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "mf3/bridge/config.hpp"
+#include "mf3/bridge/deferred_add.hpp"
+#include "mf3/bridge/sync_ports.hpp"
+#include "mf3/net/session.hpp"
+#include "mf3/net/tcp_transport.hpp"
+#include "mf3/sync/command_gate.hpp"
+#include "mf3/sync/flight_recorder.hpp"
+#include "mf3/sync/sync_driver.hpp"
+
+namespace mf3::bridge {
+
+struct SyncOptions {
+  SyncMode mode = SyncMode::Loopback;
+  std::string address = "127.0.0.1";
+  std::uint16_t port = 27150;
+  bool intercept = false;  // host / join; loopback always intercepts
+  // Defer and send every command as an opaque ticket (loopback does so always). With a
+  // remote peer that peer cannot run them: for tests only.
+  bool opaque_commands = false;
+  std::uint32_t steps_per_tick_1x = 1;
+  std::uint32_t input_delay_ticks = 2;
+  std::uint32_t tick_rate_hz = 5;
+  std::uint32_t sum_interval_ticks = 25;
+  std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
+  std::uint32_t game_build = 40444;
+  std::uint32_t mf3_version = 0x00000100U;
+  // Take the sockets from here instead of TCP (tests): host / join side of one link.
+  std::unique_ptr<mf3::core::ITransport> prepared_stream;
+};
+
+enum class RuntimeState : std::uint8_t { WaitingForWorld, Connecting, Running, Stopped };
+
+struct RuntimeStatus {
+  RuntimeState state = RuntimeState::WaitingForWorld;
+  std::optional<mf3::core::Tick> last_tick;
+  mf3::sync::GateStats gate;
+  DeferredStats deferred;
+  std::size_t pending = 0;
+};
+
+class SyncRuntime {
+ public:
+  using CurrentThreadFn = UiThreadClassifier::CurrentThreadFn;
+
+  SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& original, ReadFn read,
+              WriteFn write, CurrentThreadFn current_thread);
+  ~SyncRuntime();
+  SyncRuntime(const SyncRuntime&) = delete;
+  SyncRuntime& operator=(const SyncRuntime&) = delete;
+  SyncRuntime(SyncRuntime&&) = delete;
+  SyncRuntime& operator=(SyncRuntime&&) = delete;
+
+  void set_ui_thread(std::uint32_t id) noexcept { classifier_.set_ui_thread(id); }
+
+  // The Add detour asks here. Never throws.
+  [[nodiscard]] mf3::sync::Verdict on_add(const AddCall& call) noexcept;
+
+  // UI thread only; `now` is a monotonic clock in milliseconds. Never throws.
+  void pump(mf3::sync::TimeMs now) noexcept;
+
+  // Ends the session now (UI thread). Pending commands run in the game.
+  void stop(std::string_view reason) noexcept;
+
+  [[nodiscard]] RuntimeStatus status() const;
+  [[nodiscard]] const GameClock& clock() const noexcept { return clock_; }
+  [[nodiscard]] const UiThreadClassifier& classifier() const noexcept { return classifier_; }
+  [[nodiscard]] const DeferredExecutor& executor() const noexcept { return executor_; }
+  [[nodiscard]] DeferredStore& store() noexcept { return store_; }
+  [[nodiscard]] mf3::sync::CommandGate& gate() noexcept { return gate_; }
+  [[nodiscard]] const mf3::sync::FlightRecorder& recorder() const noexcept { return recorder_; }
+  // The session objects, for diagnostics and tests (null until the session exists).
+  [[nodiscard]] mf3::net::LockstepHost* host() noexcept { return host_.get(); }
+  [[nodiscard]] mf3::net::LockstepClient* client() noexcept { return client_.get(); }
+
+ private:
+  void pump_world();
+  void pump_connecting(mf3::sync::TimeMs now);
+  void pump_running(mf3::sync::TimeMs now);
+  void start_loopback();
+  void start_host();
+  void start_join(mf3::sync::TimeMs now);
+  void begin_driver();
+  void handle(const mf3::sync::SyncEvent& event);
+  void log_status(mf3::sync::TimeMs now);
+  void say(const std::string& line) noexcept;
+
+  SyncOptions opt_;
+  ISyncEnv& env_;
+  ReadFn read_;
+  DeferredStore store_;
+  UiThreadClassifier classifier_;
+  NativeCommandEncoder encoder_;
+  DeferredExecutor executor_;
+  GameClock clock_;
+  mf3::sync::CommandGate gate_;
+  mf3::sync::FlightRecorder recorder_;
+
+  RuntimeState state_ = RuntimeState::WaitingForWorld;
+  bool in_pump_ = false;
+  std::optional<mf3::sync::TimeMs> next_attempt_;
+  std::optional<mf3::sync::TimeMs> last_status_;
+  bool begun_ = false;
+  std::uint32_t connect_attempts_ = 0;
+
+  std::unique_ptr<mf3::net::TcpListener> listener_;
+  std::unique_ptr<mf3::net::LockstepHost> host_;
+  std::unique_ptr<mf3::net::LockstepClient> client_;
+  bool client_loaded_ = false;
+  std::unique_ptr<mf3::sync::SyncDriver> driver_;
+};
+
+}  // namespace mf3::bridge

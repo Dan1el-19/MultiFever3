@@ -17,6 +17,7 @@
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/event_queue.hpp"
 #include "mf3/bridge/reseed.hpp"
+#include "mf3/bridge/sync_hook.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -65,6 +66,10 @@ struct State {
   ComponentGetter component_getter = nullptr;
   std::atomic<std::uint64_t> engine{0};
   std::atomic<std::int64_t> world_entity{-1};
+  // The sync runtime reads the counter on the UI thread, where the component must not be
+  // touched: the simulation thread publishes it here at every update (-1: not readable).
+  std::atomic<bool> publish_counter{false};
+  std::atomic<std::int64_t> published_updates{-1};
 
   // Reseeding. Atomics: written by the hooks (or the session), read by the writer.
   std::atomic<std::uint64_t> world_nonce{0};
@@ -190,6 +195,16 @@ void on_update(safetyhook::Context& context) noexcept {
   const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
   state.engine.store(context.rdx);
+  if (state.publish_counter.load(std::memory_order_relaxed) && state.component_getter != nullptr) {
+    const DWORD publish_error = GetLastError();
+    try {
+      const auto counters = read_game_time(state);
+      state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
+    } catch (...) {  // NOLINT: the game goes on
+      state.published_updates.store(-1, std::memory_order_release);
+    }
+    SetLastError(publish_error);
+  }
   // A few samples for comparing the counter with what the scripts see.
   if (state.component_getter != nullptr && calls % kSamplePeriod == 0 &&
       calls <= kSamplePeriod * kMaxSamples) {
@@ -714,6 +729,69 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
   }
 }
 
+core::Result<GameTimeTargets> activate_game_time_counter(
+    std::span<std::byte> image, LogFn log, const BuildFingerprint& expected_build) noexcept {
+  const auto stop = [&](core::Errc error, const char* what) {
+    report(log, "game time counter", error, what);
+    return core::fail(error);
+  };
+  try {
+    if (g_state == nullptr || !g_state->update_hook || g_state->game_time_hook ||
+        g_state->component_getter != nullptr) {
+      return stop(core::Errc::BadValue, "needs the script update hook, once, without reseed");
+    }
+    // The component layout is hard coded: read it only on the build it was checked on.
+    if (!matches_build(image, expected_build)) {
+      return stop(core::Errc::BadValue, "game build is not the one the layouts were checked on");
+    }
+    State& state = *g_state;
+    const char* step = "image";
+    const auto game_time = resolve_game_time_targets(image, &step);
+    if (!game_time) return stop(game_time.error(), step);
+    bool failed = false;
+    auto hook = make_hook(image.data() + game_time->changed_rva, on_game_time_changed, failed);
+    if (failed) return stop(core::Errc::BadValue, "hook could not be created");
+    state.world_entity.store(-1);
+    state.component_getter =
+        reinterpret_cast<State::ComponentGetter>(image.data() + game_time->getter_rva);
+    state.game_time_hook = std::move(hook);
+    if (!state.game_time_hook.enable()) {
+      state.game_time_hook = safetyhook::MidHook{};
+      state.component_getter = nullptr;
+      return stop(core::Errc::BadValue, "hook could not be enabled");
+    }
+    state.published_updates.store(-1);
+    state.publish_counter.store(true);
+    std::array<char, 200> line{};
+    std::snprintf(line.data(), line.size(),
+                  "game time counter ACTIVE: GameTimeChanged rva=0x%x getter rva=0x%x",
+                  game_time->changed_rva, game_time->getter_rva);
+    log(line.data());
+    return *game_time;
+  } catch (...) {
+    return stop(core::Errc::BadValue, "unexpected exception");
+  }
+}
+
+bool published_update_count_available() noexcept {
+  const State* state = g_state;
+  return state != nullptr && state->publish_counter.load() && state->component_getter != nullptr;
+}
+
+std::optional<std::int64_t> published_update_count() noexcept {
+  const State* state = g_state;
+  if (state == nullptr || !state->publish_counter.load(std::memory_order_relaxed)) {
+    return std::nullopt;
+  }
+  const std::int64_t value = state->published_updates.load(std::memory_order_acquire);
+  if (value < 0) return std::nullopt;
+  return value;
+}
+
+void publish_update_count() noexcept {
+  if (g_state != nullptr) g_state->publish_counter.store(true);
+}
+
 bool set_reseed_world_nonce(std::uint64_t nonce) noexcept {
   State* state = g_state;
   if (state == nullptr || !state->random_draw_hook) return false;
@@ -727,18 +805,26 @@ bool set_reseed_world_nonce(std::uint64_t nonce) noexcept {
 void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
                      const BridgeConfig& config) noexcept {
   if (!config.any()) return;
-  if (config.log_commands) {
+  const bool sync = config.sync != SyncMode::Off;
+  if (config.log_commands && !sync) {
     static_cast<void>(activate_command_log(image, log, sink));
   } else if (ensure_state(image, sink) == nullptr) {
     log("diagnostics DISABLED: writer thread");
     return;
+  } else if (config.log_commands) {
+    log("log_commands ignored: with sync the sync detour owns CommandList::Add");
   }
-  if (!config.log_scripts && !config.reseed) return;
+  if (!config.log_scripts && !config.reseed && !sync) return;
   const auto scripts = activate_script_log(image, log, config.log_scripts);
-  if (scripts && config.reseed) {
+  if (!scripts) return;
+  if (config.reseed) {
     // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
     static_cast<void>(activate_reseed(image, log, *scripts, 0));
+    if (sync) publish_update_count();
+  } else if (sync) {
+    static_cast<void>(activate_game_time_counter(image, log));
   }
+  if (sync) static_cast<void>(activate_sync(image, log, config));
 }
 
 void flush_command_log() noexcept {

@@ -86,3 +86,60 @@ Nie blokują zszycia; poprawiają dokładność.
 3. `IGameControl`: zamrożenie i `begin_steps(N)`; kalibracja `steps_per_tick_1x`.
 4. `IStateSampler` z lane z API Lua.
 5. Test: nagranie sesji i replay na tym samym zapisie; potem dwie instancje na localhost.
+
+## 11. Wpięcie w `mf3_bridge.dll`, etap A (stan: kod gotowy, testy w CI, **nie sprawdzone w grze**)
+
+Podstawa: `docs/re_notes/sync_spike_40444.md` (PR 12). Przełącznik w `mf3\config.txt`, **domyślnie wyłączony**: `sync=loopback|host|join` (inne wartości i brak klucza = wyłączone). Dodatkowe klucze: `sync_address` (join, domyślnie `127.0.0.1`), `sync_port` (27150), `sync_intercept=1` (host/join), `sync_steps_per_tick` (1), `sync_input_delay` (2).
+
+### 11.1. Co jest zrobione
+
+| Element | Gdzie | Uwagi |
+| :--- | :--- | :--- |
+| Detour `CommandList::Add` (SafetyHook `InlineHook`) | `game_bridge/src/sync_hook.cpp` | sygnatura `(list, wynik, Command, std::function, weak_ptr*)`; `Suppress` zwraca puste `*rdx` (null, bezpieczne dla 45 callerów). Cel z `resolve_command_list_add`, fail-closed: tylko build 40444 (odcisk PE), licznik `GameTime` musi być publikowany |
+| Odroczenie `Add` | `deferred_add.{hpp,cpp}` | `DeferredStore::take` przenosi bitowo `Command` (0x38 B), `std::function` (0x40 B, poprawka wskaźnika implementacji dla małych funktorów) i `weak_ptr<CmdProgress>`, zeruje źródła; `release` woła oryginalny `Add` (trampolina) na wątku UI w ticku z bundla |
+| Klasyfikator źródła | `UiThreadClassifier` | komenda z wątku UI = gracz; inny wątek = nie gracz (przechodzi do gry, licznik `other_thread`). Wątek UI = wątek największego widocznego okna procesu; do czasu ustalenia każda komenda to gracz |
+| Pętla na wątku UI | `sync_hook.cpp` | `SetWindowsHookEx(WH_GETMESSAGE)` na wątku UI + wątek pomocniczy budzący go `PostThreadMessage(WM_NULL)` co 10 ms (zlewane). `SyncDriver::pump` i `ReplayScope` działają na wątku UI, tam gdzie wolno wołać `Add` |
+| Enkoder | `NativeCommandEncoder` | `Strict`: tylko typ 17 (`speedup` jako `int32` @0, potwierdzone w grze) → `EncodedSpeed` → `SIM_CONTROL_REQ`; inne typy odrzucone (`EncodeFailed`: wstrzymane i zgłoszone, nigdy wykonane lokalnie). `Opaque` (loopback): każda komenda odroczona, na drut idzie bilet `{typ, token}` |
+| Wykonawca | `DeferredExecutor` | własna komenda: `release(token)`; cudza: błąd (wchodzi do `exec_digest`, więc kończy się wykrytym desyncem, nie po cichu) |
+| Zegar | `GameClock` | patrz 11.3 |
+| Licznik `updateCount` | `command_log.cpp` | wątek symulacji publikuje licznik przy każdym `Update` (atomik), UI go czyta; ta sama maszyneria co reseed (`activate_game_time_counter`, bez zapisów do gry). `sync≠off` wyłącza logger `Add` (`log_commands` ignorowane: detour sync jest jedynym hookiem na `Add`; statystyki w `bridge.log` co 30 s) |
+| Runtime | `sync_runtime.{hpp,cpp}` | `WaitingForWorld` → `Connecting` → `Running` → `Stopped` (końcowy: bramka wraca do pass-through, oczekujące komendy są wykonywane w grze, gra idzie dalej jak single player) |
+
+### 11.2. Tryby
+
+- `loopback`: jedna instancja, sesja tylko z lokalnym graczem. **Każda** komenda gracza przechodzi pełną drogę (wstrzymanie, sekwencer hosta, bundle, wykonanie odroczone), opóźniona o `input_delay` ticków (domyślnie 2 × 200 ms). Sprawdza detour i odroczenie bez drugiej gry; gra jest w pełni grywalna (także pauza i prędkość: to zwykłe komendy).
+- `host` / `join` bez `sync_intercept`: **sesja cieniowa**. Ticki, sumy (`sim_tick`, `exec_digest`), rejestrator; bramka w pass-through, komendy graczy wykonują się od razu. Mierzy mapowanie ticków na `updateCount` i zgodność dwóch instancji, nic nie zmienia w grze. Hashe handshake'u (zapis, hooki, mody) **nie są liczone** (zera po obu stronach; brak SHA-256 w moście): tylko sesje testowe.
+- `host` / `join` z `sync_intercept=1`: gracz jest przechwytywany; działa tylko prędkość/pauza (`SIM_CONTROL_REQ`), reszta jest wstrzymywana i zgłaszana w logu, dopóki nie ma mostu do kodeka (11.5). Gra nie wykonuje prędkości z sesji (11.5).
+
+Host czeka na jednego klienta (`max_clients = 1`), potem `begin()`; brak hot-join (v1).
+
+### 11.3. Pauza, tick i `updateCount` (uwaga z przeglądu, przyjęta)
+
+Tick lockstepu **nie jest** licznikiem gry. `GameTime.updateCount` w pauzie stoi, a ticki lecą dalej (5 Hz, `PROTOCOL.md`), więc:
+
+- komendy z bundla ticku w pauzie wykonują się od razu na początku ticku, w kolejności sekwencera (zakupy, edycja linii, budowa w pauzie; kolejność przydziału encji wynika z kolejności bundla, a nie z licznika gry). Nie ma osobnego licznika `pause_seq`: bundle ticku w pauzie robi to samo;
+- mapowanie tick → `updateCount` obowiązuje tylko poza pauzą: `GameClock::begin_steps` jest wołane tylko dla ticków z `steps > 0`; każdy taki tick oczekuje o `steps` więcej aktualizacji, a zegar zapisuje dryf (licznik rzeczywisty − oczekiwany) i loguje go co 25 ticków (`tickmap ...` w `bridge.log`). Dryf kalibruje `steps_per_tick_1x` (domyślnie 1: ok. 5 aktualizacji/s przy 1x w pomiarze spike'u, **do potwierdzenia**);
+- gra **nie jest** zamrażana ani krokowana przez mf3 (swobodny bieg): `steps_finished()` jest zawsze prawdą, tick nie czeka na grę (inaczej pauza gracza zakleszczyłaby sesję: ticki stałyby czekając na licznik, który w pauzie nie rośnie). Suma `sim_tick` to zatem liczba aktualizacji zamówionych przez sesję (taka sama u wszystkich z konstrukcji), a nie licznik rzeczywisty.
+- licznik cofnięty (wczytano inny zapis) kończy sesję (`world changed`). Wczytanie zapisu z większym licznikiem **nie jest** wykrywane (otwarte; docelowo sygnał z wczytania świata).
+
+Testy: `tests/bridge/test_sync_runtime.cpp` (`pause: ticks go on...`), `test_sync_ports.cpp` (zegar).
+
+### 11.4. Callback narzędzia budowy (uwaga z przeglądu, przyjęta)
+
+- **Narzędzie zamknięte lub zmienione między akcją a ticku:** `release` sprawdza licznik użyć bloku kontrolnego `weak_ptr<CmdProgress>` (MSVC: `_Uses` @+8). Wygasły = callback **nie jest wołany** (pusta `std::function`, `Add` obsługuje to jako brak callbacku), komenda wykonuje się, bo inni gracze ją wykonują. Pusty `weak_ptr` (brak bloku) to nie wygaśnięcie. Wyciek stanu lambdy w takim przypadku jest zamierzony (nie wołamy jej destruktora). **Założenie niezweryfikowane:** że `weak_ptr<CmdProgress>` rzeczywiście ginie razem z narzędziem, które czeka na wynik (spike §3.3 nie ustalił, co chroni callback).
+- **Komenda odrzucona** (host odmówił, błąd lokalny): zdarzenie `CommandRejected` → `release_failed`: zepsuta zostaje rewizja pierwszej encji w wektorze rewizji (`Command` +8, element 16 B), więc dispatcher gry widzi niezgodność rewizji, nie wykonuje komendy i zgłasza `success = 0` do callbacku (spike `command_layer_40444.md` §2, **[STAT]**, niezweryfikowane w grze). Komenda bez encji nie ma rewizji do zepsucia: jest porzucana, callback nie jest wołany (narzędzie może zostać w oczekiwaniu; potrzebne RE: gdzie narzędzie ustawia `+0x9e0`).
+- **Odrzucenie dopiero w `exec_tick`** (kolizja z budową drugiego gracza): komenda wykonuje się u wszystkich i u wszystkich kończy porażką po stronie gry (niezgodność rewizji lub kolizja w `Proposal`); `success = 0` trafia do callbacku z gry, bez udziału mf3.
+- Własność argumentów: zakładamy konwencję MSVC „wołany niszczy argumenty przekazane przez wartość" (spike §3.1). Gdyby było inaczej, wykonana komenda zostawia wyciek; nic nie jest niszczone dwa razy (źródła są wyzerowane). Wynik `Add` (wskaźnik na licznikowany blok 16 B) jest porzucany bez destruktora: mały wyciek na komendę z callbackiem.
+
+### 11.5. Czego nie ma (potrzebne ze spike'u, zatrzymano się zgodnie z `AGENTS.md` §2.2)
+
+1. **Most C++ ↔ Lua** (kodek `mod/mf3_codec` działa na obiektach Lua, hook widzi natywny `Command`): bez niego nie da się zakodować komend innych niż typ 17 do wysłania ani odtworzyć komendy innego gracza (`DeferredExecutor` odmawia). Potrzebne: `lua_State` stanu GUI i silnika, adresy `luaL_loadbufferx`/`lua_pcallk`/`lua_getglobal`/`lua_pushlstring` (kotwice stringów do ustalenia w Ghidrze) albo inny kanał (np. pliki `saveUserdata`/`loadUserdata`).
+2. **Zamrażanie i krokowanie symulacji** (`IGameControl.freeze/begin_steps` naprawdę): kandydat to komenda `GamePerformSimulationSteps` (typ 57) + pauza `GameSetSpeed(0)`, ale wymaga natywnego zbudowania `Command` (alokator gry dla `unique_ptr<variant>`) albo mostu z punktu 1. Alternatywa: blokada wątku symulacji w `GameScriptSystem::Update` na budżecie kroków; wymaga ustalenia kolejności dispatchera komend względem `Update` i momentu `Swap` bufora komend (wątek UI) względem ticku.
+3. **Zastosowanie prędkości/pauzy sesji w grze** (`show_sim_state` tylko loguje): ten sam brak konstruktora `Command`/mostu.
+4. **Sygnał wczytania świata** (dziś: licznik cofnięty).
+5. **Hashe handshake'u** (SHA-256 zapisu przez BCrypt, hash hooków, hash modów).
+6. Z przeglądu zewnętrznego (poza zakresem tego etapu, **otwarte**): (a) 12 z 63 typów komend jest poza kodekiem (`CMD_CODEC.md` §4–5: `GameSave`, `WorldBuildProposal`, część typów skryptowych/edytora) — przed pełnym testem trzeba sprawdzić w logu z gry (`log_commands=1` w jednym przebiegu), czy gracz w podstawowej rozgrywce nie wysyła żadnego z nich poza `Proposal`/`SimpleProposal` (finanse, tabor, stacje); (b) pula wątków skryptów Lua (10 wątków w pomiarze, `command_layer_40444.md` §5, §7): po podmianie `os.time/clock/date` i przechwycie `sendScriptEvent` sprawdzić przy cięższych modach, czy kolejność efektów skryptów jest zdeterminowana; FeverLink3 wymusza jednego workera (idea z zewnątrz, nie kopiujemy kodu).
+
+### 11.6. Wątki
+
+Detour wywołuje bramkę na wątku, który woła `Add` (UI). Runtime, sesja i `SyncDriver` żyją na wątku UI (pętla z 11.1); jedyne wejście z innych wątków to bramka i sklep odroczeń (mutexy). Wątek pomocniczy tylko budzi wątek UI i raz szuka okna gry. Jeśli okno gry nie zostanie znalezione, pętla nie startuje, sesja się nie zaczyna, a detour przepuszcza wszystko.
