@@ -34,23 +34,27 @@ Kolejność prac: spike na Windowsie → v1 ze wspólną firmą → Separate Com
 ### 3.1. Wstrzykiwanie i hooki (`proxy/`, `game_bridge/`)
 - `version.dll` ładuje `mf3_bridge.dll` i przekazuje eksporty do systemowego `version.dll`.
 - Hooki inline wyłącznie przez SafetyHook. Zydis jako zależność (vcpkg).
-- **Tabela celów** to mały, wygenerowany nagłówek (`target_table.gen.hpp`), bez offsetów i bez AOB. Zawiera tylko: nazwy klas RTTI, unikalne stringi asercji i nazwy funkcji Lua rozwiązywane w runtime. Wszystko inne wyznacza `symbol_resolver` przy starcie.
+- **Tabela celów** to mały, wygenerowany nagłówek (`target_table.gen.hpp`), bez offsetów i bez AOB. Zawiera tylko: nazwy klas RTTI, unikalne stringi asercji, nazwy funkcji Lua i nazwy importów z opisem kształtu funkcji, rozwiązywane w runtime. Wszystko inne wyznacza `symbol_resolver` przy starcie.
+- **Kotwice** (spike: `docs/spike_40444.md` §9):
+  - `CommandList`, `apply_command`, `ecs::Engine`, `ecs::ComponentManager`: główną kotwicą są xrefy stringów asercji i nazw funkcji (`Engine` i `ComponentManager` nie mają własnego RTTI). Tam, gdzie funkcja nie ma własnego stringu (`CommandList::Add`, dyspozytor), resolver dochodzi do niej od lambd `CGame` (RTTI) i od funkcji z asercją.
+  - `makeseed`: skan wywołań importu `_time64` w IAT i walidacja kształtu (dokładnie jeden bezpośredni caller, którego adres funkcja pobiera; to `lua_newstate`).
+- Resolver idzie po chained unwind info w `.pdata` do wpisu głównego. Każdy cel musi dać dokładnie jednego kandydata.
 - **Fail-closed:** jeśli którykolwiek krytyczny cel nie przejdzie walidacji, moduł blokuje Host/Join, loguje powód i pokazuje komunikat w UI. Zakaz cichego wyłączania pojedynczych hooków.
 - Hash aktywnych hooków trafia do handshake (sesja asymetryczna jest wykluczona).
-- Założenia **[DO WERYFIKACJI]**: RTTI w exe, Lua 5.2 jako runtime skryptów, możliwość owinięcia `api.cmd`, wydzielona funkcja `makeseed`.
+- Potwierdzone w spike'u (build 40444): RTTI w exe, Lua 5.2.2 statycznie, `makeseed` jako osobna funkcja. `api.cmd` da się owinąć w Lua, ale budowa gracza tamtędy nie przechodzi, więc przechwyt jest natywny.
 
 ### 3.2. Transport (`core/net`, `game_bridge/net`)
 - `ITransport` w `core/` (nieblokujący, bufory po stronie rdzenia). Implementacja WinSock2 w `game_bridge/`, implementacja gniazd BSD do testów w `tests/`.
 - Binarne ramkowanie w `docs/PROTOCOL.md`. Parsowanie ramek jest odporne na złośliwe dane (limity przed alokacją) i testowane fuzzowo.
 
 ### 3.3. Lockstep (`core/lockstep`)
-- Klient przechwytuje komendę gry i zamiast wykonać ją lokalnie wysyła `CMD_SUBMIT` do hosta.
+- Klient przechwytuje komendę gry natywnie na `CommandList::Add` (narzędzia budowy i `api.cmd` z interfejsu; komendy symulacji go omijają, potwierdzenie w grze do zrobienia) i zamiast wykonać ją lokalnie wysyła `CMD_SUBMIT` do hosta. Odtwarzanie budowy ze zdarzeń Lua odrzucone.
 - Host kolejkuje komendy, wyznacza tick, rozsyła `TICK_BUNDLE` (każdy tick). Wszyscy wykonują komendy w identycznej kolejności na `target_tick`.
 - Bariera: klient nie przekracza `granted_tick`, wstrzymanie przez oficjalne API gry.
 - Kolizje budowy: kolejność hosta rozstrzyga, silnik odrzuca drugi build. Callback Lua jest wstrzymany do wykonania komendy. Deduplikacja wyburzeń i przestrzenne bbox: v2.
 
 ### 3.4. Determinizm
-- `luai_makeseed`: zsynchronizowane ziarno z `HELLO_ACCEPT.lua_seed` (v1).
+- `luai_makeseed`: zsynchronizowane ziarno z `HELLO_ACCEPT.lua_seed` (v1). `pairs()` jest niedeterministyczne także między stanami Lua jednego procesu. Stały seed nie obejmuje kluczy hashowanych po adresie (tabele, userdata).
 - Pierwszy kod w grze to **pomiar dryfu** na 2 instancjach i 2 CPU. CORE-MATH i przekierowanie importów matematycznych dopiero, gdy pomiar pokaże dryf od `sin/cos/exp/log/pow`.
 - Żadnego niedeterministycznego kodu w ścieżce symulacji: zakaz `std::unordered_*` tam, gdzie kolejność iteracji wpływa na logikę lub hash.
 
@@ -106,7 +110,7 @@ Przy rozbieżności host zapisuje: dziennik komend z ostatnich N ticków i sumy 
 
 ## 7. Fazy i DoD
 
-- **Faza 0: spike (Windows).** DoD: wyniki `docs/SPIKE.md` w `docs/re_notes/`; decyzje: hook `api.cmd` w Lua vs natywnie, `makeseed`, lista celów runtime. Status: oczekuje na czystą instalację gry.
+- **Faza 0: spike (Windows).** DoD: wyniki `docs/SPIKE.md` w `docs/spike_40444.md`; decyzje: hook `api.cmd` w Lua vs natywnie, `makeseed`, lista celów runtime. Status: spike wykonany 2026-12-01, przechwyt komend natywny; proof of concept: proxy, bridge i hook `makeseed`.
 - **Faza 1: szkielet i determinizm.** DoD: `core/` buduje się w CI (Linux/Windows) z testami; proxy ładuje `mf3_bridge.dll`; `symbol_resolver` rozwiązuje cele z tabeli w trybie fail-closed; pomiar dryfu na 2 instancjach i 2 CPU; dziennik komend i zrzut diffu (5.3).
 - **Faza 2: lockstep, wspólna firma.** DoD: jedno TCP, handshake z hashami, lockstep z barierą, UI Host/Join (`tl check` = 0), grywalna sesja 2 graczy w jednej firmie.
 - **Faza 3: detekcja desyncu i resync.** DoD: `STATE_SUM`, resync pełnego save'a po wymuszonej rozbieżności, test na 2 instancjach.
@@ -114,16 +118,17 @@ Przy rozbieżności host zapisuje: dziennik komend z ostatnich N ticków i sumy 
 
 ## 8. Fakty niepotwierdzone
 
-| Fakt | Jak zweryfikować |
+| Fakt | Stan po spike'u (`docs/spike_40444.md`) |
 | :--- | :--- |
-| TF3 używa Lua 5.2 | spike C/D5 |
-| RTTI w exe (`ecs::Engine`, `ecs::ComponentManager`) | spike D3 |
-| `api.cmd` da się owinąć w Lua i przechodzą przez niego komendy UI | spike B |
-| `pairs()` niedeterministyczne między procesami | spike C |
-| `makeseed` wydzielona funkcja | spike D7 |
-| Rozmiar save'a, zakres współrzędnych świata | pomiar, tealdef |
-| Dryf matematyki między CPU | Faza 1 |
-| EULA vs reverse engineering | przeczytać przed analizą binarki |
+| TF3 używa Lua 5.2 | potwierdzone: 5.2.2 |
+| RTTI w exe | włączone; `ecs::Engine` i `ecs::ComponentManager` bez własnego RTTI |
+| `api.cmd` da się owinąć w Lua i przechodzą przez niego komendy UI | częściowo: akcje interfejsu tak, budowa drogi nie |
+| `pairs()` niedeterministyczne między procesami | potwierdzone |
+| `makeseed` wydzielona funkcja | potwierdzone (analiza statyczna) |
+| Budowy z C++ i `api.cmd` przechodzą przez `CommandList::Add` | analiza statyczna; test w grze otwarty |
+| Rozmiar save'a, zakres współrzędnych świata | częściowo: mała nowa mapa 18,7 MB |
+| Dryf matematyki między CPU | otwarte, Faza 1 |
+| EULA vs reverse engineering | brak zapisu w EULA zaszytej w grze; właściciel zezwolił (nie jest to porada prawna) |
 
 ## 9. v2 (poza zakresem)
 

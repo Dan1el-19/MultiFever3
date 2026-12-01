@@ -7,7 +7,7 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 0. `docs/HANDOFF.md`: stan prac, historia decyzji, plan, ryzyka, kolejne kroki.
 1. `AGENTS.md`: zakazy, clean-room, build.
 2. Ten plik: znajdź zadanie w tabeli routingu (sekcja 4).
-3. Specyfikacje: `docs/ARCHITECTURE.md` (decyzje, fazy), `docs/PROTOCOL.md` (ramki), `docs/SPIKE.md` (fakty do weryfikacji w grze).
+3. Specyfikacje: `docs/ARCHITECTURE.md` (decyzje, fazy), `docs/PROTOCOL.md` (ramki), `docs/SPIKE.md` (plan spike'a), `docs/spike_40444.md` (wyniki).
 
 ## 2. Mapa modułów
 
@@ -44,7 +44,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika ko
 ```text
 [UI w grze (Teal)] → akcja gracza → komenda api.cmd
         │
-        ▼ (game_bridge: przechwycenie komendy [DO WERYFIKACJI: owinięcie w Lua])
+        ▼ (game_bridge: natywny przechwyt na CommandList::Add, docs/spike_40444.md §8)
 [CMD_SUBMIT] ──TCP──► HOST (sekwencer): kolejkowanie, tick, bbox
                           │
         ◄── TICK_BUNDLE (każdy tick: komendy + granted_tick) ──┘
@@ -75,7 +75,7 @@ Nie ma jeszcze: maszyny stanu transferu save'a (chunkowanie, zstd), dziennika ko
 
 ## 5. Kontrakty między warstwami
 
-1. **Tabela celów:** wygenerowany nagłówek `game_bridge/include/mf3/bridge/target_table.gen.hpp` (generator w `tools/ghidra/`). Zawiera wyłącznie nazwy klas RTTI, stringi asercji i nazwy funkcji Lua. Bez offsetów i AOB, bez parsera JSON. `symbol_resolver` weryfikuje każdy cel w runtime, błąd = fail-closed.
+1. **Tabela celów:** wygenerowany nagłówek `game_bridge/include/mf3/bridge/target_table.gen.hpp` (generator w `tools/ghidra/`). Zawiera wyłącznie nazwy klas RTTI, stringi asercji, nazwy funkcji Lua oraz nazwy importów z opisem kształtu funkcji. Bez offsetów i AOB, bez parsera JSON. `symbol_resolver` weryfikuje każdy cel w runtime, błąd = fail-closed.
 2. **`mf3_native` (C++ ↔ Teal):** jedna tabela modułowa `require("mf3_native")`. Każda funkcja ma typy w `mod/tealdef/mf3_native.d.tl`. Funkcje nie rzucają wyjątków, zwracają `(wynik, err_msg)`.
 3. **Protokół:** jedno połączenie TCP, `docs/PROTOCOL.md`. Handshake niesie `game_build`, `mf3_version`, hash aktywnych hooków i hash zestawu modów.
 

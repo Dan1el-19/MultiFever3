@@ -102,7 +102,10 @@ Spike został wykonany raz w grze (wyniki wstępne w 5.4), ale na kopii, która 
 | Sieć | brak API w indeksie; transport prawdopodobnie natywnie (`game_bridge/`) lub osobny proces; pomysł: pliki przez `saveUserdata`/`loadUserdata` jako łącznik | hipoteza |
 | Determinizm | nieopisany | nieznane |
 
-### 5.4. Wstępne wyniki spike'a w grze (do powtórzenia na czystej kopii z GOG)
+### 5.4. Spike na czystej kopii GOG (wykonany)
+Wyniki i decyzje: `docs/spike_40444.md`. Poniższa tabela to wcześniejsze, wstępne wyniki; nieaktualny jest wiersz o `sendCommand` (wywoływalna tabela, da się ją owinąć, ale budowa gracza tamtędy nie przechodzi).
+
+### 5.5. Wstępne wyniki (archiwalne)
 Wyniki z jednego uruchomienia sondy; nie traktować jako ostatecznych do czasu powtórki.
 
 | Pytanie | Wynik |
