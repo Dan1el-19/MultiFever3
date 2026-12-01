@@ -181,9 +181,10 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     const std::array<std::uint64_t, 2> closure{0,
                                                reinterpret_cast<std::uint64_t>(generator.data())};
     const auto before = generator;
-    const volatile VoidFn callback = reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
+    const volatile VoidFn script_callback =
+        reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
     const volatile VoidFn random = reinterpret_cast<VoidFn>(module.data() + kRandomCall);
-    callback(const_cast<std::uint64_t*>(arguments.data()));
+    script_callback(const_cast<std::uint64_t*>(arguments.data()));
     random(const_cast<std::uint64_t*>(closure.data()));
     random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
     flush_command_log();
