@@ -13,7 +13,7 @@ Status: szkic przed testem w grze. Oznaczenia: **[GRA]** zaobserwowane w grze, *
 
 Menu Hostuj/Dołącz nie może być w menu głównym. Przyjęty układ v1:
 
-1. Obaj gracze wczytują ten sam zapis zwykłym "Wczytaj" (v1 startuje ze wspólnego zapisu, `save_sha256`, `docs/PROTOCOL.md` §2).
+1. Obaj gracze wczytują ten sam zapis zwykłym "Wczytaj" (v1 startuje ze wspólnego zapisu, `save_sha256`, `docs/PROTOCOL.md`, opis `save_sha256`).
 2. Po wejściu do gry rozszerzenie otwiera okno `MF3` (singleton) w stanie `idle`.
 3. Host: `Hostuj` (port). Klient: `Dołącz` (IP, port). Dalej lobby, `Start`, gra.
 4. Fallback i automatyzacja testów: `mf3\config.txt` (`sync=loopback|host|join`, PR 14), bez UI.
