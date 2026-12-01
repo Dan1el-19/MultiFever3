@@ -1,11 +1,14 @@
 #include "mf3/bridge/symbol_resolver.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
 #include <string_view>
 #include <vector>
+
+#include "mf3/bridge/command_capture.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -19,9 +22,21 @@ constexpr std::uint32_t kExecutable = 0x20000000;
 constexpr int kMaxUnwindChain = 32;
 // x64 opcodes and ModRM bytes; typed so they convert to uint8_t without warnings.
 constexpr std::uint8_t kCallRel32 = 0xE8;
+constexpr std::uint8_t kJmpRel32 = 0xE9;
 constexpr std::uint8_t kGroup5 = 0xFF;
 constexpr std::uint8_t kCallRipMemory = 0x15;
 constexpr std::uint8_t kJmpRipMemory = 0x25;
+// A `boost::function` thunk is a few instructions: its jump starts this close.
+constexpr std::uint32_t kMaxThunkPrefix = 15;
+constexpr std::string_view kAddLambdaName = "CommandList::Add::<lambda_1>::operator ()";
+constexpr std::string_view kCrossCheckFile = "Bulldozer.cpp";
+constexpr std::string_view kScriptDescLookup =
+    "ResTypeRep<struct GameScriptDesc,int>::FindExisting";
+constexpr std::string_view kThreadPoolFile = "framework/core/ThreadPool.h";
+constexpr std::string_view kScriptCallbackMarker = "UseFunctionAndCallScriptCreateParamFn";
+constexpr std::string_view kScriptRepFile = "ScriptRep.cpp";
+// Slot of `_Do_call` in the vtable of a std::function implementation.
+constexpr std::uint64_t kDoCallSlotOffset = 16;
 
 // Bounds-checked little-endian reads; out of range reads yield nothing.
 class Image {
@@ -80,6 +95,7 @@ struct RuntimeFunction {
 
 struct Layout {
   std::vector<Range> code;
+  std::vector<Range> data;  // every non-executable section
   std::uint32_t import_dir = 0;
   std::uint32_t exception_dir = 0;
   std::uint32_t exception_size = 0;
@@ -101,12 +117,13 @@ Result<Layout> parse_headers(const Image& image) {
   for (std::uint16_t i = 0; i < sections; ++i) {
     const std::uint64_t header = optional + optional_size + 40ULL * i;
     if (!image.read(header, 40)) return fail(Errc::BadValue);
-    if ((image.u32(header + 36) & kExecutable) == 0) continue;
+    const bool executable = (image.u32(header + 36) & kExecutable) != 0;
     const std::uint64_t begin = image.u32(header + 12);
     const std::uint64_t end = std::min<std::uint64_t>(begin + image.u32(header + 8), image.size());
     if (begin < end) {
-      layout.code.push_back(
-          {.begin = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(end)});
+      (executable ? layout.code : layout.data)
+          .push_back(
+              {.begin = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(end)});
     }
   }
   return layout;
@@ -218,7 +235,323 @@ bool takes_address_of(const Image& image, const std::vector<Range>& body, std::u
   return false;
 }
 
+// RVAs of the NUL terminated strings in the data sections for which `match`
+// holds and that contain `needle`.
+template <class Match>
+std::set<std::uint32_t> find_strings(std::span<const std::byte> bytes, const Layout& layout,
+                                     std::string_view needle, Match match) {
+  std::set<std::uint32_t> found;
+  const std::string_view all(reinterpret_cast<const char*>(bytes.data()),  // NOLINT: bytes as text
+                             bytes.size());
+  for (const Range& range : layout.data) {
+    const std::string_view section = all.substr(range.begin, range.end - range.begin);
+    for (auto at = section.find(needle); at != std::string_view::npos;
+         at = section.find(needle, at + 1)) {
+      std::size_t start = at;
+      while (start > 0 && section[start - 1] != '\0') --start;
+      const std::size_t end = section.find('\0', at);
+      if (end == std::string_view::npos) break;
+      if (match(section.substr(start, end - start))) {
+        found.insert(range.begin + static_cast<std::uint32_t>(start));
+      }
+    }
+  }
+  return found;
+}
+
+// Functions that take the address of one of `targets` with `lea`.
+std::set<std::uint32_t> functions_taking(const Image& image, const Layout& layout,
+                                         const Functions& functions,
+                                         const std::set<std::uint32_t>& targets) {
+  std::set<std::uint32_t> owners;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 7 <= range.end; ++at) {
+      if (image.u8(at + 1) != 0x8D) continue;
+      const std::uint8_t rex = image.u8(at);
+      if ((rex != 0x48 && rex != 0x4C) || (unsigned{image.u8(at + 2)} & 0xC7U) != 0x05U) continue;
+      if (!targets.contains(image.rel32_target(static_cast<std::uint32_t>(at + 3)))) continue;
+      if (const auto owner = functions.owner(static_cast<std::uint32_t>(at))) owners.insert(*owner);
+    }
+  }
+  return owners;
+}
+
+// Sites of `call rel32` and `jmp rel32` to `target`.
+std::vector<std::uint32_t> branches_to(const Image& image, const Layout& layout,
+                                       std::uint32_t target) {
+  std::vector<std::uint32_t> sites;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      if (image.rel32_target(rva + 1) == target) sites.push_back(rva);
+    }
+  }
+  return sites;
+}
+
+// Other functions with a direct call or tail jump to `target`.
+std::set<std::uint32_t> callers_of(const Image& image, const Layout& layout,
+                                   const Functions& functions, std::uint32_t target) {
+  std::set<std::uint32_t> callers;
+  for (const std::uint32_t site : branches_to(image, layout, target)) {
+    const auto owner = functions.owner(site);
+    if (owner && *owner != target) callers.insert(*owner);
+  }
+  return callers;
+}
+
+// For each of `targets`, the functions with a direct call or tail jump to it.
+std::map<std::uint32_t, std::set<std::uint32_t>> callers_of_each(
+    const Image& image, const Layout& layout, const Functions& functions,
+    const std::set<std::uint32_t>& targets) {
+  std::map<std::uint32_t, std::set<std::uint32_t>> callers;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      const std::uint32_t target = image.rel32_target(rva + 1);
+      if (!targets.contains(target)) continue;
+      const auto owner = functions.owner(rva);
+      if (owner && *owner != target) callers[target].insert(*owner);
+    }
+  }
+  return callers;
+}
+
+// The single element of `candidates`; NotFound or Ambiguous otherwise.
+template <class Container>
+Result<std::uint32_t> only(const Container& candidates) {
+  if (candidates.empty()) return fail(Errc::NotFound);
+  if (candidates.size() > 1) return fail(Errc::Ambiguous);
+  return std::uint32_t{*candidates.begin()};
+}
+
 }  // namespace
+
+core::Result<CommandAddTargets> resolve_command_list_add(std::span<const std::byte> bytes,
+                                                         std::uint64_t image_base,
+                                                         const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  const auto names = find_strings(bytes, *layout, kAddLambdaName,
+                                  [](std::string_view s) { return s == kAddLambdaName; });
+  const auto lambda = only(functions_taking(image, *layout, functions, names));
+  if (!lambda) return stop(lambda.error(), "lambda name string");
+
+  const auto jump = only(branches_to(image, *layout, *lambda));
+  if (!jump) return stop(jump.error(), "jump to the lambda");
+
+  // Pointers in the data sections to the thunk that ends in that jump.
+  std::vector<std::uint32_t> slots;
+  for (const Range& range : layout->data) {
+    const std::uint64_t first = (std::uint64_t{range.begin} + 7) & ~std::uint64_t{7};
+    for (std::uint64_t at = first; at + 8 <= range.end; at += 8) {
+      const std::uint64_t pointed = image.u64(at) - image_base;
+      if (pointed <= *jump && *jump - pointed <= kMaxThunkPrefix) {
+        slots.push_back(static_cast<std::uint32_t>(at));
+      }
+    }
+  }
+  const auto slot = only(slots);
+  if (!slot) return stop(slot.error(), "pointer to the thunk");
+  if (*slot < 8) return stop(Errc::NotFound, "pointer to the thunk");
+
+  // The invoker is the second field of the vtable; code refers to the first.
+  const auto builder = only(functions_taking(image, *layout, functions, {*slot - 8}));
+  if (!builder) return stop(builder.error(), "function using the vtable");
+  const auto wrapper = only(callers_of(image, *layout, functions, *builder));
+  if (!wrapper) return stop(wrapper.error(), "caller of the vtable user");
+  const auto add = only(callers_of(image, *layout, functions, *wrapper));
+  if (!add) return stop(add.error(), "caller of the caller");
+  if (*add == *lambda || *add == *builder || *add == *wrapper) {
+    return stop(Errc::NotFound, "call chain loops");
+  }
+
+  const auto callers = callers_of(image, *layout, functions, *add);
+  if (callers.size() < kMinAddCallers) return stop(Errc::NotFound, "too few callers");
+
+  const auto paths = find_strings(bytes, *layout, kCrossCheckFile, [](std::string_view s) {
+    if (!s.ends_with(kCrossCheckFile)) return false;
+    if (s.size() == kCrossCheckFile.size()) return true;
+    const char before = s[s.size() - kCrossCheckFile.size() - 1];
+    return before == '\\' || before == '/';
+  });
+  const auto bulldozer = functions_taking(image, *layout, functions, paths);
+  if (std::ranges::none_of(bulldozer, [&](std::uint32_t f) { return callers.contains(f); })) {
+    return stop(Errc::NotFound, "no Bulldozer.cpp function calls it");
+  }
+
+  return CommandAddTargets{.add_rva = *add,
+                           .lambda_rva = *lambda,
+                           .callers = static_cast<std::uint32_t>(callers.size())};
+}
+
+core::Result<ScriptTargets> resolve_script_targets(std::span<const std::byte> bytes,
+                                                   const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  const auto equals = [](std::string_view expected) {
+    return [expected](std::string_view s) { return s == expected; };
+  };
+  const auto lookup = only(
+      functions_taking(image, *layout, functions,
+                       find_strings(bytes, *layout, kScriptDescLookup, equals(kScriptDescLookup))));
+  if (!lookup) return stop(lookup.error(), "script lookup string");
+  const auto pool_users = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kThreadPoolFile,
+                   [](std::string_view s) { return s.ends_with(kThreadPoolFile); }));
+
+  // Update -> (the loop starter, which refers to ThreadPool.h) -> the loop -> the
+  // script runner, each with exactly one caller.
+  const auto of_lookup = callers_of_each(image, *layout, functions, {*lookup});
+  const auto lookup_callers = of_lookup.find(*lookup);
+  if (lookup_callers == of_lookup.end()) return stop(Errc::NotFound, "callers of the lookup");
+  const std::set<std::uint32_t>& runners = lookup_callers->second;
+  const auto runner_callers = callers_of_each(image, *layout, functions, runners);
+  std::set<std::uint32_t> loops;
+  for (const auto& [runner, callers] : runner_callers) {
+    if (callers.size() == 1) loops.insert(*callers.begin());
+  }
+  const auto loop_callers = callers_of_each(image, *layout, functions, loops);
+  std::vector<std::uint32_t> found;  // runner
+  std::uint32_t starter = 0;
+  for (const auto& [runner, callers] : runner_callers) {
+    if (callers.size() != 1) continue;
+    const auto starters = loop_callers.find(*callers.begin());
+    if (starters == loop_callers.end() || starters->second.size() != 1) continue;
+    if (!pool_users.contains(*starters->second.begin())) continue;
+    found.push_back(runner);
+    starter = *starters->second.begin();
+  }
+  const auto runner = only(found);
+  if (!runner) return stop(runner.error(), "script runner chain");
+  const auto update_callers = callers_of_each(image, *layout, functions, {starter});
+  const auto update_found = update_callers.find(starter);
+  if (update_found == update_callers.end()) {
+    return stop(Errc::NotFound, "caller of the loop starter");
+  }
+  const auto update = only(update_found->second);
+  if (!update) return stop(update.error(), "caller of the loop starter");
+
+  const auto random = functions_taking(image, *layout, functions,
+                                       find_strings(bytes, *layout, "random", equals("random")));
+  const auto random_seed = functions_taking(
+      image, *layout, functions, find_strings(bytes, *layout, "randomseed", equals("randomseed")));
+  std::vector<std::uint32_t> both;
+  std::ranges::set_intersection(random, random_seed, std::back_inserter(both));
+  const auto install = only(both);
+  if (!install) return stop(install.error(), "math.random installer");
+
+  return ScriptTargets{
+      .update_rva = *update, .script_update_rva = *runner, .random_install_rva = *install};
+}
+
+core::Result<ReseedTargets> resolve_reseed_targets(std::span<const std::byte> bytes,
+                                                   std::uint64_t image_base,
+                                                   const ScriptTargets& scripts,
+                                                   const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+  const auto equals = [](std::string_view expected) {
+    return [expected](std::string_view s) { return s == expected; };
+  };
+
+  ReseedTargets targets;
+  // The callbacks: they call at least two functions of ScriptRep.cpp.
+  const auto markers = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kScriptCallbackMarker, equals(kScriptCallbackMarker)));
+  const auto script_rep = functions_taking(
+      image, *layout, functions,
+      find_strings(bytes, *layout, kScriptRepFile,
+                   [](std::string_view s) { return s.ends_with(kScriptRepFile); }));
+  std::map<std::uint32_t, std::set<std::uint32_t>> calls;
+  for (const Range& range : layout->code) {
+    for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+      const std::uint8_t opcode = image.u8(at);
+      if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+      const auto rva = static_cast<std::uint32_t>(at);
+      const std::uint32_t target = image.rel32_target(rva + 1);
+      if (!script_rep.contains(target)) continue;
+      const auto owner = functions.owner(rva);
+      if (owner && markers.contains(*owner)) calls[*owner].insert(target);
+    }
+  }
+  for (const auto& [function, callees] : calls) {
+    if (callees.size() < 2) continue;
+    if (targets.callback_count == ReseedTargets::kMaxCallbacks) {
+      return stop(Errc::Ambiguous, "too many script callbacks");
+    }
+    targets.callbacks[targets.callback_count++] = function;
+  }
+  if (targets.callback_count == 0) return stop(Errc::NotFound, "script callbacks");
+  if (targets.callback_count != ReseedTargets::kExpectedCallbacks) {
+    return stop(Errc::Ambiguous, "script callback count");
+  }
+
+  // The closures: leas of the installer in code order; a vtable is the nearest
+  // earlier lea of something that has RTTI.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> leas;  // site, target
+  for (const Range& range : functions.body(scripts.random_install_rva)) {
+    for (std::uint64_t at = range.begin; at + 7 <= range.end; ++at) {
+      if (image.u8(at + 1) != 0x8D) continue;
+      const std::uint8_t rex = image.u8(at);
+      if ((rex != 0x48 && rex != 0x4C) || (unsigned{image.u8(at + 2)} & 0xC7U) != 0x05U) continue;
+      leas.emplace_back(static_cast<std::uint32_t>(at),
+                        image.rel32_target(static_cast<std::uint32_t>(at + 3)));
+    }
+  }
+  std::ranges::sort(leas);
+  const auto closure_of = [&](std::string_view name) -> Result<std::uint32_t> {
+    const auto strings = find_strings(bytes, *layout, name, equals(name));
+    std::set<std::uint32_t> found;
+    for (std::size_t i = 0; i < leas.size(); ++i) {
+      if (!strings.contains(leas[i].second)) continue;
+      for (std::size_t j = i; j-- > 0;) {
+        if (rtti_type_name(bytes, image_base, image_base + leas[j].second).empty()) continue;
+        const std::uint64_t slot = image.u64(std::uint64_t{leas[j].second} + kDoCallSlotOffset);
+        const std::uint64_t rva = slot - image_base;
+        const bool executable = std::ranges::any_of(
+            layout->code, [&](const Range& code) { return rva >= code.begin && rva < code.end; });
+        if (executable) found.insert(static_cast<std::uint32_t>(rva));
+        break;
+      }
+    }
+    return only(found);
+  };
+  const auto random = closure_of("random");
+  if (!random) return stop(random.error(), "math.random closure");
+  const auto random_seed = closure_of("randomseed");
+  if (!random_seed) return stop(random_seed.error(), "math.randomseed closure");
+  if (*random == *random_seed) return stop(Errc::Ambiguous, "the two closures are one");
+  targets.random_call_rva = *random;
+  targets.random_seed_call_rva = *random_seed;
+  return targets;
+}
 
 core::Result<MakeSeedTargets> resolve_makeseed(std::span<const std::byte> bytes) {
   const Image image(bytes);

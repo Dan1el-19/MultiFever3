@@ -1,4 +1,6 @@
-// mf3_bridge.dll, proof of concept: forces a fixed Lua hash seed in the game.
+// mf3_bridge.dll, proof of concept: forces a fixed Lua hash seed in the game. The
+// diagnostics (command and script logs) and the reseeding experiment are off
+// unless mf3\config.txt switches them on.
 // Loaded by the version.dll proxy before the game's entry point runs.
 
 #include <windows.h>
@@ -7,15 +9,25 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <string_view>
 
 #include "mf3/bridge/activate.hpp"
+#include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/config.hpp"
 #include "mf3/bridge/module_image.hpp"
+#include "mf3/bridge/rotating_log.hpp"
 
 namespace {
 
 using Path = std::array<wchar_t, 1024>;
 
+// commands.log (also the script and reseed lines) stays below about 8 MiB, plus
+// the previous generation in commands.log.1.
+constexpr std::uint64_t kCommandsLogLimit = std::uint64_t{8} << 20U;
+
 Path g_log_path{};
+Path g_config_path{};
+mf3::bridge::RotatingLog g_commands_log;
 
 // %APPDATA%\Transport Fever 3\mf3\bridge.log (the game's user data folder).
 void open_log() noexcept {
@@ -27,6 +39,10 @@ void open_log() noexcept {
   std::swprintf(directory.data(), directory.size(), L"%ls\\Transport Fever 3\\mf3", appdata.data());
   CreateDirectoryW(directory.data(), nullptr);
   std::swprintf(g_log_path.data(), g_log_path.size(), L"%ls\\bridge.log", directory.data());
+  std::swprintf(g_config_path.data(), g_config_path.size(), L"%ls\\config.txt", directory.data());
+  std::array<wchar_t, 1024> commands_path{};
+  std::swprintf(commands_path.data(), commands_path.size(), L"%ls\\commands.log", directory.data());
+  g_commands_log.configure(commands_path.data(), kCommandsLogLimit);
 }
 
 void append_log(const char* line) noexcept {
@@ -48,6 +64,36 @@ void append_log(const char* line) noexcept {
   CloseHandle(file);
 }
 
+// Appends a block of lines to commands.log, each prefixed like in bridge.log.
+void append_commands(std::string_view block) noexcept {
+  SYSTEMTIME now{};
+  GetSystemTime(&now);
+  std::array<char, 64> prefix{};
+  const int size =
+      std::snprintf(prefix.data(), prefix.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu ",
+                    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+                    now.wMilliseconds, GetCurrentProcessId());
+  if (size > 0) {
+    g_commands_log.append(std::string_view(prefix.data(), static_cast<std::size_t>(size)), block);
+  }
+}
+
+// mf3\config.txt (config.hpp). Everything is off when the file is missing,
+// unreadable or too long.
+mf3::bridge::BridgeConfig read_config() noexcept {
+  if (g_config_path.front() == L'\0') return {};
+  const HANDLE file =
+      CreateFileW(g_config_path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return {};
+  std::array<char, mf3::bridge::kMaxConfigBytes + 1> text{};
+  DWORD size = 0;
+  const BOOL read = ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &size, nullptr);
+  CloseHandle(file);
+  if (read == FALSE || size > mf3::bridge::kMaxConfigBytes) return {};
+  return mf3::bridge::parse_config(std::string_view(text.data(), size));
+}
+
 bool host_is_game() noexcept {
   Path path{};
   const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -58,7 +104,11 @@ bool host_is_game() noexcept {
 
 }  // namespace
 
-BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+  // A non-null `reserved` on detach means the process is exiting.
+  if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
+    mf3::bridge::dump_command_counts_at_exit();
+  }
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
   DisableThreadLibraryCalls(instance);
   if (!host_is_game()) return TRUE;
@@ -69,7 +119,15 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
   open_log();
   append_log("mf3_bridge loaded");
   // A failure leaves the game untouched; the reason is in the log.
-  static_cast<void>(mf3::bridge::activate(mf3::bridge::module_image(GetModuleHandleW(nullptr)),
-                                          mf3::bridge::kPocSeed, append_log));
+  const auto image = mf3::bridge::module_image(GetModuleHandleW(nullptr));
+  if (mf3::bridge::activate(image, mf3::bridge::kPocSeed, append_log)) {
+    // The diagnostics and the experiments are off unless the config asks for them.
+    const auto config = read_config();
+    std::array<char, 128> line{};
+    std::snprintf(line.data(), line.size(), "config: log_commands=%d log_scripts=%d reseed=%d",
+                  config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0);
+    append_log(line.data());
+    mf3::bridge::activate_extras(image, append_log, append_commands, config);
+  }
   return TRUE;
 }

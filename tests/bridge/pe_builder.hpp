@@ -49,7 +49,7 @@ class PeBuilder {
   // Registers a function in .pdata with plain (unchained) unwind info.
   void function(std::uint32_t begin, std::uint32_t end) {
     const std::uint32_t unwind = next_unwind_;
-    next_unwind_ += 0x20;
+    next_unwind_ += 0x10;
     put8(unwind, 0x01);
     pdata(begin, end, unwind);
   }
@@ -58,7 +58,7 @@ class PeBuilder {
   void chunk(std::uint32_t chunk_begin, std::uint32_t chunk_end, std::uint32_t begin,
              std::uint32_t end) {
     const std::uint32_t unwind = next_unwind_;
-    next_unwind_ += 0x20;
+    next_unwind_ += 0x10;
     put8(unwind, 0x01 | (0x4 << 3));  // UNW_FLAG_CHAININFO, no unwind codes
     put32(unwind + 4, begin);
     put32(unwind + 8, end);
@@ -87,6 +87,15 @@ class PeBuilder {
     put32(at + 3, target - (at + 7));
   }
 
+  void jmp(std::uint32_t at, std::uint32_t target) {  // E9 rel32
+    put8(at, 0xE9);
+    put32(at + 1, target - (at + 5));
+  }
+  // The bytes of `s`; the terminating zero is already there in a fresh image.
+  void text(std::uint32_t at, std::string_view s) {
+    for (const char c : s) put8(at++, static_cast<unsigned char>(c));
+  }
+
   void put8(std::uint32_t at, std::uint32_t v) { bytes_.at(at) = static_cast<std::byte>(v); }
   void put16(std::uint32_t at, std::uint32_t v) { le(at, v, 2); }
   void put32(std::uint32_t at, std::uint32_t v) { le(at, v, 4); }
@@ -100,9 +109,6 @@ class PeBuilder {
 
   void le(std::uint32_t at, std::uint64_t v, int n) {
     for (int i = 0; i < n; ++i) put8(at + i, static_cast<std::uint32_t>((v >> (8 * i)) & 0xFF));
-  }
-  void text(std::uint32_t at, std::string_view s) {
-    for (const char c : s) put8(at++, static_cast<unsigned char>(c));
   }
   void section(int index, std::string_view name, std::uint32_t rva, std::uint32_t size,
                std::uint32_t flags) {
