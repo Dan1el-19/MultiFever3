@@ -5,6 +5,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -185,10 +186,15 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     const volatile VoidFn script_callback =
         reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
     const volatile VoidFn random = reinterpret_cast<VoidFn>(module.data() + kRandomCall);
+    std::fputs("STEP before callback\n", stderr);
     script_callback(const_cast<std::uint64_t*>(arguments.data()));
+    std::fputs("STEP after callback\n", stderr);
     random(const_cast<std::uint64_t*>(closure.data()));
+    std::fputs("STEP after random 1\n", stderr);
     random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
+    std::fputs("STEP after random 2\n", stderr);
     flush_command_log();
+    std::fputs("STEP after flush\n", stderr);
 
     const std::lock_guard sink_lock(g_sink_mutex);
     CHECK(generator == before);
