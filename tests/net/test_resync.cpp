@@ -284,7 +284,8 @@ class FakeSaveProvider final : public ISaveProvider {
     bool fail_load = false;
   };
 
-  explicit FakeSaveProvider(FakeWorld& world) : world_(world) {}\n  FakeSaveProvider(FakeWorld& world, const Options& opts) : world_(world), opts_(opts) {}
+  explicit FakeSaveProvider(FakeWorld& world) : world_(world) {}
+  FakeSaveProvider(FakeWorld& world, const Options& opts) : world_(world), opts_(opts) {}
 
   Result<void> begin_capture(std::uint64_t transfer_id, Tick suggested_tick, WorldNonce) override {
     if (opts_.fail_capture) {
