@@ -531,11 +531,10 @@ struct ClientResyncFailed {
   friend bool operator==(const ClientResyncFailed&, const ClientResyncFailed&) = default;
 };
 
-using ClientEvent =
-    std::variant<ClientHandshakeAccepted, ClientHandshakeRejected, ClientSessionStarted,
-                 ClientCommandAcked, ClientPeerJoined, ClientPeerLeft, ClientDesyncNoticed,
-                 ClientDisconnected, ClientResyncStarted, ClientResyncCompleted,
-                 ClientResyncFailed>;
+using ClientEvent = std::variant<ClientHandshakeAccepted, ClientHandshakeRejected,
+                                 ClientSessionStarted, ClientCommandAcked, ClientPeerJoined,
+                                 ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected,
+                                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed>;
 
 class LockstepClient {
  public:

@@ -204,8 +204,7 @@ class FakeSaveWriter final : public ISaveWriter {
     }
     if (header_.size() < kFakeSaveHeaderBytes) {
       const std::size_t need = std::min(data.size(), kFakeSaveHeaderBytes - header_.size());
-      header_.insert(header_.end(), data.begin(),
-                     data.begin() + static_cast<std::ptrdiff_t>(need));
+      header_.insert(header_.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(need));
     }
     bytes_written_ += data.size();
     return {};
@@ -285,11 +284,9 @@ class FakeSaveProvider final : public ISaveProvider {
     bool fail_load = false;
   };
 
-  explicit FakeSaveProvider(FakeWorld& world, Options opts = {})
-      : world_(world), opts_(opts) {}
+  explicit FakeSaveProvider(FakeWorld& world, Options opts = {}) : world_(world), opts_(opts) {}
 
-  Result<void> begin_capture(std::uint64_t transfer_id, Tick suggested_tick,
-                             WorldNonce) override {
+  Result<void> begin_capture(std::uint64_t transfer_id, Tick suggested_tick, WorldNonce) override {
     if (opts_.fail_capture) {
       return fail(Errc::BadValue);
     }
@@ -441,7 +438,8 @@ void handshake_mem(InMemoryNetwork& net, LockstepHost& host, std::vector<Lockste
 void step_lockstep_mem(InMemoryNetwork& net, LockstepHost& host, FakeWorld& host_world,
                        std::vector<LockstepClient*>& clients,
                        std::vector<FakeWorld*>& client_worlds, std::uint32_t sum_interval,
-                       Tick ticks_to_run, std::optional<std::size_t> drift_client_index = std::nullopt,
+                       Tick ticks_to_run,
+                       std::optional<std::size_t> drift_client_index = std::nullopt,
                        std::optional<Tick> drift_tick = std::nullopt) {
   for (Tick i = 0; i < ticks_to_run; ++i) {
     if (host.can_advance_tick()) {
@@ -497,9 +495,9 @@ TEST_CASE("PortableSha256 matches NIST test vectors in one-shot and streaming mo
   check_vec({}, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
   const std::string abc = "abc";
-  check_vec(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(abc.data()),
-                                          abc.size()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  check_vec(
+      std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(abc.data()), abc.size()),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
   const std::string nist448 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
   check_vec(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(nist448.data()),
@@ -527,7 +525,8 @@ TEST_CASE("two-peer and three-peer desync triggers full-save resync (1 KB) and r
       hcfg.resync_chunk_bytes = 256;
 
       FakeWorld host_world;
-      FakeSaveProvider host_provider(host_world, {.save_size_bytes = 1024, .async_capture_polls = 2});
+      FakeSaveProvider host_provider(host_world,
+                                     {.save_size_bytes = 1024, .async_capture_polls = 2});
       LockstepHost host(hcfg, &host_provider);
 
       std::vector<FakeWorld> client_worlds(num_clients);
@@ -540,8 +539,8 @@ TEST_CASE("two-peer and three-peer desync triggers full-save resync (1 KB) and r
         auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 5 + i * 5});
         REQUIRE(host.accept_connection(std::move(hs), net.now_ms()).has_value());
         client_providers.push_back(std::make_unique<FakeSaveProvider>(
-            client_worlds[i], FakeSaveProvider::Options{.save_size_bytes = 1024,
-                                                        .async_load_polls = 2}));
+            client_worlds[i],
+            FakeSaveProvider::Options{.save_size_bytes = 1024, .async_load_polls = 2}));
         auto c = std::make_unique<LockstepClient>(
             std::move(cs), make_client_config("Peer" + std::to_string(i + 1)),
             client_providers.back().get(), &client_providers.back()->sha);
@@ -669,9 +668,8 @@ TEST_CASE("50 MB resync across 2 and 3 peers on InMemoryNetwork keeps heartbeats
         ClientConfig ccfg = make_client_config("BulkPeer" + std::to_string(i + 1));
         ccfg.heartbeat_interval_ms = 200;
         ccfg.idle_timeout_ms = 5000;
-        auto c = std::make_unique<LockstepClient>(std::move(cs), ccfg,
-                                                  client_providers.back().get(),
-                                                  &client_providers.back()->sha);
+        auto c = std::make_unique<LockstepClient>(
+            std::move(cs), ccfg, client_providers.back().get(), &client_providers.back()->sha);
         REQUIRE(c->start(net.now_ms()).has_value());
         clients.push_back(c.get());
         cw_ptrs.push_back(&client_worlds[i]);
@@ -734,8 +732,8 @@ TEST_CASE("resync rejects bad SHA-256 hashes with ResyncHashMismatch", "[net][re
     auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
     HostConfig hcfg = make_host_config();
     FakeWorld host_world;
-    FakeSaveProvider host_provider(
-        host_world, {.save_size_bytes = 4096, .corrupt_host_declared_hash = true});
+    FakeSaveProvider host_provider(host_world,
+                                   {.save_size_bytes = 4096, .corrupt_host_declared_hash = true});
     LockstepHost host(hcfg, &host_provider);
 
     FakeWorld client_world;
@@ -749,8 +747,8 @@ TEST_CASE("resync rejects bad SHA-256 hashes with ResyncHashMismatch", "[net][re
     std::vector<FakeWorld*> cw_ptrs = {&client_world};
     handshake_mem(net, host, clients, hcfg.save_sha256);
 
-    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6,
-                      0, Tick{5});
+    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6, 0,
+                      Tick{5});
     for (int i = 0; i < 60 && client.state() != ClientState::Disconnected; ++i) {
       pump_mem(net, host, clients, 10);
     }
@@ -796,8 +794,8 @@ TEST_CASE("resync rejects bad SHA-256 hashes with ResyncHashMismatch", "[net][re
                            &c1_provider.sha);
 
     FakeWorld c2_world;
-    FakeSaveProvider c2_provider(
-        c2_world, {.save_size_bytes = 2048, .corrupt_client_loaded_hash = true});
+    FakeSaveProvider c2_provider(c2_world,
+                                 {.save_size_bytes = 2048, .corrupt_client_loaded_hash = true});
     auto [cs2, hs2] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
     REQUIRE(host.accept_connection(std::move(hs2), net.now_ms()).has_value());
     LockstepClient client2(std::move(cs2), make_client_config("BadHashPeer"), &c2_provider,
@@ -809,8 +807,8 @@ TEST_CASE("resync rejects bad SHA-256 hashes with ResyncHashMismatch", "[net][re
     std::vector<FakeWorld*> cw_ptrs = {&c1_world, &c2_world};
     handshake_mem(net, host, clients, hcfg.save_sha256);
 
-    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6,
-                      1, Tick{5});
+    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6, 1,
+                      Tick{5});
     for (int i = 0; i < 80; ++i) {
       const bool settled = !host.resync_in_progress() && client1.state() == ClientState::Running &&
                            client2.state() == ClientState::Disconnected;
@@ -935,8 +933,8 @@ TEST_CASE("resync disconnects clients on transfer stall and load timeout with Re
     std::vector<FakeWorld*> cw_ptrs = {&c1_world, &c2_world};
     handshake_mem(net, host, clients, hcfg.save_sha256);
 
-    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6,
-                      1, Tick{5});
+    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6, 1,
+                      Tick{5});
     for (int i = 0; i < 6 && !host.resync_in_progress(); ++i) {
       pump_mem(net, host, clients, 10);
     }
@@ -981,8 +979,7 @@ TEST_CASE("resync disconnects clients on transfer stall and load timeout with Re
     LockstepHost host(hcfg, &host_provider);
 
     FakeWorld client_world;
-    FakeSaveProvider client_provider(client_world,
-                                     {.save_size_bytes = 1024, .stall_load = true});
+    FakeSaveProvider client_provider(client_world, {.save_size_bytes = 1024, .stall_load = true});
     auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
     REQUIRE(host.accept_connection(std::move(hs), net.now_ms()).has_value());
     ClientConfig ccfg = make_client_config("SlowLoader");
@@ -995,8 +992,8 @@ TEST_CASE("resync disconnects clients on transfer stall and load timeout with Re
     std::vector<FakeWorld*> cw_ptrs = {&client_world};
     handshake_mem(net, host, clients, hcfg.save_sha256);
 
-    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6,
-                      0, Tick{5});
+    step_lockstep_mem(net, host, host_world, clients, cw_ptrs, hcfg.state_sum_interval_ticks, 6, 0,
+                      Tick{5});
     for (int i = 0; i < 40 && client.state() != ClientState::Disconnected; ++i) {
       pump_mem(net, host, clients, 50);
     }
@@ -1131,8 +1128,7 @@ TEST_CASE("resync enforces size limit (ResyncTooLarge) and ignores stale pre-res
     auto [cs, hs] = net.create_link();
     HostConfig hcfg = make_host_config();
     FakeWorld host_world;
-    FakeSaveProvider host_provider(host_world,
-                                   {.save_size_bytes = 1024, .async_capture_polls = 2});
+    FakeSaveProvider host_provider(host_world, {.save_size_bytes = 1024, .async_capture_polls = 2});
     LockstepHost host(hcfg, &host_provider);
     REQUIRE(host.accept_connection(std::move(hs), 0).has_value());
 
@@ -1166,9 +1162,9 @@ TEST_CASE("resync enforces size limit (ResyncTooLarge) and ignores stale pre-res
 
     // Send delayed TickDone and StateSum from the pre-resync nonce while capturing,
     // plus a CmdSubmit that must be rejected with ResyncInProgress.
-    REQUIRE(raw.send_message(Priority::Lockstep, TickDone{hcfg.world_session_nonce, 0}).has_value());
-    REQUIRE(raw.send_message(Priority::Lockstep,
-                             StateSum{hcfg.world_session_nonce, 0, {{1, 100}}})
+    REQUIRE(
+        raw.send_message(Priority::Lockstep, TickDone{hcfg.world_session_nonce, 0}).has_value());
+    REQUIRE(raw.send_message(Priority::Lockstep, StateSum{hcfg.world_session_nonce, 0, {{1, 100}}})
                 .has_value());
     CmdSubmit late_cmd;
     late_cmd.world_session_nonce = hcfg.world_session_nonce;
@@ -1218,8 +1214,7 @@ TEST_CASE("resync 50 MB over loopback TCP", "[net][resync][tcp][50mb]") {
   hcfg.resync_max_chunks_per_poll = 8;
 
   FakeWorld host_world;
-  FakeSaveProvider host_provider(host_world,
-                                 {.save_size_bytes = k50MiB, .async_capture_polls = 1});
+  FakeSaveProvider host_provider(host_world, {.save_size_bytes = k50MiB, .async_capture_polls = 1});
   LockstepHost host(hcfg, &host_provider);
 
   auto tcp_client_res = TcpStream::connect("127.0.0.1", listener->local_port(), 2000);
@@ -1342,9 +1337,8 @@ TEST_CASE("resync 50 MB over loopback TCP", "[net][resync][tcp][50mb]") {
 
   std::cout << "[RESYNC BENCH] loopback TCP 50 MiB (" << k50MiB << " B) -> compressed "
             << compressed_bytes << " B (" << std::fixed << std::setprecision(1) << ratio_pct
-            << "%), transfer+verify " << std::setprecision(2) << elapsed_ms
-            << " ms (capture " << capture_ms << " ms), throughput " << throughput_mib_s
-            << " MiB/s\n";
+            << "%), transfer+verify " << std::setprecision(2) << elapsed_ms << " ms (capture "
+            << capture_ms << " ms), throughput " << throughput_mib_s << " MiB/s\n";
 
   // Verify resumed session advances cleanly and matches STATE_SUM.
   REQUIRE(client.submit_command(1, make_build_cmd(77)).has_value());

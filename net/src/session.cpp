@@ -690,7 +690,8 @@ void LockstepHost::handle_state_sum(PeerSlot& slot, const StateSum& msg, TimeMs 
 
 void LockstepHost::handle_resync_ready(PeerSlot& slot, const ResyncReady& msg, TimeMs now_ms,
                                        bool& dropped) {
-  if (active_resync_ == nullptr || active_resync_->stage != ActiveResyncState::Stage::Transferring ||
+  if (active_resync_ == nullptr ||
+      active_resync_->stage != ActiveResyncState::Stage::Transferring ||
       slot.phase != PeerPhase::ResyncAwaitingReady ||
       msg.transfer_id != active_resync_->transfer_id) {
     drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected ResyncReady", now_ms);
@@ -1034,8 +1035,8 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
       }
 
       auto reader = save_provider_->open_reader(tid);
-      auto compressor = ZstdStreamCompressor::create(cfg_.resync_compression_level,
-                                                     meta.uncompressed_bytes);
+      auto compressor =
+          ZstdStreamCompressor::create(cfg_.resync_compression_level, meta.uncompressed_bytes);
       if (!reader || !compressor) {
         fail_resync_peer(conn_id, DisconnectReason::ResyncFailed,
                          "failed to open save resync stream", now_ms);
@@ -1146,10 +1147,9 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
         }
 
         const std::span<const std::uint8_t> in_span =
-            ps.reader_eof
-                ? std::span<const std::uint8_t>{}
-                : std::span<const std::uint8_t>(ps.read_buf)
-                      .subspan(ps.read_pos, ps.read_len - ps.read_pos);
+            ps.reader_eof ? std::span<const std::uint8_t>{}
+                          : std::span<const std::uint8_t>(ps.read_buf)
+                                .subspan(ps.read_pos, ps.read_len - ps.read_pos);
         const auto out_span = std::span<std::uint8_t>(ps.chunk_buf).subspan(chunk_filled);
         std::size_t consumed = 0;
         const auto step = ps.compressor->compress(in_span, consumed, out_span, ps.reader_eof);
@@ -1226,15 +1226,14 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
     const PeerSlot& slot = entry.second;
     if (slot.phase == PeerPhase::ResyncStreaming) {
       const auto stream_it = active_resync_->streams.find(entry.first);
-      const TimeMs last_prog =
-          stream_it != active_resync_->streams.end() ? stream_it->second.last_progress_ms
-                                                     : slot.phase_entered_ms;
+      const TimeMs last_prog = stream_it != active_resync_->streams.end()
+                                   ? stream_it->second.last_progress_ms
+                                   : slot.phase_entered_ms;
       const bool stalled = cfg_.resync_stall_timeout_ms != 0 && now_ms >= last_prog &&
                            now_ms - last_prog >= cfg_.resync_stall_timeout_ms;
-      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
-                                 now_ms >= active_resync_->transfer_started_ms &&
-                                 now_ms - active_resync_->transfer_started_ms >=
-                                     cfg_.resync_total_timeout_ms;
+      const bool total_expired =
+          cfg_.resync_total_timeout_ms != 0 && now_ms >= active_resync_->transfer_started_ms &&
+          now_ms - active_resync_->transfer_started_ms >= cfg_.resync_total_timeout_ms;
       if (stalled || total_expired) {
         timed_out.push_back(entry.first);
       }
@@ -1242,10 +1241,9 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
       const bool load_expired = cfg_.resync_load_timeout_ms != 0 &&
                                 now_ms >= slot.phase_entered_ms &&
                                 now_ms - slot.phase_entered_ms >= cfg_.resync_load_timeout_ms;
-      const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
-                                 now_ms >= active_resync_->transfer_started_ms &&
-                                 now_ms - active_resync_->transfer_started_ms >=
-                                     cfg_.resync_total_timeout_ms;
+      const bool total_expired =
+          cfg_.resync_total_timeout_ms != 0 && now_ms >= active_resync_->transfer_started_ms &&
+          now_ms - active_resync_->transfer_started_ms >= cfg_.resync_total_timeout_ms;
       if (load_expired || total_expired) {
         timed_out.push_back(entry.first);
       }
@@ -1439,7 +1437,8 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
     left.reason = reason;
     left.leave_tick = sequencer_.next_tick();
     broadcast_session(Priority::Control, left);
-    if (old_phase == PeerPhase::Running && cfg_.pause_on_client_disconnect && !sequencer_.paused()) {
+    if (old_phase == PeerPhase::Running && cfg_.pause_on_client_disconnect &&
+        !sequencer_.paused()) {
       (void)sequencer_.schedule_pause(true);
     }
   }
@@ -1641,8 +1640,7 @@ void LockstepClient::poll(TimeMs now_ms) {
   if (state_ == ClientState::ResyncLoading) {
     pump_resync_loading(now_ms);
     if (state_ == ClientState::ResyncLoading && resync_ != nullptr) {
-      const bool load_expired = cfg_.resync_load_timeout_ms != 0 &&
-                                now_ms >= phase_entered_ms_ &&
+      const bool load_expired = cfg_.resync_load_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
                                 now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms;
       const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
                                  now_ms >= resync_->started_ms &&
@@ -1660,11 +1658,9 @@ void LockstepClient::poll(TimeMs now_ms) {
   }
 
   if (state_ == ClientState::WaitingStart && resync_waiting_session_start_) {
-    const bool wait_expired = cfg_.resync_load_timeout_ms != 0 &&
-                              now_ms >= phase_entered_ms_ &&
+    const bool wait_expired = cfg_.resync_load_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
                               now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms;
-    const bool total_expired = cfg_.resync_total_timeout_ms != 0 &&
-                               now_ms >= resync_started_ms_ &&
+    const bool total_expired = cfg_.resync_total_timeout_ms != 0 && now_ms >= resync_started_ms_ &&
                                now_ms - resync_started_ms_ >= cfg_.resync_total_timeout_ms;
     if (wait_expired || total_expired) {
       const std::uint64_t tid = completed_resync_transfer_id_;
@@ -2168,8 +2164,8 @@ void LockstepClient::handle_resync_end(const ResyncEnd& msg, TimeMs now_ms) {
       .save_sha256 = computed,
   };
   if (const auto bres = resync_->writer->begin_load(meta, resync_->new_nonce); !bres) {
-    abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed,
-                 "failed to begin save load", now_ms);
+    abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "failed to begin save load",
+                 now_ms);
     return;
   }
 

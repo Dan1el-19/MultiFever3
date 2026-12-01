@@ -37,8 +37,7 @@ Result<std::unique_ptr<ZstdStreamCompressor>> ZstdStreamCompressor::create(
     return fail(Errc::BadValue);
   }
 
-  const int clamped =
-      std::clamp(level, kMinResyncCompressionLevel, kMaxResyncCompressionLevel);
+  const int clamped = std::clamp(level, kMinResyncCompressionLevel, kMaxResyncCompressionLevel);
   if (ZSTD_isError(ZSTD_CCtx_setParameter(impl->cctx, ZSTD_c_compressionLevel, clamped)) != 0) {
     return fail(Errc::BadValue);
   }
@@ -114,8 +113,8 @@ Result<std::unique_ptr<ZstdStreamDecompressor>> ZstdStreamDecompressor::create(
 }
 
 Result<DecompressStep> ZstdStreamDecompressor::decompress(std::span<const std::uint8_t> input,
-                                                        std::size_t& input_consumed,
-                                                        std::span<std::uint8_t> output) {
+                                                          std::size_t& input_consumed,
+                                                          std::span<std::uint8_t> output) {
   input_consumed = 0;
   if (frame_finished_) {
     if (!input.empty()) {
@@ -137,7 +136,8 @@ Result<DecompressStep> ZstdStreamDecompressor::decompress(std::span<const std::u
   } else {
     const std::uint64_t max_size_t = std::numeric_limits<std::size_t>::max();
     allowed_out = std::min<std::size_t>(
-        output.size(), static_cast<std::size_t>(std::min<std::uint64_t>(remaining_cap, max_size_t)));
+        output.size(),
+        static_cast<std::size_t>(std::min<std::uint64_t>(remaining_cap, max_size_t)));
   }
 
   ZSTD_inBuffer in_buf{input.data(), input.size(), 0};

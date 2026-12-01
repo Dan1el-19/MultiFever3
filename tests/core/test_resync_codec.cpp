@@ -28,8 +28,8 @@ Bytes make_test_payload(std::size_t size) {
   return out;
 }
 
-Bytes compress_all(std::span<const std::uint8_t> input, std::size_t in_chunk,
-                   std::size_t out_chunk, int level = kDefaultResyncCompressionLevel) {
+Bytes compress_all(std::span<const std::uint8_t> input, std::size_t in_chunk, std::size_t out_chunk,
+                   int level = kDefaultResyncCompressionLevel) {
   auto comp_res = ZstdStreamCompressor::create(level, input.size());
   REQUIRE(comp_res.has_value());
   auto comp = std::move(*comp_res);
@@ -108,8 +108,8 @@ TEST_CASE("ZstdStreamDecompressor rejects corruption, zip-bombs, trailing bytes 
     std::size_t pos = 0;
     while (pos < bad.size()) {
       std::size_t consumed = 0;
-      const auto step = dec->decompress(std::span<const std::uint8_t>(bad).subspan(pos), consumed,
-                                        out_buf);
+      const auto step =
+          dec->decompress(std::span<const std::uint8_t>(bad).subspan(pos), consumed, out_buf);
       if (!step) {
         REQUIRE(step.error() == Errc::BadValue);
         saw_error = true;
@@ -133,8 +133,8 @@ TEST_CASE("ZstdStreamDecompressor rejects corruption, zip-bombs, trailing bytes 
     bool saw_too_large = false;
     while (pos < comp_zeros.size() || !dec->frame_finished()) {
       std::size_t consumed = 0;
-      const auto step = dec->decompress(
-          std::span<const std::uint8_t>(comp_zeros).subspan(pos), consumed, out_buf);
+      const auto step = dec->decompress(std::span<const std::uint8_t>(comp_zeros).subspan(pos),
+                                        consumed, out_buf);
       if (!step) {
         REQUIRE(step.error() == Errc::TooLarge);
         saw_too_large = true;
@@ -158,8 +158,8 @@ TEST_CASE("ZstdStreamDecompressor rejects corruption, zip-bombs, trailing bytes 
     bool saw_trailing = false;
     while (pos < with_trailing.size()) {
       std::size_t consumed = 0;
-      const auto step = dec->decompress(
-          std::span<const std::uint8_t>(with_trailing).subspan(pos), consumed, out_buf);
+      const auto step = dec->decompress(std::span<const std::uint8_t>(with_trailing).subspan(pos),
+                                        consumed, out_buf);
       if (!step) {
         REQUIRE(step.error() == Errc::TrailingBytes);
         saw_trailing = true;
@@ -177,8 +177,8 @@ TEST_CASE("ZstdStreamDecompressor rejects corruption, zip-bombs, trailing bytes 
     std::size_t pos = 0;
     while (pos < truncated.size()) {
       std::size_t consumed = 0;
-      const auto step = dec->decompress(
-          std::span<const std::uint8_t>(truncated).subspan(pos), consumed, out_buf);
+      const auto step =
+          dec->decompress(std::span<const std::uint8_t>(truncated).subspan(pos), consumed, out_buf);
       REQUIRE(step.has_value());
       pos += consumed;
       if (pos >= truncated.size() && step->bytes_written == 0) {

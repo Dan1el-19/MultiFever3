@@ -52,8 +52,7 @@ class ISaveWriter {
 
   // Starts loading the received save into the game after all bytes arrived and
   // the streaming SHA-256 matched `meta.save_sha256`.
-  [[nodiscard]] virtual Result<void> begin_load(const SaveMetadata& meta,
-                                                WorldNonce new_nonce) = 0;
+  [[nodiscard]] virtual Result<void> begin_load(const SaveMetadata& meta, WorldNonce new_nonce) = 0;
 
   // Polls non-blocking load progress. Returns nullopt while loading is still in
   // progress, the loaded save SHA-256 once loaded, or an error on failure.

@@ -85,8 +85,7 @@ class ZstdStreamDecompressor {
 
  private:
   struct Impl;
-  ZstdStreamDecompressor(std::unique_ptr<Impl> impl,
-                         std::uint64_t max_uncompressed_bytes) noexcept;
+  ZstdStreamDecompressor(std::unique_ptr<Impl> impl, std::uint64_t max_uncompressed_bytes) noexcept;
 
   std::unique_ptr<Impl> impl_;
   std::uint64_t max_uncompressed_bytes_ = 0;
