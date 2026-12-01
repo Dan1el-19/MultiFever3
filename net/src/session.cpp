@@ -169,24 +169,24 @@ void LockstepHost::handle_raw_message(PeerSlot& slot, Channel /*channel*/,
   slot.last_activity_ms = now_ms;
 
   const auto& message = decoded->message;
-  if (const auto* m = std::get_if<HelloReq>(&message)) {
-    handle_hello(slot, *m, now_ms);
-  } else if (const auto* m = std::get_if<JoinReady>(&message)) {
-    handle_join_ready(slot, *m);
-  } else if (const auto* m = std::get_if<CmdSubmit>(&message)) {
-    handle_cmd_submit(slot, *m);
-  } else if (const auto* m = std::get_if<TickAck>(&message)) {
-    handle_tick_ack(slot, *m);
-  } else if (const auto* m = std::get_if<SimControlReq>(&message)) {
-    handle_sim_control_req(slot, *m);
-  } else if (const auto* m = std::get_if<StateChecksum>(&message)) {
-    handle_state_checksum(slot, *m);
-  } else if (const auto* m = std::get_if<HeartbeatPing>(&message)) {
-    handle_heartbeat_ping(slot, *m);
-  } else if (const auto* m = std::get_if<HeartbeatPong>(&message)) {
-    handle_heartbeat_pong(slot, *m, now_ms);
-  } else if (const auto* m = std::get_if<Disconnect>(&message)) {
-    handle_disconnect_msg(slot, *m);
+  if (const auto* hello = std::get_if<HelloReq>(&message)) {
+    handle_hello(slot, *hello, now_ms);
+  } else if (const auto* ready = std::get_if<JoinReady>(&message)) {
+    handle_join_ready(slot, *ready);
+  } else if (const auto* cmd = std::get_if<CmdSubmit>(&message)) {
+    handle_cmd_submit(slot, *cmd);
+  } else if (const auto* tick_ack = std::get_if<TickAck>(&message)) {
+    handle_tick_ack(slot, *tick_ack);
+  } else if (const auto* sim_req = std::get_if<SimControlReq>(&message)) {
+    handle_sim_control_req(slot, *sim_req);
+  } else if (const auto* checksum = std::get_if<StateChecksum>(&message)) {
+    handle_state_checksum(slot, *checksum);
+  } else if (const auto* ping = std::get_if<HeartbeatPing>(&message)) {
+    handle_heartbeat_ping(slot, *ping);
+  } else if (const auto* pong = std::get_if<HeartbeatPong>(&message)) {
+    handle_heartbeat_pong(slot, *pong, now_ms);
+  } else if (const auto* disc = std::get_if<Disconnect>(&message)) {
+    handle_disconnect_msg(slot, *disc);
   } else {
     drop_peer(slot.peer, DisconnectReason::ProtoError, true, "unexpected client message");
   }
@@ -553,17 +553,13 @@ Result<TickBundle> LockstepHost::advance_tick() {
 
   if (const auto sim_it = pending_sim_changes_.find(next_tick_);
       sim_it != pending_sim_changes_.end()) {
-    bool changed = false;
-    if (sim_it->second.paused.has_value() && *sim_it->second.paused != paused_) {
-      paused_ = *sim_it->second.paused;
-      changed = true;
-    }
-    if (sim_it->second.sim_speed.has_value() && *sim_it->second.sim_speed != sim_speed_) {
-      sim_speed_ = *sim_it->second.sim_speed;
-      changed = true;
-    }
+    const PendingSimChange pending = sim_it->second;
     pending_sim_changes_.erase(sim_it);
-    if (changed) {
+    const bool target_paused = pending.paused.value_or(paused_);
+    const std::uint8_t target_speed = pending.sim_speed.value_or(sim_speed_);
+    if (target_paused != paused_ || target_speed != sim_speed_) {
+      paused_ = target_paused;
+      sim_speed_ = target_speed;
       events_.emplace_back(HostSimControlChanged{
           .effective_tick = next_tick_,
           .paused = paused_,
@@ -939,8 +935,8 @@ void LockstepClient::handle_raw_message(Channel /*channel*/, std::span<const std
   const PacketHeader header = decoded->header;
   auto& message = decoded->message;
 
-  if (const auto* m = std::get_if<HelloReject>(&message)) {
-    handle_hello_reject(header, *m);
+  if (const auto* reject = std::get_if<HelloReject>(&message)) {
+    handle_hello_reject(header, *reject);
     return;
   }
   if (pre_handshake && header.proto_ver != kProtocolVersion) {
@@ -948,65 +944,65 @@ void LockstepClient::handle_raw_message(Channel /*channel*/, std::span<const std
     return;
   }
 
-  if (const auto* m = std::get_if<HelloAccept>(&message)) {
-    handle_hello_accept(*m);
-  } else if (const auto* m = std::get_if<SessionStart>(&message)) {
-    handle_session_start(*m);
-  } else if (auto* m = std::get_if<TickBundle>(&message)) {
-    handle_tick_bundle(std::move(*m));
-  } else if (const auto* m = std::get_if<CmdAck>(&message)) {
-    if (m->world_session_nonce != nonce_) {
+  if (const auto* accept = std::get_if<HelloAccept>(&message)) {
+    handle_hello_accept(*accept);
+  } else if (const auto* start = std::get_if<SessionStart>(&message)) {
+    handle_session_start(*start);
+  } else if (auto* bundle = std::get_if<TickBundle>(&message)) {
+    handle_tick_bundle(std::move(*bundle));
+  } else if (const auto* cmd_ack = std::get_if<CmdAck>(&message)) {
+    if (cmd_ack->world_session_nonce != nonce_) {
       fail_protocol("wrong nonce in CmdAck");
       return;
     }
     events_.emplace_back(ClientCommandAcked{
-        .client_seq = m->client_seq,
-        .accepted = m->accepted,
-        .reject_reason = m->reject_reason,
-        .scheduled_tick = m->scheduled_tick,
+        .client_seq = cmd_ack->client_seq,
+        .accepted = cmd_ack->accepted,
+        .reject_reason = cmd_ack->reject_reason,
+        .scheduled_tick = cmd_ack->scheduled_tick,
     });
-  } else if (const auto* m = std::get_if<PeerJoined>(&message)) {
-    peers_.push_back(m->peer);
-    events_.emplace_back(ClientPeerJoined{.peer = m->peer, .join_tick = m->join_tick});
-  } else if (const auto* m = std::get_if<PeerLeft>(&message)) {
-    std::erase_if(peers_, [&](const PeerInfo& p) { return p.client_id == m->client_id; });
+  } else if (const auto* joined = std::get_if<PeerJoined>(&message)) {
+    peers_.push_back(joined->peer);
+    events_.emplace_back(ClientPeerJoined{.peer = joined->peer, .join_tick = joined->join_tick});
+  } else if (const auto* left = std::get_if<PeerLeft>(&message)) {
+    std::erase_if(peers_, [&](const PeerInfo& p) { return p.client_id == left->client_id; });
     events_.emplace_back(ClientPeerLeft{
-        .client_id = m->client_id,
-        .reason = m->reason,
-        .leave_tick = m->leave_tick,
+        .client_id = left->client_id,
+        .reason = left->reason,
+        .leave_tick = left->leave_tick,
     });
-  } else if (const auto* m = std::get_if<DesyncNotice>(&message)) {
-    if (m->world_session_nonce != nonce_) {
+  } else if (const auto* desync = std::get_if<DesyncNotice>(&message)) {
+    if (desync->world_session_nonce != nonce_) {
       fail_protocol("wrong nonce in DesyncNotice");
       return;
     }
     state_ = ClientState::Desynced;
     events_.emplace_back(ClientDesyncNoticed{
-        .tick = m->tick,
-        .diverging_client_id = m->diverging_client_id,
-        .component_id = m->first_diverging_component_id,
-        .host_value = m->host_value,
-        .client_value = m->client_value,
+        .tick = desync->tick,
+        .diverging_client_id = desync->diverging_client_id,
+        .component_id = desync->first_diverging_component_id,
+        .host_value = desync->host_value,
+        .client_value = desync->client_value,
     });
-  } else if (const auto* m = std::get_if<SaveTransferStart>(&message)) {
-    handle_save_start(*m);
-  } else if (const auto* m = std::get_if<SaveTransferChunk>(&message)) {
-    handle_save_chunk(*m);
-  } else if (const auto* m = std::get_if<SaveTransferEnd>(&message)) {
-    handle_save_end(*m);
-  } else if (const auto* m = std::get_if<HeartbeatPing>(&message)) {
+  } else if (const auto* save_start = std::get_if<SaveTransferStart>(&message)) {
+    handle_save_start(*save_start);
+  } else if (const auto* save_chunk = std::get_if<SaveTransferChunk>(&message)) {
+    handle_save_chunk(*save_chunk);
+  } else if (const auto* save_end = std::get_if<SaveTransferEnd>(&message)) {
+    handle_save_end(*save_end);
+  } else if (const auto* ping = std::get_if<HeartbeatPing>(&message)) {
     HeartbeatPong pong;
-    pong.ping_id = m->ping_id;
-    pong.echo_sender_time_ms = m->sender_time_ms;
+    pong.ping_id = ping->ping_id;
+    pong.echo_sender_time_ms = ping->sender_time_ms;
     pong.completed_tick = next_tick_ > 0 ? next_tick_ - 1 : 0;
     (void)send_msg(Channel::Control, DeliveryMode::ReliableOrdered, pong);
-  } else if (const auto* m = std::get_if<HeartbeatPong>(&message)) {
-    if (now_ms >= m->echo_sender_time_ms) {
+  } else if (const auto* pong = std::get_if<HeartbeatPong>(&message)) {
+    if (now_ms >= pong->echo_sender_time_ms) {
       last_rtt_ms_ = static_cast<std::uint32_t>(
-          std::min<TimeMs>(now_ms - m->echo_sender_time_ms, 0xFFFFFFFFULL));
+          std::min<TimeMs>(now_ms - pong->echo_sender_time_ms, 0xFFFFFFFFULL));
     }
-  } else if (const auto* m = std::get_if<Disconnect>(&message)) {
-    transition_disconnected(m->reason, m->message, false);
+  } else if (const auto* disc = std::get_if<Disconnect>(&message)) {
+    transition_disconnected(disc->reason, disc->message, false);
   } else {
     fail_protocol("unexpected message from host");
   }
