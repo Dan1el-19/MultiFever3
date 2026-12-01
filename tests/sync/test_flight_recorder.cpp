@@ -1,5 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
+#include <fstream>
+#include <iterator>
+#include <string>
 
+#include "golden_record.hpp"
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/ports.hpp"
 
@@ -113,4 +117,25 @@ TEST_CASE("fnv1a64 known values", "[sync][recorder]") {
   CHECK(fnv1a64({}) == 14695981039346656037ULL);
   const std::uint8_t a[] = {'a'};
   CHECK(fnv1a64(a) == 0xAF63DC4C8601EC8CULL);
+}
+
+namespace {
+
+std::string read_data_file(const std::string& name) {
+  std::ifstream in(std::string(MF3_TEST_DATA_DIR) + "/" + name, std::ios::binary);
+  REQUIRE(in.good());
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+// The files are read by tools/mf3_logdiff (tests/tools/test_logdiff.py). A change here
+// means the log format changed: see tests/sync/golden_record.hpp.
+TEST_CASE("log formats match the golden files used by tools/mf3_logdiff", "[sync][recorder]") {
+  const FlightRecorder rec = golden::make_recorder();
+  const auto bytes = rec.serialize();
+  REQUIRE(bytes.has_value());
+  const std::string expected = read_data_file("golden_v1.mf3l");
+  CHECK(std::string(bytes->begin(), bytes->end()) == expected);
+  CHECK(rec.format_text() == read_data_file("golden_v1.txt"));
 }

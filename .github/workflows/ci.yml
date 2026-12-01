@@ -64,6 +64,14 @@ jobs:
           Import-Module Pester -RequiredVersion 5.9.1
           Invoke-Pester -Path tests/powershell -CI -Output Detailed
 
+  tools-tests:
+    name: python (tools/mf3_logdiff)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tests
+        run: python3 -I -m unittest discover -s tests/tools -v
+
   build:
     name: ${{ matrix.preset }}
     strategy:
