@@ -148,3 +148,96 @@ TEST_CASE("every step of the script chain has to be unique", "[resolver][script]
     failure(Errc::NotFound, "math.random installer");
   }
 }
+
+namespace {
+
+using mf3::bridge::ReseedTargets;
+using mf3::bridge::resolve_reseed_targets;
+
+mf3::bridge::ScriptTargets installer_only() { return {.random_install_rva = kInstaller}; }
+
+void reseed_failure(PeBuilder& pe, Errc error, std::string_view step,
+                    std::uint64_t base = kReseedBase) {
+  const char* failed = "";
+  const auto found = resolve_reseed_targets(pe.bytes(), base, installer_only(), &failed);
+  REQUIRE_FALSE(found);
+  CHECK(found.error() == error);
+  CHECK(std::string_view(failed) == step);
+}
+
+}  // namespace
+
+TEST_CASE("the reseed targets are found from their strings and RTTI", "[resolver][reseed]") {
+  PeBuilder pe;
+  add_scripts(pe);
+  add_reseed(pe);
+
+  const auto found = resolve_reseed_targets(pe.bytes(), kReseedBase, installer_only());
+
+  REQUIRE(found);
+  REQUIRE(found->callback_count == ReseedTargets::kExpectedCallbacks);
+  for (std::uint32_t i = 0; i < found->callback_count; ++i) {
+    CHECK(found->callbacks[i] == kFirstCallback + kCallbackSize * i);
+  }
+  CHECK(found->random_call_rva == kRandomCall);
+  CHECK(found->random_seed_call_rva == kSeedCall);
+}
+
+TEST_CASE("exactly the expected number of callbacks is accepted", "[resolver][reseed]") {
+  PeBuilder pe;
+  add_scripts(pe);
+
+  SECTION("one too few") {
+    add_reseed(pe, {.callbacks = ReseedTargets::kExpectedCallbacks - 1});
+    reseed_failure(pe, Errc::Ambiguous, "script callback count");
+  }
+  SECTION("one too many") {
+    add_reseed(pe, {.callbacks = ReseedTargets::kExpectedCallbacks + 1});
+    reseed_failure(pe, Errc::Ambiguous, "script callback count");
+  }
+  SECTION("none") {
+    add_reseed(pe, {.callbacks = 0});
+    reseed_failure(pe, Errc::NotFound, "script callbacks");
+  }
+  SECTION("more than the table holds") {
+    add_reseed(pe, {.callbacks = ReseedTargets::kMaxCallbacks + 1});
+    reseed_failure(pe, Errc::Ambiguous, "too many script callbacks");
+  }
+  SECTION("a callback that calls only one function of ScriptRep.cpp does not count") {
+    add_reseed(pe);
+    pe.put8(kFirstCallback + 0x20, 0x90);  // the second call
+    reseed_failure(pe, Errc::Ambiguous, "script callback count");
+  }
+  SECTION("without the marker string") {
+    add_reseed(pe);
+    pe.put8(kMarkerString, 'X');
+    reseed_failure(pe, Errc::NotFound, "script callbacks");
+  }
+}
+
+TEST_CASE("the closures have to be found exactly", "[resolver][reseed]") {
+  PeBuilder pe;
+  add_scripts(pe);
+  add_reseed(pe);
+
+  SECTION("no RTTI on the vtable of math.random") {
+    pe.put32(kRandomLocator, 0);
+    reseed_failure(pe, Errc::NotFound, "math.random closure");
+  }
+  SECTION("no RTTI on the vtable of math.randomseed") {
+    // The search then falls back to the vtable of math.random: the same function.
+    pe.put32(kSeedLocator, 0);
+    reseed_failure(pe, Errc::Ambiguous, "the two closures are one");
+  }
+  SECTION("both closures are the same function") {
+    pe.put64(kSeedVtable + 16, kReseedBase + kRandomCall);
+    reseed_failure(pe, Errc::Ambiguous, "the two closures are one");
+  }
+  SECTION("the slot does not point into code") {
+    pe.put64(kRandomVtable + 16, kReseedBase + kRdata);
+    reseed_failure(pe, Errc::NotFound, "math.random closure");
+  }
+  SECTION("the pointers are relative to another base") {
+    reseed_failure(pe, Errc::NotFound, "math.random closure", 0x180000000);
+  }
+}

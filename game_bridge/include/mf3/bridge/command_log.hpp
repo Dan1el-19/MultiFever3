@@ -1,14 +1,18 @@
 #pragma once
 
-// Windows only: diagnostic hook on `CommandList::Add` that logs the player's
-// commands. It only reads. It is not a critical target: when it cannot be
-// installed the failure is logged and the rest of the bridge keeps working.
+// Windows only: the diagnostics and the experiments of the bridge, all of them
+// off unless mf3\config.txt switches them on (config.hpp). The hooks on the game's
+// threads never write a file: they hand records to the writer thread
+// (event_queue.hpp). The command log only reads. A part that cannot be installed
+// is logged and the rest of the bridge keeps working.
 
 #include <cstddef>
 #include <span>
 #include <string_view>
 
 #include "mf3/bridge/activate.hpp"
+#include "mf3/bridge/build_gate.hpp"
+#include "mf3/bridge/config.hpp"
 #include "mf3/bridge/symbol_resolver.hpp"
 
 namespace mf3::bridge {
@@ -24,21 +28,34 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 
 // Diagnostics for the scripts: which thread runs which script, which thread runs
 // the script update, and when a thread gets its Lua state and random generator.
-// Needs the command log to be active (it shares its writer). On failure it is
-// logged, nothing is hooked and the command log keeps working.
-[[nodiscard]] core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image,
-                                                              LogFn log) noexcept;
+// Needs the shared state (made by activate_command_log or activate_extras). With
+// `with_events` false only the hook that counts the script updates is installed
+// (the reseeding needs the counter). All or nothing: on failure it is logged and
+// nothing of it stays hooked.
+[[nodiscard]] core::Result<ScriptTargets> activate_script_log(std::span<std::byte> image, LogFn log,
+                                                              bool with_events = true) noexcept;
 
 // EXPERIMENTAL. Makes the draws of math.random in a script callback depend only
 // on the world, the script and the simulation counter: before a callback runs,
 // the generator of the Lua state it runs in is reseeded with
 // reseed_value(world nonce, script reference, counter), the first time the
 // callback draws (unless it seeds the generator itself). This WRITES to the
-// generator objects of the game. Needs the script log. Fail-closed: when a
-// target does not resolve nothing is hooked; a generator that does not look as
-// expected is left alone and counted.
-[[nodiscard]] core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn log,
-                                                          std::uint64_t world_nonce) noexcept;
+// generator objects of the game. Needs the script update hook.
+//
+// Fail-closed: nothing is hooked unless the game build is `expected_build`, all
+// targets resolve (exactly ReseedTargets::kExpectedCallbacks callbacks) and all
+// hooks can be enabled (otherwise those already enabled are removed again). At
+// run time a generator that does not look as expected is left alone and counted;
+// what was written is read back and checked.
+[[nodiscard]] core::Result<ReseedTargets> activate_reseed(
+    std::span<std::byte> image, LogFn log, const ScriptTargets& scripts, std::uint64_t world_nonce,
+    const BuildFingerprint& expected_build = kBuild40444) noexcept;
+
+// Installs what `config` asks for and nothing else: with every switch off it does
+// nothing at all. Each part that fails is logged and stays out; the others are
+// not affected. The writer thread (`sink`) exists when any part is on.
+void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
+                     const BridgeConfig& config) noexcept;
 
 // Writes the queued samples and the call counts now.
 void flush_command_log() noexcept;

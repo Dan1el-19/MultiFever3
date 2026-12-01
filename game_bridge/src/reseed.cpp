@@ -48,4 +48,17 @@ void mt19937_state(std::uint32_t seed, std::span<std::uint32_t, kMtWords> words)
   if (zero) words[0] = 0x80000000U;
 }
 
+bool generator_looks_valid(std::uint64_t position, std::uint32_t first_word) noexcept {
+  return position >= 1 && position <= kMtWords && first_word != 0;
+}
+
+bool pending_is_live(const PendingSeed& pending, std::uint64_t rsp_now, ReadFn read) noexcept {
+  if (!pending.pending || pending.frame == 0 || rsp_now >= pending.frame ||
+      pending.frame - rsp_now > kMaxCallbackStack) {
+    return false;
+  }
+  std::uint64_t slot = 0;
+  return read(pending.frame, &slot, sizeof slot) && slot == pending.return_address;
+}
+
 }  // namespace mf3::bridge

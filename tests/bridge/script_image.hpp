@@ -37,11 +37,64 @@ inline void add_scripts(PeBuilder& pe) {
   pe.lea(kStarter + 0x10, kPoolString);
   pe.function(kUpdate, kUpdate + 0x20);
   pe.call(kUpdate + 0x08, kStarter);
-  pe.function(kInstaller, kInstaller + 0x20);
-  pe.lea(kInstaller + 0x08, kRandomString);
-  pe.lea(kInstaller + 0x10, kRandomSeedString);
+  pe.function(kInstaller, kInstaller + 0x40);
+  pe.lea(kInstaller + 0x18, kRandomString);
+  pe.lea(kInstaller + 0x28, kRandomSeedString);
   pe.function(kRandomUser, kRandomUser + 0x20);
   pe.lea(kRandomUser + 0x08, kRandomString);
+}
+
+// The parts of `resolve_reseed_targets`: the functions that call a script callback
+// (they refer to a marker string and call functions of ScriptRep.cpp), and in the
+// installer of add_scripts the vtables of the closures behind math.random and
+// math.randomseed (with RTTI, `_Do_call` in the slot at +16).
+constexpr std::uint32_t kMarkerString = kRdata + 0xB00;
+constexpr std::uint32_t kScriptRepString = kRdata + 0xB40;
+constexpr std::uint32_t kRandomVtable = kRdata + 0xD08;
+constexpr std::uint32_t kSeedVtable = kRdata + 0xD48;
+constexpr std::uint32_t kRandomLocator = kRdata + 0xE00;
+constexpr std::uint32_t kSeedLocator = kRdata + 0xE20;
+constexpr std::uint32_t kRandomType = kRdata + 0xE40;
+constexpr std::uint32_t kSeedType = kRdata + 0xE80;
+constexpr std::uint32_t kFirstCallback = kText + 0xA00;
+constexpr std::uint32_t kCallbackSize = 0x40;
+constexpr std::uint32_t kRepA = kText + 0xD00;
+constexpr std::uint32_t kRepB = kText + 0xD40;
+constexpr std::uint32_t kRandomCall = kText + 0xE00;
+constexpr std::uint32_t kSeedCall = kText + 0xE40;
+constexpr std::uint64_t kReseedBase = 0x140000000;
+
+struct ReseedImage {
+  std::uint32_t callbacks = 9;
+};
+
+inline void add_reseed(PeBuilder& pe, const ReseedImage& options = {}) {
+  pe.text(kMarkerString, "UseFunctionAndCallScriptCreateParamFn");
+  pe.text(kScriptRepString, "C:\\\\src\\\\ScriptRep.cpp");
+  for (const std::uint32_t rep : {kRepA, kRepB}) {
+    pe.function(rep, rep + 0x20);
+    pe.lea(rep + 0x08, kScriptRepString);
+  }
+  for (std::uint32_t i = 0; i < options.callbacks; ++i) {
+    const std::uint32_t callback = kFirstCallback + kCallbackSize * i;
+    pe.function(callback, callback + kCallbackSize);
+    pe.lea(callback + 0x00, kMarkerString);
+    pe.call(callback + 0x10, kRepA);
+    pe.call(callback + 0x20, kRepB);
+  }
+  struct Closure {
+    std::uint32_t vtable, locator, type, call, lea_at;
+  };
+  for (const Closure c : {Closure{kRandomVtable, kRandomLocator, kRandomType, kRandomCall, 0x10},
+                          Closure{kSeedVtable, kSeedLocator, kSeedType, kSeedCall, 0x20}}) {
+    pe.put64(c.vtable - 8, kReseedBase + c.locator);
+    pe.put32(c.locator, 1);
+    pe.put32(c.locator + 12, c.type);
+    pe.put32(c.locator + 20, c.locator);
+    pe.text(c.type + 16, ".?AV?$_Func_impl_no_alloc@XX@std@@");
+    pe.put64(c.vtable + 16, kReseedBase + c.call);
+    pe.lea(kInstaller + c.lea_at, c.vtable);
+  }
 }
 
 }  // namespace mf3::test

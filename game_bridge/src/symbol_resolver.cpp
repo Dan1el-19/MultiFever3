@@ -509,6 +509,9 @@ core::Result<ReseedTargets> resolve_reseed_targets(std::span<const std::byte> by
     targets.callbacks[targets.callback_count++] = function;
   }
   if (targets.callback_count == 0) return stop(Errc::NotFound, "script callbacks");
+  if (targets.callback_count != ReseedTargets::kExpectedCallbacks) {
+    return stop(Errc::Ambiguous, "script callback count");
+  }
 
   // The closures: leas of the installer in code order; a vtable is the nearest
   // earlier lea of something that has RTTI.
