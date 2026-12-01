@@ -287,8 +287,12 @@ TEST_CASE("the runtime hands the black box over now and then, so a crash leaves 
   run(10);  // a few ticks: not yet
   dumper.wait_idle();
   CHECK(sink.files.empty());
-  run(600);  // 5 Hz: many ticks
-  dumper.wait_idle();
+  // The worker may skip a submit that a newer one replaced, so let it finish between
+  // stretches of play: every period then reaches the disk.
+  for (int stretch = 0; stretch < 6; ++stretch) {
+    run(100);
+    dumper.wait_idle();
+  }
   REQUIRE(sink.files.count("flight_31.mf3l") == 1);
   CHECK(runtime.status().state == RuntimeState::Running);  // the session was not touched
   const auto written = dumper.stats().written;
