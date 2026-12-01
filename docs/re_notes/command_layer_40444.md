@@ -103,12 +103,45 @@ Braki względem `cmd.d.tl`: `TownDevelopAt` nie wystawia `developStreets`, `upgr
 - `math.random` / `math.randomseed`: osobny `std::mt19937` (shared_ptr w domknięciach) na każdy stan Lua, ziarno domyślne 5489; instaluje je jedna funkcja (stringi `random`, `randomseed`).
 - Stan Lua wybierany jest po id **wątku** (mapa w `ScriptRep`). `GameScriptSystem::Update` biegnie na jednym wątku i rozdziela skrypty na pulę (10 wątków w pomiarze); każdy skrypt biegał na każdym wątku **[GRA]**. Skrypty silnika wołają `math.random` bez własnego seeda (reforestation, loan, subventions, fun_elements): wynik zależy od historii stanu wątku.
 - Wszystkie 83 "dziwne" wartości z `gs_update` w 10 uruchomieniach to wyniki po `math.randomseed(x)` ze skryptów gry (x = id miasta lub `gameTime`) **[GRA]**.
-- Eksperymentalny reseed (domyślnie **wyłączony**, `mf3\config.txt`: `reseed=1`): przed callbackiem skryptu seed = hash(nonce, tekst referencji skryptu, licznik Update), użyty przy pierwszym losowaniu (o ile skrypt nie woła `randomseed`). W 3 uruchomieniach `--script` te same `updateCount` dały identyczne losowania, bez reseedu 86 z 95 różnych **[GRA]** (pomiar sprzed zmian z review PR #7). Zapis stanu generatora to transkrypcja seedowania gry (pozycja 64-bitowa @+0x9C0), sprawdzona testem względem `std::mt19937`.
+- Eksperymentalny reseed (domyślnie **wyłączony**, `mf3\config.txt`: `reseed=1`): przed callbackiem skryptu seed = hash(nonce, tekst referencji skryptu, `GameTime.updateCount`, §6), użyty przy pierwszym losowaniu (o ile skrypt nie woła `randomseed`). W 3 uruchomieniach `--script` te same `updateCount` dały identyczne losowania, bez reseedu 86 z 95 różnych **[GRA]** (pomiar sprzed zmian z review PR #7). Zapis stanu generatora to transkrypcja seedowania gry (pozycja 64-bitowa @+0x9C0), sprawdzona testem względem `std::mt19937`.
 - Zabezpieczenia reseedu (review PR #7): zapisy tylko na buildzie 40444 (odcisk nagłówków PE: TimeDateStamp, SizeOfImage, CheckSum, liczba sekcji; plik o SHA-256 `FDD723F5...86AB`), resolver wymaga dokładnie 9 funkcji callbacków (sprawdzone na exe 40444), generator musi mieć pozycję 1..624 i niezerowe pierwsze słowo, po zapisie stan jest odczytywany i porównywany, a seed jest ważny tylko, dopóki callback jest na stosie wątku (adres miejsca z adresem powrotu i jego zawartość; hook jest tylko na wejściu callbacku). Błąd któregokolwiek `enable()` zdejmuje już założone hooki reseedu.
 - Konfiguracja (`mf3\config.txt`, `klucz=wartość`, włączone tylko dla `1`; brak pliku, błąd odczytu lub plik > 4 KiB = wszystko wyłączone): `log_commands` (hook `CommandList::Add`, `commands.log`), `log_scripts` (hooki skryptów), `reseed`. `commands.log` ma limit ok. 8 MiB i rotację do `commands.log.1`. Hooki na wątkach gry tylko wrzucają rekordy do kolejki; liczniki i zapis na wątku writera.
 
 ## 6. Nie sprawdzone i znane ograniczenia
 
-Licznik z `GameTime.updateCount` (kotwica `CGameTime::GameTimeChanged` i getter komponentu znalezione, gałąź `claude/game-time-counter`), zachowanie w pauzie, koszt reseedu, dwie instancje, round-trip Proposal przez Lua (próba `mf3_rt` czeka na sesję).
+Zachowanie licznika w pauzie, koszt reseedu, dwie instancje, round-trip Proposal przez Lua (próba `mf3_rt` czeka na sesję).
 
-- **Znane ograniczenie reseedu:** `world_nonce` jest na razie stałą 0, a licznik to liczba wywołań `GameScriptSystem::Update` od startu procesu, więc dwie instancje z różnym czasem wczytania nie dostaną tych samych losowań. TODO: `world_nonce` z sesji (HELLO_ACCEPT) i licznik z `GameTime.updateCount`.
+- **Licznik i nonce reseedu (licznik **[GRA]**, test z PR 10, zapis testowy z `mf3_spike`, ok. 2,5 min jazdy + 30 s pauzy, bez awarii):** `reseed ACTIVE` na prawdziwym exe; encja świata = 2; 36 próbek `gametime sample` wiarygodnych i monotonicznych; zgodność z Lua (`mf3_spike`): `updateCount` identyczny (start 681, różnica `tickCount`-`updateCount` = 43 w C++ i w Lua), w pauzie oba stoją na 1440, a `tickCount` rośnie. Końcowe liczniki: `callbacks=169344 applied=2598 refused=0 explicit=1700 unnamed=0 stale=1 nocounter=29` (`nocounter` tylko na starcie, przed pierwszym `GameTimeChanged`, potem bez wzrostu). **Otwarte:** test na dwóch instancjach (równość seedów dla tego samego `updateCount` i nonce), wpływ 29 callbacków bez reseedu na starcie (przy sesji nonce ustawia się przed symulacją, więc do potwierdzenia na integracji), koszt reseedu.
+- **Fail-closed, bez licznika zastępczego:** brak celów `GameTimeChanged`/getter, błąd hooka albo nieczytelny licznik (encja jeszcze nie poznana, wartości nieprawdopodobne) = callback bez reseedu, zliczany jako `nocounter` w `commands.log`. Stary licznik (liczba `Update` od startu procesu) usunięty: różnił się między instancjami.
+- **Nonce:** `set_reseed_world_nonce(world_session_nonce)` (`command_log.hpp`) wołane przez warstwę sesji (HELLO_ACCEPT/SESSION_START/RESYNC_START) przed pierwszą symulacją po każdym wczytaniu świata. Ustawienie nonce unieważnia też encję GameTime (uczy się jej od nowa z `GameTimeChanged`). Bez sesji nonce = 0. Zszycie z `net/` jeszcze nie istnieje (woła je kod gra-sieć).
+- **Czy `updateCount` jest w zapisie:** nie sprawdzone. Dla zgodności instancji nie ma to znaczenia, o ile obie startują z tego samego zapisu (oba liczniki startują z tej samej wartości: z zapisu albo od zera).
+- **Callbacki GUI** (`gs_guiUpdate`) dostają seed z licznika czytanego w wątku GUI; ich losowania nie wpływają na symulację.
+
+## 7. Źródła niedeterminizmu w Lua (stan na build 40444)
+
+Fakty z zapisanych sond (`run_1_probe`, spike): `_VERSION` = Lua 5.2; `os` ma tylko `clock`, `date`, `difftime`, `getenv`, `time`; `io`, `dofile`, `getfenv`, `setfenv`, `ffi` i `collectgarbage` są `nil`; są `debug` (m.in. `getinfo`, `getupvalue`, `getlocal`), `package`, `coroutine`, `bit32`, `string`, `math`, `table`. Reszta poniżej to **[HIPOTEZY]** z semantyki Lua 5.2 i znanych cech gry, niezweryfikowane.
+
+| Źródło | Stan |
+| :--- | :--- |
+| `math.random` (osobny `mt19937` na stan Lua i wątek) | reseed (§5, §6) |
+| kolejność `pairs()` (`makeseed`) | stały seed, 1 kolejność w 458 próbkach **[GRA]**; nie obejmuje kluczy hashowanych po adresie (tabele, funkcje, userdata) **[HIPOTEZA]** |
+| `os.time`, `os.clock`, `os.date` | **NIE ZROBIONE**, patrz niżej |
+| `os.getenv` (zmienne środowiskowe, np. `TZ`, `USERNAME`) | niedeterministyczne między komputerami **[HIPOTEZA]**; do zastąpienia stałą wartością (np. `nil`) razem z `os.*` |
+| `os.date` bez UTC (`localtime`, strefa i locale) | zależy od komputera, także przy deterministycznym czasie wejściowym **[HIPOTEZA]**; wymusić `!` (UTC) |
+| `tostring(table/function/userdata)`, `%p`, `print` adresu | adres w wyniku; wynik zależy od układu pamięci **[HIPOTEZA]** (sondy pokazują `table: 0000...`) |
+| `debug.getinfo`, `debug.getlocal`, `debug.getupvalue` | dostępne; mogą ujawniać adresy/stan wykonania **[HIPOTEZA]** |
+| wielowątkowość skryptów | `Update` rozdziela skrypty na pulę (10 wątków) **[GRA]**; kolejność efektów zależy od planowania wątków **[HIPOTEZA]**; FeverLink3 wymusza jednego workera (idea z zewnątrz, nie kopiujemy kodu); do zmierzenia, czy kolejność efektów skryptów jest zdeterminowana |
+| zmiennoprzecinkowe (`math.sin`, `exp`, `pow`, format `%g`) | wyniki bibliotek CRT zależą od CPU/wersji **[HIPOTEZA]**; dwa różne CPU w teście |
+| GC (`__gc`, tabele słabe) | `collectgarbage` jest `nil`, ale GC działa sam; zawartość tabel słabych i czas `__gc` zależą od pamięci **[HIPOTEZA]** |
+| pliki użytkownika (`loadUserdata`/`saveUserdata`, `getAllUserdata`) i kolejność plików | zależą od lokalnego dysku **[HIPOTEZA]** (w sondzie `app` było `boolean`, nie tabelą, w tym kontekście) |
+| kolejność iteracji kontenerów silnika zwracanych przez `api.*` | ten sam build, więc kolejność powinna być taka sama; jeśli klucz to wskaźnik, nie **[HIPOTEZA]** |
+
+### os.time / os.clock / os.date (nie wdrożone)
+
+Zadanie koordynatora: podmienić te funkcje globalnie na deterministyczny czas gry za tym samym przełącznikiem w `config.txt`. Nie wdrożone w chmurze, bo wymaga faktów z `TransportFever3.exe`, których nie mamy (AGENTS §2.2, nie zgadujemy). Potrzebne ze spike'u (lokalny agent z Ghidrą):
+
+1. Czy `os` w VM jest standardową biblioteką z usuniętymi funkcjami, czy własną tabelą gry; adresy C-funkcji `clock`, `date`, `time`, `difftime`, `getenv` (kotwica: tablica `{nazwa, funkcja}` w `.rdata` z napisami `"clock"`, `"date"`, `"time"`, `"difftime"`, `"getenv"` w sąsiedztwie).
+2. Skąd czytają czas: importy CRT (`_time64`, `clock`/`QueryPerformanceCounter`, `localtime`/`gmtime`/`strftime`) i czy `os.time` z tabelą (`mktime`) też.
+3. Adresy `lua_pushnumber`/`lua_pushinteger`/`lua_pushstring` (potrzebne, jeśli zastępujemy całą funkcję) albo wybór hooka na wywołaniu CRT z wnętrza funkcji `os_*` (zwrot wartości przez rejestr, bez Lua API).
+4. Znaczenie: co ma zwracać `os.time` (proponowane: stała epoka sesji + `gameTime`/1000, z `world_session_nonce` w roli stałej bazy, nie czas zegarowy), `os.clock` (sekundy czasu gry), `os.date` (zawsze UTC, formatowane z czasu gry).
+5. Czy skrypty gry (poza modami) używają tych funkcji do logiki (np. `os.time()` jako seed), czy tylko do logów: statyczny przegląd `base/` w katalogu gry (grep).

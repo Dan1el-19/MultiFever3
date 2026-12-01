@@ -98,4 +98,26 @@ inline void add_reseed(PeBuilder& pe, const ReseedImage& options = {}) {
   }
 }
 
+// The parts of `resolve_game_time_targets`: CGameTime::GameTimeChanged and the
+// function that refers to CGameTime::GetDate both call the component getter first.
+constexpr std::uint32_t kChangedString = kRdata + 0xF00;
+constexpr std::uint32_t kDateString = kRdata + 0xF40;
+constexpr std::uint32_t kChanged = kText + 0xF00;
+constexpr std::uint32_t kDate = kText + 0xF40;
+constexpr std::uint32_t kComponentGetter = kText + 0xF80;
+constexpr std::uint32_t kOtherGetter = kText + 0xFC0;
+
+inline void add_game_time(PeBuilder& pe) {
+  pe.text(kChangedString, "CGameTime::GameTimeChanged");
+  pe.text(kDateString, "CGameTime::GetDate");
+  pe.function(kChanged, kChanged + 0x20);
+  pe.lea(kChanged + 0x00, kChangedString);
+  pe.call(kChanged + 0x10, kComponentGetter);
+  pe.function(kDate, kDate + 0x20);
+  pe.lea(kDate + 0x00, kDateString);
+  pe.call(kDate + 0x10, kComponentGetter);
+  pe.function(kComponentGetter, kComponentGetter + 0x20);
+  pe.function(kOtherGetter, kOtherGetter + 0x20);
+}
+
 }  // namespace mf3::test

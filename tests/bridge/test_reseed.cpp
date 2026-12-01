@@ -129,3 +129,45 @@ TEST_CASE("the layout constants describe the MSVC generator object", "[reseed]")
   CHECK(kMtIndexOffset == 0x9C0);
   CHECK(kMtObjectSize == kMtIndexOffset + sizeof(std::uint64_t));
 }
+
+namespace {
+
+std::array<std::byte, kGameTimeSize> component(std::int32_t ticks, std::int32_t updates) {
+  std::array<std::byte, kGameTimeSize> bytes{};
+  std::memcpy(bytes.data() + kGameTimeTicksOffset, &ticks, sizeof ticks);
+  std::memcpy(bytes.data() + kGameTimeUpdatesOffset, &updates, sizeof updates);
+  return bytes;
+}
+
+}  // namespace
+
+TEST_CASE("the counters are read from their fields of the GameTime component",
+          "[reseed][gametime]") {
+  const auto counters = decode_game_time(component(724, 681));
+
+  REQUIRE(counters);
+  CHECK(counters->ticks == 724);
+  CHECK(counters->updates == 681);
+  CHECK(decode_game_time(component(0, 0)));
+  CHECK(decode_game_time(component(5, 5)));
+}
+
+TEST_CASE("counters that cannot be right are refused", "[reseed][gametime]") {
+  CHECK_FALSE(decode_game_time(component(10, 11)));      // more updates than ticks
+  CHECK_FALSE(decode_game_time(component(10, -1)));      // negative
+  CHECK_FALSE(decode_game_time(component(-5, -9)));      // negative
+  CHECK_FALSE(decode_game_time(component(1 << 30, 5)));  // not plausible for a game
+  CHECK_FALSE(decode_game_time(component(0x7FFFFFFF, 0x7FFFFFFF)));
+  // All zeros (a component that was never filled) is a valid beginning of a game.
+  CHECK(decode_game_time(std::array<std::byte, kGameTimeSize>{}));
+}
+
+TEST_CASE("the seed follows the counter of the game and the nonce of the world",
+          "[reseed][gametime]") {
+  // Two instances that load the same world see the same counter and nonce: same seed.
+  const auto a = reseed_value(77, "mod", "gs.lua", decode_game_time(component(900, 850))->updates);
+  const auto b = reseed_value(77, "mod", "gs.lua", decode_game_time(component(901, 850))->updates);
+  CHECK(a == b);  // tickCount is not part of it (it also grows while paused)
+  CHECK(a != reseed_value(78, "mod", "gs.lua", 850));  // a reloaded world has a new nonce
+  CHECK(a != reseed_value(77, "mod", "gs.lua", 851));
+}

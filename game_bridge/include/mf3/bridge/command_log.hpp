@@ -7,6 +7,7 @@
 // is logged and the rest of the bridge keeps working.
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string_view>
 
@@ -42,14 +43,30 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 // callback draws (unless it seeds the generator itself). This WRITES to the
 // generator objects of the game. Needs the script update hook.
 //
+// The counter is GameTime.updateCount, read natively (it is part of the game's
+// state, so it is the same on every instance that runs the same world); the engine
+// comes from the arguments of the script update, the entity of the world's
+// GameTime component from CGameTime::GameTimeChanged. [UNVERIFIED IN GAME]
+// `world_nonce` is the starting value of the nonce, see set_reseed_world_nonce.
+//
 // Fail-closed: nothing is hooked unless the game build is `expected_build`, all
-// targets resolve (exactly ReseedTargets::kExpectedCallbacks callbacks) and all
-// hooks can be enabled (otherwise those already enabled are removed again). At
-// run time a generator that does not look as expected is left alone and counted;
-// what was written is read back and checked.
+// targets resolve (exactly ReseedTargets::kExpectedCallbacks callbacks, and the
+// GameTime targets) and all hooks can be enabled (otherwise those already enabled
+// are removed again). At run time a generator that does not look as expected is
+// left alone and counted; what was written is read back and checked. A callback
+// whose counter cannot be read (entity not learned yet, values implausible) is not
+// reseeded and counted (`nocounter`): there is no substitute counter.
 [[nodiscard]] core::Result<ReseedTargets> activate_reseed(
     std::span<std::byte> image, LogFn log, const ScriptTargets& scripts, std::uint64_t world_nonce,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
+
+// Sets the world nonce of the reseeding: pass the session's `world_session_nonce`
+// (HELLO_ACCEPT / SESSION_START / RESYNC_START), which is the same on every peer
+// and changes whenever the world is loaded again, so that equal worlds draw equal
+// numbers. Call it before the simulation runs after each load; it also makes the
+// bridge learn the world's GameTime entity again. Thread safe. False (and nothing
+// done) when the reseeding is not active.
+bool set_reseed_world_nonce(std::uint64_t nonce) noexcept;
 
 // Installs what `config` asks for and nothing else: with every switch off it does
 // nothing at all. Each part that fails is logged and stays out; the others are

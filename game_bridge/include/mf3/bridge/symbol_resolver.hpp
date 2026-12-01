@@ -63,6 +63,18 @@ struct ScriptTargets {
 [[nodiscard]] core::Result<ScriptTargets> resolve_script_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
 
+// How to read the game's simulation counter (GameTime.updateCount) natively.
+struct GameTimeTargets {
+  std::uint32_t changed_rva = 0;  // CGameTime::GameTimeChanged (this in rcx, every change)
+  std::uint32_t getter_rva = 0;   // (engine, entity) -> pointer to the GameTime component
+};
+
+// changed: the one function that refers to "CGameTime::GameTimeChanged". getter:
+// the function both it and the one that refers to "CGameTime::GetDate" call first.
+// Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
+[[nodiscard]] core::Result<GameTimeTargets> resolve_game_time_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 // Where the experimental reseeding of the Lua random generators hooks in: the
 // functions that call a script callback, and the two closures installed as
 // math.random and math.randomseed.

@@ -33,6 +33,8 @@ constexpr std::string_view kCrossCheckFile = "Bulldozer.cpp";
 constexpr std::string_view kScriptDescLookup =
     "ResTypeRep<struct GameScriptDesc,int>::FindExisting";
 constexpr std::string_view kThreadPoolFile = "framework/core/ThreadPool.h";
+constexpr std::string_view kGameTimeChanged = "CGameTime::GameTimeChanged";
+constexpr std::string_view kGameTimeGetDate = "CGameTime::GetDate";
 constexpr std::string_view kScriptCallbackMarker = "UseFunctionAndCallScriptCreateParamFn";
 constexpr std::string_view kScriptRepFile = "ScriptRep.cpp";
 // Slot of `_Do_call` in the vtable of a std::function implementation.
@@ -462,6 +464,53 @@ core::Result<ScriptTargets> resolve_script_targets(std::span<const std::byte> by
 
   return ScriptTargets{
       .update_rva = *update, .script_update_rva = *runner, .random_install_rva = *install};
+}
+
+core::Result<GameTimeTargets> resolve_game_time_targets(std::span<const std::byte> bytes,
+                                                        const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+  const auto equals = [](std::string_view expected) {
+    return [expected](std::string_view s) { return s == expected; };
+  };
+  const auto changed = only(
+      functions_taking(image, *layout, functions,
+                       find_strings(bytes, *layout, kGameTimeChanged, equals(kGameTimeChanged))));
+  if (!changed) return stop(changed.error(), "GameTimeChanged string");
+  const auto date = only(
+      functions_taking(image, *layout, functions,
+                       find_strings(bytes, *layout, kGameTimeGetDate, equals(kGameTimeGetDate))));
+  if (!date) return stop(date.error(), "GetDate string");
+
+  // The target of the first call in a function body (lowest address).
+  const auto first_target = [&](std::uint32_t function) -> std::optional<std::uint32_t> {
+    std::optional<std::uint32_t> best;
+    std::uint32_t best_site = 0;
+    for (const Range& range : functions.body(function)) {
+      for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+        const std::uint8_t opcode = image.u8(at);
+        if (opcode != kCallRel32) continue;
+        const auto rva = static_cast<std::uint32_t>(at);
+        if (!best || rva < best_site) {
+          best = image.rel32_target(rva + 1);
+          best_site = rva;
+        }
+        break;
+      }
+    }
+    return best;
+  };
+  const auto from_changed = first_target(*changed);
+  const auto from_date = first_target(*date);
+  if (!from_changed || !from_date) return stop(Errc::NotFound, "component getter call");
+  if (*from_changed != *from_date) return stop(Errc::Ambiguous, "component getter differs");
+  return GameTimeTargets{.changed_rva = *changed, .getter_rva = *from_changed};
 }
 
 core::Result<ReseedTargets> resolve_reseed_targets(std::span<const std::byte> bytes,

@@ -117,6 +117,16 @@ int wmain(int argc, wchar_t** argv) {
     print_error("scripts", scripts.error(), elapsed_ms(begin));
     status = 1;
   }
+  begin = std::chrono::steady_clock::now();
+  const auto game_time = mf3::bridge::resolve_game_time_targets(mapped->image, &step);
+  if (game_time) {
+    std::printf("game time: GameTimeChanged rva=0x%x component getter rva=0x%x (%lld ms)\n",
+                game_time->changed_rva, game_time->getter_rva, elapsed_ms(begin));
+  } else {
+    std::printf("game time failed at: %s\n", step);
+    print_error("game time", game_time.error(), elapsed_ms(begin));
+    status = 1;
+  }
   if (scripts) {
     begin = std::chrono::steady_clock::now();
     const auto reseed =

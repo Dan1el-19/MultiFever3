@@ -5,6 +5,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -39,6 +40,15 @@ std::size_t occurrences(const std::string& text, std::string_view what) {
   return count;
 }
 
+// The GameTime component the fake getter hands out: tickCount @0x3C, updateCount @0x40.
+alignas(16) std::array<std::byte, mf3::bridge::kGameTimeSize> g_component{};
+alignas(16) std::array<std::byte, 0x80> g_engine{};
+
+void set_counters(std::int32_t ticks, std::int32_t updates) {
+  std::memcpy(g_component.data() + mf3::bridge::kGameTimeTicksOffset, &ticks, sizeof ticks);
+  std::memcpy(g_component.data() + mf3::bridge::kGameTimeUpdatesOffset, &updates, sizeof updates);
+}
+
 // An executable copy whose Add is real code: `mov rax, rdx; ret` after some nops,
 // like the real function returning its result buffer.
 std::span<std::byte> executable_module() {
@@ -48,6 +58,7 @@ std::span<std::byte> executable_module() {
   add_command_list(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
   add_scripts(pe);
   add_reseed(pe, {.base = reinterpret_cast<std::uint64_t>(memory)});
+  add_game_time(pe);
   // The script functions are real code too: seven nops and a return.
   for (const std::uint32_t function : {kUpdate, kRunner, kInstaller}) {
     for (std::uint32_t i = 0; i < 7; ++i) pe.put8(function + i, 0x90);
@@ -63,6 +74,13 @@ std::span<std::byte> executable_module() {
   for (std::uint32_t i = 0; i < ReseedTargets::kExpectedCallbacks; ++i) {
     pe.put8(kFirstCallback + kCallbackSize * i + 7, 0xC3);
   }
+  // CGameTime::GameTimeChanged begins with the lea of the resolver and returns right
+  // after it. The component getter is `mov rax, <g_component>; ret`.
+  pe.put8(kChanged + 7, 0xC3);
+  pe.put8(kComponentGetter, 0x48);
+  pe.put8(kComponentGetter + 1, 0xB8);
+  pe.put64(kComponentGetter + 2, reinterpret_cast<std::uint64_t>(g_component.data()));
+  pe.put8(kComponentGetter + 10, 0xC3);
   std::uint32_t at = kAdd;
   for (int i = 0; i < 16; ++i) pe.put8(at++, 0x90);
   for (const std::uint32_t byte : {0x48U, 0x89U, 0xD0U, 0xC3U}) pe.put8(at++, byte);
@@ -74,6 +92,7 @@ using AddFn = void* (*)(void*, void*, void*, void*, void*);
 // The script runner takes eight arguments, the last four on the stack.
 using RunnerFn = void (*)(void*, void*, void*, void*, std::uint64_t, const void*, void*, void*);
 using VoidFn = void (*)(void*);
+using UpdateFn = void (*)(void*, void*);
 
 }  // namespace
 
@@ -131,12 +150,12 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     name[0x18] = std::byte{15};
     name[0x38] = std::byte{15};
     const volatile RunnerFn runner = reinterpret_cast<RunnerFn>(module.data() + kRunner);
-    const volatile VoidFn update = reinterpret_cast<VoidFn>(module.data() + kUpdate);
+    const volatile UpdateFn update = reinterpret_cast<UpdateFn>(module.data() + kUpdate);
     const volatile VoidFn install = reinterpret_cast<VoidFn>(module.data() + kInstaller);
     std::array<std::byte, 8> wrapper{};  // its first qword is the Lua state
     for (int i = 0; i < 3; ++i)
       runner(nullptr, nullptr, nullptr, nullptr, 7, name.data(), nullptr, nullptr);
-    update(nullptr);
+    update(nullptr, nullptr);
     install(wrapper.data());
     flush_command_log();
 
@@ -160,12 +179,27 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
 
     const auto build = mf3::bridge::read_build_fingerprint(module);
     REQUIRE(build);
+
+    // Without the game's own counter nothing is hooked (no fallback): the string
+    // of GameTimeChanged is gone, so the target does not resolve.
+    REQUIRE_FALSE(mf3::bridge::set_reseed_world_nonce(1));  // not active yet
+    auto* const changed_text = reinterpret_cast<char*>(module.data() + kChangedString);
+    *changed_text = 'X';
+    g_status.clear();
+    REQUIRE_FALSE(mf3::bridge::activate_reseed(module, status, *scripts, 0, *build));
+    REQUIRE(g_status.size() == 1);
+    CHECK(g_status.front().find("reseed DISABLED") != std::string::npos);
+    CHECK(g_status.front().find("GameTimeChanged string") != std::string::npos);
+    *changed_text = 'C';
+    REQUIRE_FALSE(mf3::bridge::set_reseed_world_nonce(1));  // still nothing hooked
+
     g_status.clear();
     const auto reseed = mf3::bridge::activate_reseed(module, status, *scripts, 0, *build);
     INFO(g_status.back());
     REQUIRE(reseed);
     CHECK(reseed->callback_count == ReseedTargets::kExpectedCallbacks);
     CHECK(g_status.back().find("reseed ACTIVE") != std::string::npos);
+    CHECK(g_status.back().find("counter=GameTime.updateCount") != std::string::npos);
     REQUIRE_FALSE(mf3::bridge::activate_reseed(module, status, *scripts, 0, *build));
 
     // A callback announces a seed, but it has returned when the generator is
@@ -188,17 +222,55 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     const volatile VoidFn script_callback =
         reinterpret_cast<VoidFn>(module.data() + kFirstCallback);
     const volatile VoidFn random = reinterpret_cast<VoidFn>(module.data() + kRandomCall);
-    script_callback(const_cast<std::uint64_t*>(arguments.data()));
-    random(const_cast<std::uint64_t*>(closure.data()));
+    const auto run_callback = [&] {
+      script_callback(const_cast<std::uint64_t*>(arguments.data()));
+    };
+    const auto seed_text = [](std::uint64_t nonce, std::uint64_t counter) {
+      std::array<char, 80> text{};
+      std::snprintf(text.data(), text.size(), "counter=%llu seed=0x%08x ref=mod | ",
+                    static_cast<unsigned long long>(counter),
+                    mf3::bridge::reseed_value(nonce, "mod", "", counter));
+      return std::string(text.data());
+    };
+
+    // The game's counter is not known yet (no GameTime entity): no seed, no
+    // substitute counter.
+    set_counters(900, 850);
+    run_callback();
+
+    // A session sets the nonce; the entity is learned from GameTimeChanged (rcx is
+    // the CGameTime, +0x10 points to the entity) and the engine from the update.
+    REQUIRE(mf3::bridge::set_reseed_world_nonce(77));
+    std::uint32_t entity = 5;
+    std::array<std::uint64_t, 4> game_time{0, 0, reinterpret_cast<std::uint64_t>(&entity), 0};
+    const volatile VoidFn changed = reinterpret_cast<VoidFn>(module.data() + kChanged);
+    changed(game_time.data());
+    update(nullptr, g_engine.data());
+    run_callback();                                      // seeded with updateCount 850 and nonce 77
+    random(const_cast<std::uint64_t*>(closure.data()));  // the callback has returned: stale
     random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
+
+    set_counters(10, 20);  // more updates than ticks: cannot be right
+    run_callback();
+
+    // The world is loaded again: a new nonce, the entity is learned again.
+    REQUIRE(mf3::bridge::set_reseed_world_nonce(78));
+    set_counters(950, 900);
+    run_callback();  // entity unknown again
+    changed(game_time.data());
+    run_callback();  // seeded with updateCount 900 and nonce 78
     flush_command_log();
 
     const std::lock_guard sink_lock(g_sink_mutex);
     CHECK(generator == before);
-    CHECK(g_output.find("reseed pending tid=" + std::to_string(GetCurrentThreadId())) !=
-          std::string::npos);
-    CHECK(g_output.find("reseed callbacks=1 applied=0 refused=0 explicit=0 unnamed=0 stale=1") !=
-          std::string::npos);
+    CHECK(g_output.find("reseed nonce=77") != std::string::npos);
+    CHECK(g_output.find("gametime entity=5") != std::string::npos);
+    CHECK(g_output.find("reseed pending tid=" + std::to_string(GetCurrentThreadId()) + " " +
+                        seed_text(77, 850)) != std::string::npos);
+    CHECK(g_output.find(seed_text(78, 900)) != std::string::npos);
+    CHECK(occurrences(g_output, "reseed pending") == 2);
+    CHECK(g_output.find("reseed callbacks=5 applied=0 refused=0 explicit=0 unnamed=0 stale=1 "
+                        "nocounter=3") != std::string::npos);
   }
 }
 

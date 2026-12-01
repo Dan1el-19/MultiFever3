@@ -1,5 +1,7 @@
 #include "mf3/bridge/reseed.hpp"
 
+#include <cstring>
+
 namespace mf3::bridge {
 namespace {
 
@@ -18,6 +20,19 @@ void mix(std::uint64_t& hash, std::string_view text) noexcept {
 }
 
 }  // namespace
+
+std::optional<GameTimeCounters> decode_game_time(
+    std::span<const std::byte, kGameTimeSize> component) noexcept {
+  constexpr std::int32_t kMaxTicks = 1 << 30;
+  GameTimeCounters counters;
+  std::memcpy(&counters.ticks, component.data() + kGameTimeTicksOffset, sizeof counters.ticks);
+  std::memcpy(&counters.updates, component.data() + kGameTimeUpdatesOffset,
+              sizeof counters.updates);
+  if (counters.updates < 0 || counters.ticks < counters.updates || counters.ticks >= kMaxTicks) {
+    return std::nullopt;
+  }
+  return counters;
+}
 
 std::uint32_t reseed_value(std::uint64_t world_nonce, std::string_view first,
                            std::string_view second, std::uint64_t counter) noexcept {

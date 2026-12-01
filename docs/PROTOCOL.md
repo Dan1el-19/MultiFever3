@@ -60,7 +60,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 - `client_caps`: maska bitowa. W v1 wszystkie bity zarezerwowane, wysyłać `0`, nieznane bity ignorować.
 - `lua_seed`: w protokole `u64`; Lua 5.2 oczekuje `unsigned int` w `luai_makeseed`, więc hook używa dolnych 32 bitów (potwierdzone dla builda 40444 w `docs/spike_40444.md`).
 - `assigned_company_id`: w v1 (wspólna firma) wszyscy dostają ten sam identyfikator. Pole istnieje od początku pod Separate Companies.
-- `world_session_nonce`: licznik generacji sesji świata. Zmienia się przy każdym załadowaniu save'a (start, resync).
+- `world_session_nonce`: licznik generacji sesji świata. Zmienia się przy każdym załadowaniu save'a (start, resync). Jest też nonce'em reseedu `math.random` w `game_bridge` (`set_reseed_world_nonce`): warstwa sesji ustawia go z `HELLO_ACCEPT`/`SESSION_START`/`RESYNC_START` przed symulacją po każdym wczytaniu świata, więc u wszystkich peerów jest równy.
 - `save_sha256`: v1 startuje wyłącznie ze wspólnego zapisu posiadanego przez hosta i klientów; niezgodność odrzuca handshake kodem `SAVE_MISMATCH`. Hot-join i transfer zapisu przy dołączaniu odłożono do v2 (`RESYNC_*` w §3.3 służy wyłącznie do resyncu po desyncu).
 
 `HELLO_REJECT.reason_code`:

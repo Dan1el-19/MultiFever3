@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <safetyhook.hpp>
 #include <string>
 
@@ -24,6 +25,8 @@ constexpr std::size_t kMaxPending = 256;
 constexpr DWORD kWriterPeriodMs = 100;
 constexpr ULONGLONG kCountsPeriodMs = 60'000;
 constexpr std::uint32_t kMaxReseedLines = 400;
+constexpr std::uint64_t kSamplePeriod = 25;  // Update calls between two GameTime samples
+constexpr std::uint64_t kMaxSamples = 100;
 constexpr std::size_t kDrainBatch = 256;
 
 // Never destroyed: the hooks and the writer thread live as long as the process.
@@ -43,6 +46,7 @@ struct State {
   std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks> callback_hooks;
   safetyhook::MidHook random_draw_hook;
   safetyhook::MidHook random_seed_hook;
+  safetyhook::MidHook game_time_hook;
   HANDLE wake = nullptr;
   EventQueue events;
 
@@ -53,8 +57,18 @@ struct State {
 
   std::atomic<std::uint64_t> update_calls{0};  // calls of the script update so far
 
-  // Reseeding. Atomics: written by the hooks, read by the writer.
-  std::uint64_t world_nonce = 0;
+  // The game's simulation counter (GameTime.updateCount), read natively. The
+  // getter is set before the hooks are enabled and not changed afterwards. The
+  // engine comes from the arguments of the script update, the entity of the
+  // world's GameTime component from CGameTime::GameTimeChanged (-1: not known).
+  using ComponentGetter = std::uint64_t (*)(std::uint64_t engine, std::uint32_t entity);
+  ComponentGetter component_getter = nullptr;
+  std::atomic<std::uint64_t> engine{0};
+  std::atomic<std::int64_t> world_entity{-1};
+
+  // Reseeding. Atomics: written by the hooks (or the session), read by the writer.
+  std::atomic<std::uint64_t> world_nonce{0};
+  std::atomic<std::uint64_t> reseed_no_counter{0};  // counter unreadable: left unseeded
   std::atomic<std::uint64_t> reseed_callbacks{0};
   std::atomic<std::uint64_t> reseed_applied{0};
   std::atomic<std::uint64_t> reseed_refused{0};   // generator did not look as expected
@@ -154,12 +168,63 @@ void on_script_update(safetyhook::Context& context) noexcept {
                .a = stack_value<std::uint64_t>(context, 0x30)});
 }
 
-// Entry of GameScriptSystem::Update.
-void on_update(safetyhook::Context& /*context*/) noexcept {
+// The counters in the world's GameTime component; nothing when the pieces are
+// not known yet or what is read does not look right.
+std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
+  const std::uint64_t engine = state.engine.load();
+  const std::int64_t entity = state.world_entity.load();
+  if (state.component_getter == nullptr || engine < 0x10000 || (engine & 7U) != 0 || entity < 0) {
+    return std::nullopt;
+  }
+  const std::uint64_t component =
+      state.component_getter(engine, static_cast<std::uint32_t>(entity));
+  std::array<std::byte, kGameTimeSize> bytes{};
+  if (!read_memory(component, bytes.data(), bytes.size())) return std::nullopt;
+  return decode_game_time(bytes);
+}
+
+// Entry of GameScriptSystem::Update (this, engine, ...).
+void on_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;
-  state.update_calls.fetch_add(1);
+  const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
+  state.engine.store(context.rdx);
+  // A few samples for comparing the counter with what the scripts see.
+  if (state.component_getter != nullptr && calls % kSamplePeriod == 0 &&
+      calls <= kSamplePeriod * kMaxSamples) {
+    const DWORD last_error = GetLastError();
+    try {
+      const auto counters = read_game_time(state);
+      post(state, {.kind = EventKind::GameTimeSample,
+                   .thread = GetCurrentThreadId(),
+                   .value = counters ? 1U : 0U,
+                   .extra = static_cast<std::uint32_t>(calls),
+                   .a = counters ? static_cast<std::uint64_t>(counters->ticks) : 0,
+                   .b = counters ? static_cast<std::uint64_t>(counters->updates) : 0});
+    } catch (...) {  // NOLINT: a diagnostic must never take the game down
+    }
+    SetLastError(last_error);
+  }
+}
+
+// Entry of CGameTime::GameTimeChanged: rcx is the CGameTime, whose field at +0x10
+// points to the entity of the world. [UNVERIFIED IN GAME]
+void on_game_time_changed(safetyhook::Context& context) noexcept {
+  State& state = *g_state;
+  const DWORD last_error = GetLastError();
+  try {
+    std::uint64_t pointer = 0;
+    std::uint32_t entity = 0;
+    if (read_memory(context.rcx + 0x10, &pointer, sizeof pointer) &&
+        read_memory(pointer, &entity, sizeof entity) &&
+        state.world_entity.exchange(entity) != static_cast<std::int64_t>(entity)) {
+      post(state,
+           {.kind = EventKind::GameTimeEntity, .thread = GetCurrentThreadId(), .value = entity});
+    }
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
+  }
+  SetLastError(last_error);
 }
 
 // Entry of the function that installs math.random in a new Lua state.
@@ -189,10 +254,15 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     if (first.empty() && second.empty()) {
       state.reseed_unnamed.fetch_add(1);
       t_pending = {};
+    } else if (const auto counters = read_game_time(state); !counters) {
+      // No counter of the game: seeding by anything else (the number of script
+      // updates of this process) would differ between instances.
+      state.reseed_no_counter.fetch_add(1);
+      t_pending = {};
     } else {
-      const std::uint64_t counter = state.update_calls.load();
+      const auto counter = static_cast<std::uint64_t>(counters->updates);
       t_pending = {.pending = true,
-                   .seed = reseed_value(state.world_nonce, first, second, counter),
+                   .seed = reseed_value(state.world_nonce.load(), first, second, counter),
                    .frame = context.rsp,
                    .return_address = stack_value<std::uint64_t>(context, 0)};
       if (state.reseed_logged.fetch_add(1) < kMaxReseedLines) {
@@ -312,6 +382,17 @@ void handle_event(State& state, const LogEvent& event) noexcept {
                 second.c_str());
       break;
     }
+    case EventKind::GameTimeEntity:
+      sink_line(state, "gametime entity=%u tid=%u", event.value, event.thread);
+      break;
+    case EventKind::GameTimeSample:
+      sink_line(state, "gametime sample n=%u known=%u tickCount=%llu updateCount=%llu", event.extra,
+                event.value, static_cast<unsigned long long>(event.a),
+                static_cast<unsigned long long>(event.b));
+      break;
+    case EventKind::ReseedNonce:
+      sink_line(state, "reseed nonce=%llu", static_cast<unsigned long long>(event.a));
+      break;
   }
 }
 
@@ -340,7 +421,7 @@ std::uint64_t counted_total(const State& state, const CommandSampler& sampler) n
 
 // Caller holds `output` (and, if `sampler` is the state's, `data`). Allocation free.
 void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dropped) noexcept {
-  std::array<char, 256> line{};
+  std::array<char, 320> line{};
   const auto emit = [&](int size) {
     if (size > 0) state.sink({line.data(), static_cast<std::size_t>(size)});
   };
@@ -375,13 +456,15 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
   if (state.reseed_callbacks.load() != 0) {
     emit(std::snprintf(
         line.data(), line.size(),
-        "reseed callbacks=%llu applied=%llu refused=%llu explicit=%llu unnamed=%llu stale=%llu\n",
+        "reseed callbacks=%llu applied=%llu refused=%llu explicit=%llu unnamed=%llu stale=%llu "
+        "nocounter=%llu\n",
         static_cast<unsigned long long>(state.reseed_callbacks.load()),
         static_cast<unsigned long long>(state.reseed_applied.load()),
         static_cast<unsigned long long>(state.reseed_refused.load()),
         static_cast<unsigned long long>(state.reseed_explicit.load()),
         static_cast<unsigned long long>(state.reseed_unnamed.load()),
-        static_cast<unsigned long long>(state.reseed_stale.load())));
+        static_cast<unsigned long long>(state.reseed_stale.load()),
+        static_cast<unsigned long long>(state.reseed_no_counter.load())));
   }
   state.dumped_total = counted_total(state, sampler);
 }
@@ -583,36 +666,62 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
     }
     auto draw = make_hook(image.data() + targets->random_call_rva, on_random_draw, failed);
     auto seed = make_hook(image.data() + targets->random_seed_call_rva, on_random_seed, failed);
+    // The simulation counter of the game is required: the number of script updates
+    // of this process is no substitute (it differs between instances).
+    const char* time_step = "image";
+    const auto game_time = resolve_game_time_targets(image, &time_step);
+    if (!game_time) return stop(game_time.error(), time_step);
+    auto game_time_hook =
+        make_hook(image.data() + game_time->changed_rva, on_game_time_changed, failed);
     if (failed) return stop(core::Errc::BadValue, "hooks could not be created");
 
-    state.world_nonce = world_nonce;
+    state.world_nonce.store(world_nonce);
+    state.world_entity.store(-1);
+    state.component_getter =
+        reinterpret_cast<State::ComponentGetter>(image.data() + game_time->getter_rva);
     state.callback_hooks = std::move(callbacks);
     state.random_draw_hook = std::move(draw);
     state.random_seed_hook = std::move(seed);
+    state.game_time_hook = std::move(game_time_hook);
     // The closures first: a pending seed is only ever consumed by them.
     bool enabled =
         state.random_draw_hook.enable().has_value() && state.random_seed_hook.enable().has_value();
     for (std::uint32_t i = 0; enabled && i < targets->callback_count; ++i) {
       enabled = state.callback_hooks[i].enable().has_value();
     }
+    enabled = enabled && state.game_time_hook.enable().has_value();
     if (!enabled) {
       // All or nothing: no partly reseeded game.
       state.callback_hooks = std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks>{};
       state.random_draw_hook = safetyhook::MidHook{};
       state.random_seed_hook = safetyhook::MidHook{};
+      state.game_time_hook = safetyhook::MidHook{};
+      state.component_getter = nullptr;
       return stop(core::Errc::BadValue, "hooks could not be enabled");
     }
-    std::array<char, 256> line{};
+    std::array<char, 400> line{};
     std::snprintf(line.data(), line.size(),
                   "reseed ACTIVE: %u callbacks, math.random call rva=0x%x randomseed call rva=0x%x "
-                  "nonce=%llu",
+                  "nonce=%llu counter=GameTime.updateCount (GameTimeChanged rva=0x%x getter "
+                  "rva=0x%x)",
                   targets->callback_count, targets->random_call_rva, targets->random_seed_call_rva,
-                  static_cast<unsigned long long>(world_nonce));
+                  static_cast<unsigned long long>(world_nonce), game_time->changed_rva,
+                  game_time->getter_rva);
     log(line.data());
     return targets;
   } catch (...) {
     return stop(core::Errc::BadValue, "unexpected exception");
   }
+}
+
+bool set_reseed_world_nonce(std::uint64_t nonce) noexcept {
+  State* state = g_state;
+  if (state == nullptr || !state->random_draw_hook) return false;
+  state->world_nonce.store(nonce);
+  // A new world: the entity of its GameTime component is learned again.
+  state->world_entity.store(-1);
+  post(*state, {.kind = EventKind::ReseedNonce, .a = nonce});
+  return true;
 }
 
 void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
@@ -627,8 +736,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   if (!config.log_scripts && !config.reseed) return;
   const auto scripts = activate_script_log(image, log, config.log_scripts);
   if (scripts && config.reseed) {
-    // TODO: world_nonce from the session (HELLO_ACCEPT) and the counter from
-    // GameTime.updateCount; see docs/re_notes/command_layer_40444.md §6.
+    // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
     static_cast<void>(activate_reseed(image, log, *scripts, 0));
   }
 }
