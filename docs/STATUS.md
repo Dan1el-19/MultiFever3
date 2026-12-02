@@ -113,6 +113,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Porównanie logów dwóch instancji | `docs/LOGDIFF.md` |
 | Narzędzie deweloperskie (install/restore/start) | `docs/MF3_DEV.md` |
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
+| Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (tylko opis mechanizmów, clean-room) |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |
 | Historia pierwszego przekazania (częściowo nieaktualna) | `docs/HANDOFF.md` |
