@@ -42,6 +42,8 @@ Nowa decyzja: dopisz wiersz z datą, nie przenumerowuj istniejących identyfikat
 | D-32 | SHA-256 przez **BCrypt** w `game_bridge/` (`mf3::bcrypt`, także strumieniowo dla plików); `core/` zna tylko `Hash256` i `ISha256` | zakaz OpenSSL | `AGENTS.md` §2.2 | obowiązuje |
 | D-33 | **zstd 1.6.0, licencja BSD-3-Clause** (wybrana z podwójnej BSD-3 OR GPL-2.0), tylko dla transferu zapisu | permisywność zależności | `THIRD_PARTY_LICENSES.txt`, PR 16 | obowiązuje (po merge PR 16) |
 | D-34 | `build_lock` z bbox zastąpiony prostszą regułą: **kolejność hosta rozstrzyga kolizje**, silnik odrzuca drugi build; deduplikacja wyburzeń i bbox przestrzenne w v2 | uproszczenie | `ARCHITECTURE.md` §3.3 | obowiązuje |
+| D-35 | **Host też wczytuje zapis przy resyncu**: po `RESYNC_READY` od wszystkich klientów host woła `ISaveProvider::begin_host_load`/`poll_host_load` (limit `resync_load_timeout_ms`, hash musi równać się `save_sha256`) i dopiero potem wysyła `SESSION_START`. Domyślna implementacja haka to no-op, provider produkcyjny musi ją nadpisać | bez tego host zostaje w żywym świecie, a klienci wczytują zapis: sesja po resyncu jest rozbieżna od startu (blocker B1 przeglądu) | `PROTOCOL.md` §6, `SAVE_PROVIDER.md`, `reviews/pr16_review.md` | obowiązuje po merge PR 16 |
+| D-36 | **Polityka błędów hosta przy resyncu**: jedna ścieżka `abort_host_resync`; ponowienie (`resync_max_attempts` = 2, zwłoka 1 s) tylko przed `RESYNC_START`; błąd po powiadomieniu klientów jest końcowy: `RESYNC_ABORT` + `DISCONNECT(ResyncFailed)` i stan zatrzymania hosta (`halted()`, `HELLO` odrzucane `FailClosed`, wyjście przez ręczny `start_resync()`). Błąd jednego klienta odłącza tylko jego | klient traktuje `RESYNC_ABORT` jako ostateczny, więc ponowienie po `RESYNC_START` wymagałoby nowego protokołu; zatrzymanie jest jawne zamiast cichego zawieszenia (blocker B2) | `PROTOCOL.md` §6 pkt 9, `reviews/pr16_review.md` | obowiązuje po merge PR 16 (właściciel zatwierdza przy merge) |
 
 ## 3. Zszycie gry z siecią i determinizm
 
@@ -97,7 +99,7 @@ Szczegóły i oznaczenia [GRA]/[STAT]: `docs/spike_40444.md`.
 ## 7. Decyzje otwarte (do rozstrzygnięcia)
 
 1. **Licencja repo** (D-03): potwierdzić GPL-3.0 jako ostateczną i ujednolicić `AGENTS.md`/`ARCHITECTURE.md`/`HANDOFF.md`.
-2. **Polityka błędów hosta przy resyncu** (PR 16, B2): propozycja z przeglądu: `HostResyncAborted`, `resync_max_attempts` (domyślnie 2), po wyczerpaniu `DISCONNECT(ResyncFailed)`, jawny stan `Halted`. Do zatwierdzenia przez agenta `net/` / Daniela.
+2. **Polityka błędów hosta przy resyncu** (PR 16, B2): propozycja z przeglądu: `HostResyncAborted`, `resync_max_attempts` (domyślnie 2), po wyczerpaniu `DISCONNECT(ResyncFailed)`, jawny stan `Halted`. Do zatwierdzenia przez agenta `net/` / Daniela. **Stan 2026-12-02:** PR 16 implementuje tę propozycję (D-36, z wariantem: ponowienie tylko przed `RESYNC_START`, brak osobnego zdarzenia `HostHalted`, jest `will_retry=false` + `halted()`); właściciel zatwierdza ją przy merge PR 16.
 3. **Gdzie liczyć hashe handshake'u** (`save_sha256`, `mod_set_sha256`, `hook_set_sha256`): w trybach `host/join` PR 14 przekazuje zera.
 4. **Co z `mod_set_hash` v1** (D-63) i z `kProtoVersion` po podpięciu (D-25).
 5. **Sposób przesłania budowy (typ 52)**: kierunek wybrany w D-54 (rekord budowy ze zdarzeń `builder.*` i `onPre/onPostBuildProposal`, parowany z holdem w `Add`); otwarta weryfikacja na 40444 (co niosą `param` zdarzeń, kolejność względem `Add`) i projekt rekordu w `CMD_CODEC.md`.

@@ -1,6 +1,6 @@
 # STATUS: punkt wejścia dla nowej sesji
 
-Stan na **2026-12-01, 23:45** (koniec pierwszego dnia pracy; `main` = `7b5c628`). Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
+Stan na **2026-12-02** (poprzednio 2026-12-01, 23:45; `main` = `b25bacd`). Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
 
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 4 (co robić), 6 (zasady pracy).
 
@@ -37,7 +37,7 @@ Szczegóły techniczne: `ENTRY.md` (mapa modułów) i dokumenty z sekcji 8.
 | PR | Gałąź | Co | CI | Co dalej |
 | :--- | :--- | :--- | :--- | :--- |
 | **14** | `claude/project-thread-7oxqmo` (`bd8b0cb`) | wpięcie `sync/` w `mf3_bridge.dll`: detour `Add` z odroczeniem, pętla na wątku UI, tryby `sync=loopback\|host\|join`, czarna skrzynka `flight_<pid>.mf3l`. Domyślnie wyłączone | zielone | **Czeka na test w grze** (`docs/testing/`, część I). Po teście: poprawki wg wyników, merge. Zakres i znane braki: `docs/SYNC_DESIGN.md` §11 (na gałęzi PR 14) |
-| **16** | `net/resync-v1` (`2c2b05c`) | resync v1: `ISaveProvider`, strumieniowy zstd 1.6.0, `RESYNC_*`, SHA-256 strumieniowy | zielone | **2 blokery z przeglądu** (B1: host nie ładuje zapisu, B2: niespójna obsługa błędów hosta) + uwagi M1-M14. Przegląd: `docs/reviews/pr16_review.md`; prompt poprawek dla agenta `net/`: `docs/reviews/pr16_fix_prompt.md`. Zmiany tylko w `core/`, `net/`, `tests/`, `docs/`; najpierw merge `origin/main` do gałęzi, bez force-push |
+| **16** | `net/resync-v1` | resync v1: `ISaveProvider`, strumieniowy zstd 1.6.0, `RESYNC_*`, SHA-256 strumieniowy | do sprawdzenia | **Poprawki po przeglądzie (2026-12-02)**: blokery B1 (host wczytuje zapis: `begin_host_load`/`poll_host_load`) i B2 (jedna polityka błędów hosta, stan `halted()`) oraz uwagi M1-M14 poprawione, poza M11 i znanymi ograniczeniami. Czeka na sprawdzenie CI, przegląd i merge właściciela. Przegląd: `docs/reviews/pr16_review.md`; specyfikacja poprawek: `docs/reviews/pr16_fix_prompt.md` |
 | **19** | `claude/project-thread-rnqozp` (`ac2965c`) | deterministyczne `os.clock/time/date/getenv` w skryptach (za `reseed=1`), opis: `docs/re_notes/lua_os_time_40444.md` (na gałęzi PR 19) | zielone | **Czeka na test** (resolver na prawdziwym exe, mod-sonda w grze, część IV) |
 
 PR 14 i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_bridge/CMakeLists.txt` i `ENTRY.md`: przy drugim merge spodziewaj się konfliktu (nie sprawdzono). Merge'e robi właściciel (Daniel) albo na jego wyraźne polecenie; CI musi być zielone.
@@ -52,7 +52,7 @@ Zanim zaczniesz: w grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** 
 1. **Most C++ ↔ Lua**: wykonanie przesłanej komendy u drugiego gracza. Dziś siecią idzie tylko pauza/prędkość (typ 17); komendy innych typów są wstrzymywane i zgłaszane (`sync_intercept`), cudze nie są odtwarzane. Kodek po stronie Lua jest (`mod/mf3_codec`).
 2. **Krokowanie gry pod tick**: dziś gra biega swobodnie, `sync/` tylko mierzy dryf (`GameTime.updateCount` vs tick sieci). Do skalibrowania `steps_per_tick_1x`.
 3. **Przesyłanie budowy (typ 52, `WorldBuildProposal`)**: największa niewiadoma, brak kodera. Bez tego budowa dróg/torów nie przejdzie przez sieć (`command suppressed ... encode_failed type=52`). Natywny kodek bajtowy odrzucono (`Proposal` to graf C++, `docs/DECISIONS.md` D-46); do zbadania, co niesie `param` zdarzeń GUI `builder.proposal*`.
-4. **Resync podpięty do gry**: implementacja `ISaveProvider` w `game_bridge` (zapis i wczytanie z wątku UI), po zamknięciu blokerów PR 16.
+4. **Resync podpięty do gry**: implementacja `ISaveProvider` w `game_bridge` (zapis i wczytanie z wątku UI), po merge PR 16 (blokery poprawione). Provider musi nadpisać `begin_host_load`/`poll_host_load` (domyślnie no-op) i trzymać kolejność po `poll()` hosta: `take_events()` -> `set_reseed_world_nonce` (na `HostResyncCompleted`) -> `advance_tick()`; `poll()` co najmniej 20 Hz (`docs/SAVE_PROVIDER.md`).
 5. **UI sesji w grze**: okno `ModEntryPointExtension` (Host/Join/lobby/wskaźnik), snapshot sieci dla UI (`docs/UI_NET_API.md`). Wymaga wyniku testu UI część C.
 6. **Drobne punkty wejścia**: przechwyt `sendScriptEvent` (okna modów), `api.util.getLocalTime` (nie objęte hookami PR 19), zapis gry (typ 13) przepuszczany lokalnie, 12 typów komend spoza kodeka (`docs/re_notes/missing_cmd_types_40444.md`).
 7. **Podpięcie hashy handshake'u**: dziś w trybach `host/join` są zerami (zapis niezgodny NIE zostanie odrzucony). Potrzebne: `save_sha256`, `mod_set_sha256` (lista aktywnych modów z wczytanego zapisu: otwarte N1, `docs/MOD_SET.md`), `hook_set_sha256`.

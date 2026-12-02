@@ -9,6 +9,7 @@ add_executable(mf3_core_tests
   core/test_interfaces.cpp
   core/test_lockstep.cpp
   core/test_protocol.cpp
+  core/test_resync_codec.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
   core/test_types.cpp
@@ -20,7 +21,9 @@ add_executable(mf3_net_tests
   net/test_framed_connection.cpp
   net/test_memory_transport.cpp
   net/test_peer_loop.cpp
+  net/test_resync.cpp
   net/test_tcp_transport.cpp)
+target_include_directories(mf3_net_tests PRIVATE support)
 target_link_libraries(mf3_net_tests PRIVATE mf3::net mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_net_tests)
 

@@ -5,6 +5,7 @@
 #include <bcrypt.h>
 
 #include <fstream>
+#include <memory>
 #include <vector>
 
 namespace mf3::bridge {
@@ -55,6 +56,37 @@ class HashStream {
   bool ok_ = false;
 };
 
+// ISha256Stream over HashStream. A failure anywhere (no provider, create, update) is
+// remembered and finalize() then returns an all-zero digest, like BcryptSha256::compute().
+class BcryptStream final : public mf3::core::ISha256Stream {
+ public:
+  BcryptStream(void* alg, unsigned long object_size) {
+    if (alg != nullptr) {
+      hash_ = std::make_unique<HashStream>(alg, object_size);
+      ok_ = hash_->ok();
+    }
+  }
+
+  void update(std::span<const std::uint8_t> data) override {
+    if (ok_ && !hash_->update(data.data(), data.size())) {
+      ok_ = false;
+    }
+  }
+
+  [[nodiscard]] Hash256 finalize() override {
+    Hash256 out{};
+    if (!ok_ || !hash_->finish(out)) {
+      out.fill(0);
+    }
+    ok_ = false;  // a finished hash cannot be reused
+    return out;
+  }
+
+ private:
+  std::unique_ptr<HashStream> hash_;
+  bool ok_ = false;
+};
+
 }  // namespace
 
 BcryptSha256::BcryptSha256() noexcept {
@@ -89,6 +121,10 @@ Hash256 BcryptSha256::compute(std::span<const std::uint8_t> data) const {
     out.fill(0);
   }
   return out;
+}
+
+std::unique_ptr<mf3::core::ISha256Stream> BcryptSha256::create_stream() const {
+  return std::make_unique<BcryptStream>(alg_, object_size_);
 }
 
 mf3::core::Result<FileDigest> BcryptSha256::hash_file(const std::filesystem::path& file) const {

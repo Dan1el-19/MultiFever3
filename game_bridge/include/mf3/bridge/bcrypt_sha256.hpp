@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 
 #include "mf3/bridge/mod_collect.hpp"
 #include "mf3/core/hash.hpp"
@@ -27,6 +28,12 @@ class BcryptSha256 final : public mf3::core::ISha256, public IFileHasher {
   [[nodiscard]] bool available() const noexcept { return alg_ != nullptr; }
 
   [[nodiscard]] mf3::core::Hash256 compute(std::span<const std::uint8_t> data) const override;
+
+  // Incremental hasher (O(1) RAM): BCryptCreateHash / BCryptHashData / BCryptFinishHash with
+  // a private hash object. The stream must not outlive this BcryptSha256. When BCrypt is
+  // unavailable (available() == false) the stream is still returned and finalize() yields an
+  // all-zero digest, the same policy as compute(); callers check available() first.
+  [[nodiscard]] std::unique_ptr<mf3::core::ISha256Stream> create_stream() const override;
 
   // Streams the file in kChunkBytes pieces. NotFound when it cannot be read completely
   // (also when it changes size while being read) or BCrypt is unavailable.
