@@ -3,6 +3,8 @@ add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/mod_collect.cpp
+  src/mod_json.cpp
   src/reseed.cpp
   src/symbol_resolver.cpp)
 add_library(mf3::resolver ALIAS mf3_resolver)
@@ -33,6 +35,11 @@ if(WIN32)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver mf3::syncbridge
     PRIVATE safetyhook::safetyhook mf3_warnings)
+
+  # SHA-256 and streaming file hashing through BCrypt (Windows only).
+  add_library(mf3_bcrypt STATIC src/bcrypt_sha256.cpp)
+  add_library(mf3::bcrypt ALIAS mf3_bcrypt)
+  target_link_libraries(mf3_bcrypt PUBLIC mf3::resolver bcrypt PRIVATE mf3_warnings)
 
   add_library(mf3_bridge SHARED src/dllmain.cpp)
   set_target_properties(mf3_bridge PROPERTIES PREFIX "")
