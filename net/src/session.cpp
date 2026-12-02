@@ -96,6 +96,27 @@ std::uint32_t make_desync_window(const HostConfig& cfg) noexcept {
   return static_cast<std::uint32_t>(std::max<std::uint64_t>(64ULL, scaled));
 }
 
+// World session nonce of the session that follows a resync: splitmix64 finalizer over
+// old_nonce ^ (transfer_id * golden-ratio constant). Own code (the game bridge only mixes
+// nonces into seeds, it has no nonce derivation to share). Never zero, never old_nonce.
+WorldNonce derive_resync_nonce(WorldNonce old_nonce, std::uint64_t transfer_id) noexcept {
+  std::uint64_t z = old_nonce ^ (transfer_id * 0x9E3779B97F4A7C15ULL);
+  z += 0x9E3779B97F4A7C15ULL;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  z ^= z >> 31;
+  if (z == old_nonce) {
+    ++z;
+  }
+  if (z == 0) {
+    z = 1;
+    if (z == old_nonce) {
+      z = 2;
+    }
+  }
+  return z;
+}
+
 }  // namespace
 
 struct LockstepHost::ActiveResyncState {
@@ -874,10 +895,6 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
   }
 
   const WorldNonce old_nonce = sequencer_.nonce();
-  WorldNonce new_nonce = old_nonce + 1;
-  if (new_nonce == 0) {
-    new_nonce = 1;
-  }
 
   session_started_ = true;
   resync_pending_start_ = false;
@@ -886,7 +903,8 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
 
   auto state = std::make_unique<ActiveResyncState>();
   state->old_nonce = old_nonce;
-  state->new_nonce = new_nonce;
+  // The nonce is derived from the first transfer id of this resync; retries keep it.
+  state->new_nonce = derive_resync_nonce(old_nonce, next_transfer_id_);
   active_resync_ = std::move(state);
 
   const auto begin_res = begin_resync_attempt(now_ms);
@@ -1175,7 +1193,9 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
         if (ps.read_pos >= ps.read_len && !ps.reader_eof) {
           const auto read_res = ps.reader->read(ps.read_buf);
           if (!read_res) {
+            // A snapshot that cannot be read to the end is the host's fault, not the client's.
             peer_failed = true;
+            host_wide_failure = true;
             fail_reason = DisconnectReason::ResyncFailed;
             fail_text = "save reader failed";
             break;
@@ -1184,6 +1204,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
             ps.reader_eof = true;
             if (ps.uncompressed_read != active_resync_->meta.uncompressed_bytes) {
               peer_failed = true;
+              host_wide_failure = true;
               fail_reason = DisconnectReason::ResyncFailed;
               fail_text = "save reader ended before declared size";
               break;
@@ -1206,6 +1227,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
             ps.uncompressed_read += *read_res;
             if (ps.uncompressed_read > active_resync_->meta.uncompressed_bytes) {
               peer_failed = true;
+              host_wide_failure = true;
               fail_reason = DisconnectReason::ResyncTooLarge;
               fail_text = "save reader exceeded declared size";
               break;
@@ -1263,6 +1285,9 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
         ps.compressed_sent += chunk_filled;
         ps.last_progress_ms = now_ms;
         ++chunks_emitted;
+        // Drain the socket so the byte budget (high-water) is re-evaluated against what the
+        // peer actually accepted: a fast reader gets up to resync_max_chunks_per_poll chunks.
+        (void)slot.conn.flush(now_ms);
       }
 
       if (stream_finished) {
@@ -1636,7 +1661,9 @@ void LockstepHost::check_timeouts_and_heartbeats(TimeMs now_ms) {
       continue;
     }
 
-    if (!is_resync_phase(slot.phase)) {
+    // Idle limit applies in every resync phase except ResyncAwaitingReady, where the client may
+    // block its thread loading the save (it resumes pinging once it sends RESYNC_READY).
+    if (slot.phase != PeerPhase::ResyncAwaitingReady) {
       if (now_ms >= slot.last_activity_ms &&
           now_ms - slot.last_activity_ms >= cfg_.idle_timeout_ms) {
         expired.push_back(TimedOut{.id = entry.first, .send_disconnect = true});

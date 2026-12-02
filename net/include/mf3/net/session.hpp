@@ -88,7 +88,9 @@ struct HostConfig {
   std::size_t resync_chunk_bytes = std::size_t{128} * 1024;
   int resync_compression_level = mf3::core::kDefaultResyncCompressionLevel;
   std::size_t resync_send_high_water_bytes = std::size_t{512} * 1024;
-  std::uint32_t resync_max_chunks_per_poll = 4;
+  // Upper bound on chunks per peer per poll(); the byte budget (high-water) bounds it first.
+  // poll() must run at >= 20 Hz during a resync to keep throughput reasonable.
+  std::uint32_t resync_max_chunks_per_poll = 16;
   // Host-side failures of a resync attempt (capture start/poll error or timeout, size limit)
   // are retried transparently while no client was sent RESYNC_START. Total attempts
   // including the first one (1 = no retry); 0 is treated as 1.
@@ -106,7 +108,7 @@ struct HostConfig {
   TimeMs resync_capture_timeout_ms = 60000;
   TimeMs resync_stall_timeout_ms = 30000;
   TimeMs resync_load_timeout_ms = 300000;
-  TimeMs resync_total_timeout_ms = 300000;
+  TimeMs resync_total_timeout_ms = 600000;  // counted from the start of the transfer
 };
 
 // Validates HostConfig bounds before constructing LockstepHost (in particular
@@ -452,7 +454,7 @@ struct ClientConfig {
   TimeMs eof_drain_timeout_ms = kDefaultEofTimeoutMs;
   TimeMs resync_stall_timeout_ms = 30000;
   TimeMs resync_load_timeout_ms = 300000;
-  TimeMs resync_total_timeout_ms = 300000;
+  TimeMs resync_total_timeout_ms = 600000;  // same default as HostConfig (docs/PROTOCOL.md §5)
   // While Desynced the client waits for RESYNC_START while the host captures the
   // save. The idle limit there is max(idle_timeout_ms, resync_capture_timeout_ms + 5000).
   // Keep >= the host's resync_capture_timeout_ms.
