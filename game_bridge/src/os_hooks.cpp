@@ -64,7 +64,6 @@ struct CallbackContext {
 thread_local std::array<CallbackContext, kDepth> t_contexts{};
 thread_local std::size_t t_next = 0;
 thread_local std::array<char, kMaxFormat + 1> t_format{};
-thread_local std::string t_ipc_reply;
 
 // ReadProcessMemory and WriteProcessMemory fail on unmapped or protected pages
 // instead of faulting.
@@ -128,6 +127,74 @@ std::optional<std::string> try_read_ipc_request(std::uint64_t address) {
     full.push_back('?');
   }
   return full;
+}
+
+// A MSVC x64 std::string, as the game's getenv wrapper passes it ([STAT] build 40444;
+// PR 19 in-game test): 16 bytes of SSO buffer or a pointer, size at +0x10, capacity at
+// +0x18 (the data is inline when the capacity is below 16).
+struct MsvcString {
+  std::uint8_t buffer[16];
+  std::uint64_t size;
+  std::uint64_t capacity;
+};
+static_assert(sizeof(MsvcString) == 32);
+constexpr std::uint64_t kSsoCapacity = 15;
+// MSVC STL allocations of this many bytes or more are over-aligned by hand: the block
+// pointer is stored right before the aligned one and `deallocate` reads it back.
+constexpr std::uint64_t kBigAllocation = 4096;
+constexpr std::uint64_t kBigAlignment = 32;
+constexpr std::uint64_t kBigPadding = kBigAlignment + sizeof(void*) - 1;
+
+// Where the characters of the std::string at `string_address` are.
+std::optional<std::uint64_t> msvc_string_data(std::uint64_t string_address) noexcept {
+  MsvcString value{};
+  if (!read_memory(string_address, &value, sizeof value)) return std::nullopt;
+  if (value.capacity < kSsoCapacity) return std::nullopt;  // never below the SSO size
+  if (value.capacity == kSsoCapacity) return string_address;
+  std::uint64_t pointer = 0;
+  std::memcpy(&pointer, value.buffer, sizeof pointer);
+  return pointer;
+}
+
+// Writes `text` into the (uninitialized) std::string at `result` so that the game's own
+// destructor can release it. Up to 15 characters sit inline. A longer text goes to the
+// process heap, which is where the CRT of the game allocates, with the same layout as
+// the STL's (over-aligned by hand from 4096 bytes). [HIPOTEZA: not checked in the game;
+// it holds if the game's operator new is the UCRT's malloc.]
+bool write_msvc_string(std::uint64_t result, std::string_view text) noexcept {
+  MsvcString value{};
+  value.size = text.size();
+  if (text.size() <= kSsoCapacity) {
+    value.capacity = kSsoCapacity;
+    std::memcpy(value.buffer, text.data(), text.size());
+    return write_memory(result, &value, sizeof value);
+  }
+  const std::uint64_t bytes = text.size() + 1;
+  value.capacity = text.size();
+  void* block = nullptr;
+  char* data = nullptr;
+  if (bytes < kBigAllocation) {
+    block = HeapAlloc(GetProcessHeap(), 0, bytes);
+    data = static_cast<char*>(block);
+  } else {
+    block = HeapAlloc(GetProcessHeap(), 0, bytes + kBigPadding);
+    if (block != nullptr) {
+      const auto aligned =
+          (reinterpret_cast<std::uint64_t>(block) + kBigPadding) & ~(kBigAlignment - 1);
+      data = reinterpret_cast<char*>(aligned);
+      std::memcpy(data - sizeof(void*), &block, sizeof(void*));
+    }
+  }
+  if (data == nullptr) return false;
+  std::memcpy(data, text.data(), text.size());
+  data[text.size()] = '\0';
+  const auto pointer = reinterpret_cast<std::uint64_t>(data);
+  std::memcpy(value.buffer, &pointer, sizeof pointer);
+  if (!write_memory(result, &value, sizeof value)) {
+    HeapFree(GetProcessHeap(), 0, block);
+    return false;
+  }
+  return true;
 }
 
 // A NUL terminated string of up to out.size() - 1 characters. Reads page by page, so a
@@ -215,8 +282,16 @@ Action apply(safetyhook::Context& context, [[maybe_unused]] std::uint64_t counte
     context.rax = gmtime(reinterpret_cast<const std::int64_t*>(context.rcx));
     return Action::Replace;
   } else {
-    // The getenv wrapper: no variable (a null pointer, which Lua turns into nil).
-    context.rax = 0;
+    // The getenv wrapper returns a std::string through a hidden pointer ([STAT] build 40444,
+    // PR 19 in-game test: rcx = result, rdx = const std::string* with the name). No
+    // variable = an empty MSVC std::string (32 bytes: SSO buffer of 16, size at +0x10,
+    // capacity at +0x18), which os.getenv turns into nil. The result must be written, or
+    // the destructor of the uninitialized string takes the game down.
+    if (!write_msvc_string(context.rcx, {})) {
+      shared.failed.fetch_add(1);
+      return Action::Pass;
+    }
+    context.rax = context.rcx;
     return Action::Replace;
   }
 }
@@ -234,13 +309,18 @@ void on_site(safetyhook::Context& context) noexcept {
     if constexpr (K == kGetenv) {
       if (shared.ipc_dispatcher.route_count() > 0 ||
           shared.ipc_hook_requested.load(std::memory_order_acquire)) {
-        if (const auto req = try_read_ipc_request(context.rcx)) {
+        // The name is the std::string in rdx; the answer goes into the one in rcx.
+        const auto name = msvc_string_data(context.rdx);
+        if (const auto req = name ? try_read_ipc_request(*name) : std::nullopt) {
           if (const auto reply = shared.ipc_dispatcher.dispatch(
                   *req, static_cast<std::uint32_t>(GetCurrentThreadId()))) {
-            t_ipc_reply = *reply;
-            shared.ipc.fetch_add(1);
-            context.rax = reinterpret_cast<std::uint64_t>(t_ipc_reply.c_str());
-            context.rip = shared.resume[K][I];
+            if (write_msvc_string(context.rcx, *reply)) {
+              shared.ipc.fetch_add(1);
+              context.rax = context.rcx;
+              context.rip = shared.resume[K][I];
+            } else {
+              shared.failed.fetch_add(1);
+            }
             SetLastError(last_error);
             return;
           }

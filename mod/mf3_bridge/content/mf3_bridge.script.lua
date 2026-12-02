@@ -16,17 +16,17 @@ local function try_require(...)
 end
 
 local function load_deps()
-  local wire, e1 = try_require("mf3_codec.wire", "mf3_bridge_1::/mf3_codec/wire")
+  local wire, e1 = try_require("mf3_codec.wire", "mf3_bridge_1::/mf3_codec/wire.lua")
   if not wire then return nil, "wire:" .. tostring(e1) end
-  local schema, e2 = try_require("mf3_codec.schema", "mf3_bridge_1::/mf3_codec/schema")
+  local schema, e2 = try_require("mf3_codec.schema", "mf3_bridge_1::/mf3_codec/schema.lua")
   if not schema then return nil, "schema:" .. tostring(e2) end
-  local codec, e3 = try_require("mf3_codec.codec", "mf3_bridge_1::/mf3_codec/codec")
+  local codec, e3 = try_require("mf3_codec.codec", "mf3_bridge_1::/mf3_codec/codec.lua")
   if not codec then return nil, "codec:" .. tostring(e3) end
-  local native, e4 = try_require("mf3_native", "mf3_bridge_1::/mf3_native")
+  local native, e4 = try_require("mf3_native", "mf3_bridge_1::/mf3_native.lua")
   if not native then return nil, "native:" .. tostring(e4) end
-  local ui_wrap, e5 = try_require("mf3_ui_wrap", "mf3_bridge_1::/mf3_ui_wrap")
+  local ui_wrap, e5 = try_require("mf3_ui_wrap", "mf3_bridge_1::/mf3_ui_wrap.lua")
   if not ui_wrap then return nil, "ui_wrap:" .. tostring(e5) end
-  local replay_mod, e6 = try_require("mf3_replay", "mf3_bridge_1::/mf3_replay")
+  local replay_mod, e6 = try_require("mf3_replay", "mf3_bridge_1::/mf3_replay.lua")
   if not replay_mod then return nil, "replay:" .. tostring(e6) end
   return {
     wire = wire,
