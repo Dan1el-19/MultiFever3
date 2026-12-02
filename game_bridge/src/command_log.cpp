@@ -175,6 +175,26 @@ void on_script_update(safetyhook::Context& context) noexcept {
                .a = stack_value<std::uint64_t>(context, 0x30)});
 }
 
+// The getter of the game, guarded: with the engine pointer of a world that is gone it reads
+// unmapped memory (in-game test of PR 19, 2026-12-02: the second load of a world in one
+// process crashed with 0xc0000005 inside it). 0 = no component.
+#if defined(_MSC_VER)
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  __try {
+    return state.component_getter(engine, entity);
+  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                               : EXCEPTION_CONTINUE_SEARCH) {
+    return 0;
+  }
+}
+#else
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  return state.component_getter(engine, entity);
+}
+#endif
+
 // The counters in the world's GameTime component; nothing when the pieces are
 // not known yet or what is read does not look right.
 std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
@@ -184,7 +204,7 @@ std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
     return std::nullopt;
   }
   const std::uint64_t component =
-      state.component_getter(engine, static_cast<std::uint32_t>(entity));
+      call_component_getter(state, engine, static_cast<std::uint32_t>(entity));
   std::array<std::byte, kGameTimeSize> bytes{};
   if (!read_memory(component, bytes.data(), bytes.size())) return std::nullopt;
   return decode_game_time(bytes);
@@ -251,6 +271,9 @@ void on_random_install(safetyhook::Context& context) noexcept {
   const DWORD last_error = GetLastError();
   std::uint64_t lua_state = 0;
   read_memory(context.rcx, &lua_state, sizeof lua_state);
+  // New Lua states are created when a world is loaded: the engine pointer of the previous
+  // world is stale until the first script update of the new one stores the current one.
+  state.engine.store(0);
   post(state, {.kind = EventKind::LuaState,
                .thread = GetCurrentThreadId(),
                .a = context.rcx,
