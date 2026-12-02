@@ -25,6 +25,7 @@ To szacunek koordynatora z końca dnia, nie pomiar.
 | 10 | reseed z `GameTime.updateCount` + nonce świata | tak |
 | 11 | `sync/`: bramka komend, pętla ticków, sumy per lane, czarna skrzynka, replay | tylko testy |
 | 12, 13 | notatki RE: spike synchronizacji, brakujące typy komend, pula wątków Lua | n/d |
+| 14 | `sync/` w `mf3_bridge.dll` (etap A, domyślnie wyłączone). Test w grze 2026-12-02: loopback PASS, sesja cieniowa PASS, `sync_intercept=1` **FAIL** (autozapis, typ 13 bez kodera, zawiesza hosta; nie włączać `sync_intercept=1` na hoście do poprawki). Szczegóły: komentarz testowy w PR 14 | tak (częściowo) |
 | 15, 21 | `mod_set_sha256` v2 + skaner modów + kolektor manifestu (**niepodpięte**) | nie |
 | 17 | `tools/mf3_logdiff`: porównanie logów/zapisów dwóch instancji | n/d |
 | 18 | projekt UI sesji (`UI_DESIGN.md`, `UI_NET_API.md`) | n/d |
@@ -36,11 +37,10 @@ Szczegóły techniczne: `ENTRY.md` (mapa modułów) i dokumenty z sekcji 8.
 
 | PR | Gałąź | Co | CI | Co dalej |
 | :--- | :--- | :--- | :--- | :--- |
-| **14** | `claude/project-thread-7oxqmo` (`bd8b0cb`) | wpięcie `sync/` w `mf3_bridge.dll`: detour `Add` z odroczeniem, pętla na wątku UI, tryby `sync=loopback\|host\|join`, czarna skrzynka `flight_<pid>.mf3l`. Domyślnie wyłączone | zielone | **Czeka na test w grze** (`docs/testing/`, część I). Po teście: poprawki wg wyników, merge. Zakres i znane braki: `docs/SYNC_DESIGN.md` §11 (na gałęzi PR 14) |
 | **16** | `net/resync-v1` | resync v1: `ISaveProvider`, strumieniowy zstd 1.6.0, `RESYNC_*`, SHA-256 strumieniowy | do sprawdzenia | **Poprawki po przeglądzie (2026-12-02)**: blokery B1 (host wczytuje zapis: `begin_host_load`/`poll_host_load`) i B2 (jedna polityka błędów hosta, stan `halted()`) oraz uwagi M1-M14 poprawione, poza M11 i znanymi ograniczeniami. Czeka na sprawdzenie CI, przegląd i merge właściciela. Przegląd: `docs/reviews/pr16_review.md`; specyfikacja poprawek: `docs/reviews/pr16_fix_prompt.md` |
-| **19** | `claude/project-thread-rnqozp` (`ac2965c`) | deterministyczne `os.clock/time/date/getenv` w skryptach (za `reseed=1`), opis: `docs/re_notes/lua_os_time_40444.md` (na gałęzi PR 19) | zielone | **Czeka na test** (resolver na prawdziwym exe, mod-sonda w grze, część IV) |
+| **19** | `claude/project-thread-rnqozp` (`ac2965c`) | deterministyczne `os.clock/time/date/getenv` w skryptach (za `reseed=1`), opis: `docs/re_notes/lua_os_time_40444.md` (na gałęzi PR 19) | zielone | **FAIL w grze (2026-12-02)**: crash przy wczytaniu zapisu z `reseed=1`; wrapper `getenv` zwraca `std::string` przez ukryty wskaźnik (`rcx` wynik, `rdx` nazwa), hook ustawia tylko `rax=0`. Wymaga poprawki hooka; blokuje też PR 25 i 24 |
 
-PR 14 i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_bridge/CMakeLists.txt` i `ENTRY.md`: przy drugim merge spodziewaj się konfliktu (nie sprawdzono). Merge'e robi właściciel (Daniel) albo na jego wyraźne polecenie; CI musi być zielone.
+PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_bridge/CMakeLists.txt` i `ENTRY.md`: przy merge 19 spodziewaj się konfliktu (nie sprawdzono). PR 25 (most C++-Lua): FAIL w grze (próba 1: `require` bez `.lua`, crash `getenv`, `mf3_ui_wrap.res.lua` psuje UI). PR 24 (`ISaveProvider`): nietestowany w grze, z analizy kodu FAIL (dziedziczy błędy 19 i 25, złe pola `SaveGameInfo`/`SaveGameId`). Merge'e robi właściciel (Daniel) albo na jego wyraźne polecenie; CI musi być zielone.
 
 ## 4. Co robić dalej
 

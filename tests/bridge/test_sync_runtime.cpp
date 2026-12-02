@@ -1,0 +1,341 @@
+// The runtime end to end without the game: fake Add arguments in this process's memory, a
+// fake original Add, a fake game counter. Loopback (one instance) and host + join over the
+// in-memory network (the in-game test of two instances, minus the game).
+
+#include <catch2/catch_test_macros.hpp>
+#include <memory>
+#include <string>
+
+#include "fake_add.hpp"
+#include "mf3/bridge/sync_runtime.hpp"
+#include "mf3/net/memory_transport.hpp"
+
+using namespace mf3::bridge;
+using namespace mf3::bridge::test;
+using mf3::sync::Verdict;
+
+namespace {
+
+std::uint32_t g_thread = 1;
+std::uint32_t current_thread() noexcept { return g_thread; }
+
+struct Env final : ISyncEnv {
+  std::optional<std::int64_t> counter = 1000;
+  std::vector<std::string> lines;
+  std::uint64_t nonce = 0;
+  std::optional<std::int64_t> update_count() noexcept override { return counter; }
+  void log(std::string_view line) noexcept override { lines.emplace_back(line); }
+  void world_nonce(std::uint64_t n) noexcept override { nonce = n; }
+
+  [[nodiscard]] bool logged(std::string_view part) const {
+    for (const auto& l : lines) {
+      if (l.find(part) != std::string::npos) return true;
+    }
+    return false;
+  }
+};
+
+// One game process: environment, original Add and the runtime.
+struct Instance {
+  Env env;
+  FakeOriginal original;
+  std::unique_ptr<SyncRuntime> runtime;
+  std::vector<std::unique_ptr<FakeCall>> calls;
+
+  Instance(SyncOptions options) {
+    g_thread = 1;
+    runtime = std::make_unique<SyncRuntime>(std::move(options), env, original, real_read,
+                                            real_write, current_thread);
+    runtime->set_ui_thread(1);
+  }
+
+  FakeCall& add(std::uint8_t type, std::size_t revisions = 1, std::uint64_t functor = 0x77) {
+    calls.push_back(std::make_unique<FakeCall>(type, revisions, true, functor));
+    return *calls.back();
+  }
+};
+
+SyncOptions loopback() {
+  SyncOptions o;
+  o.mode = mf3::bridge::SyncMode::Loopback;
+  o.sum_interval_ticks = 5;
+  return o;
+}
+
+// Pumps for `ms` of game time in steps of 50 ms; the game advances `per_step` updates per
+// step unless paused.
+void run(Instance& i, mf3::sync::TimeMs& now, int steps, int per_step = 1, bool game_runs = true) {
+  for (int s = 0; s < steps; ++s) {
+    now += 50;
+    if (game_runs && i.env.counter) *i.env.counter += per_step;
+    i.runtime->pump(now);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("nothing happens before a world is there", "[runtime]") {
+  Instance game(loopback());
+  game.env.counter = std::nullopt;
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 10);
+  CHECK(game.runtime->status().state == RuntimeState::WaitingForWorld);
+  FakeCall build(52);
+  CHECK(game.runtime->on_add(build.call()) == Verdict::PassToGame);  // pass-through
+  CHECK(game.original.calls.empty());
+}
+
+TEST_CASE("loopback: a command is suppressed, sequenced and executed at its tick", "[runtime]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  CHECK(game.env.nonce == 1);
+
+  FakeCall& build = game.add(52, 2);
+  CHECK(game.runtime->on_add(build.call()) == Verdict::Suppress);
+  CHECK(game.original.calls.empty());               // not at the time of the action
+  CHECK(FakeCall::get(build.command.data()) == 0);  // the arguments moved into the store
+  CHECK(game.runtime->status().pending == 1);
+
+  run(game, now, 40);  // 2 s: input delay 2 ticks of 200 ms
+  REQUIRE(game.original.calls.size() == 1);
+  CHECK(FakeCall::get(game.original.calls[0].function.data()) == 0x77);  // callback intact
+  CHECK(game.original.calls[0].list == build.list);
+  CHECK(game.runtime->status().pending == 0);
+  CHECK(game.runtime->status().deferred.released == 1);
+  CHECK(game.runtime->executor().remote_refused() == 0);
+}
+
+TEST_CASE("loopback: commands run in the order they were given", "[runtime]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  for (std::uint64_t id = 1; id <= 5; ++id) {
+    FakeCall& c = game.add(24, 1, id);
+    CHECK(game.runtime->on_add(c.call()) == Verdict::Suppress);
+    run(game, now, 1);
+  }
+  run(game, now, 60);
+  REQUIRE(game.original.calls.size() == 5);
+  for (std::uint64_t id = 1; id <= 5; ++id) {
+    CHECK(FakeCall::get(game.original.calls[id - 1].function.data()) == id);
+  }
+}
+
+TEST_CASE("a call from another thread is not player input", "[runtime]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  FakeCall build(52);
+  g_thread = 99;  // not the UI thread
+  CHECK(game.runtime->on_add(build.call()) == Verdict::PassToGame);
+  g_thread = 1;
+  CHECK(game.runtime->classifier().other_thread_calls() == 1);
+  CHECK(game.runtime->status().gate.passed_simulation == 1);
+}
+
+TEST_CASE("pause: ticks go on, the counter stands, commands of a paused tick still run",
+          "[runtime][pause]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 8);
+  REQUIRE(game.runtime->host() != nullptr);
+  const auto stepped_running = game.runtime->clock().stepped_ticks();
+  CHECK(stepped_running > 0);
+
+  REQUIRE(game.runtime->host()->set_pause(true).has_value());
+  run(game, now, 12);  // the pause takes effect at its tick
+  const auto stepped_at_pause = game.runtime->clock().stepped_ticks();
+  const auto tick_at_pause = *game.runtime->status().last_tick;
+
+  // The game's counter stands (paused), the session's ticks do not.
+  FakeCall& buy = game.add(42, 1, 0x42);
+  CHECK(game.runtime->on_add(buy.call()) == Verdict::Suppress);
+  run(game, now, 40, 0, /*game_runs=*/false);
+  CHECK(*game.runtime->status().last_tick > tick_at_pause + 5);
+  CHECK(game.runtime->clock().stepped_ticks() == stepped_at_pause);  // no mapping in a pause
+  REQUIRE(game.original.calls.size() == 1);                          // and it ran, in the pause
+  CHECK(FakeCall::get(game.original.calls[0].function.data()) == 0x42);
+  CHECK(game.runtime->status().state == RuntimeState::Running);
+
+  // Unpaused: the mapping resumes.
+  REQUIRE(game.runtime->host()->set_pause(false).has_value());
+  run(game, now, 30);
+  CHECK(game.runtime->clock().stepped_ticks() > stepped_at_pause);
+  CHECK_FALSE(game.runtime->clock().world_changed());
+}
+
+TEST_CASE("the tool is closed before the tick: the callback is not called", "[runtime][callback]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  FakeCall& build = game.add(52);
+  REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
+
+  build.control.uses = 0;  // the player changed the tool; its CmdProgress is gone
+  run(game, now, 40);
+  REQUIRE(game.original.calls.size() == 1);  // the command still ran
+  CHECK(game.original.calls[0].function == std::array<std::byte, kFunctionSize>{});
+  CHECK(game.runtime->status().deferred.released_no_callback == 1);
+}
+
+TEST_CASE("a command the host refuses reaches the callback as a failure", "[runtime][callback]") {
+  auto options = loopback();
+  options.max_cmd_data_bytes = 4;  // the opaque ticket is 9 bytes: refused
+  Instance game(std::move(options));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  FakeCall& build = game.add(52, 1);
+  const auto revision = build.revisions[0];
+  REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
+
+  run(game, now, 10);
+  REQUIRE(game.original.calls.size() == 1);  // handed to the game, but spoiled
+  REQUIRE(game.original.calls[0].revisions.size() == 1);
+  CHECK(game.original.calls[0].revisions[0] != revision);
+  CHECK(FakeCall::get(game.original.calls[0].function.data()) == 0x77);
+  CHECK(game.runtime->status().deferred.released_failed == 1);
+  CHECK(game.env.logged("command rejected"));
+}
+
+TEST_CASE("stop releases pending commands and ends interception", "[runtime]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  FakeCall& a = game.add(52);
+  FakeCall& b = game.add(24);
+  REQUIRE(game.runtime->on_add(a.call()) == Verdict::Suppress);
+  REQUIRE(game.runtime->on_add(b.call()) == Verdict::Suppress);
+
+  game.runtime->stop("test");
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.original.calls.size() == 2);
+  FakeCall& c = game.add(52);
+  CHECK(game.runtime->on_add(c.call()) == Verdict::PassToGame);  // single player again
+  run(game, now, 10);
+  CHECK(game.original.calls.size() == 2);  // a stopped runtime does nothing more
+}
+
+TEST_CASE("another world ends the session", "[runtime]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 20);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  game.env.counter = 3;  // a save with a smaller counter was loaded
+  run(game, now, 10, 0);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.logged("world changed"));
+}
+
+namespace {
+
+// Host and join runtimes of two game processes on an in-memory link.
+struct Pair {
+  mf3::net::InMemoryNetwork net;
+  std::unique_ptr<Instance> host;
+  std::unique_ptr<Instance> join;
+
+  explicit Pair(bool intercept, bool opaque = false) {
+    auto [client_stream, host_stream] =
+        net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+    SyncOptions h;
+    h.mode = mf3::bridge::SyncMode::Host;
+    h.intercept = intercept;
+    h.opaque_commands = opaque;
+    h.sum_interval_ticks = 5;
+    h.prepared_stream = std::move(host_stream);
+    SyncOptions j;
+    j.intercept = intercept;
+    j.opaque_commands = opaque;
+    j.sum_interval_ticks = 5;
+    j.mode = mf3::bridge::SyncMode::Join;
+    j.prepared_stream = std::move(client_stream);
+    host = std::make_unique<Instance>(std::move(h));
+    join = std::make_unique<Instance>(std::move(j));
+    join->env.counter = 5000;  // the two games are at different counters
+  }
+
+  void run(int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host->env.counter) ++*host->env.counter;
+      if (join->env.counter) ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("two instances: a shadow session ticks, agrees on the sums and leaves the game alone",
+          "[runtime][pair]") {
+  Pair pair(/*intercept=*/false);
+  pair.run(400);  // 20 s
+
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  const auto host_tick = pair.host->runtime->status().last_tick;
+  const auto join_tick = pair.join->runtime->status().last_tick;
+  REQUIRE((host_tick && join_tick));
+  CHECK(*host_tick > 30);
+  CHECK(*join_tick + 10 >= *host_tick);
+  // Same lockstep clock on both, whatever the game counters are.
+  CHECK(pair.host->runtime->clock().stepped_ticks() > 20);
+  CHECK(pair.join->runtime->clock().stepped_ticks() > 20);
+
+  // Shadow: the player's command is not touched.
+  FakeCall build(52);
+  CHECK(pair.host->runtime->on_add(build.call()) == Verdict::PassToGame);
+  CHECK(FakeCall::get(build.command.data()) != 0);
+  CHECK_FALSE(pair.host->env.logged("DESYNC"));
+  CHECK_FALSE(pair.join->env.logged("DESYNC"));
+}
+
+TEST_CASE("two instances: the speed button of a client becomes a session pause",
+          "[runtime][pair]") {
+  Pair pair(/*intercept=*/true);
+  pair.run(60);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+
+  FakeCall& pause = pair.join->add(kGameSetSpeedType, 0);
+  const std::int32_t zero = 0;
+  std::memcpy(pause.data.data(), &zero, sizeof zero);
+  CHECK(pair.join->runtime->on_add(pause.call()) == Verdict::Suppress);
+  CHECK(pair.join->original.calls.empty());
+
+  pair.run(60);
+  CHECK(pair.host->runtime->clock().paused());
+  CHECK(pair.join->runtime->clock().paused());
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("two instances: any other command is refused while the codec is missing",
+          "[runtime][pair]") {
+  Pair pair(/*intercept=*/true);
+  pair.run(60);
+  FakeCall build(52);
+  CHECK(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
+  CHECK(FakeCall::get(build.command.data()) != 0);  // nothing was taken, nothing ran
+  pair.run(10);
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.host->env.logged("suppressed and not sent"));
+  CHECK(pair.host->runtime->status().gate.dropped == 1);
+}
+
+TEST_CASE("two instances: a command only one side can run ends as a detected desync",
+          "[runtime][pair]") {
+  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  pair.run(60);
+  FakeCall& build = pair.host->add(52);
+  REQUIRE(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
+  pair.run(200);
+
+  // The host ran its own command, the client could not rebuild it: exec digests differ.
+  CHECK(pair.host->original.calls.size() == 1);
+  CHECK(pair.join->runtime->executor().remote_refused() == 1);
+  CHECK((pair.host->env.logged("DESYNC") || pair.host->env.logged("STOPPED")));
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+}

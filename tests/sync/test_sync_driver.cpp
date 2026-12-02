@@ -73,7 +73,8 @@ struct Side {
     const std::uint64_t addr = next_addr;
     next_addr += 0x1000;
     put_command(addr, type);
-    encoder.prepared[addr] = std::move(encoded);
+    encoder.prepared.erase(addr);
+    encoder.prepared.emplace(addr, std::move(encoded));
     return gate.on_add(mf3::bridge::AddCall{.command = addr}, fake_read);
   }
   Verdict build(std::uint8_t variant, std::uint64_t token = 0) {

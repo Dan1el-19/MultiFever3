@@ -11,6 +11,35 @@ std::string_view trim(std::string_view text) noexcept {
   return text.substr(first, text.find_last_not_of(kBlanks) - first + 1);
 }
 
+// Plain decimal digits only, 1 ..= max; 0 when it is anything else.
+std::uint32_t parse_number(std::string_view text, std::uint32_t max) noexcept {
+  if (text.empty() || text.size() > 10) return 0;
+  std::uint64_t value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return 0;
+    value = value * 10 + static_cast<std::uint64_t>(c - '0');
+  }
+  return value >= 1 && value <= max ? static_cast<std::uint32_t>(value) : 0;
+}
+
+SyncMode parse_sync_mode(std::string_view value) noexcept {
+  if (value == "loopback") return SyncMode::Loopback;
+  if (value == "host") return SyncMode::Host;
+  if (value == "join") return SyncMode::Join;
+  return SyncMode::Off;
+}
+
+// A host name or address: letters, digits and `.:-[]` only (no spaces, no paths).
+bool plausible_address(std::string_view value) noexcept {
+  if (value.empty() || value.size() > 253) return false;
+  for (const char c : value) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '.' || c == ':' || c == '-' || c == '[' || c == ']';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 BridgeConfig parse_config(std::string_view text) noexcept {
@@ -31,6 +60,25 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.log_scripts = on;
     } else if (key == "reseed") {
       config.reseed = on;
+    } else if (key == "sync") {
+      config.sync = parse_sync_mode(trim(line.substr(equals + 1)));
+    } else if (key == "sync_address") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      if (plausible_address(value)) config.sync_address = std::string(value);
+    } else if (key == "sync_port") {
+      if (const auto port = parse_number(trim(line.substr(equals + 1)), 65535); port != 0) {
+        config.sync_port = static_cast<std::uint16_t>(port);
+      }
+    } else if (key == "sync_intercept") {
+      config.sync_intercept = on;
+    } else if (key == "sync_steps_per_tick") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 64); n != 0) {
+        config.sync_steps_per_tick = n;
+      }
+    } else if (key == "sync_input_delay") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 32); n != 0) {
+        config.sync_input_delay = n;
+      }
     }
   }
   return config;
