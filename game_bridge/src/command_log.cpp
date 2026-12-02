@@ -16,6 +16,7 @@
 
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/event_queue.hpp"
+#include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/reseed.hpp"
 #include "mf3/bridge/sync_hook.hpp"
 
@@ -166,6 +167,7 @@ void on_add(safetyhook::Context& context) noexcept {
 void on_script_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;  // no callback of this thread can still be running
+  os_time_leave_callback();
   // 5th and 6th arguments: the script entity and the resource name of the script.
   post(state, {.kind = EventKind::ScriptRun,
                .thread = GetCurrentThreadId(),
@@ -192,6 +194,7 @@ std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
 void on_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;
+  os_time_leave_callback();
   const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
   state.engine.store(context.rdx);
@@ -269,17 +272,21 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     if (first.empty() && second.empty()) {
       state.reseed_unnamed.fetch_add(1);
       t_pending = {};
+      os_time_leave_callback();
     } else if (const auto counters = read_game_time(state); !counters) {
       // No counter of the game: seeding by anything else (the number of script
       // updates of this process) would differ between instances.
       state.reseed_no_counter.fetch_add(1);
       t_pending = {};
+      os_time_leave_callback();
     } else {
       const auto counter = static_cast<std::uint64_t>(counters->updates);
       t_pending = {.pending = true,
                    .seed = reseed_value(state.world_nonce.load(), first, second, counter),
                    .frame = context.rsp,
                    .return_address = stack_value<std::uint64_t>(context, 0)};
+      // The os.* functions of the callback see the same counter as the generator.
+      os_time_enter_callback(counter, t_pending.frame, t_pending.return_address);
       if (state.reseed_logged.fetch_add(1) < kMaxReseedLines) {
         post(state, {.kind = EventKind::ReseedCallback,
                      .thread = GetCurrentThreadId(),
@@ -290,6 +297,7 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     }
   } catch (...) {  // NOLINT: a diagnostic must never take the game down
     t_pending = {};
+    os_time_leave_callback();
   }
   SetLastError(last_error);
 }
@@ -480,6 +488,15 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
         static_cast<unsigned long long>(state.reseed_unnamed.load()),
         static_cast<unsigned long long>(state.reseed_stale.load()),
         static_cast<unsigned long long>(state.reseed_no_counter.load())));
+    const OsTimeCounts os = os_time_counts();
+    emit(std::snprintf(
+        line.data(), line.size(),
+        "ostime clock=%llu time=%llu mktime=%llu zone=%llu local=%llu getenv=%llu outside=%llu "
+        "failed=%llu\n",
+        static_cast<unsigned long long>(os.clock), static_cast<unsigned long long>(os.time),
+        static_cast<unsigned long long>(os.mktime), static_cast<unsigned long long>(os.zone),
+        static_cast<unsigned long long>(os.local), static_cast<unsigned long long>(os.getenv),
+        static_cast<unsigned long long>(os.outside), static_cast<unsigned long long>(os.failed)));
   }
   state.dumped_total = counted_total(state, sampler);
 }
@@ -705,14 +722,23 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
       enabled = state.callback_hooks[i].enable().has_value();
     }
     enabled = enabled && state.game_time_hook.enable().has_value();
-    if (!enabled) {
+    const auto rollback = [&state] {
       // All or nothing: no partly reseeded game.
       state.callback_hooks = std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks>{};
       state.random_draw_hook = safetyhook::MidHook{};
       state.random_seed_hook = safetyhook::MidHook{};
       state.game_time_hook = safetyhook::MidHook{};
       state.component_getter = nullptr;
+    };
+    if (!enabled) {
+      rollback();
       return stop(core::Errc::BadValue, "hooks could not be enabled");
+    }
+    // The os.* functions of the scripts (time, clock, date, getenv) are part of the same
+    // deterministic world: a game with a seeded generator but real clocks is not.
+    if (const auto os_time = activate_os_time(image, log, expected_build); !os_time) {
+      rollback();
+      return stop(os_time.error(), "deterministic os functions");
     }
     std::array<char, 400> line{};
     std::snprintf(line.data(), line.size(),

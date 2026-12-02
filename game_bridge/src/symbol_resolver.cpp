@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -599,6 +600,196 @@ core::Result<ReseedTargets> resolve_reseed_targets(std::span<const std::byte> by
   if (*random == *random_seed) return stop(Errc::Ambiguous, "the two closures are one");
   targets.random_call_rva = *random;
   targets.random_seed_call_rva = *random_seed;
+  return targets;
+}
+
+core::Result<OsTimeTargets> resolve_os_time_targets(std::span<const std::byte> bytes,
+                                                    std::uint64_t image_base,
+                                                    const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+  const auto in_code = [&](std::uint64_t rva) {
+    return std::ranges::any_of(
+        layout->code, [&](const Range& code) { return rva >= code.begin && rva < code.end; });
+  };
+
+  // The luaL_Reg table of the `os` library: entries of {name pointer, function pointer}
+  // from the entry of "clock" to the null entry.
+  constexpr std::size_t kMaxEntries = 32;
+  constexpr std::size_t kMaxNameLength = 24;
+  constexpr std::array<std::string_view, 5> kNeeded = {"clock", "date", "difftime", "getenv",
+                                                       "time"};
+  std::map<std::string, std::uint32_t> table;  // name -> function rva
+  std::size_t tables = 0;
+  for (const Range& range : layout->data) {
+    const std::uint64_t first = (std::uint64_t{range.begin} + 7) & ~std::uint64_t{7};
+    for (std::uint64_t at = first; at + 16 <= range.end; at += 8) {
+      if (!image.string_equals(image.u64(at) - image_base, "clock")) continue;
+      std::map<std::string, std::uint32_t> entries;
+      bool valid = false;
+      for (std::size_t i = 0; i < kMaxEntries; ++i) {
+        const std::uint64_t entry = at + 16 * i;
+        if (!image.read(entry, 16)) break;
+        const std::uint64_t name_pointer = image.u64(entry);
+        if (name_pointer == 0) {
+          valid = image.u64(entry + 8) == 0;
+          break;
+        }
+        std::string name;
+        for (std::uint64_t c = name_pointer - image_base; name.size() <= kMaxNameLength; ++c) {
+          const auto byte = image.read(c, 1);
+          if (!byte || *byte == 0) break;
+          name.push_back(static_cast<char>(*byte));
+        }
+        const std::uint64_t function = image.u64(entry + 8) - image_base;
+        if (name.empty() || name.size() > kMaxNameLength || !in_code(function) ||
+            !entries.emplace(name, static_cast<std::uint32_t>(function)).second) {
+          break;
+        }
+      }
+      if (!valid || !std::ranges::all_of(kNeeded, [&](std::string_view name) {
+            return entries.contains(std::string(name));
+          })) {
+        continue;
+      }
+      table = std::move(entries);
+      ++tables;
+    }
+  }
+  if (tables == 0) return stop(Errc::NotFound, "os library table");
+  if (tables > 1) return stop(Errc::Ambiguous, "os library table");
+
+  OsTimeTargets targets;
+  const auto entry_function = [&](const char* name, std::uint32_t& out) {
+    const std::uint32_t rva = table.at(name);
+    const auto owner = functions.owner(rva);
+    if (!owner || *owner != rva) return false;
+    out = rva;
+    return true;
+  };
+  if (!entry_function("clock", targets.os_clock) || !entry_function("time", targets.os_time) ||
+      !entry_function("date", targets.os_date) || !entry_function("getenv", targets.os_getenv)) {
+    return stop(Errc::NotFound, "os function without unwind data");
+  }
+  const std::set<std::uint32_t> distinct = {targets.os_clock, targets.os_time, targets.os_date,
+                                            targets.os_getenv};
+  if (distinct.size() != 4) return stop(Errc::Ambiguous, "os functions are not distinct");
+
+  const auto slot_of = [&](std::string_view name) {
+    return import_slot(image, layout->import_dir, name);
+  };
+  const auto clock_slot = slot_of("clock");
+  const auto time_slot = slot_of("_time64");
+  const auto mktime_slot = slot_of("_mktime64");
+  const auto strftime_slot = slot_of("strftime");
+  const auto localtime_slot = slot_of("_localtime64");
+  const auto gmtime_slot = slot_of("_gmtime64");
+  const auto getenv_slot = slot_of("getenv");
+  if (!clock_slot || !time_slot || !mktime_slot || !strftime_slot || !localtime_slot ||
+      !gmtime_slot || !getenv_slot) {
+    return stop(Errc::NotFound, "CRT imports");
+  }
+
+  // `call qword ptr [rip+x]` to `slot` in the body of `function`, in code order.
+  const auto sites_calling = [&](std::uint32_t function, std::uint32_t slot, CallSites& out) {
+    std::vector<std::uint32_t> found;
+    for (const Range& range : functions.body(function)) {
+      for (std::uint64_t at = range.begin; at + 6 <= range.end; ++at) {
+        if (image.u8(at) != kGroup5 || image.u8(at + 1) != kCallRipMemory) continue;
+        if (image.rel32_target(static_cast<std::uint32_t>(at + 2)) == slot) {
+          found.push_back(static_cast<std::uint32_t>(at));
+        }
+      }
+    }
+    std::ranges::sort(found);
+    if (found.empty() || found.size() > CallSites::kMax) return false;
+    std::ranges::copy(found, out.rva.begin());
+    out.count = static_cast<std::uint32_t>(found.size());
+    return true;
+  };
+  // A call or a jump through the import anywhere in the function.
+  const auto uses_import = [&](std::uint32_t function, std::uint32_t slot) {
+    for (const Range& range : functions.body(function)) {
+      for (std::uint64_t at = range.begin; at + 6 <= range.end; ++at) {
+        if (image.u8(at) != kGroup5) continue;
+        const std::uint8_t modrm = image.u8(at + 1);
+        if (modrm != kCallRipMemory && modrm != kJmpRipMemory) continue;
+        if (image.rel32_target(static_cast<std::uint32_t>(at + 2)) == slot) return true;
+      }
+    }
+    return false;
+  };
+
+  if (!sites_calling(targets.os_clock, *clock_slot, targets.clock)) {
+    return stop(Errc::NotFound, "clock call in os.clock");
+  }
+  if (!sites_calling(targets.os_time, *time_slot, targets.time_in_time)) {
+    return stop(Errc::NotFound, "_time64 call in os.time");
+  }
+  if (!sites_calling(targets.os_time, *mktime_slot, targets.mktime)) {
+    return stop(Errc::NotFound, "_mktime64 call in os.time");
+  }
+  if (!sites_calling(targets.os_date, *time_slot, targets.time_in_date)) {
+    return stop(Errc::NotFound, "_time64 call in os.date");
+  }
+  if (!sites_calling(targets.os_date, *strftime_slot, targets.strftime)) {
+    return stop(Errc::NotFound, "strftime call in os.date");
+  }
+
+  // The direct callees of os.date and os.getenv (`call rel32`, where it is a call).
+  const auto callees = [&](std::uint32_t function) {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> found;  // site, callee start
+    for (const Range& range : functions.body(function)) {
+      for (std::uint64_t at = range.begin; at + 5 <= range.end; ++at) {
+        const std::uint8_t opcode = image.u8(at);
+        if (opcode != kCallRel32 && opcode != kJmpRel32) continue;
+        const std::uint32_t target = image.rel32_target(static_cast<std::uint32_t>(at + 1));
+        const auto owner = functions.owner(target);
+        if (owner && *owner == target && target != function) {
+          found.emplace_back(static_cast<std::uint32_t>(at), target);
+        }
+      }
+    }
+    return found;
+  };
+
+  std::set<std::uint32_t> local_candidates;
+  bool gmtime_user = false;
+  for (const auto& [site, callee] : callees(targets.os_date)) {
+    if (uses_import(callee, *localtime_slot)) local_candidates.insert(callee);
+    gmtime_user = gmtime_user || uses_import(callee, *gmtime_slot);
+  }
+  const auto local = only(local_candidates);
+  if (!local) return stop(local.error(), "local calendar function of os.date");
+  if (!gmtime_user) return stop(Errc::NotFound, "UTC calendar function of os.date");
+  if (callers_of(image, *layout, functions, *local) != std::set<std::uint32_t>{targets.os_date}) {
+    return stop(Errc::Ambiguous, "the local calendar function has other callers");
+  }
+  targets.local_time = *local;
+  if (!sites_calling(targets.local_time, *localtime_slot, targets.local)) {
+    return stop(Errc::NotFound, "_localtime64 call in the local calendar function");
+  }
+
+  std::vector<std::uint32_t> getenv_sites;
+  for (const auto& [site, callee] : callees(targets.os_getenv)) {
+    if (image.u8(site) == kCallRel32 && uses_import(callee, *getenv_slot)) {
+      getenv_sites.push_back(site);
+    }
+  }
+  std::ranges::sort(getenv_sites);
+  if (getenv_sites.empty()) return stop(Errc::NotFound, "getenv call in os.getenv");
+  if (getenv_sites.size() > CallSites::kMax)
+    return stop(Errc::Ambiguous, "getenv calls in os.getenv");
+  std::ranges::copy(getenv_sites, targets.getenv.rva.begin());
+  targets.getenv.count = static_cast<std::uint32_t>(getenv_sites.size());
+
+  targets.gmtime_slot = *gmtime_slot;
   return targets;
 }
 
