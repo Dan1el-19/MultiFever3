@@ -281,6 +281,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
   if (state_ == RuntimeState::Stopped) return;
   if (opt_.lua_bridge != nullptr) {
     opt_.lua_bridge->set_paused(clock_.paused());
+    static_cast<void>(opt_.lua_bridge->reap_timed_out_in_flight());
     for (const auto& outcome : opt_.lua_bridge->take_outcomes()) {
       if (!outcome.ok) {
         say("sync: lua replay FAILED job=" + number(outcome.job_id) +
@@ -352,6 +353,7 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
     say("lua bridge status: staged=" + number(ls.staged) +
         " consumed=" + number(ls.stage_consumed) + " enqueued=" + number(ls.enqueued) +
         " ok=" + number(ls.replayed_ok) + " fail=" + number(ls.replayed_fail) +
+        " timeout=" + number(ls.replayed_timeout) + " late_ack=" + number(ls.late_acks) +
         " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight));
   }
 }

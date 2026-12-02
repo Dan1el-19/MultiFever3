@@ -391,3 +391,62 @@ TEST_CASE("os.getenv IPC works standalone and coexists cleanly with reseed os_ho
   mf3::bridge::deactivate_lua_bridge();
   deactivate_os_time();
 }
+
+TEST_CASE(
+    "shared os.getenv dispatcher serves cmd. and resync. alongside reseed without double hooks",
+    "[os_hooks][lua_bridge][ipc]") {
+  mf3::bridge::deactivate_lua_bridge();
+  mf3::bridge::unregister_os_getenv_ipc_route("resync.");
+  mf3::bridge::deactivate_os_getenv_ipc();
+  deactivate_os_time();
+
+  const Module module{executable_module()};
+  const auto build = mf3::bridge::read_build_fingerprint(module.image);
+  REQUIRE(build);
+  g_log.clear();
+
+  // Activate all three: reseed (os_time), lua_bridge (cmd.), and a second IPC route (resync.).
+  REQUIRE(activate_os_time(module.image, record, *build).has_value());
+  REQUIRE(mf3::bridge::activate_lua_bridge(module.image, record, *build).has_value());
+  REQUIRE(mf3::bridge::activate_os_getenv_ipc(module.image, record, *build).has_value());
+  mf3::bridge::register_os_getenv_ipc_route(
+      "resync.", [](std::string_view body, std::uint32_t) -> std::string {
+        return "RESYNC_OK:" + std::string(body);
+      });
+  CHECK(mf3::bridge::os_getenv_ipc_route_count() == 2);
+
+  volatile std::uint64_t slot = kCallerReturn;
+  os_time_enter_callback(1500, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
+  CHECK(module.getenv_arg("PATH") == 0);
+
+  const std::string cmd_req = mf3::bridge::wrap_lua_ipc_request("cmd.status");
+  const auto cmd_ptr = module.getenv_arg(cmd_req.c_str());
+  REQUIRE(cmd_ptr != 0);
+  CHECK(std::string(reinterpret_cast<const char*>(cmd_ptr)).starts_with("OK:pending=0"));
+
+  const std::string resync_req = mf3::bridge::wrap_lua_ipc_request("resync.hello");
+  const auto resync_ptr = module.getenv_arg(resync_req.c_str());
+  REQUIRE(resync_ptr != 0);
+  CHECK(std::string(reinterpret_cast<const char*>(resync_ptr)) == "RESYNC_OK:resync.hello");
+  os_time_leave_callback();
+
+  // Deactivating reseed keeps the shared os.getenv hook alive for cmd. and resync.
+  deactivate_os_time();
+  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(cmd_req.c_str())))
+            .starts_with("OK:pending=0"));
+  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(resync_req.c_str()))) ==
+        "RESYNC_OK:resync.hello");
+
+  // Deactivating lua_bridge keeps the shared os.getenv hook alive while resync. is registered.
+  mf3::bridge::deactivate_lua_bridge();
+  CHECK(mf3::bridge::os_getenv_ipc_route_count() == 1);
+  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(resync_req.c_str()))) ==
+        "RESYNC_OK:resync.hello");
+
+  // Removing the last route cleanly removes the os.getenv hook.
+  mf3::bridge::unregister_os_getenv_ipc_route("resync.");
+  mf3::bridge::deactivate_os_getenv_ipc();
+  CHECK(mf3::bridge::os_getenv_ipc_route_count() == 0);
+  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+}

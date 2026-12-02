@@ -10,6 +10,8 @@
 local M = {}
 
 local pcall = pcall
+local string_format = string.format
+local table_remove = table.remove
 local tostring = tostring
 local type = type
 
@@ -24,6 +26,10 @@ function M.new(deps)
   local native = deps.native
   local log_fn = deps.log or function() end
   local max_per_pump = deps.max_per_pump or 64
+  local max_pending_acks = deps.max_pending_acks or 64
+  local max_ack_retries = deps.max_ack_retries or 3
+
+  local pending_acks = {}
 
   local self = {
     selftest_ok = nil,
@@ -31,7 +37,70 @@ function M.new(deps)
     disabled_reason = nil,
     replayed_ok = 0,
     replayed_fail = 0,
+    acks_retried = 0,
+    acks_dropped = 0,
+    pending_ack_count = 0,
   }
+
+  local function send_ack(job_id, ok_replay, detail)
+    local call_ok, ack_ok, ack_err = pcall(native.ack_replay, job_id, ok_replay, detail)
+    if call_ok and ack_ok then
+      return true, nil, false
+    end
+    local err = not call_ok and ("exception:" .. tostring(ack_ok)) or tostring(ack_err or "ack_failed")
+    if err == "ERR:not_found" or err == "ERR:timed_out" then
+      self.acks_dropped = self.acks_dropped + 1
+      log_fn("MF3BRIDGE ack terminal job=" .. tostring(job_id) .. " err=" .. err)
+      return false, err, true
+    end
+    return false, err, false
+  end
+
+  local function queue_ack_retry(job_id, ok_replay, detail, err)
+    if max_ack_retries <= 1 or max_pending_acks <= 0 then
+      self.acks_dropped = self.acks_dropped + 1
+      log_fn("MF3BRIDGE ack dropped job=" .. tostring(job_id) .. " err=" .. tostring(err))
+      return
+    end
+    if #pending_acks >= max_pending_acks then
+      local dropped = table_remove(pending_acks, 1)
+      self.acks_dropped = self.acks_dropped + 1
+      log_fn("MF3BRIDGE ack retry queue overflow, dropped job=" .. tostring(dropped.job_id))
+    end
+    pending_acks[#pending_acks + 1] = {
+      job_id = job_id,
+      ok = ok_replay,
+      detail = detail,
+      attempts = 1,
+    }
+    self.pending_ack_count = #pending_acks
+    log_fn("MF3BRIDGE ack retry queued job=" .. tostring(job_id) .. " err=" .. tostring(err))
+  end
+
+  local function flush_pending_acks()
+    if #pending_acks == 0 then
+      return
+    end
+    local remaining = {}
+    for i = 1, #pending_acks do
+      local entry = pending_acks[i]
+      local ok, err, terminal = send_ack(entry.job_id, entry.ok, entry.detail)
+      if ok then
+        self.acks_retried = self.acks_retried + 1
+      elseif not terminal then
+        entry.attempts = entry.attempts + 1
+        if entry.attempts >= max_ack_retries then
+          self.acks_dropped = self.acks_dropped + 1
+          log_fn("MF3BRIDGE ack dropped after retries job=" .. tostring(entry.job_id) ..
+            " err=" .. tostring(err))
+        else
+          remaining[#remaining + 1] = entry
+        end
+      end
+    end
+    pending_acks = remaining
+    self.pending_ack_count = #pending_acks
+  end
 
   local function ensure_ready()
     if self.disabled_reason ~= nil then
@@ -49,7 +118,7 @@ function M.new(deps)
     end
     if not self.connected then
       local fp = schema.fingerprint()
-      local fp_str = type(fp) == "number" and string.format("%08x", fp) or tostring(fp)
+      local fp_str = type(fp) == "number" and string_format("%08x", fp) or tostring(fp)
       local info, err = native.ping(schema.CODEC_VERSION, fp_str)
       if not info then
         if err ~= "bridge_absent" then
@@ -74,6 +143,8 @@ function M.new(deps)
     if not ensure_ready() then
       return 0, self.disabled_reason
     end
+
+    flush_pending_acks()
 
     local processed = 0
     for _ = 1, max_per_pump do
@@ -109,20 +180,50 @@ function M.new(deps)
         end
       end
 
+      local scope_fault = nil
       if scope_entered then
-        pcall(native.end_replay_scope)
+        local call_end_ok, end_ok, end_err = pcall(native.end_replay_scope)
+        if not call_end_ok or not end_ok then
+          local fail_detail = not call_end_ok and ("exception:" .. tostring(end_ok))
+            or tostring(end_err or "end_replay_scope_failed")
+          local reset_status = "no_reset_fn"
+          if type(native.reset_replay_scope) == "function" then
+            local call_rst_ok, rst_ok, rst_err = pcall(native.reset_replay_scope)
+            if call_rst_ok and rst_ok then
+              reset_status = "reset_ok"
+            else
+              reset_status = "reset_failed:" .. tostring(not call_rst_ok and rst_ok or rst_err)
+            end
+          end
+          scope_fault = "end_replay_scope:" .. fail_detail .. ":" .. reset_status
+          self.disabled_reason = scope_fault
+          log_fn("MF3BRIDGE FAIL-CLOSED " .. scope_fault .. " job=" .. tostring(job.job_id))
+        end
       end
 
-      if ok_replay then
+      local ack_ok_flag = ok_replay and scope_fault == nil
+      local ack_detail = detail
+      if scope_fault ~= nil then
+        ack_detail = detail ~= nil and (tostring(detail) .. ";" .. scope_fault) or scope_fault
+      end
+
+      if ack_ok_flag then
         self.replayed_ok = self.replayed_ok + 1
       else
         self.replayed_fail = self.replayed_fail + 1
         log_fn("MF3BRIDGE replay failed job=" .. tostring(job.job_id) ..
-          " type=" .. tostring(job.type_id) .. " err=" .. tostring(detail))
+          " type=" .. tostring(job.type_id) .. " err=" .. tostring(ack_detail))
       end
 
-      pcall(native.ack_replay, job.job_id, ok_replay, detail)
+      local ack_sent, ack_err, terminal = send_ack(job.job_id, ack_ok_flag, ack_detail)
+      if not ack_sent and not terminal then
+        queue_ack_retry(job.job_id, ack_ok_flag, ack_detail, ack_err)
+      end
+
       processed = processed + 1
+      if scope_fault ~= nil then
+        return processed, self.disabled_reason
+      end
     end
     return processed, nil
   end

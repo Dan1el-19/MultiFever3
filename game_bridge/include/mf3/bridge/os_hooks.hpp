@@ -24,6 +24,7 @@
 
 #include "mf3/bridge/activate.hpp"
 #include "mf3/bridge/build_gate.hpp"
+#include "mf3/bridge/lua_ipc.hpp"
 #include "mf3/bridge/symbol_resolver.hpp"
 
 namespace mf3::bridge {
@@ -55,13 +56,13 @@ struct OsTimeCounts {
 
 [[nodiscard]] OsTimeCounts os_time_counts() noexcept;
 
-// Handler invoked on `os.getenv` calls whose argument starts with `kLuaIpcPrefix`.
-// Returning std::nullopt lets the call continue through PR 19's deterministic `os.getenv`
-// policy (or CRT `getenv` outside script callbacks).
-using OsGetenvIpcFn = std::optional<std::string> (*)(std::string_view raw,
-                                                     std::uint32_t thread_id) noexcept;
-
-void set_os_getenv_ipc_handler(OsGetenvIpcFn handler) noexcept;
+// Registers or removes a prefix route (e.g. "cmd.", "resync.") on the single process-wide
+// LuaIpcDispatcher attached to the hooked `os.getenv` call site. Multiple subsystems
+// (lua_bridge, resync_bridge) share this dispatcher and the single `os.getenv` MidHook,
+// with zero hook collision against PR 19's `reseed=1` hooks. Thread-safe.
+void register_os_getenv_ipc_route(std::string prefix, LuaIpcDispatcher::Handler handler);
+void unregister_os_getenv_ipc_route(std::string_view prefix) noexcept;
+[[nodiscard]] std::size_t os_getenv_ipc_route_count() noexcept;
 
 // Resolves the call sites in `image` (a module mapped in this process) and installs
 // all the hooks, or none (fail-closed): the game build must be `expected_build`, every
@@ -73,14 +74,15 @@ void set_os_getenv_ipc_handler(OsGetenvIpcFn handler) noexcept;
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
 // Installs ONLY the `os.getenv` call-site MidHook(s) so Lua IPC works even when `reseed=0`.
-// If `activate_os_time` already hooked `os.getenv`, reuses those sites without double-hooking.
-// Fail-closed: wrong build, unresolved targets, unexpected opcode, or failed enable.
+// If `activate_os_time` or another IPC subsystem already hooked `os.getenv`, reuses those
+// sites without double-hooking. Fail-closed on wrong build, unresolved targets, unexpected
+// opcode, or failed enable.
 [[nodiscard]] core::Result<CallSites> activate_os_getenv_ipc(
     std::span<std::byte> image, LogFn log,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
-// Removes the hooks (a no-op when there are none). For a failed activation of the
-// reseeding as a whole and for tests; the game never calls it.
+// Removes the hooks (a no-op when there are none). `deactivate_os_getenv_ipc` removes
+// standalone getenv-only hooks only once no IPC routes remain registered.
 void deactivate_os_time() noexcept;
 void deactivate_os_getenv_ipc() noexcept;
 

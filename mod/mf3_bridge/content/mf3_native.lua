@@ -230,6 +230,20 @@ local function make_client(transport)
     return false, reply
   end
 
+  function client.reset_replay_scope()
+    -- Clear local Lua replay_depth fail-closed even if IPC fails, so mf3_ui_wrap never
+    -- treats subsequent local player commands as replayed.
+    replay_depth = 0
+    local reply, err = send("cmd.replay_scope:reset")
+    if not reply then
+      return false, err
+    end
+    if reply:match("^OK:(%d+)$") then
+      return true, nil
+    end
+    return false, reply
+  end
+
   function client.in_replay_scope()
     return replay_depth > 0
   end

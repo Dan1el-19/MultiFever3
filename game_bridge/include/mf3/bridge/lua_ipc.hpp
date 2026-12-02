@@ -11,6 +11,7 @@
 // through to the game / CRT. Body length is bounded by `kMaxLuaIpcBodyBytes` BEFORE
 // any allocation occurs.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -55,6 +56,7 @@ class LuaIpcDispatcher {
 
   void register_handler(std::string prefix, Handler handler);
   void unregister_handler(std::string_view prefix);
+  [[nodiscard]] std::size_t route_count() const noexcept;
 
   // Returns std::nullopt when `raw` does not start with kLuaIpcPrefix (pass through to CRT).
   // Otherwise returns the reply string (or "ERR:..." on malformed frame / unknown route).
@@ -64,6 +66,7 @@ class LuaIpcDispatcher {
  private:
   mutable std::mutex mutex_;
   std::map<std::string, Handler, std::less<>> handlers_;
+  std::atomic<std::size_t> count_{0};
 };
 
 }  // namespace mf3::bridge

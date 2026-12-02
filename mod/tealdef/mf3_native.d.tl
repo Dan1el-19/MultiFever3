@@ -37,9 +37,10 @@ local record mf3_native
   -- Reports replay completion for a dispatched job_id.
   ack_replay: function(job_id: integer, ok: boolean, detail: string): boolean, string
 
-  -- Enters/exits an mf3::sync::ReplayScope on the current thread (needed for GUI-thread replay).
+  -- Enters/exits/force-resets mf3::sync::ReplayScope on the current thread (needed for GUI-thread replay).
   begin_replay_scope: function(): boolean, string
   end_replay_scope: function(): boolean, string
+  reset_replay_scope: function(): boolean, string
 
   -- Returns true while begin_replay_scope is balanced > 0 in this Lua state.
   in_replay_scope: function(): boolean

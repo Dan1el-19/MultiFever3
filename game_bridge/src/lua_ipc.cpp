@@ -66,6 +66,7 @@ std::string wrap_lua_ipc_request(std::string_view body) {
 void LuaIpcDispatcher::register_handler(std::string prefix, Handler handler) {
   const std::lock_guard lock(mutex_);
   handlers_[std::move(prefix)] = std::move(handler);
+  count_.store(handlers_.size(), std::memory_order_release);
 }
 
 void LuaIpcDispatcher::unregister_handler(std::string_view prefix) {
@@ -73,7 +74,12 @@ void LuaIpcDispatcher::unregister_handler(std::string_view prefix) {
   const auto it = handlers_.find(prefix);
   if (it != handlers_.end()) {
     handlers_.erase(it);
+    count_.store(handlers_.size(), std::memory_order_release);
   }
+}
+
+std::size_t LuaIpcDispatcher::route_count() const noexcept {
+  return count_.load(std::memory_order_acquire);
 }
 
 std::optional<std::string> LuaIpcDispatcher::dispatch(std::string_view raw,

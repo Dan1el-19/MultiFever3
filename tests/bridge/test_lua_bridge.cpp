@@ -236,3 +236,113 @@ TEST_CASE("2-peer SyncRuntime delivers staged ApiCmd from Host to Join Lua repla
   CHECK(host.runtime->status().state == RuntimeState::Running);
   CHECK(join.runtime->status().state == RuntimeState::Running);
 }
+
+TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",
+          "[bridge][lua_ipc]") {
+  LuaIpcDispatcher disp;
+  CHECK(disp.route_count() == 0);
+  disp.register_handler(
+      "cmd.", [](std::string_view body, std::uint32_t) { return "CMD:" + std::string(body); });
+  disp.register_handler("resync.", [](std::string_view body, std::uint32_t) {
+    return "RESYNC:" + std::string(body);
+  });
+  CHECK(disp.route_count() == 2);
+  CHECK(disp.dispatch(wrap_lua_ipc_request("cmd.status")) == "CMD:cmd.status");
+  CHECK(disp.dispatch(wrap_lua_ipc_request("resync.hello")) == "RESYNC:resync.hello");
+
+  disp.unregister_handler("cmd.");
+  CHECK(disp.route_count() == 1);
+  CHECK(disp.dispatch(wrap_lua_ipc_request("cmd.status")) == "ERR:unknown_route");
+  CHECK(disp.dispatch(wrap_lua_ipc_request("resync.hello")) == "RESYNC:resync.hello");
+
+  disp.unregister_handler("resync.");
+  CHECK(disp.route_count() == 0);
+}
+
+TEST_CASE("LuaBridge reaps timed-out in_flight_ jobs so lost acks never stall after 64 jobs",
+          "[bridge][lua_bridge][timeout]") {
+  std::uint64_t fake_now = 1000;
+  LuaBridgeConfig cfg;
+  cfg.max_in_flight = 64;
+  cfg.in_flight_timeout_ms = 500;
+  LuaBridge bridge(cfg, [&fake_now]() { return fake_now; });
+
+  const auto payload = hex_decode(kEntitySetNameHex, mf3::core::kMaxCmdData);
+  REQUIRE(payload.has_value());
+
+  // Enqueue 65 jobs.
+  for (std::uint32_t i = 0; i < 65; ++i) {
+    mf3::sync::ReplayJob job;
+    job.tick = 10 + i;
+    job.client_id = 0;
+    job.client_seq = i + 1;
+    job.acting_company_id = 1;
+    job.cmd_data = *payload;
+    REQUIRE(bridge.enqueue_replay(std::move(job)).has_value());
+  }
+
+  // Dispatch 64 jobs and drop ALL 64 acks.
+  for (std::size_t i = 0; i < 64; ++i) {
+    const auto polled = bridge.poll_replay("sim");
+    REQUIRE(polled.has_value());
+    CHECK(polled->job_id == i + 1);
+  }
+  CHECK(bridge.stats().in_flight == 64);
+  CHECK(bridge.stats().pending == 1);
+
+  // Before timeout expires, queue is full (65th job waits).
+  fake_now = 1499;
+  CHECK_FALSE(bridge.poll_replay("sim").has_value());
+  CHECK(bridge.reap_timed_out_in_flight() == 0);
+  CHECK(bridge.stats().in_flight == 64);
+
+  // Once timeout expires, poll_replay reaps all 64 stalled slots and dispatches job #65.
+  fake_now = 1500;
+  const auto job65 = bridge.poll_replay("sim");
+  REQUIRE(job65.has_value());
+  CHECK(job65->job_id == 65);
+
+  const auto st = bridge.stats();
+  CHECK(st.replayed_timeout == 64);
+  CHECK(st.replayed_fail == 64);
+  CHECK(st.in_flight == 1);
+  CHECK(st.pending == 0);
+
+  const auto outcomes = bridge.take_outcomes();
+  REQUIRE(outcomes.size() == 64);
+  for (std::size_t i = 0; i < outcomes.size(); ++i) {
+    CHECK(outcomes[i].job_id == i + 1);
+    CHECK_FALSE(outcomes[i].ok);
+    CHECK(outcomes[i].detail == "ack_timeout");
+  }
+
+  // Late ack for a timed-out job returns ERR:timed_out (distinct from ERR:not_found).
+  CHECK(bridge.handle_ipc("cmd.ack:1:ok", 10) == "ERR:timed_out");
+  CHECK(bridge.stats().late_acks == 1);
+  // Second late ack for the same job is now unknown.
+  CHECK(bridge.handle_ipc("cmd.ack:1:ok", 10) == "ERR:not_found");
+  CHECK(bridge.handle_ipc("cmd.ack:999:ok", 10) == "ERR:not_found");
+
+  // Job #65 completes normally and cmd.status reports timeout & late_ack counters.
+  CHECK(bridge.handle_ipc("cmd.ack:65:ok", 10) == "OK");
+  const std::string status = bridge.handle_ipc("cmd.status", 10);
+  CHECK(status.find(":timeout=64:") != std::string::npos);
+  CHECK(status.find(":late_ack=1:") != std::string::npos);
+}
+
+TEST_CASE("LuaBridge cmd.replay_scope:reset force-closes nested ReplayScopes fail-closed",
+          "[bridge][lua_bridge][replay_scope]") {
+  LuaBridge bridge;
+  CHECK(LuaBridge::reset_replay_scope_current_thread() == 0);
+  CHECK_FALSE(ReplayScope::active());
+
+  CHECK(bridge.handle_ipc("cmd.replay_scope:begin", 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.replay_scope:begin", 10) == "OK");
+  CHECK(ReplayScope::active());
+  CHECK(LuaBridge::replay_scope_depth_current_thread() == 2);
+
+  CHECK(bridge.handle_ipc("cmd.replay_scope:reset", 10) == "OK:2");
+  CHECK_FALSE(ReplayScope::active());
+  CHECK(LuaBridge::replay_scope_depth_current_thread() == 0);
+  CHECK(bridge.handle_ipc("cmd.replay_scope:reset", 10) == "OK:0");
+}

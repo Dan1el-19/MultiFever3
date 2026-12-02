@@ -32,7 +32,6 @@ namespace {
 // Never destroyed: the hook and the threads live as long as the process.
 std::atomic<SyncRuntime*> g_runtime{nullptr};
 std::atomic<LuaBridge*> g_lua_bridge{nullptr};
-LuaIpcDispatcher* g_ipc_dispatcher = nullptr;
 FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
 safetyhook::InlineHook* g_hook = nullptr;
 LogFn g_log = nullptr;
@@ -41,18 +40,6 @@ std::atomic<DWORD> g_ui_thread{0};
 std::atomic<DWORD> g_first_add_thread{0};
 std::atomic<bool> g_wake_pending{false};
 bool g_warned_thread = false;  // UI thread only
-
-std::optional<std::string> handle_lua_bridge_ipc(std::string_view raw,
-                                                 std::uint32_t thread_id) noexcept {
-  if (g_ipc_dispatcher == nullptr || g_lua_bridge.load(std::memory_order_acquire) == nullptr) {
-    return std::nullopt;
-  }
-  try {
-    return g_ipc_dispatcher->dispatch(raw, thread_id);
-  } catch (...) {  // NOLINT: never throw across hook boundary
-    return std::string("ERR:exception");
-  }
-}
 
 // ReadProcessMemory / WriteProcessMemory fail on unmapped or protected pages instead of
 // faulting.
@@ -285,30 +272,28 @@ core::Result<void> activate_lua_bridge(std::span<std::byte> image, LogFn log,
     if (!sites) {
       return core::fail(sites.error());
     }
-    auto* bridge = new LuaBridge();  // NOLINT: process lifetime, like other hooks
-    auto* dispatcher = new LuaIpcDispatcher();
-    dispatcher->register_handler("cmd.", [bridge](std::string_view body, std::uint32_t thread_id) {
-      return bridge->handle_ipc(body, thread_id);
+    auto bridge = std::make_unique<LuaBridge>();
+    LuaBridge* raw = bridge.get();
+    register_os_getenv_ipc_route("cmd.", [raw](std::string_view body, std::uint32_t thread_id) {
+      return raw->handle_ipc(body, thread_id);
     });
-    g_ipc_dispatcher = dispatcher;
-    g_lua_bridge.store(bridge, std::memory_order_release);
-    set_os_getenv_ipc_handler(&handle_lua_bridge_ipc);
+    g_lua_bridge.store(bridge.release(), std::memory_order_release);
     std::array<char, 160> line{};
     std::snprintf(line.data(), line.size(), "lua bridge ACTIVE: os.getenv IPC sites=%u",
                   sites->count);
     log(line.data());
     return {};
   } catch (...) {
+    unregister_os_getenv_ipc_route("cmd.");
+    deactivate_os_getenv_ipc();
     return refuse(log, core::Errc::BadValue, "lua bridge unexpected exception");
   }
 }
 
 void deactivate_lua_bridge() noexcept {
-  set_os_getenv_ipc_handler(nullptr);
+  unregister_os_getenv_ipc_route("cmd.");
   deactivate_os_getenv_ipc();
   LuaBridge* bridge = g_lua_bridge.exchange(nullptr, std::memory_order_acq_rel);
-  LuaIpcDispatcher* dispatcher = std::exchange(g_ipc_dispatcher, nullptr);
-  delete dispatcher;
   delete bridge;
 }
 

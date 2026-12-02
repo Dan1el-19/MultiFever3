@@ -1,6 +1,7 @@
 #include "mf3/bridge/lua_bridge.hpp"
 
 #include <charconv>
+#include <chrono>
 #include <memory>
 #include <utility>
 
@@ -44,9 +45,85 @@ bool is_valid_fingerprint(std::string_view fp) noexcept {
   return true;
 }
 
+std::uint64_t steady_now_ms() noexcept {
+  const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+  return ms > 0 ? static_cast<std::uint64_t>(ms) : 0U;
+}
+
+std::string ack_reply_for(AckStatus status) {
+  switch (status) {
+    case AckStatus::Ok:
+      return "OK";
+    case AckStatus::TimedOut:
+      return "ERR:timed_out";
+    case AckStatus::NotFound:
+      return "ERR:not_found";
+  }
+  return "ERR:not_found";
+}
+
 thread_local std::vector<std::unique_ptr<mf3::sync::ReplayScope>> t_replay_scopes;
 
 }  // namespace
+
+LuaBridge::LuaBridge(LuaBridgeConfig config, ClockFn clock)
+    : cfg_(config), clock_(std::move(clock)) {}
+
+std::uint64_t LuaBridge::now_ms() const noexcept {
+  if (clock_) {
+    try {
+      return clock_();
+    } catch (...) {  // NOLINT: fall back to monotonic clock
+    }
+  }
+  return steady_now_ms();
+}
+
+void LuaBridge::record_timed_out_id_locked(std::uint64_t job_id) {
+  if (cfg_.max_timed_out_ids == 0) {
+    return;
+  }
+  while (timed_out_order_.size() >= cfg_.max_timed_out_ids) {
+    const std::uint64_t oldest = timed_out_order_.front();
+    timed_out_order_.pop_front();
+    timed_out_ids_.erase(oldest);
+  }
+  timed_out_order_.push_back(job_id);
+  timed_out_ids_.insert(job_id);
+}
+
+std::size_t LuaBridge::reap_timed_out_locked(std::uint64_t now) {
+  if (cfg_.in_flight_timeout_ms == 0 || in_flight_.empty()) {
+    return 0;
+  }
+  std::size_t evicted = 0;
+  for (auto it = in_flight_.begin(); it != in_flight_.end();) {
+    const std::uint64_t dispatched_at = it->second.dispatched_at_ms;
+    if (now >= dispatched_at && (now - dispatched_at) >= cfg_.in_flight_timeout_ms) {
+      const mf3::sync::ReplayJob job = std::move(it->second.job);
+      it = in_flight_.erase(it);
+      ++replayed_timeout_;
+      ++replayed_fail_;
+      record_timed_out_id_locked(job.job_id);
+      if (outcomes_.size() < cfg_.max_outcomes) {
+        outcomes_.push_back(mf3::sync::ReplayOutcome{
+            .job_id = job.job_id,
+            .tick = job.tick,
+            .client_id = job.client_id,
+            .client_seq = job.client_seq,
+            .cmd_type_id = job.cmd_type_id,
+            .ok = false,
+            .detail = "ack_timeout",
+        });
+      }
+      ++evicted;
+    } else {
+      ++it;
+    }
+  }
+  return evicted;
+}
 
 core::Result<void> LuaBridge::stage_cmd(std::uint32_t thread_id, std::uint16_t type_id,
                                         core::Bytes payload) {
@@ -113,24 +190,32 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
   } else if (role != "sim") {
     return std::nullopt;
   }
+  const std::uint64_t now = now_ms();
   const std::lock_guard lock(mutex_);
+  static_cast<void>(reap_timed_out_locked(now));
   if (pending_.empty() || in_flight_.size() >= cfg_.max_in_flight) {
     return std::nullopt;
   }
   mf3::sync::ReplayJob job = std::move(pending_.front());
   pending_.pop_front();
-  in_flight_.emplace(job.job_id, job);
+  in_flight_.emplace(job.job_id, InFlightEntry{.job = job, .dispatched_at_ms = now});
   ++dispatched_;
   return job;
 }
 
-bool LuaBridge::ack_replay(std::uint64_t job_id, bool ok, std::string detail) {
+AckStatus LuaBridge::ack_replay_status(std::uint64_t job_id, bool ok, std::string detail) {
   const std::lock_guard lock(mutex_);
   const auto it = in_flight_.find(job_id);
   if (it == in_flight_.end()) {
-    return false;
+    const auto timed = timed_out_ids_.find(job_id);
+    if (timed != timed_out_ids_.end()) {
+      timed_out_ids_.erase(timed);
+      ++late_acks_;
+      return AckStatus::TimedOut;
+    }
+    return AckStatus::NotFound;
   }
-  const mf3::sync::ReplayJob job = std::move(it->second);
+  const mf3::sync::ReplayJob job = std::move(it->second.job);
   in_flight_.erase(it);
   if (ok) {
     ++replayed_ok_;
@@ -148,7 +233,17 @@ bool LuaBridge::ack_replay(std::uint64_t job_id, bool ok, std::string detail) {
         .detail = std::move(detail),
     });
   }
-  return true;
+  return AckStatus::Ok;
+}
+
+bool LuaBridge::ack_replay(std::uint64_t job_id, bool ok, std::string detail) {
+  return ack_replay_status(job_id, ok, std::move(detail)) == AckStatus::Ok;
+}
+
+std::size_t LuaBridge::reap_timed_out_in_flight() {
+  const std::uint64_t now = now_ms();
+  const std::lock_guard lock(mutex_);
+  return reap_timed_out_locked(now);
 }
 
 std::vector<mf3::sync::ReplayOutcome> LuaBridge::take_outcomes() {
@@ -161,6 +256,8 @@ void LuaBridge::clear_pending() {
   staged_.clear();
   pending_.clear();
   in_flight_.clear();
+  timed_out_order_.clear();
+  timed_out_ids_.clear();
 }
 
 bool LuaBridge::begin_replay_scope_current_thread() noexcept {
@@ -181,6 +278,16 @@ bool LuaBridge::end_replay_scope_current_thread() noexcept {
   }
   t_replay_scopes.pop_back();
   return true;
+}
+
+std::size_t LuaBridge::reset_replay_scope_current_thread() noexcept {
+  const std::size_t cleared = t_replay_scopes.size();
+  t_replay_scopes.clear();
+  return cleared;
+}
+
+std::size_t LuaBridge::replay_scope_depth_current_thread() noexcept {
+  return t_replay_scopes.size();
 }
 
 std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id) {
@@ -267,32 +374,37 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     }
     const std::string_view status_part = rest.substr(sep1 + 1U);
     if (status_part == "ok") {
-      return ack_replay(*job_id, true) ? "OK" : "ERR:not_found";
+      return ack_reply_for(ack_replay_status(*job_id, true));
     }
     if (status_part == "err") {
-      return ack_replay(*job_id, false) ? "OK" : "ERR:not_found";
+      return ack_reply_for(ack_replay_status(*job_id, false));
     }
     if (status_part.starts_with("err:")) {
-      return ack_replay(*job_id, false, std::string(status_part.substr(4U))) ? "OK"
-                                                                             : "ERR:not_found";
+      return ack_reply_for(ack_replay_status(*job_id, false, std::string(status_part.substr(4U))));
     }
     return "ERR:bad_ack_status";
   }
 
-  // cmd.replay_scope:begin | cmd.replay_scope:end
+  // cmd.replay_scope:begin | cmd.replay_scope:end | cmd.replay_scope:reset
   if (body == "cmd.replay_scope:begin") {
     return begin_replay_scope_current_thread() ? "OK" : "ERR:depth";
   }
   if (body == "cmd.replay_scope:end") {
     return end_replay_scope_current_thread() ? "OK" : "ERR:unbalanced";
   }
+  if (body == "cmd.replay_scope:reset") {
+    return "OK:" + std::to_string(reset_replay_scope_current_thread());
+  }
 
   // cmd.status
   if (body == "cmd.status") {
+    static_cast<void>(reap_timed_out_in_flight());
     const auto st = stats();
     return "OK:pending=" + std::to_string(st.pending) +
            ":inflight=" + std::to_string(st.in_flight) + ":ok=" + std::to_string(st.replayed_ok) +
-           ":fail=" + std::to_string(st.replayed_fail) + ":staged=" + std::to_string(st.staged) +
+           ":fail=" + std::to_string(st.replayed_fail) +
+           ":timeout=" + std::to_string(st.replayed_timeout) +
+           ":late_ack=" + std::to_string(st.late_acks) + ":staged=" + std::to_string(st.staged) +
            ":paused=" + (paused_.load(std::memory_order_acquire) ? "1" : "0");
   }
 
@@ -309,6 +421,8 @@ LuaBridgeStats LuaBridge::stats() const {
       .dispatched = dispatched_,
       .replayed_ok = replayed_ok_,
       .replayed_fail = replayed_fail_,
+      .replayed_timeout = replayed_timeout_,
+      .late_acks = late_acks_,
       .pings = pings_,
       .pending = pending_.size(),
       .in_flight = in_flight_.size(),

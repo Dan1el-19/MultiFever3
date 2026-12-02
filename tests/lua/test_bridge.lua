@@ -130,6 +130,12 @@ local function make_fake_bridge()
       return "OK"
     end
 
+    if body == "cmd.replay_scope:reset" then
+      local cleared = state.replay_scope_depth
+      state.replay_scope_depth = 0
+      return "OK:" .. tostring(cleared)
+    end
+
     if body == "cmd.status" then
       return "OK:pending=" .. #state.queue .. ":paused=" .. (state.paused and "1" or "0")
     end
@@ -385,4 +391,151 @@ return function(t)
     eq(tested, 44)
     eq(replayer.replayed_fail, 0)
   end)
+
+  test("mf3_replay retries transient ack failures and drops terminal ERR:timed_out cleanly", function()
+    local api = make_tf3_like_api()
+    local bridge_state, base_transport, enqueue = make_fake_bridge()
+    local fail_ack_once = true
+    local force_timed_out = false
+    local logs = {}
+
+    local function transport(raw)
+      if raw:find("cmd%.ack:", 1, false) then
+        if fail_ack_once then
+          fail_ack_once = false
+          return nil -- transient bridge_absent / dropped ack
+        end
+        if force_timed_out then
+          return "ERR:timed_out"
+        end
+      end
+      return base_transport(raw)
+    end
+
+    local native = mf3_native.with_transport(transport)
+    local replayer = assert(mf3_replay.new({
+      wire = wire,
+      schema = schema,
+      codec = codec,
+      native = native,
+      log = function(msg) logs[#logs + 1] = msg end,
+    }))
+
+    local payload = assert(codec.encode(10, { entity = 7, name = "AckTest", forceSameEntity = true }))
+    enqueue(10, payload)
+
+    -- First pump replays job #1, ack fails transiently -> queued in pending_acks.
+    local n1, e1 = replayer.pump(api, "sim")
+    eq(e1, nil)
+    eq(n1, 1)
+    eq(replayer.pending_ack_count, 1)
+    eq(#bridge_state.acks, 0)
+
+    -- Second pump flushes pending_acks before polling -> job #1 ack delivered!
+    local n2, e2 = replayer.pump(api, "sim")
+    eq(e2, nil)
+    eq(n2, 0)
+    eq(replayer.pending_ack_count, 0)
+    eq(replayer.acks_retried, 1)
+    eq(#bridge_state.acks, 1)
+    eq(bridge_state.acks[1].job_id, 1)
+    eq(bridge_state.acks[1].status, "ok")
+
+    -- Terminal ERR:timed_out is NOT retried forever and does not stall later jobs.
+    force_timed_out = true
+    enqueue(10, payload)
+    local n3, e3 = replayer.pump(api, "sim")
+    eq(e3, nil)
+    eq(n3, 1)
+    eq(replayer.pending_ack_count, 0)
+    eq(replayer.acks_dropped, 1)
+    t.truthy(#logs >= 2)
+  end)
+
+  test("mf3_replay closes ReplayScope fail-closed and logs when end_replay_scope returns error", function()
+    local api = make_tf3_like_api()
+    local bridge_state, base_transport, enqueue = make_fake_bridge()
+    bridge_state.paused = true
+    local logs = {}
+
+    local function transport(raw)
+      if raw:find("cmd.replay_scope:end", 1, true) then
+        return "ERR:unbalanced"
+      end
+      return base_transport(raw)
+    end
+
+    local native = mf3_native.with_transport(transport)
+    local ui_stats = assert(mf3_ui_wrap.install(api, { codec = codec, schema = schema, native = native }))
+    local replayer = assert(mf3_replay.new({
+      wire = wire,
+      schema = schema,
+      codec = codec,
+      native = native,
+      log = function(msg) logs[#logs + 1] = msg end,
+    }))
+
+    local payload = assert(codec.encode(10, { entity = 11, name = "ScopeErr", forceSameEntity = true }))
+    enqueue(10, payload)
+    enqueue(10, payload) -- second job must NOT run after fail-closed!
+
+    local n, err = replayer.pump(api, "gui")
+    eq(n, 1)
+    t.truthy(err and err:find("end_replay_scope:", 1, true) and err:find("reset_ok", 1, true))
+    eq(bridge_state.replay_scope_depth, 0)
+    eq(native.in_replay_scope(), false)
+    eq(replayer.replayed_fail, 1)
+    eq(#bridge_state.queue, 1) -- second job untouched
+    eq(#bridge_state.acks, 1)
+    t.truthy(bridge_state.acks[1].status:find("err:", 1, true))
+
+    local saw_fail_closed_log = false
+    for _, line in ipairs(logs) do
+      if line:find("FAIL-CLOSED", 1, true) and line:find("end_replay_scope", 1, true) then
+        saw_fail_closed_log = true
+      end
+    end
+    t.truthy(saw_fail_closed_log)
+
+    -- Subsequent pump stays permanently disabled fail-closed.
+    local n2, err2 = replayer.pump(api, "gui")
+    eq(n2, 0)
+    eq(err2, err)
+
+    -- Local player command is still staged normally (NOT bypassed as replayed!).
+    local cmd_obj = api.cmd.makeEntitySetNameCmd(12, "LocalPlayer", true)
+    api.cmd.sendCommand(cmd_obj)
+    eq(ui_stats.staged, 1)
+  end)
+
+  test("mf3_replay closes ReplayScope fail-closed when end_replay_scope throws an exception", function()
+    local api = make_tf3_like_api()
+    local bridge_state, base_transport, enqueue = make_fake_bridge()
+    bridge_state.paused = true
+    local logs = {}
+
+    local native = mf3_native.with_transport(base_transport)
+    native.end_replay_scope = function()
+      error("simulated_end_scope_crash")
+    end
+
+    local replayer = assert(mf3_replay.new({
+      wire = wire,
+      schema = schema,
+      codec = codec,
+      native = native,
+      log = function(msg) logs[#logs + 1] = msg end,
+    }))
+
+    local payload = assert(codec.encode(10, { entity = 15, name = "ScopeThrow", forceSameEntity = true }))
+    enqueue(10, payload)
+
+    local n, err = replayer.pump(api, "gui")
+    eq(n, 1)
+    t.truthy(err and err:find("simulated_end_scope_crash", 1, true) and err:find("reset_ok", 1, true))
+    eq(bridge_state.replay_scope_depth, 0)
+    eq(native.in_replay_scope(), false)
+    eq(replayer.replayed_fail, 1)
+  end)
 end
+
