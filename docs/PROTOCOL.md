@@ -88,6 +88,9 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | 5 | `HOST_SHUTDOWN` |
 | 6 | `KICKED` |
 | 7 | `FAIL_CLOSED_LOCAL` |
+| 8 | `RESYNC_TIMEOUT` (przekroczony limit czasu transferu lub wczytywania zapisu podczas resyncu) |
+| 9 | `RESYNC_HASH_MISMATCH` (niezgodny `save_sha256` pobranego lub wczytanego zapisu) |
+| 10 | `RESYNC_TOO_LARGE` (zapis przekracza dopuszczalny limit rozmiaru) |
 
 ### 3.2. Lockstep (`0x01xx`)
 
@@ -116,15 +119,63 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | :--- | :--- | :--- | :--- |
 | `0x0201` | `STATE_SUM` | C→H | `u64 world_session_nonce`, `u64 tick`, `u32 sum_count`, tablica `{u16 sum_id, u64 value}` |
 | `0x0202` | `DESYNC_NOTICE` | H→C | `u64 world_session_nonce`, `u64 tick`, `u16 sum_id` (pierwsza rozbieżna suma) |
-| `0x0203` | `RESYNC_START` | H→C | `u64 transfer_id`, `u8 codec`, `u64 compressed_bytes`, `u64 uncompressed_bytes`, `u64 new_world_session_nonce` |
+| `0x0203` | `RESYNC_START` | H→C | `u64 transfer_id`, `u8 codec`, `u64 compressed_bytes`, `u64 uncompressed_bytes`, `u64 new_world_session_nonce`, `u64 new_start_tick`, `u8 save_sha256[32]` |
 | `0x0204` | `RESYNC_CHUNK` | H→C | `u64 transfer_id`, `u64 byte_offset`, `u32 chunk_len`, `u8 data[chunk_len]` |
-| `0x0205` | `RESYNC_END` | H→C | `u64 transfer_id` |
-| `0x0206` | `RESYNC_READY` | C→H | `u64 transfer_id`, `u8 status` (`1 = LOADED_OK`, `0 = LOAD_FAILED`) |
+| `0x0205` | `RESYNC_END` | H→C | `u64 transfer_id`, `u64 compressed_bytes`, `u8 save_sha256[32]` |
+| `0x0206` | `RESYNC_READY` | C→H | `u64 transfer_id`, `u8 status` (`1 = LOADED_OK`, `0 = LOAD_FAILED`), `u8 loaded_save_sha256[32]` |
 | `0x0207` | `RESYNC_ABORT` | H↔C | `u64 transfer_id`, `u16 reason_code` (jak `DISCONNECT`) |
 
 - `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`, `4 = vehicles`, `5 = lines`, `6 = construction`, `7 = lua`, `0x100 = exec_digest` (skrót wykonanych komend, liczony przez `sync/`; `docs/SYNC_DESIGN.md` §7). Zmiana tylko wartości `sum_id`, format ramki bez zmian.
-- Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zatrzymuje emisję kolejnych ticków, zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i docelowo startuje resync całej sesji (sekcja 6). **Uwaga implementacyjna:** kodeki `RESYNC_*` istnieją w `core/`, ale **maszyna stanu resyncu po desyncu nie jest jeszcze zaimplementowana w `net/`** — obecnie po wykryciu desyncu host zatrzymuje symulację (`desync_detected = true`) i rozsyła `DESYNC_NOTICE`, a klient przechodzi w stan `DESYNCED` z otwartym połączeniem.
+- Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zatrzymuje emisję kolejnych ticków (`resync_in_progress`), zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i startuje resync całej sesji przez `ISaveProvider` (sekcja 6), jeśli provider jest podpięty.
 - Zakres `0x03xx` zarezerwowany na v2 (Merkle), `0x0105` na v2 (PID).
+
+#### Układ binarny wiadomości `RESYNC_*` (`0x0203`–`0x0207`)
+
+Wszystkie pola całkowite są little-endian; `save_sha256` / `loaded_save_sha256` to surowe 32 bajty SHA-256.
+
+**`0x0203` `RESYNC_START` (73 B):**
+
+| Offset | Typ | Pole | Opis |
+| :--- | :--- | :--- | :--- |
+| 0x00 | u64 | `transfer_id` | unikalny identyfikator transferu w sesji hosta (`>= 1`) |
+| 0x08 | u8 | `codec` | `1 = ZSTD_FRAME` (pojedyncza ramka zstd z sumą kontrolną ramki) |
+| 0x09 | u64 | `compressed_bytes` | `0` przy kompresji strumieniowej w locie (finalny rozmiar niesie `RESYNC_END`), albo znany rozmiar skompresowany |
+| 0x11 | u64 | `uncompressed_bytes` | dokładny rozmiar nieskompresowanego zapisu hosta (limit weryfikacji zip-bomb) |
+| 0x19 | u64 | `new_world_session_nonce` | nowy nonce sesji świata po przeładowaniu zapisu |
+| 0x21 | u64 | `new_start_tick` | początkowy tick lockstepu po wznowieniu sesji (`SESSION_START.start_tick`) |
+| 0x29 | u8[32] | `save_sha256` | oczekiwany SHA-256 nieskompresowanych bajtów zapisu |
+
+**`0x0204` `RESYNC_CHUNK` (20 B + `chunk_len` B):**
+
+| Offset | Typ | Pole | Opis |
+| :--- | :--- | :--- | :--- |
+| 0x00 | u64 | `transfer_id` | identyfikator aktywnego transferu |
+| 0x08 | u64 | `byte_offset` | przesunięcie bajtowe w strumieniu skompresowanym (rosnące, ciągłe od `0`) |
+| 0x10 | u32 | `chunk_len` | liczba bajtów w `data` (`1 <= chunk_len <= 256 KiB`) |
+| 0x14 | u8[`chunk_len`] | `data` | kolejny fragment skompresowanej ramki zstd |
+
+**`0x0205` `RESYNC_END` (48 B):**
+
+| Offset | Typ | Pole | Opis |
+| :--- | :--- | :--- | :--- |
+| 0x00 | u64 | `transfer_id` | identyfikator zakończonego transferu |
+| 0x08 | u64 | `compressed_bytes` | całkowita liczba wysłanych bajtów skompresowanych |
+| 0x10 | u8[32] | `save_sha256` | SHA-256 nieskompresowanego zapisu (zgodny z `RESYNC_START.save_sha256`) |
+
+**`0x0206` `RESYNC_READY` (41 B):**
+
+| Offset | Typ | Pole | Opis |
+| :--- | :--- | :--- | :--- |
+| 0x00 | u64 | `transfer_id` | identyfikator transferu |
+| 0x08 | u8 | `status` | `1 = LOADED_OK`, `0 = LOAD_FAILED` (inna wartość = `PROTO_ERROR`) |
+| 0x09 | u8[32] | `loaded_save_sha256` | SHA-256 zapisu zweryfikowanego i wczytanego lokalnie przez klienta |
+
+**`0x0207` `RESYNC_ABORT` (10 B):**
+
+| Offset | Typ | Pole | Opis |
+| :--- | :--- | :--- | :--- |
+| 0x00 | u64 | `transfer_id` | identyfikator przerywanego transferu |
+| 0x08 | u16 | `reason_code` | kod przyczyny z `DISCONNECT.reason_code` (m.in. `RESYNC_FAILED`, `RESYNC_TIMEOUT`, `RESYNC_HASH_MISMATCH`, `RESYNC_TOO_LARGE`) |
 
 ## 4. Maszyna stanów (klient)
 
@@ -133,11 +184,14 @@ CONNECTING → HELLO_SENT → (HELLO_REJECT → CLOSED)
 HELLO_ACCEPT → LOADING_SAVE (weryfikacja/ładowanie wspólnego zapisu o zgodnym save_sha256 → JOIN_READY)
   → WAITING_START (oczekiwanie na SESSION_START)
   → RUNNING (TICK_BUNDLE ↔ TICK_DONE, CMD_SUBMIT ↔ CMD_ACK, SIM_CONTROL_REQ, STATE_SUM, HEARTBEAT)
-RUNNING → DESYNCED (DESYNC_NOTICE) → LOADING (RESYNC_START … RESYNC_END → ładowanie save'a → RESYNC_READY)
-dowolny stan → CLOSED (DISCONNECT, błąd protokołu, timeout)
+RUNNING → DESYNCED (DESYNC_NOTICE)
+DESYNCED / RUNNING → RESYNC_RECEIVING (RESYNC_START → RESYNC_CHUNK* → RESYNC_END + weryfikacja SHA-256)
+  → RESYNC_LOADING (wczytanie zapisu przez ISaveWriter → RESYNC_READY)
+  → WAITING_START (SESSION_START z new_world_session_nonce i new_start_tick → RUNNING)
+dowolny stan → CLOSED (DISCONNECT, RESYNC_ABORT, błąd protokołu, timeout)
 ```
 
-W stanie `LOADING_SAVE`/`WAITING_START` oraz `LOADING` host odrzuca `CMD_SUBMIT` (`NOT_READY` / `RESYNC_IN_PROGRESS`). W stanie `DESYNCED` klient ignoruje opóźnione `TICK_BUNDLE` i `CMD_ACK` z bieżącym `world_session_nonce`, aby utrzymać połączenie otwarte pod `RESYNC_*`.
+W stanie `LOADING_SAVE`/`WAITING_START` oraz w trakcie resyncu (`RESYNC_RECEIVING`/`RESYNC_LOADING`) host odrzuca `CMD_SUBMIT` (`NOT_READY` / `RESYNC_IN_PROGRESS`). W stanach `DESYNCED`, `RESYNC_RECEIVING`, `RESYNC_LOADING` i `WAITING_START` (po resyncu) klient ignoruje opóźnione `TICK_BUNDLE`, `CMD_ACK` i `DESYNC_NOTICE` ze starym `world_session_nonce`, aby utrzymać połączenie bez fałszywego `PROTO_ERROR`.
 
 ## 5. Heartbeat i timeouty
 
@@ -146,23 +200,46 @@ Wartości startowe, kalibrowane pomiarem **[DO WERYFIKACJI]**:
 | Parametr | Wartość |
 | :--- | :--- |
 | Czas na `HELLO_REQ` po `accept()` | 5 s |
-| `HEARTBEAT_PING` co | 1 s |
+| `HEARTBEAT_PING` co | 1 s (także podczas transferu i ładowania resyncu) |
 | Timeout ciszy w `RUNNING` | 10 s |
-| Timeout postępu w `LOADING` (transfer chunków) | 30 s bez żadnej ramki |
-| Ładowanie save'a przez klienta (`LOADING_SAVE` / resync) | 300 s do `JOIN_READY` / `RESYNC_READY` |
+| Timeout ładowania startowego (`LOADING_SAVE` / `AwaitingReady`) | 300 s do `JOIN_READY` |
+| Timeout przechwycenia zapisu hosta (`resync_capture_timeout_ms`) | 60 s |
+| Timeout postępu transferu chunków (`resync_stall_timeout_ms`) | 30 s bez postępu |
+| Timeout wczytania zapisu przy resyncu (`resync_load_timeout_ms`) | 300 s: klient od `RESYNC_END` do `RESYNC_READY`, host od `begin_host_load` do `poll_host_load` |
+| Łączny limit czasu resyncu (`resync_total_timeout_ms`) | 600 s od startu transferu (host i klient); 0 = bez limitu |
+| Próby hosta (`resync_max_attempts`, `resync_retry_delay_ms`) | 2 łącznie, zwłoka 1 s; ponowienie tylko przed `RESYNC_START` (§6) |
+| Klient w `Desynced` | limit ciszy `max(idle_timeout_ms, resync_capture_timeout_ms + 5 s)` (host w tym czasie przechwytuje zapis) |
+| Klient po `RESYNC_READY` (oczekiwanie na `SESSION_START`) | `resync_load_timeout_ms + 10 s` (host w tym czasie sam wczytuje zapis); limit całkowity klienta w tej fazie przedłużony o tę samą wartość |
 
-Każda poprawna ramka odświeża licznik ciszy. Host ogranicza liczbę połączeń w fazie oczekiwania na `HELLO_REQ` (`max_pending_handshakes`). Podczas transferu save'a warstwa ramkowania (`FramedConnection`) priorytetyzuje kolejki `Control > Lockstep > Bulk`, więc `HEARTBEAT_PING`, `DISCONNECT` i `DESYNC_NOTICE` wyprzedzają kolejne chunki `RESYNC_CHUNK` (≤ 256 KiB).
+Limit bezczynności klienta (`idle_timeout_ms`) host egzekwuje w fazach `ResyncCapturing`, `ResyncStreaming` i po `RESYNC_READY` (klient w `WaitingStart` pinguje, host czyta ramki przed sprawdzeniem limitów, więc długie ładowanie hosta nie odłącza klienta); pomija go tylko w `ResyncAwaitingReady`, gdzie klient wczytuje zapis i może milczeć (obowiązują wtedy `resync_load_timeout_ms` i limit całkowity). Limit całkowity hosta liczony jest od rozpoczęcia transferu (koniec przechwycenia), klienta od `RESYNC_START`; domyślnie oba 600 s.
+
+**Wymaganie dla wołającego:** `LockstepHost::poll()` i `LockstepClient::poll()` muszą być wołane co najmniej 20 Hz przez cały resync (także gdy gra zapisuje lub wczytuje świat). Host wysyła w jednym `poll()` na klienta nie więcej bajtów chunków, niż mieści budżet do `resync_send_high_water_bytes` (górny limit `resync_max_chunks_per_poll`, domyślnie 16), więc wolniejsze `poll()` oznacza wolniejszy transfer, a nie większą kolejkę.
+
+Każda poprawna ramka odświeża licznik ciszy. Host ogranicza liczbę połączeń w fazie oczekiwania na `HELLO_REQ` (`max_pending_handshakes`). Podczas transferu save'a warstwa ramkowania (`FramedConnection`) priorytetyzuje kolejki `Control > Lockstep > Bulk`, a host limituje kolejkę wyjściową per peer (`resync_send_high_water_bytes` i `resync_max_chunks_per_poll`), więc `HEARTBEAT_PING`, `HEARTBEAT_PONG`, `RESYNC_ABORT` i `DISCONNECT` wyprzedzają kolejne chunki `RESYNC_CHUNK` (≤ 256 KiB) bez blokowania pętli ticków.
 
 ## 6. Transfer save'a (resync całej sesji)
 
-> **Status implementacji:** kodeki ramek `RESYNC_*` (`0x0203`–`0x0207`) są zaimplementowane w `core/`, ale **sam przepływ resyncu po desyncu nie jest jeszcze zaimplementowany w `net/`** — obecnie po wykryciu rozbieżności `STATE_SUM` host wysyła `DESYNC_NOTICE` i zatrzymuje symulację.
+1. Po wykryciu rozbieżności `STATE_SUM` (lub ręcznym wywołaniu `start_resync`) host wstrzymuje sesję (`resync_in_progress = true`, zatrzymanie emisji `TICK_BUNDLE`, odrzucanie `CMD_SUBMIT` kodem `RESYNC_IN_PROGRESS`) i wywołuje `ISaveProvider::begin_capture()`. Limit: `resync_capture_timeout_ms`.
+2. Gdy `ISaveProvider::poll_capture()` zwróci `SaveMetadata` (`start_tick`, `uncompressed_bytes`, `save_sha256`), host wysyła `RESYNC_START` na priorytecie `Control`, a następnie dla każdego klienta strumieniowo czyta zapis (`ISaveReader::read`), kompresuje go w locie pojedynczą ramką zstd z sumą kontrolną ramki (niski poziom, domyślnie `1`, `codec = 1`) i wysyła kolejne `RESYNC_CHUNK` (≤ 256 KiB) na priorytecie `Bulk`, kończąc ramką `RESYNC_END(transfer_id, compressed_bytes, save_sha256)`.
+   - `start_tick` podaje provider: to pierwszy tick, którego gra hosta jeszcze nie wykonała w chwili zapisu. Trafia do `RESYNC_START.new_start_tick`, a potem do `SESSION_START.start_tick`; klient sprawdza zgodność obu wartości, rozbieżność = `PROTO_ERROR`.
+   - `new_world_session_nonce` liczy host raz na resync (przy pierwszej próbie; ponowienia go zachowują): splitmix64 z `old_nonce ^ (transfer_id * 0x9E3779B97F4A7C15)`, wynik niezerowy i różny od `old_nonce` (`derive_resync_nonce` w `net/src/session.cpp`), zamiast `old_nonce + 1` (M14). Klient go nie wylicza, dostaje go w `RESYNC_START`.
+   - Opcjonalnie host weryfikuje własny zapis: gdy podano `ISha256` (`LockstepHost(cfg, provider, sha)` lub `set_sha256`), liczy SHA-256 strumieniowo z bajtów pierwszego czytnika w danej próbie i po EOF porównuje z `save_sha256`. Rozbieżność przerywa resync hosta (`RESYNC_HASH_MISMATCH`) przed wysłaniem `RESYNC_END` komukolwiek. Gdy pierwszy czytnik odpadnie wcześniej, weryfikacji w tej próbie nie ma.
+3. Klient dekompresuje strumieniowo przez `ZstdStreamDecompressor` (z twardym limitem `uncompressed_bytes` przeciw zip-bombom oraz walidacją sumy kontrolnej ramki zstd), liczy w locie SHA-256 przez `ISha256Stream` i zapisuje bajty do `ISaveWriter::write()`.
+4. Po `RESYNC_END` klient weryfikuje zgodność `compressed_bytes`, `uncompressed_bytes` i obliczonego `save_sha256`. Niezgodność hasha lub przekroczenie limitu rozmiaru albo timeout przerywa resync po stronie klienta (`writer->abort()`, `RESYNC_ABORT` + `DISCONNECT` z kodem `RESYNC_HASH_MISMATCH` / `RESYNC_TOO_LARGE` / `RESYNC_TIMEOUT`).
+5. Przy zgodnym SHA-256 klient wywołuje `ISaveWriter::begin_load()` i po zakończeniu `poll_load()` odsyła `RESYNC_READY(transfer_id, status, loaded_save_sha256)`. `loaded_save_sha256` jest skrótem wczytanego pliku, nie dowodem poprawnego wczytania świata (to sprawdza kolejny `STATE_SUM`).
+6. Host weryfikuje `RESYNC_READY` (`status = 1` i `loaded_save_sha256 == save_sha256`). Klient, który nie zdąży (stall/load/total timeout), ma niezgodny hash lub zwróci `LOAD_FAILED`, zostaje odłączony z odpowiednim kodem (`RESYNC_TIMEOUT`, `RESYNC_HASH_MISMATCH`, `RESYNC_FAILED`), bez wznowienia po zerwaniu (v1). Błąd jednego klienta (rozłączenie, jego `RESYNC_ABORT`, błąd `open_reader` lub kompresora dla niego, stall) odłącza tylko jego; pozostali gotowi klienci przechodzą dalej.
+7. **Host też wczytuje zapis.** Po `RESYNC_READY` od wszystkich pozostałych klientów host wywołuje `ISaveProvider::begin_host_load(transfer_id, meta, new_nonce)` i odpytuje `poll_host_load(transfer_id, meta)` (limit `resync_load_timeout_ms` od `begin_host_load`). Hash zwrócony z `poll_host_load` musi równać się `meta.save_sha256`, inaczej `RESYNC_HASH_MISMATCH`. W tym czasie host nadal wysyła `HEARTBEAT_PING`, a `can_advance_tick()` zwraca `false`. Bez tego kroku host zostałby w żywym świecie, a klienci wczytaliby zapis (B1 z przeglądu PR 16). Domyślna implementacja haka to no-op (od razu gotowe z `meta.save_sha256`); provider produkcyjny musi ją nadpisać.
+8. Gdy host wczytał zapis, resetuje `Sequencer`, `DesyncDetector` i `HostPacer` na `(new_world_session_nonce, new_start_tick)`, rozsyła `SESSION_START(new_world_session_nonce, new_start_tick, paused, sim_speed)`, woła `release_snapshot` i emituje `HostResyncCompleted`. Pętla lockstepu wznawia wspólną symulację.
+   - **`dropped_commands` (M6):** komendy zaakceptowane (`CMD_ACK accepted`), ale jeszcze niewyemitowane w `TICK_BUNDLE`, przepadają przy resecie `Sequencer`. Liczba trafia do `HostResyncCompleted::dropped_commands`; nadawcy nie są powiadamiani (semantyka v1).
+9. **Polityka błędów hosta.** Jedna ścieżka (`abort_host_resync`) obsługuje: błąd `begin_capture`/`poll_capture` (`RESYNC_FAILED`), timeout przechwycenia (`RESYNC_TIMEOUT`), przekroczenie `max_resync_save_bytes` (`RESYNC_TOO_LARGE`), błąd `begin_host_load`/`poll_host_load` (`RESYNC_FAILED`), timeout ładowania hosta (`RESYNC_TIMEOUT`), rozbieżność SHA-256 hosta (`RESYNC_HASH_MISMATCH`), błąd `ISaveReader::read` albo czytnik krótszy niż `uncompressed_bytes` (`RESYNC_FAILED`) lub dłuższy (`RESYNC_TOO_LARGE`): błąd snapshotu dotyczy wszystkich klientów, więc jest błędem hosta. Każda nieudana próba daje zdarzenie `HostResyncAborted{transfer_id, reason, attempt, will_retry}`.
+   - **Ponowienie** (`resync_max_attempts`, domyślnie 2 łącznie, zwłoka `resync_retry_delay_ms`) tylko wtedy, gdy żaden klient nie dostał jeszcze `RESYNC_START` w tej próbie, czyli przy błędach fazy przechwytywania. Kolejna próba to ponowne `begin_capture` z nowym `transfer_id` (ten sam `new_nonce`) i `release_snapshot` poprzedniej. W czasie zwłoki klienci zostają w swoim stanie. Powód: klient traktuje `RESYNC_ABORT` jako ostateczny.
+   - Przekroczenie `max_resync_save_bytes` przez zapis z `poll_capture` następuje przed `RESYNC_START`, więc podlega ponowieniu jak inne błędy przechwytywania.
+   - Błędy po powiadomieniu klientów (czytnik snapshotu, hash hosta, ładowanie hosta) oraz wyczerpanie prób są końcowe: `will_retry = false`, klienci w fazach resync dostają `RESYNC_ABORT` i `DISCONNECT(RESYNC_FAILED)` (zawsze `RESYNC_FAILED`, bo winny jest host; konkretny powód tylko w zdarzeniu), a host przechodzi w stan zatrzymania (`halted() == true`).
+   - **Stan zatrzymania hosta:** `can_advance_tick()` = false, nowe `HELLO_REQ` odrzucane kodem `FAIL_CLOSED`, komendy lokalne i pauza odrzucane, automatyczny resync po desyncu się nie włącza. Wyjście: ręczne `start_resync()` albo zamknięcie hosta.
+10. Rozmiary rzeczywistych zapisów gry (160–394 MB wg pierwotnej specyfikacji) i działanie `begin_host_load` w `game_bridge/` (wczytanie z wątku UI) pozostają **[DO WERYFIKACJI]** w grze. Abstrakcja po stronie gry: `docs/SAVE_PROVIDER.md`.
+11. Wymaganie dla `game_bridge/`: po każdym `poll()` hosta zrobić `take_events()`, na `HostResyncCompleted` ustawić `set_reseed_world_nonce(new_world_session_nonce)`, dopiero potem `advance_tick()`.
 
-1. Host wstrzymuje symulację, zapisuje save przez oficjalne API, kompresuje go jako jedną ramkę zstd z włączoną sumą kontrolną ramki (`codec = 1`), liczy `compressed_bytes` i `uncompressed_bytes`.
-2. Host wysyła `RESYNC_START` do wszystkich klientów, następnie `RESYNC_CHUNK` kolejno po `byte_offset` (chunk ≤ 256 KiB) i `RESYNC_END`.
-3. Klient dekompresuje strumieniowo. Integralność: zgodność rozmiarów i suma kontrolna ramki zstd (brak osobnego SHA-256 save'a). Błąd ⇒ `RESYNC_READY(0)`, host ponawia do 3 razy, potem `DISCONNECT(RESYNC_FAILED)`.
-4. Klient ładuje save, ustawia `new_world_session_nonce`, odsyła `RESYNC_READY(1)`.
-5. Host również ładuje ten sam save przed wznowieniem **[DO WERYFIKACJI: czy załadowanie własnego save'a przez hosta jest konieczne dla zgodności stanu; domyślnie tak]**. Po `RESYNC_READY(1)` od wszystkich host wznawia `TICK_BUNDLE` od nowego ticku.
-6. Rozmiary save'ów (160–394 MB wg oryginalnej specyfikacji) są niepotwierdzone **[DO WERYFIKACJI]**.
+Znane ograniczenia v1: host kompresuje zapis osobno dla każdego klienta (M11); brak wznowienia transferu po zerwaniu połączenia.
 
 ## 7. Handshake: definicje skrótów
 
@@ -189,4 +266,13 @@ Brak w v1. Utrata połączenia = `CLOSED`; ponowne dołączenie to nowy handshak
   - `HELLO_REQ`: dodano `save_sha256[32]`,
   - `HELLO_ACCEPT`: dodano `save_sha256[32]`, `start_tick`, `input_delay_ticks`, `paused`, `sim_speed`, `peers[]` (limit `≤ 54`, aby cały payload zawsze mieścił się w limicie 4 KiB pre-handshake),
   - `TICK_BUNDLE`: dodano `paused` i `sim_speed`,
-  - dopisano komunikaty `PEER_JOINED` (`0x0007`), `PEER_LEFT` (`0x0008`), `JOIN_READY` (`0x0009`), `SESSION_START` (`0x000A`), `SIM_CONTROL_REQ` (`0x0106`), kody `SAVE_MISMATCH = 8`, `SESSION_IN_PROGRESS = 9` w `HELLO_REJECT` oraz `OUT_OF_ORDER_SEQ = 7` .. `PAYLOAD_TOO_LARGE = 11` w `CMD_ACK` (bez przenumerowywania istniejących kodów).
+  - dopisano komunikaty `PEER_JOINED` (`0x0007`), `PEER_LEFT` (`0x0008`), `JOIN_READY` (`0x0009`), `SESSION_START` (`0x000A`), `SIM_CONTROL_REQ` (`0x0106`), kody `SAVE_MISMATCH = 8`, `SESSION_IN_PROGRESS = 9` w `HELLO_REJECT` oraz `OUT_OF_ORDER_SEQ = 7` .. `PAYLOAD_TOO_LARGE = 11` w `CMD_ACK` (bez przenumerowywania istniejących kodów),
+  - zaktualizowano layouty `RESYNC_START` (`0x0203`: dodano `new_start_tick`, `save_sha256[32]`), `RESYNC_END` (`0x0205`: dodano `compressed_bytes`, `save_sha256[32]`), `RESYNC_READY` (`0x0206`: dodano `loaded_save_sha256[32]`) oraz dopisano kody `RESYNC_TIMEOUT = 8`, `RESYNC_HASH_MISMATCH = 9`, `RESYNC_TOO_LARGE = 10` w `DISCONNECT.reason_code` (bez zmiany numeracji istniejących kodów).
+
+### Historia zmian 2026-12-02 (poprawki PR 16, bez zmiany `kProtoVersion`)
+
+- Layouty wiadomości bez zmian (`git diff` po stronie `core/net/protocol.hpp` i `protocol.cpp`: tylko stała `kMaxDisconnectReason`; dekodery `DISCONNECT`, `PEER_LEFT`, `RESYNC_ABORT` akceptują `reason` w `1..kMaxDisconnectReason`).
+- Usunięto "host ponawia do 3 razy": zastąpione polityką z §6 pkt 9 (2 próby, ponowienie tylko przed `RESYNC_START`, potem `DISCONNECT(RESYNC_FAILED)` i stan zatrzymania).
+- Usunięto "integralność bez SHA-256": jest strumieniowy SHA-256 po stronie klienta i opcjonalnie hosta.
+- Nowe limity w §5: `resync_total_timeout_ms` = 600 s, `resync_max_attempts`, `resync_retry_delay_ms`, `resync_load_timeout_ms` także dla ładowania hosta, limity klienta w `Desynced` i po `RESYNC_READY`, wymóg `poll()` >= 20 Hz i budżet bajtów na `poll()`.
+- Nowy krok ładowania zapisu przez hosta (`begin_host_load`/`poll_host_load`) przed `SESSION_START` (§6 pkt 7).

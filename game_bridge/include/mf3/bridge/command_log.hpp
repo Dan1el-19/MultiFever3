@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -59,6 +60,27 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 [[nodiscard]] core::Result<ReseedTargets> activate_reseed(
     std::span<std::byte> image, LogFn log, const ScriptTargets& scripts, std::uint64_t world_nonce,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
+
+// Reads the GameTime counter for the sync runtime without reseeding: the same targets as
+// the reseeding (GameTimeChanged, the component getter), nothing is written to the game.
+// Needs the script update hook (activate_script_log), once, and is refused when the
+// reseeding already installed them (then call publish_update_count). Fail-closed like
+// activate_reseed, including the build check.
+[[nodiscard]] core::Result<GameTimeTargets> activate_game_time_counter(
+    std::span<std::byte> image, LogFn log,
+    const BuildFingerprint& expected_build = kBuild40444) noexcept;
+
+// Makes the simulation thread publish GameTime.updateCount at every update, for
+// published_update_count. Needs the counter machinery (reseed or activate_game_time_counter).
+void publish_update_count() noexcept;
+
+// True when published_update_count can ever return a value (the counter is being published).
+[[nodiscard]] bool published_update_count_available() noexcept;
+
+// The last published GameTime.updateCount; nothing when it is not published or cannot be
+// read (no world, entity not learned yet). Safe to call from any thread. It stands while
+// the game is paused.
+[[nodiscard]] std::optional<std::int64_t> published_update_count() noexcept;
 
 // Sets the world nonce of the reseeding: pass the session's `world_session_nonce`
 // (HELLO_ACCEPT / SESSION_START / RESYNC_START), which is the same on every peer

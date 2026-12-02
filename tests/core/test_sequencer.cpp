@@ -186,3 +186,24 @@ TEST_CASE("sequencer schedules pause and speed transitions deterministically", "
   REQUIRE(at3.paused);
   REQUIRE(at3.sim_speed == 4);
 }
+
+TEST_CASE("pending_command_count counts accepted commands not yet emitted", "[sequencer]") {
+  Sequencer s(1, 0, SequencerConfig{.input_delay_ticks = 1});
+  REQUIRE(s.pending_command_count() == 0);
+
+  REQUIRE(s.submit(1, cmd(1, 1)).accepted);         // tick 1
+  REQUIRE(s.submit(1, cmd(1, 2)).accepted);         // tick 1
+  REQUIRE_FALSE(s.submit(1, cmd(99, 3)).accepted);  // wrong nonce: not counted
+  REQUIRE(s.pending_command_count() == 2);
+
+  (void)s.emit_next();  // tick 0: empty
+  REQUIRE(s.pending_command_count() == 2);
+  REQUIRE(s.submit(2, cmd(1, 1)).accepted);  // tick 2
+  REQUIRE(s.pending_command_count() == 3);
+
+  REQUIRE(s.emit_next().cmds.size() == 2);  // tick 1 carries two commands
+  REQUIRE(s.pending_command_count() == 1);
+
+  s.reset(2, 50);
+  REQUIRE(s.pending_command_count() == 0);
+}

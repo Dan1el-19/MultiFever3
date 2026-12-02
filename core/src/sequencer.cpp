@@ -117,6 +117,15 @@ TickBundle Sequencer::emit_next() {
   return b;
 }
 
+std::size_t Sequencer::pending_command_count() const noexcept {
+  std::size_t n = 0;
+  for (const auto& [tick, slot] : pending_) {
+    (void)tick;
+    n += slot.cmds.size();
+  }
+  return n;
+}
+
 void Sequencer::reset(WorldNonce nonce, Tick first_tick) {
   nonce_ = nonce;
   next_tick_ = first_tick;

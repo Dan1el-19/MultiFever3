@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -68,9 +69,10 @@ class FramedConnection {
   // until peer EOF or `eof_timeout_ms` before calling close().
   [[nodiscard]] mf3::core::Result<void> flush(std::optional<std::uint64_t> now_ms = std::nullopt);
 
-  // Reads available bytes from the underlying stream into FrameDecoder.
-  // Returns Errc::Closed when the peer closed and no more bytes remain.
-  [[nodiscard]] mf3::core::Result<void> pump_incoming();
+  // Reads available bytes (up to `max_bytes`) from the underlying stream into
+  // FrameDecoder. Returns Errc::Closed when the peer closed and no more bytes remain.
+  [[nodiscard]] mf3::core::Result<void> pump_incoming(
+      std::size_t max_bytes = std::numeric_limits<std::size_t>::max());
 
   // Returns the next complete decoded frame, nullopt if incomplete, or sticky error.
   [[nodiscard]] std::optional<mf3::core::Result<mf3::core::Frame>> poll_frame() {

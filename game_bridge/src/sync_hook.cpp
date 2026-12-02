@@ -1,0 +1,342 @@
+#include "mf3/bridge/sync_hook.hpp"
+
+#include <windows.h>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <cwchar>
+#include <memory>
+#include <safetyhook.hpp>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "mf3/bridge/build_gate.hpp"
+#include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/sync_runtime.hpp"
+
+namespace mf3::bridge {
+namespace {
+
+// Never destroyed: the hook and the threads live as long as the process.
+std::atomic<SyncRuntime*> g_runtime{nullptr};
+FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
+safetyhook::InlineHook* g_hook = nullptr;
+LogFn g_log = nullptr;
+HMODULE g_module = nullptr;
+std::atomic<DWORD> g_ui_thread{0};
+std::atomic<DWORD> g_first_add_thread{0};
+std::atomic<bool> g_wake_pending{false};
+bool g_warned_thread = false;  // UI thread only
+
+// ReadProcessMemory / WriteProcessMemory fail on unmapped or protected pages instead of
+// faulting.
+bool read_memory(std::uint64_t address, void* out, std::size_t size) noexcept {
+  SIZE_T done = 0;
+  return address != 0 &&
+         ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size,
+                           &done) != FALSE &&
+         done == size;
+}
+
+bool write_memory(std::uint64_t address, const void* data, std::size_t size) noexcept {
+  SIZE_T done = 0;
+  return address != 0 &&
+         WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), data, size,
+                            &done) != FALSE &&
+         done == size;
+}
+
+std::uint32_t current_thread() noexcept { return GetCurrentThreadId(); }
+
+// %APPDATA%\Transport Fever 3\mf3\<name>: written to a temporary file next to it and moved
+// over the target, so a reader (or a kill in the middle) never sees half a file.
+class WinFileSink final : public IFileSink {
+ public:
+  bool configured() const noexcept { return directory_.front() != L'\0'; }
+
+  void configure() noexcept {
+    std::array<wchar_t, 512> appdata{};
+    const DWORD length =
+        GetEnvironmentVariableW(L"APPDATA", appdata.data(), static_cast<DWORD>(appdata.size()));
+    if (length == 0 || length >= appdata.size()) return;
+    std::swprintf(directory_.data(), directory_.size(), L"%ls\\Transport Fever 3\\mf3",
+                  appdata.data());
+    CreateDirectoryW(directory_.data(), nullptr);
+  }
+
+  bool replace(std::string_view name, std::span<const std::uint8_t> data) noexcept override {
+    if (!configured() || name.empty() || name.size() > 64) return false;
+    std::array<wchar_t, 80> wide{};
+    for (std::size_t i = 0; i < name.size(); ++i) wide[i] = static_cast<wchar_t>(name[i]);
+    std::array<wchar_t, 1024> target{};
+    std::array<wchar_t, 1024> temporary{};
+    std::swprintf(target.data(), target.size(), L"%ls\\%ls", directory_.data(), wide.data());
+    std::swprintf(temporary.data(), temporary.size(), L"%ls.tmp", target.data());
+    const HANDLE file = CreateFileW(temporary.data(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    std::size_t done = 0;
+    while (ok && done < data.size()) {
+      const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, 1U << 20U));
+      DWORD written = 0;
+      ok = WriteFile(file, data.data() + done, chunk, &written, nullptr) != FALSE && written > 0;
+      done += written;
+    }
+    ok = ok && FlushFileBuffers(file) != FALSE;
+    CloseHandle(file);
+    ok = ok && MoveFileExW(temporary.data(), target.data(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!ok) DeleteFileW(temporary.data());
+    return ok;
+  }
+
+ private:
+  std::array<wchar_t, 512> directory_{};
+};
+
+class WinEnv final : public ISyncEnv {
+ public:
+  std::optional<std::int64_t> update_count() noexcept override { return published_update_count(); }
+  void log(std::string_view line) noexcept override {
+    try {
+      const std::string text(line);
+      g_log(text.c_str());
+    } catch (...) {  // NOLINT(bugprone-empty-catch): a log line is never worth a crash
+    }
+  }
+  void world_nonce(std::uint64_t nonce) noexcept override {
+    static_cast<void>(set_reseed_world_nonce(nonce));  // false when the reseeding is off
+  }
+};
+
+// The trampoline of the detour: the real CommandList::Add.
+class WinOriginal final : public IAddOriginal {
+ public:
+  void* call(void* list, void* result, void* command, void* callback,
+             void* progress) noexcept override {
+    return g_hook->unsafe_call<void*>(list, result, command, callback, progress);
+  }
+};
+
+std::uint64_t return_address() noexcept {
+#if defined(_MSC_VER)
+  return reinterpret_cast<std::uint64_t>(_ReturnAddress());
+#else
+  return reinterpret_cast<std::uint64_t>(__builtin_return_address(0));
+#endif
+}
+
+// CommandList::Add(this, result, Command, std::function, weak_ptr<CmdProgress>), MSVC x64.
+// Suppress: the arguments were moved into the deferral store (or refused and reported); the
+// result is an empty handle, which all 45 callers only destroy (sync_spike_40444.md §3.2).
+void* add_detour(void* list, void* result, void* command, void* callback, void* progress) noexcept {
+  SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+  if (runtime != nullptr) {
+    const DWORD last_error = GetLastError();
+    DWORD expected = 0;
+    g_first_add_thread.compare_exchange_strong(expected, GetCurrentThreadId());
+    const AddCall call{.list = reinterpret_cast<std::uint64_t>(list),
+                       .command = reinterpret_cast<std::uint64_t>(command),
+                       .callback = reinterpret_cast<std::uint64_t>(callback),
+                       .progress = reinterpret_cast<std::uint64_t>(progress),
+                       .return_address = return_address()};
+    const bool suppress = runtime->on_add(call) == mf3::sync::Verdict::Suppress;
+    SetLastError(last_error);
+    if (suppress) {
+      if (result != nullptr) *static_cast<void**>(result) = nullptr;
+      return result;
+    }
+  }
+  return g_hook->unsafe_call<void*>(list, result, command, callback, progress);
+}
+
+// The window of the game: the largest visible top level window of this process without an
+// owner. Its thread is the UI thread (the spike saw every Add there).
+struct Largest {
+  HWND window = nullptr;
+  long area = 0;
+};
+
+BOOL CALLBACK consider_window(HWND window, LPARAM param) {
+  auto& best = *reinterpret_cast<Largest*>(param);
+  DWORD pid = 0;
+  GetWindowThreadProcessId(window, &pid);
+  if (pid != GetCurrentProcessId() || IsWindowVisible(window) == FALSE ||
+      GetWindow(window, GW_OWNER) != nullptr) {
+    return TRUE;
+  }
+  RECT rect{};
+  if (GetWindowRect(window, &rect) == FALSE) return TRUE;
+  const long area = (rect.right - rect.left) * (rect.bottom - rect.top);
+  if (area > best.area) best = {.window = window, .area = area};
+  return TRUE;
+}
+
+DWORD find_ui_thread() noexcept {
+  Largest best;
+  EnumWindows(consider_window, reinterpret_cast<LPARAM>(&best));
+  return best.window == nullptr ? 0 : GetWindowThreadProcessId(best.window, nullptr);
+}
+
+// Runs on the UI thread, inside the message retrieval of the game's own loop.
+LRESULT CALLBACK get_message_proc(int code, WPARAM wparam, LPARAM lparam) {
+  if (code >= 0) {
+    g_wake_pending.store(false);
+    SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+    // The game is closing: write the black box here, in the normal context of the UI
+    // thread, not in DllMain (loader lock, other modules may be gone). Whether the game
+    // sends WM_QUIT / WM_CLOSE through its message loop is not checked in the game; the
+    // periodic dump is the safety net.
+    if (runtime != nullptr && lparam != 0) {
+      const UINT message = reinterpret_cast<const MSG*>(lparam)->message;
+      if (message == WM_QUIT || message == WM_CLOSE) runtime->dump_flight_now("game closing");
+    }
+    if (runtime != nullptr) {
+      const DWORD last_error = GetLastError();
+      runtime->pump(GetTickCount64());
+      const DWORD first = g_first_add_thread.load();
+      if (!g_warned_thread && first != 0 && first != g_ui_thread.load()) {
+        g_warned_thread = true;
+        g_log("sync WARNING: the first Add came from a thread other than the window thread");
+      }
+      SetLastError(last_error);
+    }
+  }
+  return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
+// Finds the UI thread, hooks its message loop, then wakes it every few milliseconds (a
+// posted thread message makes the game's PeekMessage / GetMessage return, so the hook
+// runs even when the player does nothing). The wake is coalesced: one pending at a time.
+DWORD WINAPI ticker(LPVOID) {
+  DWORD ui = 0;
+  while (ui == 0) {
+    Sleep(250);
+    ui = find_ui_thread();
+  }
+  g_ui_thread.store(ui);
+  SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+  runtime->set_ui_thread(ui);
+  const HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, get_message_proc, g_module, ui);
+  if (hook == nullptr) {
+    std::array<char, 96> line{};
+    std::snprintf(line.data(), line.size(), "sync DISABLED at run time: SetWindowsHookEx error %lu",
+                  GetLastError());
+    g_log(line.data());
+    runtime->stop("could not hook the UI thread");  // not on the UI thread: nothing pending yet
+    return 0;
+  }
+  std::array<char, 96> line{};
+  std::snprintf(line.data(), line.size(), "sync: UI thread %lu hooked", ui);
+  g_log(line.data());
+  for (;;) {
+    Sleep(10);
+    if (!g_wake_pending.exchange(true)) {
+      if (PostThreadMessageW(ui, WM_NULL, 0, 0) == FALSE) g_wake_pending.store(false);
+    }
+  }
+}
+
+core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcept {
+  const auto reason = core::to_string(error);
+  std::array<char, 256> line{};
+  std::snprintf(line.data(), line.size(), "sync DISABLED: %s (%.*s)", what,
+                static_cast<int>(reason.size()), reason.data());
+  log(line.data());
+  return core::fail(error);
+}
+
+}  // namespace
+
+core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
+                                 const BridgeConfig& config) noexcept {
+  try {
+    if (g_runtime.load() != nullptr) return refuse(log, core::Errc::BadValue, "already active");
+    if (config.sync == SyncMode::Off) return refuse(log, core::Errc::BadValue, "mode is off");
+    // The sizes of Command and std::function and the layout of the control block are hard
+    // coded: run only on the build they were read from.
+    if (!matches_build(image, kBuild40444)) {
+      return refuse(log, core::Errc::BadValue, "game build is not the one the layouts are from");
+    }
+    // The counter machinery must be up (published by the simulation thread).
+    if (!published_update_count_available()) {
+      return refuse(log, core::Errc::NotFound, "GameTime counter is not published");
+    }
+    const char* step = "image";
+    const auto targets =
+        resolve_command_list_add(image, reinterpret_cast<std::uint64_t>(image.data()), &step);
+    if (!targets) return refuse(log, targets.error(), step);
+
+    g_log = log;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&get_message_proc), &g_module) == FALSE) {
+      return refuse(log, core::Errc::BadValue, "module handle");
+    }
+
+    static WinEnv env;
+    static WinOriginal original;
+    SyncOptions options;
+    options.mode = config.sync;
+    options.address = config.sync_address;
+    options.port = config.sync_port;
+    options.intercept = config.sync_intercept;
+    options.steps_per_tick_1x = config.sync_steps_per_tick;
+    options.input_delay_ticks = config.sync_input_delay;
+    // The black box goes to disk when the session ends and when the game closes
+    // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.
+    static WinFileSink sink;
+    sink.configure();
+    if (sink.configured()) {
+      g_dumper = new FlightDumper(sink, GetCurrentProcessId(),  // NOLINT: never destroyed
+                                  [](const std::string& line) { g_log(line.c_str()); });
+    } else {
+      log("sync WARNING: no %APPDATA%, the black box will not be written to disk");
+    }
+    // Created in pass-through (the gate intercepts only once the session runs).
+    auto* runtime = new SyncRuntime(std::move(options), env, original, read_memory, write_memory,
+                                    current_thread);  // NOLINT: never destroyed
+    auto hook = safetyhook::InlineHook::create(image.data() + targets->add_rva,
+                                               reinterpret_cast<void*>(&add_detour),
+                                               safetyhook::InlineHook::StartDisabled);
+    if (!hook) return refuse(log, core::Errc::BadValue, "hook could not be created");
+    // The trampoline must be published before the first detour call.
+    g_hook = new safetyhook::InlineHook(std::move(*hook));
+    runtime->set_flight_dumper(g_dumper);
+    g_runtime.store(runtime, std::memory_order_release);
+    if (!g_hook->enable()) {
+      g_runtime.store(nullptr, std::memory_order_release);
+      return refuse(log, core::Errc::BadValue, "hook could not be enabled");
+    }
+    const HANDLE thread = CreateThread(nullptr, 0, ticker, nullptr, 0, nullptr);
+    if (thread == nullptr) {
+      // The detour stays installed and passes everything through; only the pump is missing.
+      log("sync WARNING: ticker thread could not be started; the session will not run");
+    } else {
+      CloseHandle(thread);
+    }
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(),
+                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x (EXPERIMENTAL, game stepping "
+                  "not controlled)",
+                  config.sync == SyncMode::Loopback ? "loopback"
+                  : config.sync == SyncMode::Host   ? "host"
+                                                    : "join",
+                  targets->add_rva);
+    log(line.data());
+    return {};
+  } catch (...) {
+    return refuse(log, core::Errc::BadValue, "unexpected exception");
+  }
+}
+
+}  // namespace mf3::bridge

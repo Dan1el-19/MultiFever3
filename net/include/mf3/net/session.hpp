@@ -15,11 +15,14 @@
 #include <variant>
 #include <vector>
 
+#include "mf3/core/hash.hpp"
 #include "mf3/core/lockstep/barrier.hpp"
 #include "mf3/core/lockstep/sequencer.hpp"
 #include "mf3/core/net/handshake.hpp"
 #include "mf3/core/net/protocol.hpp"
 #include "mf3/core/net/transport.hpp"
+#include "mf3/core/sync/resync_codec.hpp"
+#include "mf3/core/sync/save_provider.hpp"
 #include "mf3/core/sync/state_sum.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/net/framed_connection.hpp"
@@ -78,6 +81,23 @@ struct HostConfig {
   SimControlPolicy sim_control_policy = SimControlPolicy::AnyCanPause;
   bool pause_on_client_disconnect = false;
 
+  // v1 full-save resync policy and limits.
+  bool auto_resync_on_desync = true;
+  std::uint64_t max_resync_save_bytes = std::uint64_t{512} * 1024 * 1024;
+  std::uint64_t max_resync_compressed_bytes = std::uint64_t{576} * 1024 * 1024;
+  std::size_t resync_chunk_bytes = std::size_t{128} * 1024;
+  int resync_compression_level = mf3::core::kDefaultResyncCompressionLevel;
+  std::size_t resync_send_high_water_bytes = std::size_t{512} * 1024;
+  // Upper bound on chunks per peer per poll(); the byte budget (high-water) bounds it first.
+  // poll() must run at >= 20 Hz during a resync to keep throughput reasonable.
+  std::uint32_t resync_max_chunks_per_poll = 16;
+  // Host-side failures of a resync attempt (capture start/poll error or timeout, size limit)
+  // are retried transparently while no client was sent RESYNC_START. Total attempts
+  // including the first one (1 = no retry); 0 is treated as 1.
+  std::uint32_t resync_max_attempts = 2;
+  // Pause before the next attempt after a retriable failure.
+  TimeMs resync_retry_delay_ms = 1000;
+
   // Timeouts per docs/PROTOCOL.md §5.
   TimeMs handshake_timeout_ms = 5000;
   TimeMs heartbeat_interval_ms = 1000;
@@ -85,6 +105,10 @@ struct HostConfig {
   TimeMs loading_timeout_ms = 300000;
   TimeMs drain_timeout_ms = 2000;
   TimeMs eof_drain_timeout_ms = kDefaultEofTimeoutMs;
+  TimeMs resync_capture_timeout_ms = 60000;
+  TimeMs resync_stall_timeout_ms = 30000;
+  TimeMs resync_load_timeout_ms = 300000;
+  TimeMs resync_total_timeout_ms = 600000;  // counted from the start of the transfer
 };
 
 // Validates HostConfig bounds before constructing LockstepHost (in particular
@@ -137,14 +161,81 @@ struct HostSimControlChanged {
   friend bool operator==(const HostSimControlChanged&, const HostSimControlChanged&) = default;
 };
 
+struct HostResyncStarted {
+  std::uint64_t transfer_id = 0;
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+  std::uint64_t uncompressed_bytes = 0;
+  mf3::core::Hash256 save_sha256{};
+  std::size_t peer_count = 0;
+
+  friend bool operator==(const HostResyncStarted&, const HostResyncStarted&) = default;
+};
+
+struct HostResyncClientReady {
+  std::uint64_t transfer_id = 0;
+  mf3::core::ClientId client_id = 0;
+
+  friend bool operator==(const HostResyncClientReady&, const HostResyncClientReady&) = default;
+};
+
+struct HostResyncClientFailed {
+  std::uint64_t transfer_id = 0;
+  mf3::core::ClientId client_id = 0;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::ResyncFailed;
+
+  friend bool operator==(const HostResyncClientFailed&, const HostResyncClientFailed&) = default;
+};
+
+struct HostResyncCompleted {
+  std::uint64_t transfer_id = 0;
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+  mf3::core::Hash256 save_sha256{};
+  std::uint64_t compressed_bytes = 0;
+  std::size_t ready_clients = 0;
+  // Accepted but not yet emitted commands that were discarded by the sequencer reset.
+  std::size_t dropped_commands = 0;
+
+  friend bool operator==(const HostResyncCompleted&, const HostResyncCompleted&) = default;
+};
+
+// A resync attempt failed on the host side. `reason` is the specific cause (the clients that
+// are disconnected always get ResyncFailed). will_retry == true: another attempt with a new
+// transfer_id starts after resync_retry_delay_ms. will_retry == false: final; clients taking
+// part were disconnected and LockstepHost::halted() is true.
+struct HostResyncAborted {
+  std::uint64_t transfer_id = 0;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::ResyncFailed;
+  std::uint32_t attempt = 1;
+  bool will_retry = false;
+
+  friend bool operator==(const HostResyncAborted&, const HostResyncAborted&) = default;
+};
+
 using HostEvent = std::variant<HostClientAccepted, HostClientReady, HostClientRejected,
-                               HostClientDisconnected, HostDesyncDetected, HostSimControlChanged>;
+                               HostClientDisconnected, HostDesyncDetected, HostSimControlChanged,
+                               HostResyncStarted, HostResyncClientReady, HostResyncClientFailed,
+                               HostResyncCompleted, HostResyncAborted>;
 
 class LockstepHost {
  public:
   static constexpr mf3::core::ClientId kHostClientId = 0;
 
   explicit LockstepHost(HostConfig config);
+  LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider);
+  // `sha256` (optional, may be nullptr) enables host-side verification of the snapshot read
+  // by the first resync reader against SaveMetadata::save_sha256.
+  LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider,
+               const mf3::core::ISha256* sha256);
+  LockstepHost(const LockstepHost&) = delete;
+  LockstepHost& operator=(const LockstepHost&) = delete;
+  LockstepHost(LockstepHost&&) = delete;
+  LockstepHost& operator=(LockstepHost&&) = delete;
+  ~LockstepHost();
+
+  void set_save_provider(mf3::core::ISaveProvider* provider) noexcept { save_provider_ = provider; }
+  void set_sha256(const mf3::core::ISha256* sha256) noexcept { sha256_ = sha256; }
 
   // Registers a newly accepted TCP or in-memory stream. Fails with TooLarge
   // (closing the stream immediately) when max_pending_handshakes is reached.
@@ -180,11 +271,25 @@ class LockstepHost {
   void shutdown(std::string_view message = "host shutdown",
                 std::optional<TimeMs> now_ms = std::nullopt);
 
+  // Initiates full-save resync using the attached ISaveProvider (also started
+  // automatically after desync when auto_resync_on_desync is true).
+  [[nodiscard]] mf3::core::Result<std::uint64_t> start_resync(TimeMs now_ms);
+
   [[nodiscard]] mf3::core::Tick next_tick() const noexcept { return sequencer_.next_tick(); }
   [[nodiscard]] mf3::core::WorldNonce nonce() const noexcept { return sequencer_.nonce(); }
+  [[nodiscard]] mf3::core::Tick start_tick() const noexcept { return cfg_.start_tick; }
+  [[nodiscard]] const mf3::core::Hash256& save_sha256() const noexcept { return cfg_.save_sha256; }
   [[nodiscard]] bool paused() const noexcept { return sequencer_.paused(); }
   [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sequencer_.sim_speed(); }
   [[nodiscard]] bool desync_detected() const noexcept { return desync_detected_; }
+  [[nodiscard]] bool resync_in_progress() const noexcept { return active_resync_ != nullptr; }
+  // True after a resync failed for good (all attempts used): the session cannot continue,
+  // can_advance_tick() is false and new HELLOs are rejected (FailClosed). Cleared only by
+  // destroying the host (or a later successful start_resync()).
+  [[nodiscard]] bool halted() const noexcept { return halted_; }
+  [[nodiscard]] std::uint64_t heartbeat_pongs_received() const noexcept {
+    return heartbeat_pongs_received_;
+  }
   [[nodiscard]] std::uint32_t max_clients() const noexcept { return cfg_.max_clients; }
   [[nodiscard]] std::size_t active_client_count() const noexcept;
   [[nodiscard]] std::size_t pending_handshake_count() const noexcept;
@@ -201,6 +306,10 @@ class LockstepHost {
     AwaitingHello,
     AwaitingReady,
     Running,
+    ResyncCapturing,
+    ResyncStreaming,
+    ResyncAwaitingReady,
+    ResyncReady,
   };
 
   struct PeerSlot {
@@ -225,6 +334,10 @@ class LockstepHost {
     std::optional<TimeMs> started_ms;
   };
 
+  struct ActiveResyncState;
+
+  [[nodiscard]] static bool is_resync_phase(PeerPhase phase) noexcept;
+  [[nodiscard]] static bool is_active_session_phase(PeerPhase phase) noexcept;
   [[nodiscard]] mf3::core::HostHandshakeConfig handshake_config() const noexcept;
   void process_peer_frame(PeerSlot& slot, const mf3::core::Frame& frame, TimeMs now_ms,
                           bool& dropped);
@@ -237,12 +350,25 @@ class LockstepHost {
                         bool& dropped);
   void handle_state_sum(PeerSlot& slot, const mf3::core::StateSum& msg, TimeMs now_ms,
                         bool& dropped);
+  void handle_resync_ready(PeerSlot& slot, const mf3::core::ResyncReady& msg, TimeMs now_ms,
+                           bool& dropped);
+  void handle_resync_abort(PeerSlot& slot, const mf3::core::ResyncAbort& msg, TimeMs now_ms,
+                           bool& dropped);
   void handle_heartbeat_ping(PeerSlot& slot, const mf3::core::HeartbeatPing& msg);
   void handle_heartbeat_pong(PeerSlot& slot, const mf3::core::HeartbeatPong& msg, TimeMs now_ms);
   void handle_disconnect_msg(PeerSlot& slot, const mf3::core::Disconnect& msg, TimeMs now_ms,
                              bool& dropped);
 
   void report_desync_findings(const std::vector<mf3::core::DesyncFinding>& findings);
+  void pump_resync(TimeMs now_ms);
+  // Starts (or restarts after a retriable failure) one capture attempt on active_resync_.
+  [[nodiscard]] mf3::core::Result<void> begin_resync_attempt(TimeMs now_ms);
+  void pump_host_load(TimeMs now_ms);
+  void finish_resync(TimeMs now_ms);
+  void abort_host_resync(mf3::core::DisconnectReason reason, std::string_view text, TimeMs now_ms);
+  void fail_resync_peer(ConnectionId conn_id, mf3::core::DisconnectReason reason,
+                        std::string_view text, TimeMs now_ms);
+  void maybe_complete_resync(TimeMs now_ms);
   void reject_peer(ConnectionId conn_id, mf3::core::RejectReason reason, std::string_view text,
                    TimeMs now_ms);
   void drop_peer(ConnectionId conn_id, mf3::core::DisconnectReason reason, bool send_disconnect,
@@ -265,15 +391,37 @@ class LockstepHost {
     }
   }
 
+  template <class T>
+  void broadcast_session(Priority priority, const T& msg) {
+    const auto encoded = mf3::core::encode_message(msg);
+    if (!encoded) {
+      return;
+    }
+    for (auto& entry : peers_) {
+      if (is_active_session_phase(entry.second.phase)) {
+        (void)entry.second.conn.enqueue_frame(priority, *encoded);
+        (void)entry.second.conn.flush();
+      }
+    }
+  }
+
   HostConfig cfg_;
   mf3::core::Sequencer sequencer_;
   mf3::core::HostPacer pacer_;
   mf3::core::DesyncDetector desync_;
+  mf3::core::ISaveProvider* save_provider_ = nullptr;
+  const mf3::core::ISha256* sha256_ = nullptr;
 
+  bool session_started_ = false;
   bool desync_detected_ = false;
+  bool halted_ = false;
+  bool resync_pending_start_ = false;
   ConnectionId next_conn_id_ = 1;
   mf3::core::ClientId next_client_id_ = 1;
   std::uint64_t host_seq_ = 0;
+  std::uint64_t next_transfer_id_ = 1;
+  std::uint64_t heartbeat_pongs_received_ = 0;
+  std::unique_ptr<ActiveResyncState> active_resync_;
 
   std::map<ConnectionId, PeerSlot> peers_;
   std::map<mf3::core::ClientId, ConnectionId> client_to_conn_;
@@ -297,10 +445,20 @@ struct ClientConfig {
   // never trigger ProtoError.
   std::size_t max_cmd_data_bytes = mf3::core::kMaxCmdData;
 
+  std::uint64_t max_resync_save_bytes = std::uint64_t{512} * 1024 * 1024;
+  std::uint64_t max_resync_compressed_bytes = std::uint64_t{576} * 1024 * 1024;
+
   TimeMs heartbeat_interval_ms = 1000;
   TimeMs idle_timeout_ms = 10000;
   TimeMs loading_timeout_ms = 300000;
   TimeMs eof_drain_timeout_ms = kDefaultEofTimeoutMs;
+  TimeMs resync_stall_timeout_ms = 30000;
+  TimeMs resync_load_timeout_ms = 300000;
+  TimeMs resync_total_timeout_ms = 600000;  // same default as HostConfig (docs/PROTOCOL.md §5)
+  // While Desynced the client waits for RESYNC_START while the host captures the
+  // save. The idle limit there is max(idle_timeout_ms, resync_capture_timeout_ms + 5000).
+  // Keep >= the host's resync_capture_timeout_ms.
+  TimeMs resync_capture_timeout_ms = 60000;
 };
 
 enum class ClientState : std::uint8_t {
@@ -310,6 +468,8 @@ enum class ClientState : std::uint8_t {
   WaitingStart,
   Running,
   Desynced,
+  ResyncReceiving,
+  ResyncLoading,
   Rejected,
   Disconnected,
 };
@@ -379,13 +539,58 @@ struct ClientDisconnected {
   friend bool operator==(const ClientDisconnected&, const ClientDisconnected&) = default;
 };
 
+struct ClientResyncStarted {
+  std::uint64_t transfer_id = 0;
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+  std::uint64_t uncompressed_bytes = 0;
+  mf3::core::Hash256 save_sha256{};
+
+  friend bool operator==(const ClientResyncStarted&, const ClientResyncStarted&) = default;
+};
+
+struct ClientResyncCompleted {
+  std::uint64_t transfer_id = 0;
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+  mf3::core::Hash256 save_sha256{};
+  std::uint64_t compressed_bytes = 0;
+
+  friend bool operator==(const ClientResyncCompleted&, const ClientResyncCompleted&) = default;
+};
+
+struct ClientResyncFailed {
+  std::uint64_t transfer_id = 0;
+  mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::ResyncFailed;
+
+  friend bool operator==(const ClientResyncFailed&, const ClientResyncFailed&) = default;
+};
+
 using ClientEvent = std::variant<ClientHandshakeAccepted, ClientHandshakeRejected,
                                  ClientSessionStarted, ClientCommandAcked, ClientPeerJoined,
-                                 ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected>;
+                                 ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected,
+                                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed>;
 
 class LockstepClient {
  public:
   LockstepClient(std::unique_ptr<mf3::core::ITransport> transport, ClientConfig config);
+  LockstepClient(std::unique_ptr<mf3::core::ITransport> transport, ClientConfig config,
+                 mf3::core::ISaveProvider* save_provider, const mf3::core::ISha256* sha256);
+  LockstepClient(const LockstepClient&) = delete;
+  LockstepClient& operator=(const LockstepClient&) = delete;
+  LockstepClient(LockstepClient&&) = delete;
+  LockstepClient& operator=(LockstepClient&&) = delete;
+  ~LockstepClient();
+
+  void set_resync_handlers(mf3::core::ISaveProvider& provider,
+                           const mf3::core::ISha256& sha256) noexcept {
+    save_provider_ = &provider;
+    sha256_ = &sha256;
+  }
+  void clear_resync_handlers() noexcept {
+    save_provider_ = nullptr;
+    sha256_ = nullptr;
+  }
 
   // Sends HELLO_REQ over the connected stream.
   [[nodiscard]] mf3::core::Result<void> start(TimeMs now_ms);
@@ -419,12 +624,19 @@ class LockstepClient {
                   std::string_view message = {});
 
   [[nodiscard]] ClientState state() const noexcept { return state_; }
+  [[nodiscard]] bool resync_in_progress() const noexcept {
+    return state_ == ClientState::ResyncReceiving || state_ == ClientState::ResyncLoading ||
+           (state_ == ClientState::WaitingStart && resync_waiting_session_start_);
+  }
   [[nodiscard]] bool transport_open() const noexcept { return conn_.is_open(); }
   [[nodiscard]] mf3::core::ClientId client_id() const noexcept { return client_id_; }
   [[nodiscard]] mf3::core::CompanyId assigned_company_id() const noexcept {
     return assigned_company_id_;
   }
   [[nodiscard]] mf3::core::WorldNonce nonce() const noexcept { return nonce_; }
+  [[nodiscard]] const mf3::core::Hash256& expected_save_sha256() const noexcept {
+    return expected_save_sha256_;
+  }
   [[nodiscard]] std::uint64_t lua_seed() const noexcept { return lua_seed_; }
   [[nodiscard]] mf3::core::Tick next_tick() const noexcept { return barrier_.next_tick(); }
   [[nodiscard]] std::uint32_t input_delay_ticks() const noexcept { return input_delay_ticks_; }
@@ -434,17 +646,30 @@ class LockstepClient {
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] std::uint8_t sim_speed() const noexcept { return sim_speed_; }
   [[nodiscard]] std::uint32_t last_rtt_ms() const noexcept { return last_rtt_ms_; }
+  [[nodiscard]] std::uint64_t heartbeat_pongs_received() const noexcept {
+    return heartbeat_pongs_received_;
+  }
   [[nodiscard]] const std::vector<mf3::core::PeerInfo>& peers() const noexcept { return peers_; }
 
   [[nodiscard]] std::vector<ClientEvent> take_events();
 
  private:
+  struct ActiveClientResync;
+
   void handle_frame(const mf3::core::Frame& frame, TimeMs now_ms);
   void handle_hello_accept(const mf3::core::HelloAccept& msg, TimeMs now_ms);
   void handle_hello_reject(const mf3::core::FrameHeader& header, const mf3::core::HelloReject& msg,
                            TimeMs now_ms);
   void handle_session_start(const mf3::core::SessionStart& msg, TimeMs now_ms);
   void handle_tick_bundle(mf3::core::TickBundle bundle, TimeMs now_ms);
+  void handle_resync_start(const mf3::core::ResyncStart& msg, TimeMs now_ms);
+  void handle_resync_chunk(const mf3::core::ResyncChunk& msg, TimeMs now_ms);
+  void handle_resync_end(const mf3::core::ResyncEnd& msg, TimeMs now_ms);
+  void handle_resync_abort(const mf3::core::ResyncAbort& msg, TimeMs now_ms);
+  void pump_resync_loading(TimeMs now_ms);
+  void abort_resync(std::uint64_t transfer_id, mf3::core::DisconnectReason reason,
+                    std::string_view message, TimeMs now_ms);
+  void send_heartbeat_if_due(TimeMs now_ms);
   void fail_protocol(std::string_view message, std::optional<TimeMs> now_ms = std::nullopt);
   void transition_disconnected(mf3::core::DisconnectReason reason, std::string_view message,
                                bool graceful_close, std::optional<TimeMs> now_ms = std::nullopt);
@@ -453,10 +678,13 @@ class LockstepClient {
   ClientConfig cfg_;
   mf3::core::TickBarrier barrier_;
   ClientState state_ = ClientState::Idle;
+  mf3::core::ISaveProvider* save_provider_ = nullptr;
+  const mf3::core::ISha256* sha256_ = nullptr;
 
   mf3::core::ClientId client_id_ = 0;
   mf3::core::CompanyId assigned_company_id_ = 0;
   mf3::core::WorldNonce nonce_ = 0;
+  std::optional<mf3::core::WorldNonce> previous_nonce_;
   std::uint64_t lua_seed_ = 0;
   std::uint32_t input_delay_ticks_ = 2;
   std::uint32_t state_sum_interval_ticks_ = 30;
@@ -469,6 +697,16 @@ class LockstepClient {
   TimeMs last_activity_ms_ = 0;
   TimeMs last_ping_sent_ms_ = 0;
   std::uint32_t last_rtt_ms_ = 0;
+  std::uint64_t heartbeat_pongs_received_ = 0;
+
+  bool resync_waiting_session_start_ = false;
+  std::uint64_t completed_resync_transfer_id_ = 0;
+  std::uint64_t completed_resync_compressed_bytes_ = 0;
+  TimeMs resync_started_ms_ = 0;
+  mf3::core::Tick completed_resync_start_tick_ = 0;
+  std::unique_ptr<ActiveClientResync> resync_;
+  // Reused decompression output buffer (allocated once, not zeroed per chunk).
+  std::vector<std::uint8_t> resync_out_buf_;
 
   std::vector<mf3::core::PeerInfo> peers_;
   std::vector<ClientEvent> events_;

@@ -67,3 +67,57 @@ TEST_CASE("a file over the limit is not read", "[config]") {
   text += std::string(mf3::bridge::kMaxConfigBytes, '#');
   CHECK_FALSE(parse_config(text).any());
 }
+
+TEST_CASE("sync modes", "[config][sync]") {
+  using mf3::bridge::SyncMode;
+  CHECK(parse_config("").sync == SyncMode::Off);
+  CHECK(parse_config("sync=loopback").sync == SyncMode::Loopback);
+  CHECK(parse_config("sync=host").sync == SyncMode::Host);
+  CHECK(parse_config("sync = join \r\n").sync == SyncMode::Join);
+  CHECK(parse_config("sync=loopback").any());
+
+  // Anything else is off, "1" included: a mode is a name, not a switch.
+  for (const char* text : {"sync=1", "sync=", "sync=Loopback", "sync=host2", "sync=on", "sync"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).sync == SyncMode::Off);
+    CHECK_FALSE(parse_config(text).any());
+  }
+  CHECK(parse_config("sync=host\nsync=off").sync == SyncMode::Off);
+}
+
+TEST_CASE("sync defaults and options", "[config][sync]") {
+  const BridgeConfig defaults = parse_config("sync=join");
+  CHECK(defaults.sync_address == "127.0.0.1");
+  CHECK(defaults.sync_port == 27150);
+  CHECK_FALSE(defaults.sync_intercept);
+  CHECK(defaults.sync_steps_per_tick == 1);
+  CHECK(defaults.sync_input_delay == 2);
+
+  const BridgeConfig c = parse_config(
+      "sync=join\nsync_address=192.168.1.20\nsync_port=40000\nsync_intercept=1\n"
+      "sync_steps_per_tick=5\nsync_input_delay=3\n");
+  CHECK(c.sync_address == "192.168.1.20");
+  CHECK(c.sync_port == 40000);
+  CHECK(c.sync_intercept);
+  CHECK(c.sync_steps_per_tick == 5);
+  CHECK(c.sync_input_delay == 3);
+  CHECK(parse_config("sync_address=[::1]").sync_address == "[::1]");
+}
+
+TEST_CASE("bad sync options keep the defaults", "[config][sync]") {
+  for (const char* text :
+       {"sync_port=0", "sync_port=65536", "sync_port=-1", "sync_port=80x",
+        "sync_port=", "sync_port=99999999999", "sync_steps_per_tick=0", "sync_steps_per_tick=65",
+        "sync_input_delay=33", "sync_input_delay=1.5"}) {
+    CAPTURE(text);
+    const BridgeConfig c = parse_config(text);
+    CHECK(c.sync_port == 27150);
+    CHECK(c.sync_steps_per_tick == 1);
+    CHECK(c.sync_input_delay == 2);
+  }
+  for (const char* text :
+       {"sync_address=", "sync_address=a b", "sync_address=host/path", "sync_address=host;rm"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).sync_address == "127.0.0.1");
+  }
+}

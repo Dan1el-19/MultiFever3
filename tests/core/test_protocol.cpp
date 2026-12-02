@@ -70,6 +70,9 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   require_round_trip(HeartbeatPing{123456789});
   require_round_trip(HeartbeatPong{123456789, 42});
   require_round_trip(Disconnect{DisconnectReason::Timeout, "silent"});
+  require_round_trip(Disconnect{DisconnectReason::ResyncTimeout, "resync stall"});
+  require_round_trip(Disconnect{DisconnectReason::ResyncHashMismatch, "sha mismatch"});
+  require_round_trip(Disconnect{DisconnectReason::ResyncTooLarge, "too big"});
   require_round_trip(PeerJoined{PeerInfo{3, 1, "Bob"}, 50});
   require_round_trip(PeerLeft{3, DisconnectReason::Normal, 80});
   require_round_trip(JoinReady{9, filled(0x33), true});
@@ -112,11 +115,14 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   require_round_trip(sum);
 
   require_round_trip(DesyncNotice{9, 600, 2});
-  require_round_trip(ResyncStart{1, ResyncCodec::ZstdFrame, 1000, 5000, 10});
+  require_round_trip(ResyncStart{1, ResyncCodec::ZstdFrame, 1000, 5000, 10, 600, filled(0x44)});
   require_round_trip(ResyncChunk{1, 262144, {1, 2, 3, 4}});
-  require_round_trip(ResyncEnd{1});
-  require_round_trip(ResyncReady{1, true});
+  require_round_trip(ResyncEnd{1, 1000, filled(0x44)});
+  require_round_trip(ResyncReady{1, true, filled(0x44)});
   require_round_trip(ResyncAbort{1, DisconnectReason::ResyncFailed});
+  require_round_trip(ResyncAbort{2, DisconnectReason::ResyncTimeout});
+  require_round_trip(ResyncAbort{3, DisconnectReason::ResyncHashMismatch});
+  require_round_trip(ResyncAbort{4, DisconnectReason::ResyncTooLarge});
 }
 
 TEST_CASE("decode rejects values outside their domain", "[protocol]") {
@@ -129,8 +135,23 @@ TEST_CASE("decode rejects values outside their domain", "[protocol]") {
   }
   SECTION("unknown disconnect reason") {
     Bytes p = payload_of(Disconnect{DisconnectReason::Normal, ""});
-    p[0] = 99;
+    // The reason is a little-endian u16: p[0] is the low byte, p[1] the high byte.
+    p[0] = static_cast<std::uint8_t>(kMaxDisconnectReason + 1);
     REQUIRE(Disconnect::decode(p).error() == Errc::BadValue);
+    p[0] = 0;  // low byte 0 (high byte already 0): reason 0 is invalid
+    REQUIRE(Disconnect::decode(p).error() == Errc::BadValue);
+    p[0] = static_cast<std::uint8_t>(kMaxDisconnectReason);
+    REQUIRE(Disconnect::decode(p).has_value());
+  }
+  SECTION("kMaxDisconnectReason + 1 is rejected by every decoder that carries a reason") {
+    constexpr auto kTooBig = static_cast<DisconnectReason>(kMaxDisconnectReason + 1);
+    REQUIRE(Disconnect::decode(payload_of(Disconnect{kTooBig, ""})).error() == Errc::BadValue);
+    REQUIRE(PeerLeft::decode(payload_of(PeerLeft{2, kTooBig, 5})).error() == Errc::BadValue);
+    REQUIRE(ResyncAbort::decode(payload_of(ResyncAbort{1, kTooBig})).error() == Errc::BadValue);
+    constexpr auto kMax = static_cast<DisconnectReason>(kMaxDisconnectReason);
+    REQUIRE(Disconnect::decode(payload_of(Disconnect{kMax, ""})).has_value());
+    REQUIRE(PeerLeft::decode(payload_of(PeerLeft{2, kMax, 5})).has_value());
+    REQUIRE(ResyncAbort::decode(payload_of(ResyncAbort{1, kMax})).has_value());
   }
   SECTION("ack must be consistent: accepted iff reject_reason is None") {
     Bytes p = payload_of(CmdAck{1, true, CmdRejectReason::None, 5});
@@ -141,7 +162,7 @@ TEST_CASE("decode rejects values outside their domain", "[protocol]") {
     REQUIRE(CmdAck::decode(q).error() == Errc::BadValue);
   }
   SECTION("boolean bytes must be 0 or 1") {
-    Bytes p = payload_of(ResyncReady{1, true});
+    Bytes p = payload_of(ResyncReady{1, true, filled(0x44)});
     p[8] = 2;
     REQUIRE(ResyncReady::decode(p).error() == Errc::BadValue);
   }
@@ -153,7 +174,7 @@ TEST_CASE("decode rejects values outside their domain", "[protocol]") {
     REQUIRE(CmdSubmit::decode(p).error() == Errc::BadValue);
   }
   SECTION("unknown resync codec") {
-    Bytes p = payload_of(ResyncStart{1, ResyncCodec::ZstdFrame, 1, 1, 1});
+    Bytes p = payload_of(ResyncStart{1, ResyncCodec::ZstdFrame, 1, 1, 1, 0, filled(0x44)});
     p[8] = 2;
     REQUIRE(ResyncStart::decode(p).error() == Errc::BadValue);
   }
