@@ -1,6 +1,6 @@
 # AGENTS.md: zasady pracy agentów AI w `MultiFever3`
 
-Wiążące reguły dla każdego agenta pracującego w tym repozytorium. Najpierw przeczytaj `ENTRY.md`. Wersja zgodna z architekturą v1 (`docs/ARCHITECTURE.md`).
+Wiążące reguły dla każdego agenta pracującego w tym repozytorium. **Najpierw przeczytaj `docs/STATUS.md`** (stan, otwarte PR, co dalej), potem `ENTRY.md`; decyzje i ich powody: `docs/DECISIONS.md`. Wersja zgodna z architekturą v1 (`docs/ARCHITECTURE.md`).
 
 ## 1. Kontekst, licencja, clean-room
 
@@ -8,7 +8,7 @@ Wiążące reguły dla każdego agenta pracującego w tym repozytorium. Najpierw
 - Prefiks nazw: `mf3_` / `mf3::` (`mf3_core`, `mf3_bridge.dll`, `mf3_native`).
 - Język natywny: C++23. Rust odrzucony, nie proponować.
 - **Clean-room (krytyczne):** ZAKAZ kopiowania, parafrazowania i adaptowania kodu `MPFever` (GPL-3.0), `SwiftFever`, `FeverLink3`, w całości, bez wyjątku wersji. Dozwolone źródła: kod z tego repo, oficjalne `base/tealdef` i `api/tealdef`, oficjalna dokumentacja TF3, własne wyniki spike'u (`docs/spike_40444.md`, `docs/re_notes/`). Nie wklejaj kodu z tych projektów nawet "do wglądu".
-- Licencja repo: obecnie GPL-3.0 (`LICENSE`). Spec zakładała własną licencję autora. Decyzja otwarta: nie zmieniaj `LICENSE` bez polecenia właściciela.
+- Licencja repo: obecnie GPL-3.0 (`LICENSE`). Spec zakładała własną licencję autora. Obowiązuje GPL-3.0 (`docs/HANDOFF.md` §1: wybór właściciela); finalność do potwierdzenia (`docs/DECISIONS.md` D-03). Nie zmieniaj `LICENSE` bez polecenia właściciela.
 - **Zależności:** tylko licencje permisywne (BSL-1.0, MIT, BSD-3-Clause, Apache-2.0). Zakaz GPL/LGPL/AGPL. Jeśli biblioteka ma podwójną licencję (np. zstd: BSD-3-Clause OR GPL-2.0), wybierz permisywną i zapisz wybór. Każda nowa zależność: wpis w `THIRD_PARTY_LICENSES.txt` z wersją i licencją, sprawdzonymi w aktualnym źródle (nie z pamięci).
 
 ## 2. Twarde granice architektoniczne
@@ -29,9 +29,9 @@ Wiążące reguły dla każdego agenta pracującego w tym repozytorium. Najpierw
 - Sieć: little-endian, pola stałej szerokości, **bez floatów**. Każdy `count`/`len` sprawdzany względem `payload_len` przed alokacją.
 - Teal: `tl check` bez błędów i ostrzeżeń; sygnatury wywołań C++ z Lua w `mod/tealdef/mf3_native.d.tl`.
 
-## 4. Build i weryfikacja (chmura)
+## 4. Build i weryfikacja
 
-Praca i buildy odbywają się w chmurze (Linux), CI w GitHub Actions dla Linux (clang, gcc) i Windows (MSVC). Wersje przypięte (sprawdzone 2026-12-01 w aktualnych źródłach):
+Do 2026-12-01 praca i buildy odbywały się w chmurze (Linux); od tej pory właściciel pracuje w lokalnych sesjach (Windows z grą), więc lokalnie wolno używać też presetów `windows-msvc`/`windows-mingw`. CI w GitHub Actions (Linux clang i gcc, Windows MSVC) pozostaje bramką dla merge. Wersje przypięte (sprawdzone 2026-12-01 w aktualnych źródłach):
 
 | Element | Wersja | Licencja |
 | :--- | :--- | :--- |
@@ -58,10 +58,13 @@ Przy porażce testów uruchamiaj ponownie tylko to, co padło.
 
 ## 5. Protokół pracy
 
-1. Przed pierwszą linią kodu: `ENTRY.md` (routing), nagłówki docelowego modułu.
+1. Przed pierwszą linią kodu: `docs/STATUS.md`, `ENTRY.md` (routing), nagłówki docelowego modułu.
 2. Brak informacji o binarce TF3: NIE zgaduj. Dopisz symbol do listy "potrzebne ze spike'u" i zatrzymaj się.
 3. Wersje, licencje i zachowanie zewnętrznych narzędzi weryfikuj w aktualnych źródłach web. Brak potwierdzenia: napisz to wprost.
 4. Minimalny zakres zmian. Bez pobocznych refaktorów.
 5. Nowa logika w `core/` = nowy test w `tests/core/` (dla błędu najpierw test reprodukujący).
 6. Nowy plik, typ wiadomości lub funkcja `mf3_native`: zaktualizuj w tym samym commicie `ENTRY.md` oraz `docs/PROTOCOL.md` lub `mod/tealdef/mf3_native.d.tl`.
 7. Komunikacja z właścicielem: po polsku, zwięźle.
+8. Aktualizuj dokumentację razem ze zmianą: merge PR, wynik testu w grze albo nowa decyzja = zmiana w `docs/STATUS.md` (tabela PR, kolejność kroków) i, dla decyzji, wiersz w `docs/DECISIONS.md` (z datą i uzasadnieniem; identyfikatorów nie przenumerowuj).
+9. Eksperymenty w `game_bridge/` są domyślnie WYŁĄCZONE i włącza je `mf3\config.txt`. Testy w grze robi właściciel w jednej zbiorczej sesji (`docs/testing/README.md`); na KOPII zapisu, wyjście z gry bez zapisu, instalacja i przywracanie przez `tools/mf3_dev.ps1`. Innych instalacji gry (np. `F:\`) nie ruszaj.
+10. Zmiany w `net/` prowadzi osobny zewnętrzny agent właściciela: przygotuj je jako prompt dla niego (wzór: `docs/reviews/pr16_fix_prompt.md`), chyba że właściciel poleci inaczej. Merge'e do `main` robi właściciel lub na jego wyraźne polecenie.

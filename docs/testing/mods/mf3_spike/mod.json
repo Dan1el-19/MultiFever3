@@ -1,0 +1,17 @@
+{
+    "modId": "mf3_spike",
+    "revision": 1,
+    "severityAdd": "None",
+    "severityRemove": "None",
+    "visible": true,
+    "cosmetic": false,
+    "preRunScript": {
+        "fileName": "mf3_spike::mod.script@preRunFn"
+    },
+    "runScript": {
+        "fileName": "mf3_spike::mod.script@runFn"
+    },
+    "postRunScript": {
+        "fileName": "mf3_spike::mod.script@postRunFn"
+    }
+}
