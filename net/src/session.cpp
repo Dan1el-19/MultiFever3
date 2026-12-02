@@ -742,14 +742,12 @@ void LockstepHost::handle_resync_ready(PeerSlot& slot, const ResyncReady& msg, T
     fail_resync_peer(slot.conn_id, DisconnectReason::ResyncHashMismatch,
                      "resync save sha256 mismatch", now_ms);
     dropped = true;
-    maybe_complete_resync(now_ms);
     return;
   }
   if (!msg.loaded_ok || !hash_matches) {
     fail_resync_peer(slot.conn_id, DisconnectReason::ResyncFailed, "client save load failed",
                      now_ms);
     dropped = true;
-    maybe_complete_resync(now_ms);
     return;
   }
 
@@ -759,7 +757,8 @@ void LockstepHost::handle_resync_ready(PeerSlot& slot, const ResyncReady& msg, T
       .transfer_id = active_resync_->transfer_id,
       .client_id = slot.client_id,
   });
-  maybe_complete_resync(now_ms);
+  // Completion (and a possible host abort that drops peers, including this one) runs from
+  // pump_resync() at the end of poll(), never while this peer's frames are being processed.
 }
 
 void LockstepHost::handle_resync_abort(PeerSlot& slot, const ResyncAbort& msg, TimeMs now_ms,
@@ -782,7 +781,6 @@ void LockstepHost::handle_resync_abort(PeerSlot& slot, const ResyncAbort& msg, T
   }
   drop_peer(slot.conn_id, msg.reason, true, "client aborted resync", now_ms);
   dropped = true;
-  maybe_complete_resync(now_ms);
 }
 
 void LockstepHost::handle_heartbeat_ping(PeerSlot& slot, const HeartbeatPing& msg) {
