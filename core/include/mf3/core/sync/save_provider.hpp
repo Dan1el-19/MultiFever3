@@ -63,7 +63,9 @@ class ISaveWriter {
 };
 
 // Host + client save abstraction. All methods must be non-blocking so the
-// network tick loop keeps processing heartbeats and frames.
+// network tick loop keeps processing heartbeats and frames. Host side order:
+// begin_capture/poll_capture -> open_reader (per client) -> begin_host_load/poll_host_load
+// -> release_snapshot. The provider must outlive the LockstepHost / LockstepClient using it.
 class ISaveProvider {
  public:
   ISaveProvider() = default;
@@ -81,6 +83,27 @@ class ISaveProvider {
   // SaveMetadata once ready to stream, or an error on capture failure.
   [[nodiscard]] virtual Result<std::optional<SaveMetadata>> poll_capture(
       std::uint64_t transfer_id) = 0;
+
+  // Host: starts loading the captured save into the host's own game so the host world
+  // matches what clients load. Called after every resyncing client sent RESYNC_READY and
+  // before SESSION_START. Default: no-op (host keeps its live world).
+  [[nodiscard]] virtual Result<void> begin_host_load(std::uint64_t transfer_id,
+                                                     const SaveMetadata& meta,
+                                                     WorldNonce new_nonce) {
+    (void)transfer_id;
+    (void)meta;
+    (void)new_nonce;
+    return {};
+  }
+
+  // Host: polls the host-side load. nullopt while loading, the loaded save SHA-256 when
+  // done, an error on failure (the host then aborts the resync). Default: done
+  // immediately with meta.save_sha256.
+  [[nodiscard]] virtual Result<std::optional<Hash256>> poll_host_load(std::uint64_t transfer_id,
+                                                                      const SaveMetadata& meta) {
+    (void)transfer_id;
+    return std::optional<Hash256>{meta.save_sha256};
+  }
 
   // Host: opens an independent reader cursor for a single peer.
   [[nodiscard]] virtual Result<std::unique_ptr<ISaveReader>> open_reader(

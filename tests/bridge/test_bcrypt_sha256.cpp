@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <span>
 #include <string>
 
 #include "mf3/bridge/bcrypt_sha256.hpp"
@@ -80,6 +83,46 @@ TEST_CASE("streaming file hash equals the one-shot hash across chunk boundaries"
     REQUIRE(d.has_value());
     REQUIRE(d->size == n);
     REQUIRE(d->sha256 == one_shot(sha, content));
+  }
+}
+
+TEST_CASE("create_stream matches compute() for uneven chunking and known answers", "[bcrypt]") {
+  const BcryptSha256 sha;
+  REQUIRE(sha.available());
+
+  // Known answer: "abc", fed one byte at a time.
+  {
+    const std::string abc = "abc";
+    auto stream = sha.create_stream();
+    REQUIRE(stream != nullptr);
+    for (const char c : abc) {
+      const auto byte = static_cast<std::uint8_t>(c);
+      stream->update(std::span<const std::uint8_t>(&byte, 1));
+    }
+    REQUIRE(hex(stream->finalize()) ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  }
+
+  // Empty input.
+  {
+    auto stream = sha.create_stream();
+    REQUIRE(hex(stream->finalize()) ==
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  }
+
+  // Several different chunk sizes over the same buffer equal the one-shot hash.
+  const std::string content = pattern(100003);
+  const Hash256 expected = one_shot(sha, content);
+  const auto* base = reinterpret_cast<const std::uint8_t*>(content.data());
+  for (const std::size_t step : {std::size_t{1}, std::size_t{7}, std::size_t{64}, std::size_t{4093},
+                                 std::size_t{65536}, content.size()}) {
+    INFO(step);
+    auto stream = sha.create_stream();
+    for (std::size_t off = 0; off < content.size(); off += step) {
+      const std::size_t n = std::min(step, content.size() - off);
+      stream->update(std::span<const std::uint8_t>(base + off, n));
+    }
+    REQUIRE(stream->finalize() == expected);
   }
 }
 

@@ -1372,3 +1372,197 @@ TEST_CASE("resync 50 MB over loopback TCP", "[net][resync][tcp][50mb]") {
   REQUIRE_FALSE(host.desync_detected());
   REQUIRE(client_world == host_world);
 }
+
+// ---- Client-side resync hardening (raw fake host) ---------------------------
+
+namespace {
+
+Bytes zstd_compress_all(const Bytes& in) {
+  auto comp = ZstdStreamCompressor::create(1, in.size());
+  REQUIRE(comp.has_value());
+  Bytes out(in.size() + 4096);
+  std::size_t consumed = 0;
+  const auto step = (*comp)->compress(in, consumed, out, true);
+  REQUIRE(step.has_value());
+  REQUIRE(step->finished);
+  out.resize(step->bytes_written);
+  return out;
+}
+
+// A real LockstepClient talking to a hand-driven "host" (raw FramedConnection).
+struct RawHostRig {
+  static constexpr WorldNonce kNonce = 10;
+
+  InMemoryNetwork net;
+  std::pair<std::unique_ptr<ITransport>, std::unique_ptr<ITransport>> link{net.create_link()};
+  FramedConnection fake_host{std::move(link.second)};
+  FakeWorld world;
+  FakeSaveProvider provider{world, {.save_size_bytes = 1024}};
+  LockstepClient client;
+
+  explicit RawHostRig(const ClientConfig& cfg)
+      : client(std::move(link.first), cfg, &provider, &provider.sha) {}
+
+  template <class Msg>
+  void send(const Msg& msg) {
+    REQUIRE(fake_host.send_message(Priority::Control, msg).has_value());
+    REQUIRE(fake_host.flush().has_value());
+  }
+
+  void to_running(TimeMs now_ms = 20) {
+    REQUIRE(client.start(0).has_value());
+    REQUIRE(fake_host.pump_incoming().has_value());
+    REQUIRE(fake_host.poll_frame().has_value());  // HelloReq
+    fake_host.set_phase(Phase::Established);
+    HelloAccept acc;
+    acc.client_id = 1;
+    acc.assigned_company_id = 1;
+    acc.world_session_nonce = kNonce;
+    acc.save_sha256 = make_hash(0xC3);
+    send(acc);
+    client.poll(10);
+    REQUIRE(client.notify_save_loaded(acc.save_sha256, true).has_value());
+    send(SessionStart{kNonce, 0, false, 1});
+    client.poll(now_ms);
+    REQUIRE(client.state() == ClientState::Running);
+  }
+
+  // Sends a complete, valid resync (start, one chunk, end); the client loads
+  // synchronously and ends in WaitingStart with RESYNC_READY sent.
+  void run_resync(std::uint64_t transfer_id, WorldNonce new_nonce, Tick new_start_tick,
+                  TimeMs now_ms) {
+    const Bytes save = serialize_fake_world(world, 1024);
+    const Hash256 sha = provider.sha.compute(save);
+    const Bytes comp = zstd_compress_all(save);
+
+    ResyncStart start;
+    start.transfer_id = transfer_id;
+    start.codec = ResyncCodec::ZstdFrame;
+    start.uncompressed_bytes = save.size();
+    start.new_world_session_nonce = new_nonce;
+    start.new_start_tick = new_start_tick;
+    start.save_sha256 = sha;
+    send(start);
+    ResyncChunk chunk;
+    chunk.transfer_id = transfer_id;
+    chunk.byte_offset = 0;
+    chunk.data = comp;
+    send(chunk);
+    ResyncEnd end;
+    end.transfer_id = transfer_id;
+    end.compressed_bytes = comp.size();
+    end.save_sha256 = sha;
+    send(end);
+    client.poll(now_ms);
+  }
+};
+
+DisconnectReason last_disconnect_reason(LockstepClient& client) {
+  std::optional<DisconnectReason> r;
+  for (const auto& ev : client.take_events()) {
+    if (const auto* d = std::get_if<ClientDisconnected>(&ev)) {
+      r = d->reason;
+    }
+  }
+  REQUIRE(r.has_value());
+  return *r;
+}
+
+}  // namespace
+
+TEST_CASE("client checks SessionStart.start_tick against ResyncStart.new_start_tick",
+          "[net][resync][client]") {
+  SECTION("mismatching start_tick is a protocol error") {
+    RawHostRig rig(make_client_config("Tick"));
+    rig.to_running();
+    rig.run_resync(1, 11, 5, 30);
+    REQUIRE(rig.client.state() == ClientState::WaitingStart);
+    REQUIRE(rig.client.resync_in_progress());
+
+    rig.send(SessionStart{11, 6, false, 1});
+    rig.client.poll(40);
+    REQUIRE(rig.client.state() == ClientState::Disconnected);
+    REQUIRE(last_disconnect_reason(rig.client) == DisconnectReason::ProtoError);
+  }
+  SECTION("matching start_tick resumes the session") {
+    RawHostRig rig(make_client_config("Tick"));
+    rig.to_running();
+    rig.run_resync(1, 11, 5, 30);
+    REQUIRE(rig.client.state() == ClientState::WaitingStart);
+
+    rig.send(SessionStart{11, 5, false, 1});
+    rig.client.poll(40);
+    REQUIRE(rig.client.state() == ClientState::Running);
+    REQUIRE(rig.client.next_tick() == 5);
+  }
+}
+
+TEST_CASE("client in Desynced extends the idle limit by resync_capture_timeout_ms",
+          "[net][resync][client]") {
+  ClientConfig cfg = make_client_config("Capture");
+  cfg.idle_timeout_ms = 1000;
+  cfg.resync_capture_timeout_ms = 3000;  // Desynced limit = max(1000, 3000 + 5000) = 8000
+  RawHostRig rig(cfg);
+  rig.to_running();
+
+  rig.send(DesyncNotice{RawHostRig::kNonce, 4, 1});
+  rig.client.poll(100);  // last activity = 100
+  REQUIRE(rig.client.state() == ClientState::Desynced);
+
+  rig.client.poll(100 + 1500);  // beyond idle_timeout_ms, below the extended limit
+  REQUIRE(rig.client.state() == ClientState::Desynced);
+  rig.client.poll(100 + 7999);
+  REQUIRE(rig.client.state() == ClientState::Desynced);
+
+  rig.client.poll(100 + 8000);
+  REQUIRE(rig.client.state() == ClientState::Disconnected);
+  REQUIRE(last_disconnect_reason(rig.client) == DisconnectReason::Timeout);
+}
+
+TEST_CASE("client waiting for SessionStart after resync allows for the host loading the save",
+          "[net][resync][client]") {
+  ClientConfig cfg = make_client_config("HostLoad");
+  cfg.idle_timeout_ms = 1000;  // must not apply while waiting for SessionStart
+  cfg.resync_load_timeout_ms = 2000;
+  RawHostRig rig(cfg);
+  rig.to_running();
+  rig.run_resync(1, 11, 5, 30);  // RESYNC_READY sent at t=30
+  REQUIRE(rig.client.state() == ClientState::WaitingStart);
+
+  // Limit = resync_load_timeout_ms + 10000 margin, measured from RESYNC_READY.
+  rig.client.poll(30 + 1500);
+  REQUIRE(rig.client.state() == ClientState::WaitingStart);
+  rig.client.poll(30 + 11999);
+  REQUIRE(rig.client.state() == ClientState::WaitingStart);
+
+  rig.client.poll(30 + 12000);
+  REQUIRE(rig.client.state() == ClientState::Disconnected);
+  REQUIRE(last_disconnect_reason(rig.client) == DisconnectReason::ResyncTimeout);
+}
+
+TEST_CASE("ResyncAbort from the host is honoured in Running state", "[net][resync][client]") {
+  RawHostRig rig(make_client_config("Abort"));
+  rig.to_running();
+
+  ResyncAbort abort_msg;
+  abort_msg.transfer_id = 7;
+  abort_msg.reason = DisconnectReason::ResyncTooLarge;
+  rig.send(abort_msg);
+  rig.client.poll(30);
+
+  REQUIRE(rig.client.state() == ClientState::Disconnected);
+  bool saw_failed = false;
+  std::optional<DisconnectReason> disc;
+  for (const auto& ev : rig.client.take_events()) {
+    if (const auto* f = std::get_if<ClientResyncFailed>(&ev)) {
+      REQUIRE(f->reason == DisconnectReason::ResyncTooLarge);
+      saw_failed = true;
+    }
+    if (const auto* d = std::get_if<ClientDisconnected>(&ev)) {
+      disc = d->reason;
+    }
+  }
+  REQUIRE(saw_failed);
+  REQUIRE(disc.has_value());
+  REQUIRE(*disc == DisconnectReason::ResyncTooLarge);
+}

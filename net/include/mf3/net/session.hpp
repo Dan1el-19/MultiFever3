@@ -424,6 +424,10 @@ struct ClientConfig {
   TimeMs resync_stall_timeout_ms = 30000;
   TimeMs resync_load_timeout_ms = 300000;
   TimeMs resync_total_timeout_ms = 300000;
+  // While Desynced the client waits for RESYNC_START while the host captures the
+  // save. The idle limit there is max(idle_timeout_ms, resync_capture_timeout_ms + 5000).
+  // Keep >= the host's resync_capture_timeout_ms.
+  TimeMs resync_capture_timeout_ms = 60000;
 };
 
 enum class ClientState : std::uint8_t {
@@ -668,7 +672,10 @@ class LockstepClient {
   std::uint64_t completed_resync_transfer_id_ = 0;
   std::uint64_t completed_resync_compressed_bytes_ = 0;
   TimeMs resync_started_ms_ = 0;
+  mf3::core::Tick completed_resync_start_tick_ = 0;
   std::unique_ptr<ActiveClientResync> resync_;
+  // Reused decompression output buffer (allocated once, not zeroed per chunk).
+  std::vector<std::uint8_t> resync_out_buf_;
 
   std::vector<mf3::core::PeerInfo> peers_;
   std::vector<ClientEvent> events_;

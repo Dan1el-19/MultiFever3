@@ -169,7 +169,8 @@ Result<Disconnect> Disconnect::decode(std::span<const std::uint8_t> payload) {
   ByteReader r(payload);
   Disconnect m;
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal,
+                          static_cast<DisconnectReason>(kMaxDisconnectReason))) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
@@ -203,7 +204,8 @@ Result<PeerLeft> PeerLeft::decode(std::span<const std::uint8_t> payload) {
   PeerLeft m;
   m.client_id = r.u32();
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal,
+                          static_cast<DisconnectReason>(kMaxDisconnectReason))) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
@@ -537,7 +539,8 @@ Result<ResyncAbort> ResyncAbort::decode(std::span<const std::uint8_t> payload) {
   ResyncAbort m;
   m.transfer_id = r.u64();
   const std::uint16_t reason = r.u16();
-  if (r.ok() && !in_range(reason, DisconnectReason::Normal, DisconnectReason::ResyncTooLarge)) {
+  if (r.ok() && !in_range(reason, DisconnectReason::Normal,
+                          static_cast<DisconnectReason>(kMaxDisconnectReason))) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);

@@ -35,9 +35,9 @@ class ISha256 {
 
   [[nodiscard]] virtual Hash256 compute(std::span<const std::uint8_t> data) const = 0;
 
-  // Default implementation buffers into Bytes and delegates to compute().
-  // Production implementations (BCrypt, PortableSha256) override this for O(1) RAM.
-  [[nodiscard]] virtual std::unique_ptr<ISha256Stream> create_stream() const;
+  // Every implementation provides a true incremental stream (O(1) RAM for 50+ MB saves);
+  // there is deliberately no buffering default.
+  [[nodiscard]] virtual std::unique_ptr<ISha256Stream> create_stream() const = 0;
 };
 
 }  // namespace mf3::core

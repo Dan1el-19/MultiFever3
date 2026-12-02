@@ -135,10 +135,23 @@ TEST_CASE("decode rejects values outside their domain", "[protocol]") {
   }
   SECTION("unknown disconnect reason") {
     Bytes p = payload_of(Disconnect{DisconnectReason::Normal, ""});
-    p[0] = 11;
+    // The reason is a little-endian u16: p[0] is the low byte, p[1] the high byte.
+    p[0] = static_cast<std::uint8_t>(kMaxDisconnectReason + 1);
     REQUIRE(Disconnect::decode(p).error() == Errc::BadValue);
-    p[0] = 0;
+    p[0] = 0;  // low byte 0 (high byte already 0): reason 0 is invalid
     REQUIRE(Disconnect::decode(p).error() == Errc::BadValue);
+    p[0] = static_cast<std::uint8_t>(kMaxDisconnectReason);
+    REQUIRE(Disconnect::decode(p).has_value());
+  }
+  SECTION("kMaxDisconnectReason + 1 is rejected by every decoder that carries a reason") {
+    constexpr auto kTooBig = static_cast<DisconnectReason>(kMaxDisconnectReason + 1);
+    REQUIRE(Disconnect::decode(payload_of(Disconnect{kTooBig, ""})).error() == Errc::BadValue);
+    REQUIRE(PeerLeft::decode(payload_of(PeerLeft{2, kTooBig, 5})).error() == Errc::BadValue);
+    REQUIRE(ResyncAbort::decode(payload_of(ResyncAbort{1, kTooBig})).error() == Errc::BadValue);
+    constexpr auto kMax = static_cast<DisconnectReason>(kMaxDisconnectReason);
+    REQUIRE(Disconnect::decode(payload_of(Disconnect{kMax, ""})).has_value());
+    REQUIRE(PeerLeft::decode(payload_of(PeerLeft{2, kMax, 5})).has_value());
+    REQUIRE(ResyncAbort::decode(payload_of(ResyncAbort{1, kMax})).has_value());
   }
   SECTION("ack must be consistent: accepted iff reject_reason is None") {
     Bytes p = payload_of(CmdAck{1, true, CmdRejectReason::None, 5});

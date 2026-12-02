@@ -5,7 +5,6 @@ add_library(mf3_core STATIC
   src/barrier.cpp
   src/frame.cpp
   src/handshake.cpp
-  src/hash.cpp
   src/mod_manifest.cpp
   src/protocol.cpp
   src/resync_codec.cpp
@@ -17,11 +16,6 @@ add_library(mf3::core ALIAS mf3_core)
 target_include_directories(mf3_core PUBLIC include)
 target_compile_features(mf3_core PUBLIC cxx_std_23)
 target_link_libraries(mf3_core PRIVATE mf3_warnings)
-if(TARGET zstd::libzstd)
-  target_link_libraries(mf3_core PRIVATE zstd::libzstd)
-elseif(TARGET zstd::libzstd_static)
-  target_link_libraries(mf3_core PRIVATE zstd::libzstd_static)
-else()
-  target_link_libraries(mf3_core PRIVATE zstd::libzstd_shared)
-endif()
+# zstd::libzstd is exported by zstd 1.6.0 from vcpkg (port usage file) and Homebrew.
+target_link_libraries(mf3_core PRIVATE zstd::libzstd)
 mf3_enable_tidy(mf3_core)

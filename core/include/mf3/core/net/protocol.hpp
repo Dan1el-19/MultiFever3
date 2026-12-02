@@ -141,6 +141,11 @@ enum class DisconnectReason : std::uint16_t {
   ResyncTooLarge = 10,
 };
 
+// Highest valid DisconnectReason; keep equal to the last enumerator above. Decoders of
+// Disconnect, PeerLeft and ResyncAbort accept 1..kMaxDisconnectReason.
+inline constexpr std::uint16_t kMaxDisconnectReason =
+    static_cast<std::uint16_t>(DisconnectReason::ResyncTooLarge);
+
 struct Disconnect {
   static constexpr MsgType kType = MsgType::Disconnect;
   DisconnectReason reason = DisconnectReason::Normal;

@@ -1658,10 +1658,19 @@ void LockstepClient::poll(TimeMs now_ms) {
   }
 
   if (state_ == ClientState::WaitingStart && resync_waiting_session_start_) {
-    const bool wait_expired = cfg_.resync_load_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
-                              now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms;
+    // After RESYNC_READY the host may load the save itself (up to its own
+    // resync_load_timeout_ms) before sending SESSION_START. The client does not know
+    // the host's config, so allow ClientConfig::resync_load_timeout_ms + a margin.
+    // The idle timeout does not apply here; the host keeps pinging while it can.
+    constexpr TimeMs kHostLoadMarginMs = 10000;
+    const bool wait_expired =
+        cfg_.resync_load_timeout_ms != 0 && now_ms >= phase_entered_ms_ &&
+        now_ms - phase_entered_ms_ >= cfg_.resync_load_timeout_ms + kHostLoadMarginMs;
+    // The overall resync budget is extended by the same host-load window.
     const bool total_expired = cfg_.resync_total_timeout_ms != 0 && now_ms >= resync_started_ms_ &&
-                               now_ms - resync_started_ms_ >= cfg_.resync_total_timeout_ms;
+                               now_ms - resync_started_ms_ >= cfg_.resync_total_timeout_ms +
+                                                                  cfg_.resync_load_timeout_ms +
+                                                                  kHostLoadMarginMs;
     if (wait_expired || total_expired) {
       const std::uint64_t tid = completed_resync_transfer_id_;
       resync_waiting_session_start_ = false;
@@ -1679,9 +1688,13 @@ void LockstepClient::poll(TimeMs now_ms) {
     return;
   }
 
-  // Running or Desynced: enforce idle timeout and send periodic heartbeats.
-  if (cfg_.idle_timeout_ms != 0 && now_ms >= last_activity_ms_ &&
-      now_ms - last_activity_ms_ >= cfg_.idle_timeout_ms) {
+  // Running or Desynced: enforce idle timeout and send periodic heartbeats. While
+  // Desynced the host may be busy capturing the save, so allow for that.
+  TimeMs idle_limit = cfg_.idle_timeout_ms;
+  if (state_ == ClientState::Desynced && idle_limit != 0) {
+    idle_limit = std::max(idle_limit, cfg_.resync_capture_timeout_ms + 5000);
+  }
+  if (idle_limit != 0 && now_ms >= last_activity_ms_ && now_ms - last_activity_ms_ >= idle_limit) {
     transition_disconnected(DisconnectReason::Timeout, "host timed out", true, now_ms);
     return;
   }
@@ -1962,6 +1975,11 @@ void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms
     return;
   }
   const bool from_resync = resync_waiting_session_start_;
+  if (from_resync && msg.start_tick != completed_resync_start_tick_) {
+    // The tick the host starts at must match what ResyncStart announced.
+    fail_protocol("SessionStart start_tick differs from ResyncStart", now_ms);
+    return;
+  }
   resync_waiting_session_start_ = false;
   previous_nonce_.reset();
 
@@ -2093,7 +2111,10 @@ void LockstepClient::handle_resync_chunk(const ResyncChunk& msg, TimeMs now_ms) 
     return;
   }
 
-  std::array<std::uint8_t, kResyncDecompressBufSize> out_buf{};
+  if (resync_out_buf_.size() != kResyncDecompressBufSize) {
+    resync_out_buf_.resize(kResyncDecompressBufSize);
+  }
+  std::vector<std::uint8_t>& out_buf = resync_out_buf_;
   std::size_t in_pos = 0;
   while (in_pos < msg.data.size() || !resync_->decompressor->frame_finished()) {
     const auto in_span = std::span<const std::uint8_t>(msg.data).subspan(in_pos);
@@ -2213,6 +2234,7 @@ void LockstepClient::pump_resync_loading(TimeMs now_ms) {
   nonce_ = resync_->new_nonce;
   expected_save_sha256_ = resync_->expected_sha256;
   completed_resync_transfer_id_ = resync_->transfer_id;
+  completed_resync_start_tick_ = resync_->new_start_tick;
   completed_resync_compressed_bytes_ = resync_->received_compressed_bytes;
   resync_started_ms_ = resync_->started_ms;
   resync_waiting_session_start_ = true;
@@ -2223,8 +2245,9 @@ void LockstepClient::pump_resync_loading(TimeMs now_ms) {
 }
 
 void LockstepClient::handle_resync_abort(const ResyncAbort& msg, TimeMs now_ms) {
-  if (state_ != ClientState::Desynced && state_ != ClientState::ResyncReceiving &&
-      state_ != ClientState::ResyncLoading &&
+  // Running is allowed: the host can start a resync manually (no DesyncNotice).
+  if (state_ != ClientState::Running && state_ != ClientState::Desynced &&
+      state_ != ClientState::ResyncReceiving && state_ != ClientState::ResyncLoading &&
       !(state_ == ClientState::WaitingStart && resync_waiting_session_start_)) {
     fail_protocol("unexpected ResyncAbort", now_ms);
     return;

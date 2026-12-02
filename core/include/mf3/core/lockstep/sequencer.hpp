@@ -55,6 +55,10 @@ class Sequencer {
   void set_resync_in_progress(bool v) noexcept { resync_ = v; }
   [[nodiscard]] bool resync_in_progress() const noexcept { return resync_; }
 
+  // Accepted commands not yet emitted in any TICK_BUNDLE: exactly the ones reset() would
+  // drop. A host can use it to warn or refuse when a resync would lose queued commands.
+  [[nodiscard]] std::size_t pending_command_count() const noexcept;
+
   // New world session (after a resync): drops all pending commands and sim changes.
   void reset(WorldNonce nonce, Tick first_tick);
 
