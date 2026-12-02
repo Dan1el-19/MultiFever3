@@ -1,3 +1,8 @@
+-- WYŁĄCZONE (test w grze PR 25, 2026-12-02): gra czyta ten zasób niezależnie od DLL i składa
+-- `filePath .. "@" .. doReplaceFn` (`::/gui/main/bootstrap_game.tl(27)`), więc `doReplaceFn` musi być
+-- NAZWĄ funkcji (tekstem), a nie funkcją; tu jest funkcja, co wywróciło UI gry (ekran "Reload UI").
+-- Plik leży poza `content/` i ma rozszerzenie .txt, żeby gra go nie ładowała. Do ponownego włączenia
+-- dopiero po ustaleniu semantyki `react-replacement-config` w grze.
 -- React GUI Lua state entry point for api.cmd wrapping (docs/spike_40444.md §4.1 [GRA]).
 -- [DO WERYFIKACJI W GRZE, build 40444]: filePath targets the game's top-level React entry
 -- script so doReplaceFn runs once before the React UI mounts and wraps api.cmd in the React

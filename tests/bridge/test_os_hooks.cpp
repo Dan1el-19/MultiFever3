@@ -68,7 +68,20 @@ std::uint64_t fake_gmtime64(const std::int64_t* time) {
   g_gm.year = 2;  // "UTC"
   return reinterpret_cast<std::uint64_t>(&g_gm);
 }
-std::uint64_t fake_getenv(const char*) { return reinterpret_cast<std::uint64_t>(g_variable); }
+// The game's getenv wrapper: a std::string through a hidden pointer (rcx = result,
+// rdx = the name). Here a non-empty "string": size 5 at +0x10.
+struct FakeString {
+  std::uint8_t buffer[16];
+  std::uint64_t size;
+  std::uint64_t capacity;
+};
+std::uint64_t fake_getenv(FakeString* result, const void*) {
+  std::memset(result, 0xCD, sizeof *result);
+  std::memcpy(result->buffer, g_variable, sizeof g_variable);
+  result->size = sizeof g_variable - 1;
+  result->capacity = 15;
+  return reinterpret_cast<std::uint64_t>(result);
+}
 
 // A function that is one call: `sub rsp, 0x28`, optionally `xor ecx, ecx` (a null
 // argument), nops up to the call instruction (already there), then `add rsp, 0x28; ret`.
@@ -136,9 +149,50 @@ struct Module {
   std::uint64_t local_time(const std::int64_t* time) const {
     return function<std::uint64_t (*)(const std::int64_t*)>(kLocalTime)(time);
   }
-  std::uint64_t getenv() const { return function<std::uint64_t (*)()>(kOsGetenv)(); }
-  std::uint64_t getenv_arg(const char* key) const {
-    return function<std::uint64_t (*)(const char*)>(kOsGetenv)(key);
+  std::uint64_t getenv(FakeString* result) const {
+    return function<std::uint64_t (*)(FakeString*, const void*)>(kOsGetenv)(result, "NAME");
+  }
+  // os.getenv(key) as the game's wrapper is called: the name and the result are
+  // std::string objects (here the MSVC layout). Returns the text of the result and
+  // whether the call was answered by a hook (an empty or an IPC answer) or by the fake.
+  struct Answer {
+    std::string text;
+    bool from_fake = false;
+  };
+  Answer getenv_arg(const std::string& key) const {
+    FakeString name{};
+    if (key.size() <= 15) {
+      std::memcpy(name.buffer, key.c_str(), key.size() + 1);
+      name.capacity = 15;
+    } else {
+      const auto pointer = reinterpret_cast<std::uint64_t>(key.c_str());
+      std::memcpy(name.buffer, &pointer, sizeof pointer);
+      name.capacity = key.size();
+    }
+    name.size = key.size();
+    FakeString result;
+    std::memset(&result, 0xCD, sizeof result);
+    const auto returned = function<std::uint64_t (*)(FakeString*, const void*)>(kOsGetenv)(
+        &result, &name);
+    REQUIRE(returned == reinterpret_cast<std::uint64_t>(&result));
+    Answer answer;
+    if (result.capacity <= 15) {
+      answer.text.assign(reinterpret_cast<const char*>(result.buffer), result.size);
+    } else {
+      std::uint64_t pointer = 0;
+      std::memcpy(&pointer, result.buffer, sizeof pointer);
+      const auto* data = reinterpret_cast<const char*>(pointer);
+      answer.text.assign(data, result.size);
+      if (result.capacity + 1 >= 4096) {  // over-aligned by hand: the block is before it
+        void* block = nullptr;
+        std::memcpy(&block, data - sizeof(void*), sizeof(void*));
+        HeapFree(GetProcessHeap(), 0, block);
+      } else {
+        HeapFree(GetProcessHeap(), 0, const_cast<char*>(data));
+      }
+    }
+    answer.from_fake = (answer.text == g_variable);
+    return answer;
   }
 };
 
@@ -213,7 +267,9 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     CHECK(module.date_time() == static_cast<std::uint64_t>(kRealTime));
     CivilTime time;
     CHECK(module.mktime(&time) == kRealMktime);
-    CHECK(module.getenv() == reinterpret_cast<std::uint64_t>(g_variable));
+    FakeString outside_result{};
+    CHECK(module.getenv(&outside_result) == reinterpret_cast<std::uint64_t>(&outside_result));
+    CHECK(outside_result.size == 5);
     const std::int64_t now = 5;
     CHECK(module.local_time(&now) == reinterpret_cast<std::uint64_t>(&g_local));
     const auto after = os_time_counts();
@@ -228,7 +284,13 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     CHECK(module.clock() == static_cast<std::uint64_t>(mf3::bridge::game_clock_ticks(kCounter)));
     CHECK(module.time() == static_cast<std::uint64_t>(mf3::bridge::game_unix_time(kCounter)));
     CHECK(module.date_time() == static_cast<std::uint64_t>(mf3::bridge::game_unix_time(kCounter)));
-    CHECK(module.getenv() == 0);
+    // os.getenv: an empty std::string is written to the hidden result (Lua: nil).
+    FakeString inside_result;
+    std::memset(&inside_result, 0xCD, sizeof inside_result);
+    CHECK(module.getenv(&inside_result) == reinterpret_cast<std::uint64_t>(&inside_result));
+    CHECK(inside_result.size == 0);
+    CHECK(inside_result.capacity == 15);
+    CHECK(inside_result.buffer[0] == 0);
 
     // os.time{...}: read as UTC and normalized in the table's memory.
     CivilTime table{.sec = 0, .min = 0, .hour = 12, .mday = 32, .mon = 0, .year = 124};
@@ -293,7 +355,9 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     os_time_leave_callback();
 
     CHECK(module.clock() == kRealClock);
-    CHECK(module.getenv() == reinterpret_cast<std::uint64_t>(g_variable));
+    FakeString after_result{};
+    CHECK(module.getenv(&after_result) == reinterpret_cast<std::uint64_t>(&after_result));
+    CHECK(after_result.size == 5);
   }
 
   SECTION("a callback that has returned is not live") {
@@ -357,21 +421,18 @@ TEST_CASE("os.getenv IPC works standalone and coexists cleanly with reseed os_ho
   REQUIRE(mf3::bridge::active_lua_bridge() != nullptr);
 
   const std::string ping_req = mf3::bridge::wrap_lua_ipc_request("cmd.ping:1:abcdef01");
-  const auto ping_ptr = module.getenv_arg(ping_req.c_str());
-  REQUIRE(ping_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(ping_ptr)) == "OK:bridge_v1:0");
-  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+  CHECK(module.getenv_arg(ping_req).text == "OK:bridge_v1:0");
+  CHECK(module.getenv_arg("PATH").from_fake);
 
   // Coexistence with PR 19 activate_os_time (reseed=1 + lua_bridge=1):
-  // inside a script callback, "PATH" returns nil (0), while framed IPC STILL answers!
+  // inside a script callback, "PATH" returns nil (an empty string), while framed IPC STILL
+  // answers!
   REQUIRE(activate_os_time(module.image, record, *build).has_value());
   volatile std::uint64_t slot = kCallerReturn;
   os_time_enter_callback(1000, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
-  CHECK(module.getenv_arg("PATH") == 0);
+  CHECK(module.getenv_arg("PATH").text.empty());
   const auto status_req = mf3::bridge::wrap_lua_ipc_request("cmd.status");
-  const auto status_ptr = module.getenv_arg(status_req.c_str());
-  REQUIRE(status_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(status_ptr)).starts_with("OK:pending=0"));
+  CHECK(module.getenv_arg(status_req).text.starts_with("OK:pending=0"));
   os_time_leave_callback();
 
   deactivate_os_time();
@@ -382,14 +443,45 @@ TEST_CASE("os.getenv IPC works standalone and coexists cleanly with reseed os_ho
   REQUIRE(activate_os_time(module.image, record, *build).has_value());
   REQUIRE(mf3::bridge::activate_lua_bridge(module.image, record, *build).has_value());
   os_time_enter_callback(2000, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
-  CHECK(module.getenv_arg("PATH") == 0);
-  const auto ping2 = module.getenv_arg(ping_req.c_str());
-  REQUIRE(ping2 != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(ping2)) == "OK:bridge_v1:0");
+  CHECK(module.getenv_arg("PATH").text.empty());
+  CHECK(module.getenv_arg(ping_req).text == "OK:bridge_v1:0");
   os_time_leave_callback();
 
   mf3::bridge::deactivate_lua_bridge();
   deactivate_os_time();
+}
+
+TEST_CASE("os.getenv IPC answers of any length reach the game's std::string intact",
+          "[os_hooks][lua_bridge][ipc]") {
+  mf3::bridge::deactivate_lua_bridge();
+  mf3::bridge::unregister_os_getenv_ipc_route("echo.");
+  mf3::bridge::deactivate_os_getenv_ipc();
+  deactivate_os_time();
+
+  const Module module{executable_module()};
+  const auto build = mf3::bridge::read_build_fingerprint(module.image);
+  REQUIRE(build);
+  g_log.clear();
+
+  REQUIRE(mf3::bridge::activate_os_getenv_ipc(module.image, record, *build).has_value());
+  mf3::bridge::register_os_getenv_ipc_route(
+      "echo.", [](std::string_view body, std::uint32_t) -> std::string {
+        // "echo.<count>" answers with that many characters.
+        const auto digits = body.substr(5);
+        std::size_t count = 0;
+        for (const char c : digits) count = count * 10 + static_cast<std::size_t>(c - '0');
+        return std::string(count, 'x');
+      });
+
+  for (const std::size_t count : {0U, 1U, 15U, 16U, 100U, 4094U, 4095U, 4096U, 20000U}) {
+    const std::string request =
+        mf3::bridge::wrap_lua_ipc_request("echo." + std::to_string(count));
+    CAPTURE(count);
+    CHECK(module.getenv_arg(request).text == std::string(count, 'x'));
+  }
+
+  mf3::bridge::unregister_os_getenv_ipc_route("echo.");
+  mf3::bridge::deactivate_os_getenv_ipc();
 }
 
 TEST_CASE(
@@ -417,36 +509,29 @@ TEST_CASE(
 
   volatile std::uint64_t slot = kCallerReturn;
   os_time_enter_callback(1500, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
-  CHECK(module.getenv_arg("PATH") == 0);
+  CHECK(module.getenv_arg("PATH").text.empty());
 
   const std::string cmd_req = mf3::bridge::wrap_lua_ipc_request("cmd.status");
-  const auto cmd_ptr = module.getenv_arg(cmd_req.c_str());
-  REQUIRE(cmd_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(cmd_ptr)).starts_with("OK:pending=0"));
+  CHECK(module.getenv_arg(cmd_req).text.starts_with("OK:pending=0"));
 
   const std::string resync_req = mf3::bridge::wrap_lua_ipc_request("resync.hello");
-  const auto resync_ptr = module.getenv_arg(resync_req.c_str());
-  REQUIRE(resync_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(resync_ptr)) == "RESYNC_OK:resync.hello");
+  CHECK(module.getenv_arg(resync_req).text == "RESYNC_OK:resync.hello");
   os_time_leave_callback();
 
   // Deactivating reseed keeps the shared os.getenv hook alive for cmd. and resync.
   deactivate_os_time();
-  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
-  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(cmd_req.c_str())))
-            .starts_with("OK:pending=0"));
-  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(resync_req.c_str()))) ==
-        "RESYNC_OK:resync.hello");
+  CHECK(module.getenv_arg("PATH").from_fake);
+  CHECK(module.getenv_arg(cmd_req).text.starts_with("OK:pending=0"));
+  CHECK(module.getenv_arg(resync_req).text == "RESYNC_OK:resync.hello");
 
   // Deactivating lua_bridge keeps the shared os.getenv hook alive while resync. is registered.
   mf3::bridge::deactivate_lua_bridge();
   CHECK(mf3::bridge::os_getenv_ipc_route_count() == 1);
-  CHECK(std::string(reinterpret_cast<const char*>(module.getenv_arg(resync_req.c_str()))) ==
-        "RESYNC_OK:resync.hello");
+  CHECK(module.getenv_arg(resync_req).text == "RESYNC_OK:resync.hello");
 
   // Removing the last route cleanly removes the os.getenv hook.
   mf3::bridge::unregister_os_getenv_ipc_route("resync.");
   mf3::bridge::deactivate_os_getenv_ipc();
   CHECK(mf3::bridge::os_getenv_ipc_route_count() == 0);
-  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+  CHECK(module.getenv_arg("PATH").from_fake);
 }
