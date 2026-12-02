@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
+#include <memory>
 
+#include "../support/buffered_sha256_stream.hpp"
 #include "mf3/core/modset/mod_manifest.hpp"
 
 using namespace mf3::core;
@@ -21,6 +23,10 @@ class FakeSha final : public ISha256 {
       h[i % h.size()] = static_cast<std::uint8_t>(h[i % h.size()] * 31U + data[i] + 1U);
     }
     return h;
+  }
+
+  [[nodiscard]] std::unique_ptr<ISha256Stream> create_stream() const override {
+    return std::make_unique<mf3::test::BufferedSha256Stream>(*this);
   }
 };
 
