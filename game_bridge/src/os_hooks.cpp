@@ -45,6 +45,8 @@ struct Shared {
   std::atomic<std::uint64_t> ipc{0};
   std::uint64_t gmtime_address = 0;  // the CRT's `_gmtime64`, from its import slot
   CallSites getenv_sites{};
+  std::uint64_t cached_image_base = 0;
+  std::optional<OsTimeTargets> cached_targets;
   std::vector<safetyhook::MidHook> hooks;
   std::vector<safetyhook::MidHook> getenv_only_hooks;
 };
@@ -341,7 +343,11 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
     }
     const auto base = reinterpret_cast<std::uint64_t>(image.data());
     const char* step = "image";
-    const auto targets = resolve_os_time_targets(image, base, &step);
+    const core::Result<OsTimeTargets> targets =
+        (!shared.getenv_only_hooks.empty() && shared.cached_targets.has_value() &&
+         shared.cached_image_base == base)
+            ? core::Result<OsTimeTargets>(*shared.cached_targets)
+            : resolve_os_time_targets(image, base, &step);
     if (!targets) return stop(targets.error(), step);
 
     struct Planned {
@@ -461,6 +467,8 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
       ++slot;
     }
     shared.getenv_sites = targets->getenv;
+    shared.cached_image_base = base;
+    shared.cached_targets = *targets;
     shared.getenv_only_hooks = std::move(hooks);
     shared.getenv_hooked.store(true, std::memory_order_release);
     bool enabled = true;
@@ -496,6 +504,8 @@ void deactivate_os_getenv_ipc() noexcept {
   g_shared->getenv_ipc.store(nullptr, std::memory_order_release);
   try {
     g_shared->getenv_only_hooks.clear();
+    g_shared->cached_targets.reset();
+    g_shared->cached_image_base = 0;
     g_shared->getenv_hooked.store(g_shared->active.load(std::memory_order_acquire),
                                   std::memory_order_release);
   } catch (...) {  // NOLINT: nothing to do
