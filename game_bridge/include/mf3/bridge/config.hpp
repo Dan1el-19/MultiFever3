@@ -51,9 +51,12 @@ struct BridgeConfig {
   bool sync_intercept = false;
   std::uint32_t sync_steps_per_tick = 1;  // game updates per tick at 1x (to calibrate)
   std::uint32_t sync_input_delay = 2;     // ticks between a command and its execution
+  // lua_bridge=1: EXPERIMENTAL. Enables the C++ <-> Lua command bridge over os.getenv IPC
+  // (staging outbound ApiCmd from mod/mf3_bridge and replaying remote ApiCmd via mod/mf3_codec).
+  bool lua_bridge = false;
 
   [[nodiscard]] bool any() const noexcept {
-    return log_commands || log_scripts || reseed || sync != SyncMode::Off;
+    return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge;
   }
 };
 

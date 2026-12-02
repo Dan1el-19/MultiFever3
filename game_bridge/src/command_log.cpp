@@ -840,15 +840,26 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   } else if (config.log_commands) {
     log("log_commands ignored: with sync the sync detour owns CommandList::Add");
   }
-  if (!config.log_scripts && !config.reseed && !sync) return;
-  const auto scripts = activate_script_log(image, log, config.log_scripts);
-  if (!scripts) return;
-  if (config.reseed) {
-    // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
-    static_cast<void>(activate_reseed(image, log, *scripts, 0));
-    if (sync) publish_update_count();
-  } else if (sync) {
-    static_cast<void>(activate_game_time_counter(image, log));
+  if (config.log_scripts || config.reseed || sync) {
+    const auto scripts = activate_script_log(image, log, config.log_scripts);
+    if (scripts) {
+      if (config.reseed) {
+        // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
+        static_cast<void>(activate_reseed(image, log, *scripts, 0));
+        if (sync) publish_update_count();
+      } else if (sync) {
+        static_cast<void>(activate_game_time_counter(image, log));
+      }
+    } else if (config.lua_bridge && !sync) {
+      // Standalone lua_bridge=1 does not depend on script_log.
+      static_cast<void>(activate_lua_bridge(image, log));
+      return;
+    } else {
+      return;
+    }
+  }
+  if (config.lua_bridge) {
+    static_cast<void>(activate_lua_bridge(image, log));
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }

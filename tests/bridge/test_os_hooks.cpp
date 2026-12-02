@@ -12,8 +12,10 @@
 #include <thread>
 #include <vector>
 
+#include "mf3/bridge/lua_ipc.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/os_time.hpp"
+#include "mf3/bridge/sync_hook.hpp"
 #include "os_image.hpp"
 
 namespace {
@@ -135,6 +137,9 @@ struct Module {
     return function<std::uint64_t (*)(const std::int64_t*)>(kLocalTime)(time);
   }
   std::uint64_t getenv() const { return function<std::uint64_t (*)()>(kOsGetenv)(); }
+  std::uint64_t getenv_arg(const char* key) const {
+    return function<std::uint64_t (*)(const char*)>(kOsGetenv)(key);
+  }
 };
 
 }  // namespace
@@ -335,5 +340,54 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     os_time_leave_callback();
   }
 
+  deactivate_os_time();
+}
+
+TEST_CASE("os.getenv IPC works standalone and coexists cleanly with reseed os_hooks",
+          "[os_hooks][lua_bridge]") {
+  mf3::bridge::deactivate_lua_bridge();
+  deactivate_os_time();
+  const Module module{executable_module()};
+  const auto build = mf3::bridge::read_build_fingerprint(module.image);
+  REQUIRE(build);
+  g_log.clear();
+
+  // Standalone (reseed=0, lua_bridge=1): IPC works, normal getenv still hits CRT.
+  REQUIRE(mf3::bridge::activate_lua_bridge(module.image, record, *build).has_value());
+  REQUIRE(mf3::bridge::active_lua_bridge() != nullptr);
+
+  const std::string ping_req = mf3::bridge::wrap_lua_ipc_request("cmd.ping:1:abcdef01");
+  const auto ping_ptr = module.getenv_arg(ping_req.c_str());
+  REQUIRE(ping_ptr != 0);
+  CHECK(std::string(reinterpret_cast<const char*>(ping_ptr)) == "OK:bridge_v1:0");
+  CHECK(module.getenv_arg("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+
+  // Coexistence with PR 19 activate_os_time (reseed=1 + lua_bridge=1):
+  // inside a script callback, "PATH" returns nil (0), while framed IPC STILL answers!
+  REQUIRE(activate_os_time(module.image, record, *build).has_value());
+  volatile std::uint64_t slot = kCallerReturn;
+  os_time_enter_callback(1000, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
+  CHECK(module.getenv_arg("PATH") == 0);
+  const auto status_req = mf3::bridge::wrap_lua_ipc_request("cmd.status");
+  const auto status_ptr = module.getenv_arg(status_req.c_str());
+  REQUIRE(status_ptr != 0);
+  CHECK(std::string(reinterpret_cast<const char*>(status_ptr)).starts_with("OK:pending=0"));
+  os_time_leave_callback();
+
+  deactivate_os_time();
+  mf3::bridge::deactivate_lua_bridge();
+  CHECK(mf3::bridge::active_lua_bridge() == nullptr);
+
+  // Reverse order (reseed=1 activates os_hooks first, then lua_bridge=1 reuses its os.getenv site).
+  REQUIRE(activate_os_time(module.image, record, *build).has_value());
+  REQUIRE(mf3::bridge::activate_lua_bridge(module.image, record, *build).has_value());
+  os_time_enter_callback(2000, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
+  CHECK(module.getenv_arg("PATH") == 0);
+  const auto ping2 = module.getenv_arg(ping_req.c_str());
+  REQUIRE(ping2 != 0);
+  CHECK(std::string(reinterpret_cast<const char*>(ping2)) == "OK:bridge_v1:0");
+  os_time_leave_callback();
+
+  mf3::bridge::deactivate_lua_bridge();
   deactivate_os_time();
 }

@@ -17,7 +17,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 
 #include "mf3/bridge/activate.hpp"
 #include "mf3/bridge/build_gate.hpp"
@@ -47,9 +50,18 @@ struct OsTimeCounts {
   std::uint64_t getenv = 0;   // os.getenv answered with nil
   std::uint64_t outside = 0;  // calls not from a callback, left alone
   std::uint64_t failed = 0;   // memory of the game could not be read or written
+  std::uint64_t ipc = 0;      // framed __MF3_IPC_v1__ calls handled on os.getenv
 };
 
 [[nodiscard]] OsTimeCounts os_time_counts() noexcept;
+
+// Handler invoked on `os.getenv` calls whose argument starts with `kLuaIpcPrefix`.
+// Returning std::nullopt lets the call continue through PR 19's deterministic `os.getenv`
+// policy (or CRT `getenv` outside script callbacks).
+using OsGetenvIpcFn = std::optional<std::string> (*)(std::string_view raw,
+                                                     std::uint32_t thread_id) noexcept;
+
+void set_os_getenv_ipc_handler(OsGetenvIpcFn handler) noexcept;
 
 // Resolves the call sites in `image` (a module mapped in this process) and installs
 // all the hooks, or none (fail-closed): the game build must be `expected_build`, every
@@ -60,8 +72,16 @@ struct OsTimeCounts {
     std::span<std::byte> image, LogFn log,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
+// Installs ONLY the `os.getenv` call-site MidHook(s) so Lua IPC works even when `reseed=0`.
+// If `activate_os_time` already hooked `os.getenv`, reuses those sites without double-hooking.
+// Fail-closed: wrong build, unresolved targets, unexpected opcode, or failed enable.
+[[nodiscard]] core::Result<CallSites> activate_os_getenv_ipc(
+    std::span<std::byte> image, LogFn log,
+    const BuildFingerprint& expected_build = kBuild40444) noexcept;
+
 // Removes the hooks (a no-op when there are none). For a failed activation of the
 // reseeding as a whole and for tests; the game never calls it.
 void deactivate_os_time() noexcept;
+void deactivate_os_getenv_ipc() noexcept;
 
 }  // namespace mf3::bridge

@@ -79,6 +79,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       if (const auto n = parse_number(trim(line.substr(equals + 1)), 32); n != 0) {
         config.sync_input_delay = n;
       }
+    } else if (key == "lua_bridge") {
+      config.lua_bridge = on;
     }
   }
   return config;

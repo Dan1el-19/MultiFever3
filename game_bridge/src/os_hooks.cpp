@@ -9,10 +9,12 @@
 #include <cstring>
 #include <optional>
 #include <safetyhook.hpp>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "mf3/bridge/lua_ipc.hpp"
 #include "mf3/bridge/os_time.hpp"
 #include "mf3/bridge/reseed.hpp"
 
@@ -33,13 +35,18 @@ constexpr std::uint8_t kCallRel32 = 0xE8;
 constexpr std::uint8_t kGroup5 = 0xFF;  // FF 15 rel32: call qword ptr [rip+x]
 
 struct Shared {
-  std::atomic<bool> active{false};
+  std::atomic<bool> active{false};         // full os.* determinism active (reseed=1)
+  std::atomic<bool> getenv_hooked{false};  // kGetenv call site(s) hooked (reseed or lua_bridge)
+  std::atomic<OsGetenvIpcFn> getenv_ipc{nullptr};
   std::array<std::array<std::uint64_t, kSlots>, kKinds> resume{};  // address after each site
   std::array<std::atomic<std::uint64_t>, kKinds> applied{};
   std::atomic<std::uint64_t> outside{0};
   std::atomic<std::uint64_t> failed{0};
+  std::atomic<std::uint64_t> ipc{0};
   std::uint64_t gmtime_address = 0;  // the CRT's `_gmtime64`, from its import slot
+  CallSites getenv_sites{};
   std::vector<safetyhook::MidHook> hooks;
+  std::vector<safetyhook::MidHook> getenv_only_hooks;
 };
 
 // Never destroyed: unhooking during process exit would race the game's threads.
@@ -52,6 +59,7 @@ struct CallbackContext {
 thread_local std::array<CallbackContext, kDepth> t_contexts{};
 thread_local std::size_t t_next = 0;
 thread_local std::array<char, kMaxFormat + 1> t_format{};
+thread_local std::string t_ipc_reply;
 
 // ReadProcessMemory and WriteProcessMemory fail on unmapped or protected pages
 // instead of faulting.
@@ -66,9 +74,55 @@ bool read_memory(std::uint64_t address, void* out, std::size_t size) noexcept {
 bool write_memory(std::uint64_t address, const void* data, std::size_t size) noexcept {
   SIZE_T done = 0;
   return address != 0 &&
-         WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), data, size,
+         WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), data, size,
                             &done) != FALSE &&
          done == size;
+}
+
+// Reads a framed IPC string from `address` if and only if it begins with kLuaIpcPrefix.
+// Fast single-byte bailout for normal os.getenv calls (e.g. "PATH").
+std::optional<std::string> try_read_ipc_request(std::uint64_t address) {
+  char first = '\0';
+  if (!read_memory(address, &first, 1) || first != kLuaIpcPrefix.front()) {
+    return std::nullopt;
+  }
+  std::string header;
+  header.reserve(kMaxLuaIpcHeaderBytes);
+  header.push_back(first);
+  int colons = 0;
+  for (std::size_t i = 1; i < kMaxLuaIpcHeaderBytes; ++i) {
+    char ch = '\0';
+    if (!read_memory(address + i, &ch, 1) || ch == '\0') {
+      return std::nullopt;
+    }
+    header.push_back(ch);
+    if (header.size() <= kLuaIpcPrefix.size() && ch != kLuaIpcPrefix[header.size() - 1U]) {
+      return std::nullopt;
+    }
+    if (ch == ':') {
+      ++colons;
+      if (colons == 2) {
+        break;
+      }
+    }
+  }
+  const auto parsed = parse_lua_ipc_header(header);
+  if (!parsed) {
+    if (header.starts_with(kLuaIpcPrefix)) {
+      return header;
+    }
+    return std::nullopt;
+  }
+  const std::size_t total = parsed->body_offset + parsed->body_len;
+  std::string full(total, '\0');
+  if (!read_memory(address, full.data(), total)) {
+    return header;
+  }
+  char terminator = '!';
+  if (!read_memory(address + total, &terminator, 1) || terminator != '\0') {
+    full.push_back('?');
+  }
+  return full;
 }
 
 // A NUL terminated string of up to out.size() - 1 characters. Reads page by page, so a
@@ -165,9 +219,32 @@ Action apply(safetyhook::Context& context, [[maybe_unused]] std::uint64_t counte
 template <Kind K, std::size_t I>
 void on_site(safetyhook::Context& context) noexcept {
   Shared& shared = *g_shared;
-  if (!shared.active.load()) return;
+  if constexpr (K == kGetenv) {
+    if (!shared.getenv_hooked.load(std::memory_order_acquire)) return;
+  } else {
+    if (!shared.active.load(std::memory_order_acquire)) return;
+  }
   const DWORD last_error = GetLastError();
   try {
+    if constexpr (K == kGetenv) {
+      if (const OsGetenvIpcFn ipc = shared.getenv_ipc.load(std::memory_order_acquire);
+          ipc != nullptr) {
+        if (const auto req = try_read_ipc_request(context.rcx)) {
+          if (const auto reply = ipc(*req, static_cast<std::uint32_t>(GetCurrentThreadId()))) {
+            t_ipc_reply = *reply;
+            shared.ipc.fetch_add(1);
+            context.rax = reinterpret_cast<std::uint64_t>(t_ipc_reply.c_str());
+            context.rip = shared.resume[K][I];
+            SetLastError(last_error);
+            return;
+          }
+        }
+      }
+      if (!shared.active.load(std::memory_order_acquire)) {
+        SetLastError(last_error);
+        return;
+      }
+    }
     if (const auto counter = live_counter(context.rsp)) {
       if (apply<K>(context, *counter) == Action::Replace) {
         shared.applied[K].fetch_add(1);
@@ -234,7 +311,12 @@ OsTimeCounts os_time_counts() noexcept {
   counts.getenv = shared.applied[kGetenv].load();
   counts.outside = shared.outside.load();
   counts.failed = shared.failed.load();
+  counts.ipc = shared.ipc.load();
   return counts;
+}
+
+void set_os_getenv_ipc_handler(OsGetenvIpcFn handler) noexcept {
+  shared_state().getenv_ipc.store(handler, std::memory_order_release);
 }
 
 core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn log,
@@ -249,7 +331,9 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
   };
   try {
     Shared& shared = shared_state();
-    if (shared.active.load()) return stop(core::Errc::BadValue, "already active");
+    if (shared.active.load(std::memory_order_acquire)) {
+      return stop(core::Errc::BadValue, "already active");
+    }
     // The instructions at the sites are checked below, but what the game does with the
     // results is only known for this build.
     if (!matches_build(image, expected_build)) {
@@ -281,16 +365,17 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
         } else {
           length = (byte(site) == kGroup5 && byte(site + 1) == 0x15) ? 6 : 0;
         }
-        if (length == 0 || used[kind] == kSlots) return false;
+        if (length == 0 || site + length > image.size() || used[kind] == kSlots) return false;
         planned.push_back(
             {.kind = kind, .slot = used[kind]++, .site = site, .resume = base + site + length});
       }
       return true;
     };
+    const bool need_getenv_hooks = shared.getenv_only_hooks.empty();
     if (!plan(kClock, targets->clock, false) || !plan(kTime, targets->time_in_time, false) ||
         !plan(kTime, targets->time_in_date, false) || !plan(kMktime, targets->mktime, false) ||
         !plan(kStrftime, targets->strftime, false) || !plan(kLocal, targets->local, false) ||
-        !plan(kGetenv, targets->getenv, true)) {
+        (need_getenv_hooks && !plan(kGetenv, targets->getenv, true))) {
       return stop(core::Errc::BadValue, "unexpected instruction at a call site");
     }
 
@@ -309,8 +394,10 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       hooks.push_back(std::move(*hook));
     }
     shared.gmtime_address = gmtime;
+    shared.getenv_sites = targets->getenv;
     shared.hooks = std::move(hooks);
-    shared.active.store(true);  // before the first hook can run
+    shared.getenv_hooked.store(true, std::memory_order_release);
+    shared.active.store(true, std::memory_order_release);  // before the first hook can run
     bool enabled = true;
     for (safetyhook::MidHook& hook : shared.hooks) enabled = enabled && hook.enable().has_value();
     if (!enabled) {
@@ -318,6 +405,7 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       deactivate_os_time();
       return stop(core::Errc::BadValue, "hooks could not be enabled");
     }
+    const std::size_t getenv_count = need_getenv_hooks ? used[kGetenv] : targets->getenv.count;
     std::array<char, 320> line{};
     std::snprintf(line.data(), line.size(),
                   "os time ACTIVE: os.clock rva=0x%x os.time rva=0x%x os.date rva=0x%x os.getenv "
@@ -325,7 +413,7 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
                   "strftime=%zu local=%zu getenv=%zu",
                   targets->os_clock, targets->os_time, targets->os_date, targets->os_getenv,
                   targets->local_time, used[kClock], used[kTime], used[kMktime], used[kStrftime],
-                  used[kLocal], used[kGetenv]);
+                  used[kLocal], getenv_count);
     log(line.data());
     return *targets;
   } catch (...) {
@@ -333,11 +421,83 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
   }
 }
 
+core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn log,
+                                               const BuildFingerprint& expected_build) noexcept {
+  const auto stop = [&](core::Errc error, const char* what) {
+    const auto reason = core::to_string(error);
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(), "os.getenv IPC DISABLED: %s (%.*s)", what,
+                  static_cast<int>(reason.size()), reason.data());
+    log(line.data());
+    return core::fail(error);
+  };
+  try {
+    Shared& shared = shared_state();
+    // If activate_os_time (reseed=1) already hooked os.getenv, reuse its hook(s).
+    if (shared.getenv_hooked.load(std::memory_order_acquire)) {
+      return shared.getenv_sites;
+    }
+    if (!matches_build(image, expected_build)) {
+      return stop(core::Errc::BadValue, "game build is not the one the call sites were checked on");
+    }
+    const auto base = reinterpret_cast<std::uint64_t>(image.data());
+    const char* step = "image";
+    const auto targets = resolve_os_time_targets(image, base, &step);
+    if (!targets) return stop(targets.error(), step);
+
+    std::vector<safetyhook::MidHook> hooks;
+    hooks.reserve(targets->getenv.count);
+    std::size_t slot = 0;
+    for (const std::uint32_t site : targets->getenv.sites()) {
+      if (site + 5U > image.size() || std::to_integer<std::uint8_t>(image[site]) != kCallRel32 ||
+          slot >= kSlots) {
+        return stop(core::Errc::BadValue, "unexpected instruction at os.getenv call site");
+      }
+      auto hook = safetyhook::MidHook::create(image.data() + site, detour_table()[kGetenv][slot],
+                                              safetyhook::MidHook::StartDisabled);
+      if (!hook) return stop(core::Errc::BadValue, "hook could not be created");
+      shared.resume[kGetenv][slot] = base + site + 5U;
+      hooks.push_back(std::move(*hook));
+      ++slot;
+    }
+    shared.getenv_sites = targets->getenv;
+    shared.getenv_only_hooks = std::move(hooks);
+    shared.getenv_hooked.store(true, std::memory_order_release);
+    bool enabled = true;
+    for (safetyhook::MidHook& hook : shared.getenv_only_hooks) {
+      enabled = enabled && hook.enable().has_value();
+    }
+    if (!enabled) {
+      deactivate_os_getenv_ipc();
+      return stop(core::Errc::BadValue, "hooks could not be enabled");
+    }
+    std::array<char, 200> line{};
+    std::snprintf(line.data(), line.size(), "os.getenv IPC ACTIVE: os.getenv rva=0x%x sites=%u",
+                  targets->os_getenv, targets->getenv.count);
+    log(line.data());
+    return targets->getenv;
+  } catch (...) {
+    return stop(core::Errc::BadValue, "unexpected exception");
+  }
+}
+
 void deactivate_os_time() noexcept {
   if (g_shared == nullptr) return;
-  g_shared->active.store(false);
+  g_shared->active.store(false, std::memory_order_release);
   try {
     g_shared->hooks.clear();
+    g_shared->getenv_hooked.store(!g_shared->getenv_only_hooks.empty(), std::memory_order_release);
+  } catch (...) {  // NOLINT: nothing to do
+  }
+}
+
+void deactivate_os_getenv_ipc() noexcept {
+  if (g_shared == nullptr) return;
+  g_shared->getenv_ipc.store(nullptr, std::memory_order_release);
+  try {
+    g_shared->getenv_only_hooks.clear();
+    g_shared->getenv_hooked.store(g_shared->active.load(std::memory_order_acquire),
+                                  std::memory_order_release);
   } catch (...) {  // NOLINT: nothing to do
   }
 }

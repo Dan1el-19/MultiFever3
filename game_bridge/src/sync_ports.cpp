@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <utility>
+
+#include "mf3/bridge/lua_bridge.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -25,17 +28,45 @@ mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall
                                                                    std::uint8_t type) {
   using mf3::core::Errc;
   if (mode_ == EncoderMode::Strict) {
-    if (type != kGameSetSpeedType) return mf3::core::fail(Errc::BadValue);
-    // The command data is behind the first pointer of the Command; speedup is its first int.
-    std::uint64_t data = 0;
-    std::int32_t speedup = 0;
-    if (!read_(call.command, &data, sizeof data) || data == 0 ||
-        !read_(data, &speedup, sizeof speedup)) {
+    if (type == kGameSetSpeedType) {
+      // The command data is behind the first pointer of the Command; speedup is its first int.
+      std::uint64_t data = 0;
+      std::int32_t speedup = 0;
+      if (!read_(call.command, &data, sizeof data) || data == 0 ||
+          !read_(data, &speedup, sizeof speedup)) {
+        return mf3::core::fail(Errc::BadValue);
+      }
+      // The original command is dropped with its arguments (a few hundred bytes); the speed
+      // goes over SIM_CONTROL_REQ and every peer shows it from the bundle.
+      return mf3::sync::Encoded{mf3::sync::EncodedSpeed{.speedup = speedup, .local_token = 0}};
+    }
+    if (bridge_ == nullptr) {
       return mf3::core::fail(Errc::BadValue);
     }
-    // The original command is dropped with its arguments (a few hundred bytes); the speed
-    // goes over SIM_CONTROL_REQ and every peer shows it from the bundle.
-    return mf3::sync::Encoded{mf3::sync::EncodedSpeed{.speedup = speedup, .local_token = 0}};
+    const std::uint32_t tid = current_thread_ != nullptr ? current_thread_() : 0U;
+    auto staged = bridge_->take_staged_cmd(tid, type);
+    if (!staged) {
+      return mf3::core::fail(Errc::BadValue);
+    }
+    const auto token = store_.take(call);
+    if (!token) return mf3::core::fail(token.error());
+    mf3::sync::EncodedCommand command;
+    command.kind = mf3::core::CmdKind::ApiCmd;
+    command.data = std::move(*staged);
+    command.local_token = *token;
+    return mf3::sync::Encoded{std::move(command)};
+  }
+  if (bridge_ != nullptr) {
+    const std::uint32_t tid = current_thread_ != nullptr ? current_thread_() : 0U;
+    if (auto staged = bridge_->take_staged_cmd(tid, type)) {
+      const auto token = store_.take(call);
+      if (!token) return mf3::core::fail(token.error());
+      mf3::sync::EncodedCommand command;
+      command.kind = mf3::core::CmdKind::ApiCmd;
+      command.data = std::move(*staged);
+      command.local_token = *token;
+      return mf3::sync::Encoded{std::move(command)};
+    }
   }
   const auto token = store_.take(call);
   if (!token) return mf3::core::fail(token.error());

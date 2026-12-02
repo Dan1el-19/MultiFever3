@@ -44,13 +44,22 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       classifier_(current_thread),
       encoder_(store_, read,
                opt_.mode == SyncMode::Loopback || opt_.opaque_commands ? EncoderMode::Opaque
-                                                                       : EncoderMode::Strict),
+                                                                       : EncoderMode::Strict,
+               opt_.lua_bridge, current_thread),
       executor_(store_),
+      hybrid_executor_(executor_, opt_.lua_bridge),
       clock_(env),
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {}
 
 SyncRuntime::~SyncRuntime() = default;
+
+mf3::sync::ICommandExecutor& SyncRuntime::active_executor() noexcept {
+  if (opt_.lua_bridge != nullptr) {
+    return hybrid_executor_;
+  }
+  return executor_;
+}
 
 void SyncRuntime::say(const std::string& line) noexcept {
   try {
@@ -132,7 +141,7 @@ void SyncRuntime::start_loopback() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, executor_, clock_, clock_, &recorder_,
+      gate_, active_executor(), clock_, clock_, &recorder_,
       mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
   begin_driver();
   state_ = RuntimeState::Running;
@@ -142,7 +151,7 @@ void SyncRuntime::start_host() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, executor_, clock_, clock_, &recorder_,
+      gate_, active_executor(), clock_, clock_, &recorder_,
       mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
@@ -183,7 +192,7 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
     return;
   }
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
-      std::make_unique<mf3::sync::ClientPort>(*client_), gate_, executor_, clock_, clock_,
+      std::make_unique<mf3::sync::ClientPort>(*client_), gate_, active_executor(), clock_, clock_,
       &recorder_, mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
   state_ = RuntimeState::Connecting;
 }
@@ -270,6 +279,16 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
   }
   for (const auto& ev : driver_->take_events()) handle(ev);
   if (state_ == RuntimeState::Stopped) return;
+  if (opt_.lua_bridge != nullptr) {
+    opt_.lua_bridge->set_paused(clock_.paused());
+    for (const auto& outcome : opt_.lua_bridge->take_outcomes()) {
+      if (!outcome.ok) {
+        say("sync: lua replay FAILED job=" + number(outcome.job_id) +
+            " tick=" + number(outcome.tick) + " type=" + number(outcome.cmd_type_id) +
+            (outcome.detail.empty() ? std::string{} : " detail=" + outcome.detail));
+      }
+    }
+  }
   if (clock_.world_changed()) {
     stop("world changed (the game counter went backwards)");
     return;
@@ -320,12 +339,21 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   const auto tick = driver_->last_completed_tick();
   const auto last_drift = clock_.last_drift();
   const std::string drift = last_drift.has_value() ? std::to_string(*last_drift) : "-";
+  const std::uint64_t refused =
+      opt_.lua_bridge != nullptr ? hybrid_executor_.remote_refused() : executor_.remote_refused();
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
       " passed_sim=" + number(g.passed_simulation) + " other_thread=" +
       number(classifier_.other_thread_calls()) + " deferred taken=" + number(d.taken) +
       " released=" + number(d.released) + " pending=" + number(store_.pending()) +
-      " drift=" + drift + " remote_refused=" + number(executor_.remote_refused()));
+      " drift=" + drift + " remote_refused=" + number(refused));
+  if (opt_.lua_bridge != nullptr) {
+    const auto ls = opt_.lua_bridge->stats();
+    say("lua bridge status: staged=" + number(ls.staged) +
+        " consumed=" + number(ls.stage_consumed) + " enqueued=" + number(ls.enqueued) +
+        " ok=" + number(ls.replayed_ok) + " fail=" + number(ls.replayed_fail) +
+        " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight));
+  }
 }
 
 void SyncRuntime::stop(std::string_view reason) noexcept {
@@ -333,6 +361,7 @@ void SyncRuntime::stop(std::string_view reason) noexcept {
   state_ = RuntimeState::Stopped;
   try {
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
+    if (opt_.lua_bridge != nullptr) opt_.lua_bridge->clear_pending();
     const std::size_t released = store_.release_all();
     say("sync: STOPPED: " + std::string(reason) +
         "; pending commands released: " + number(released));

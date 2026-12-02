@@ -24,11 +24,13 @@
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 #include "mf3/net/session.hpp"
 #include "mf3/net/tcp_transport.hpp"
 #include "mf3/sync/command_gate.hpp"
 #include "mf3/sync/flight_recorder.hpp"
+#include "mf3/sync/lua_replay.hpp"
 #include "mf3/sync/sync_driver.hpp"
 
 namespace mf3::bridge {
@@ -51,6 +53,8 @@ struct SyncOptions {
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
+  // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
+  LuaBridge* lua_bridge = nullptr;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -101,6 +105,9 @@ class SyncRuntime {
   [[nodiscard]] const GameClock& clock() const noexcept { return clock_; }
   [[nodiscard]] const UiThreadClassifier& classifier() const noexcept { return classifier_; }
   [[nodiscard]] const DeferredExecutor& executor() const noexcept { return executor_; }
+  [[nodiscard]] const mf3::sync::HybridCommandExecutor& hybrid_executor() const noexcept {
+    return hybrid_executor_;
+  }
   [[nodiscard]] DeferredStore& store() noexcept { return store_; }
   [[nodiscard]] mf3::sync::CommandGate& gate() noexcept { return gate_; }
   [[nodiscard]] const mf3::sync::FlightRecorder& recorder() const noexcept { return recorder_; }
@@ -109,6 +116,7 @@ class SyncRuntime {
   [[nodiscard]] mf3::net::LockstepClient* client() noexcept { return client_.get(); }
 
  private:
+  [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
   void pump_world();
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
@@ -128,6 +136,7 @@ class SyncRuntime {
   UiThreadClassifier classifier_;
   NativeCommandEncoder encoder_;
   DeferredExecutor executor_;
+  mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;

@@ -3,6 +3,7 @@ add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/lua_ipc.cpp
   src/mod_collect.cpp
   src/mod_json.cpp
   src/os_time.cpp
@@ -19,6 +20,7 @@ find_package(Threads REQUIRED)
 add_library(mf3_syncbridge STATIC
   src/deferred_add.cpp
   src/flight_dump.cpp
+  src/lua_bridge.cpp
   src/sync_ports.cpp
   src/sync_runtime.cpp)
 add_library(mf3::syncbridge ALIAS mf3_syncbridge)

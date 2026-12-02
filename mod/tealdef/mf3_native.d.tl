@@ -1,0 +1,51 @@
+-- Teal type declarations for the C++ <-> Lua command bridge module (`require("mf3_native")`).
+-- Every function never throws and returns `(result, err_msg)` (ENTRY.md §5 pkt 2).
+
+local record mf3_native
+  record PingInfo
+    protocol: string
+    paused: boolean
+  end
+
+  record ReplayJob
+    job_id: integer
+    tick: integer
+    client_id: integer
+    client_seq: integer
+    acting_company_id: integer
+    type_id: integer
+    data: string
+  end
+
+  -- Encodes/decodes raw bytes as lowercase ASCII hex for IPC framing.
+  hex_encode: function(bytes: string): string
+  hex_decode: function(hex: string): string, string
+
+  -- Verifies bridge presence and pins codec_version + schema_fingerprint.
+  ping: function(codec_version: integer, schema_fingerprint: string): PingInfo, string
+
+  -- Stages a canonical mf3_codec ApiCmd payload for the current thread's next CommandList::Add.
+  stage_cmd: function(type_id: integer, payload: string): boolean, string
+
+  -- Clears any staged ApiCmd payload for the current thread.
+  clear_stage: function(): boolean, string
+
+  -- Polls the next queued remote ApiCmd job for role "sim" (always) or "gui" (only while paused).
+  -- Returns `(nil, nil)` when no job is pending, `(job, nil)` on a job, or `(nil, err)` on failure.
+  poll_replay: function(role: string): ReplayJob, string
+
+  -- Reports replay completion for a dispatched job_id.
+  ack_replay: function(job_id: integer, ok: boolean, detail: string): boolean, string
+
+  -- Enters/exits an mf3::sync::ReplayScope on the current thread (needed for GUI-thread replay).
+  begin_replay_scope: function(): boolean, string
+  end_replay_scope: function(): boolean, string
+
+  -- Returns true while begin_replay_scope is balanced > 0 in this Lua state.
+  in_replay_scope: function(): boolean
+
+  -- Returns bridge diagnostic counters as a key=value string.
+  status: function(): string, string
+end
+
+return mf3_native

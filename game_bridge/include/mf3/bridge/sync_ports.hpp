@@ -68,10 +68,16 @@ enum class EncoderMode : std::uint8_t {
   Opaque,
 };
 
+class LuaBridge;
+
 class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
  public:
-  NativeCommandEncoder(DeferredStore& store, ReadFn read, EncoderMode mode) noexcept
-      : store_(store), read_(read), mode_(mode) {}
+  using CurrentThreadFn = UiThreadClassifier::CurrentThreadFn;
+
+  NativeCommandEncoder(DeferredStore& store, ReadFn read, EncoderMode mode,
+                       LuaBridge* bridge = nullptr,
+                       CurrentThreadFn current_thread = nullptr) noexcept
+      : store_(store), read_(read), mode_(mode), bridge_(bridge), current_thread_(current_thread) {}
 
   [[nodiscard]] mf3::core::Result<mf3::sync::Encoded> encode(const AddCall& call,
                                                              std::uint8_t type) override;
@@ -80,6 +86,8 @@ class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
   DeferredStore& store_;
   ReadFn read_;
   EncoderMode mode_;
+  LuaBridge* bridge_ = nullptr;
+  CurrentThreadFn current_thread_ = nullptr;
 };
 
 // Runs the commands of a bundle. A local one releases its deferred Add; one that came from

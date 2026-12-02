@@ -12,14 +12,18 @@
 #include <cstdio>
 #include <cwchar>
 #include <memory>
+#include <optional>
 #include <safetyhook.hpp>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/lua_ipc.hpp"
+#include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 
 namespace mf3::bridge {
@@ -27,6 +31,8 @@ namespace {
 
 // Never destroyed: the hook and the threads live as long as the process.
 std::atomic<SyncRuntime*> g_runtime{nullptr};
+std::atomic<LuaBridge*> g_lua_bridge{nullptr};
+LuaIpcDispatcher* g_ipc_dispatcher = nullptr;
 FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
 safetyhook::InlineHook* g_hook = nullptr;
 LogFn g_log = nullptr;
@@ -35,6 +41,18 @@ std::atomic<DWORD> g_ui_thread{0};
 std::atomic<DWORD> g_first_add_thread{0};
 std::atomic<bool> g_wake_pending{false};
 bool g_warned_thread = false;  // UI thread only
+
+std::optional<std::string> handle_lua_bridge_ipc(std::string_view raw,
+                                                 std::uint32_t thread_id) noexcept {
+  if (g_ipc_dispatcher == nullptr || g_lua_bridge.load(std::memory_order_acquire) == nullptr) {
+    return std::nullopt;
+  }
+  try {
+    return g_ipc_dispatcher->dispatch(raw, thread_id);
+  } catch (...) {  // NOLINT: never throw across hook boundary
+    return std::string("ERR:exception");
+  }
+}
 
 // ReadProcessMemory / WriteProcessMemory fail on unmapped or protected pages instead of
 // faulting.
@@ -257,6 +275,45 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
 
 }  // namespace
 
+core::Result<void> activate_lua_bridge(std::span<std::byte> image, LogFn log,
+                                       const BuildFingerprint& expected_build) noexcept {
+  try {
+    if (g_lua_bridge.load(std::memory_order_acquire) != nullptr) {
+      return {};
+    }
+    const auto sites = activate_os_getenv_ipc(image, log, expected_build);
+    if (!sites) {
+      return core::fail(sites.error());
+    }
+    auto* bridge = new LuaBridge();  // NOLINT: process lifetime, like other hooks
+    auto* dispatcher = new LuaIpcDispatcher();
+    dispatcher->register_handler("cmd.", [bridge](std::string_view body, std::uint32_t thread_id) {
+      return bridge->handle_ipc(body, thread_id);
+    });
+    g_ipc_dispatcher = dispatcher;
+    g_lua_bridge.store(bridge, std::memory_order_release);
+    set_os_getenv_ipc_handler(&handle_lua_bridge_ipc);
+    std::array<char, 160> line{};
+    std::snprintf(line.data(), line.size(), "lua bridge ACTIVE: os.getenv IPC sites=%u",
+                  sites->count);
+    log(line.data());
+    return {};
+  } catch (...) {
+    return refuse(log, core::Errc::BadValue, "lua bridge unexpected exception");
+  }
+}
+
+void deactivate_lua_bridge() noexcept {
+  set_os_getenv_ipc_handler(nullptr);
+  deactivate_os_getenv_ipc();
+  LuaBridge* bridge = g_lua_bridge.exchange(nullptr, std::memory_order_acq_rel);
+  LuaIpcDispatcher* dispatcher = std::exchange(g_ipc_dispatcher, nullptr);
+  delete dispatcher;
+  delete bridge;
+}
+
+LuaBridge* active_lua_bridge() noexcept { return g_lua_bridge.load(std::memory_order_acquire); }
+
 core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                                  const BridgeConfig& config) noexcept {
   try {
@@ -292,6 +349,9 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     options.intercept = config.sync_intercept;
     options.steps_per_tick_1x = config.sync_steps_per_tick;
     options.input_delay_ticks = config.sync_input_delay;
+    if (config.lua_bridge) {
+      options.lua_bridge = active_lua_bridge();
+    }
     // The black box goes to disk when the session ends and when the game closes
     // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.
     static WinFileSink sink;
@@ -326,12 +386,12 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     }
     std::array<char, 256> line{};
     std::snprintf(line.data(), line.size(),
-                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x (EXPERIMENTAL, game stepping "
-                  "not controlled)",
+                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x lua_bridge=%d (EXPERIMENTAL, "
+                  "game stepping not controlled)",
                   config.sync == SyncMode::Loopback ? "loopback"
                   : config.sync == SyncMode::Host   ? "host"
                                                     : "join",
-                  targets->add_rva);
+                  targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0);
     log(line.data());
     return {};
   } catch (...) {
