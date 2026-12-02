@@ -56,9 +56,11 @@ struct GetterCall {
   bool operator==(const GetterCall&) const = default;
 };
 std::vector<GetterCall> g_getter_calls;
+bool g_getter_faults = false;  // the getter ends in an access violation
 
 std::uint64_t component_getter(std::uint64_t engine, std::uint32_t entity) {
   g_getter_calls.push_back({engine, entity});
+  if (g_getter_faults) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
   return reinterpret_cast<std::uint64_t>(g_component.data());
 }
 
@@ -335,6 +337,20 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     update(nullptr, g_engine_d.data());
     CHECK(g_getter_calls == std::vector{call_with(g_engine_d, 13)});
     run_callback();  // seeded with updateCount 60 and nonce 79
+
+#if defined(_MSC_VER)
+    // A getter that faults, in the build that guards it (MSVC, the one the game
+    // runs): the update goes on, with no counter until a read succeeds again.
+    mf3::bridge::publish_update_count();
+    update(nullptr, g_engine_d.data());
+    CHECK(mf3::bridge::published_update_count() == 60);
+    g_getter_faults = true;
+    update(nullptr, g_engine_d.data());
+    CHECK_FALSE(mf3::bridge::published_update_count().has_value());
+    g_getter_faults = false;
+    update(nullptr, g_engine_d.data());
+    CHECK(mf3::bridge::published_update_count() == 60);
+#endif
     flush_command_log();
 
     const std::lock_guard sink_lock(g_sink_mutex);

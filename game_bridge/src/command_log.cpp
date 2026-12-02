@@ -182,6 +182,28 @@ void on_script_update(safetyhook::Context& context) noexcept {
                .a = stack_value<std::uint64_t>(context, 0x30)});
 }
 
+// The call of the game's getter. The MSVC build, the one the game runs, also
+// survives an access violation inside it: a second line of defence, since the
+// engine is live but the entity could be one of a world that is gone. It does not
+// notice memory that is freed and still mapped, and the frames of the game are
+// left without their cleanup. 0 = no component.
+#if defined(_MSC_VER)
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  __try {
+    return state.component_getter(engine, entity);
+  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                               : EXCEPTION_CONTINUE_SEARCH) {
+    return 0;
+  }
+}
+#else
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  return state.component_getter(engine, entity);
+}
+#endif
+
 // The counters in the world's GameTime component; nothing when the pieces are
 // not known yet or what is read does not look right. `engine` must be one that
 // exists now: the argument of a running script update, never a remembered one.
@@ -191,7 +213,7 @@ std::optional<GameTimeCounters> read_game_time(State& state, std::uint64_t engin
     return std::nullopt;
   }
   const std::uint64_t component =
-      state.component_getter(engine, static_cast<std::uint32_t>(entity));
+      call_component_getter(state, engine, static_cast<std::uint32_t>(entity));
   std::array<std::byte, kGameTimeSize> bytes{};
   if (!read_memory(component, bytes.data(), bytes.size())) return std::nullopt;
   return decode_game_time(bytes);
