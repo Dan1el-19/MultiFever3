@@ -74,7 +74,7 @@ bool read_memory(std::uint64_t address, void* out, std::size_t size) noexcept {
 bool write_memory(std::uint64_t address, const void* data, std::size_t size) noexcept {
   SIZE_T done = 0;
   return address != 0 &&
-         WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), data, size,
+         WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), data, size,
                             &done) != FALSE &&
          done == size;
 }
