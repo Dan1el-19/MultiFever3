@@ -172,8 +172,8 @@ struct Module {
     name.size = key.size();
     FakeString result;
     std::memset(&result, 0xCD, sizeof result);
-    const auto returned = function<std::uint64_t (*)(FakeString*, const void*)>(kOsGetenv)(
-        &result, &name);
+    const auto returned =
+        function<std::uint64_t (*)(FakeString*, const void*)>(kOsGetenv)(&result, &name);
     REQUIRE(returned == reinterpret_cast<std::uint64_t>(&result));
     Answer answer;
     if (result.capacity <= 15) {
@@ -474,8 +474,7 @@ TEST_CASE("os.getenv IPC answers of any length reach the game's std::string inta
       });
 
   for (const std::size_t count : {0U, 1U, 15U, 16U, 100U, 4094U, 4095U, 4096U, 20000U}) {
-    const std::string request =
-        mf3::bridge::wrap_lua_ipc_request("echo." + std::to_string(count));
+    const std::string request = mf3::bridge::wrap_lua_ipc_request("echo." + std::to_string(count));
     CAPTURE(count);
     CHECK(module.getenv_arg(request).text == std::string(count, 'x'));
   }

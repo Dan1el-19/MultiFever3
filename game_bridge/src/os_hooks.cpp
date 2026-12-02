@@ -179,8 +179,8 @@ bool write_msvc_string(std::uint64_t result, std::string_view text) noexcept {
   } else {
     block = HeapAlloc(GetProcessHeap(), 0, bytes + kBigPadding);
     if (block != nullptr) {
-      const auto aligned = (reinterpret_cast<std::uint64_t>(block) + kBigPadding) &
-                           ~(kBigAlignment - 1);
+      const auto aligned =
+          (reinterpret_cast<std::uint64_t>(block) + kBigPadding) & ~(kBigAlignment - 1);
       data = reinterpret_cast<char*>(aligned);
       std::memcpy(data - sizeof(void*), &block, sizeof(void*));
     }
