@@ -136,7 +136,15 @@ enum class DisconnectReason : std::uint16_t {
   HostShutdown = 5,
   Kicked = 6,
   FailClosedLocal = 7,
+  ResyncTimeout = 8,
+  ResyncHashMismatch = 9,
+  ResyncTooLarge = 10,
 };
+
+// Highest valid DisconnectReason; keep equal to the last enumerator above. Decoders of
+// Disconnect, PeerLeft and ResyncAbort accept 1..kMaxDisconnectReason.
+inline constexpr std::uint16_t kMaxDisconnectReason =
+    static_cast<std::uint16_t>(DisconnectReason::ResyncTooLarge);
 
 struct Disconnect {
   static constexpr MsgType kType = MsgType::Disconnect;
@@ -339,9 +347,11 @@ struct ResyncStart {
   static constexpr MsgType kType = MsgType::ResyncStart;
   std::uint64_t transfer_id = 0;
   ResyncCodec codec = ResyncCodec::ZstdFrame;
-  std::uint64_t compressed_bytes = 0;
+  std::uint64_t compressed_bytes = 0;  // 0 when compressed on the fly during streaming
   std::uint64_t uncompressed_bytes = 0;
   WorldNonce new_world_session_nonce = 0;
+  Tick new_start_tick = 0;
+  Hash256 save_sha256{};
 
   void encode(ByteWriter& w) const;
   static Result<ResyncStart> decode(std::span<const std::uint8_t> payload);
@@ -362,6 +372,8 @@ struct ResyncChunk {
 struct ResyncEnd {
   static constexpr MsgType kType = MsgType::ResyncEnd;
   std::uint64_t transfer_id = 0;
+  std::uint64_t compressed_bytes = 0;
+  Hash256 save_sha256{};
 
   void encode(ByteWriter& w) const;
   static Result<ResyncEnd> decode(std::span<const std::uint8_t> payload);
@@ -372,6 +384,7 @@ struct ResyncReady {
   static constexpr MsgType kType = MsgType::ResyncReady;
   std::uint64_t transfer_id = 0;
   bool loaded_ok = false;
+  Hash256 loaded_save_sha256{};
 
   void encode(ByteWriter& w) const;
   static Result<ResyncReady> decode(std::span<const std::uint8_t> payload);

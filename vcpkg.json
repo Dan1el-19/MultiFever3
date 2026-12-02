@@ -5,6 +5,7 @@
   "builtin-baseline": "ed403b337098c6dab8fbdf4dfdba9ec89612eb27",
   "dependencies": [
     "catch2",
+    "zstd",
     { "name": "safetyhook", "platform": "windows" }
   ]
 }
