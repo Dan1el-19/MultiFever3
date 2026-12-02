@@ -14,11 +14,34 @@ using mf3::core::Result;
 // ---- HostPort --------------------------------------------------------------
 
 HostPort::HostPort(mf3::net::LockstepHost& host, mf3::core::CompanyId company,
-                   std::uint32_t tick_rate_hz, std::uint32_t sum_interval_ticks)
-    : host_(host), company_(company), sum_interval_(sum_interval_ticks), timer_(tick_rate_hz) {}
+                   std::uint32_t tick_rate_hz, std::uint32_t sum_interval_ticks,
+                   bool resync_enabled)
+    : host_(host),
+      company_(company),
+      tick_rate_hz_(tick_rate_hz),
+      sum_interval_(sum_interval_ticks),
+      timer_(tick_rate_hz),
+      resync_enabled_(resync_enabled),
+      observed_nonce_(host.nonce()) {}
 
 std::optional<HaltReason> HostPort::halted() const {
+  if (resync_enabled_) {
+    return host_.halted() ? std::optional(HaltReason::Desync) : std::nullopt;
+  }
   return host_.desync_detected() ? std::optional(HaltReason::Desync) : std::nullopt;
+}
+
+bool HostPort::resyncing() const {
+  if (!resync_enabled_) {
+    return false;
+  }
+  return host_.resync_in_progress() || (host_.desync_detected() && !host_.halted()) ||
+         host_.nonce() != observed_nonce_;
+}
+
+void HostPort::on_resync_completed() {
+  observed_nonce_ = host_.nonce();
+  timer_ = TickTimer(tick_rate_hz_);
 }
 
 Result<std::uint64_t> HostPort::submit_command(mf3::core::CompanyId company,
@@ -69,13 +92,24 @@ Result<void> HostPort::report_sums(mf3::core::Tick tick, std::vector<mf3::core::
 std::optional<HaltReason> ClientPort::halted() const {
   switch (client_.state()) {
     case mf3::net::ClientState::Desynced:
-      return HaltReason::Desync;
+      return resync_enabled_ ? std::nullopt : std::optional(HaltReason::Desync);
     case mf3::net::ClientState::Rejected:
     case mf3::net::ClientState::Disconnected:
       return HaltReason::Disconnected;
     default:
       return std::nullopt;
   }
+}
+
+bool ClientPort::resyncing() const {
+  if (!resync_enabled_) {
+    return false;
+  }
+  if (client_.state() == mf3::net::ClientState::Desynced || client_.resync_in_progress()) {
+    return true;
+  }
+  return client_.state() == mf3::net::ClientState::Running && observed_nonce_ != 0 &&
+         client_.nonce() != observed_nonce_;
 }
 
 Result<std::uint64_t> ClientPort::submit_command(mf3::core::CompanyId company,

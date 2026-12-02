@@ -134,3 +134,18 @@ TEST_CASE("lua_bridge switch is off by default and enabled only by 1", "[config]
     CHECK_FALSE(parse_config(text).lua_bridge);
   }
 }
+
+TEST_CASE("resync_provider switch is off by default and enabled only by 1",
+          "[config][resync_provider]") {
+  CHECK_FALSE(parse_config("").resync_provider);
+  const BridgeConfig on = parse_config("resync_provider=1");
+  CHECK(on.resync_provider);
+  CHECK(on.any());
+  CHECK_FALSE(on.reseed);
+  CHECK_FALSE(on.lua_bridge);
+  for (const char* text :
+       {"resync_provider=0", "resync_provider=true", "resync_provider=2", "resync_provider"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_provider);
+  }
+}

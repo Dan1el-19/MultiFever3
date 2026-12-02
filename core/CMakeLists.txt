@@ -9,6 +9,7 @@ add_library(mf3_core STATIC
   src/mod_manifest.cpp
   src/protocol.cpp
   src/resync_codec.cpp
+  src/save_provider.cpp
   src/sequencer.cpp
   src/state_sum.cpp
   src/version.cpp)

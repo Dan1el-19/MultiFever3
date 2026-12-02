@@ -37,6 +37,7 @@ struct SyncConfig {
 enum class SyncState : std::uint8_t {
   Lobby,  // before begin(): commands are refused, no ticks
   Running,
+  Resyncing,  // resync in progress; poll() keeps running, no ticks until observe(*ResyncCompleted)
   Halted,
 };
 
@@ -72,7 +73,19 @@ struct Halted {
   std::uint16_t lane = 0;    // first diverging lane, 0 if unknown
 };
 
-using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted>;
+struct ResyncStarted {
+  friend bool operator==(const ResyncStarted&, const ResyncStarted&) = default;
+};
+
+struct ResyncCompleted {
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+
+  friend bool operator==(const ResyncCompleted&, const ResyncCompleted&) = default;
+};
+
+using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted, ResyncStarted,
+                               ResyncCompleted>;
 
 class SyncDriver {
  public:
@@ -88,9 +101,11 @@ class SyncDriver {
   void pump(TimeMs now);
 
   // Net events that the owner of the session object took with take_events():
-  // acks (rejections reach the UI) and desync notices (the lane for the dump).
-  // Loop order: pump(), session take_events() -> observe(), then take_events() here;
-  // the Halted event is built by that last call so that it can name the lane.
+  // acks (rejections reach the UI), desync notices (the lane for the dump), and
+  // resync completion (resumes Running only after the caller applied new_world_session_nonce).
+  // Loop order: pump(), session take_events() -> apply nonce on ResyncCompleted -> observe(),
+  // then take_events() here; the Halted event is built by that last call so that it can name
+  // the lane.
   void observe(const mf3::net::ClientEvent& event);
   void observe(const mf3::net::HostEvent& event);
 
@@ -112,11 +127,15 @@ class SyncDriver {
   void send_one(Outbound& item);
   void track(std::uint64_t seq, std::uint64_t token, bool is_speed);
   void reject_local(std::uint64_t token, mf3::core::Errc error);
+  void reject_all_pending(mf3::core::Errc error);
   void start_tick(const mf3::core::TickBundle& bundle);
   void finish_tick();
   void execute_bundle(const mf3::core::TickBundle& bundle);
+  void enter_resync();
+  void finish_resync_epoch(mf3::core::WorldNonce new_nonce, mf3::core::Tick new_start_tick);
   void halt(HaltReason reason);
   [[nodiscard]] bool check_halted();
+  [[nodiscard]] bool check_resyncing();
 
   std::unique_ptr<IPeerPort> port_;
   CommandGate& gate_;

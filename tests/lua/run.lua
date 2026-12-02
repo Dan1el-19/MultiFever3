@@ -4,7 +4,15 @@ local here = (arg and arg[0] or "tests/lua/run.lua"):match("^(.*)[/\\]run%.lua$"
 package.path = here .. "/?.lua;" .. here .. "/../../mod/?.lua;" .. package.path
 
 local t = require("harness")
-local files = { "test_wire", "test_schema", "test_codec", "test_replay", "test_fuzz", "test_bridge" }
+local files = {
+  "test_wire",
+  "test_schema",
+  "test_codec",
+  "test_replay",
+  "test_fuzz",
+  "test_bridge",
+  "test_resync_mod",
+}
 for _, f in ipairs(files) do
   io.write("== ", f, "\n")
   require(f)(t)

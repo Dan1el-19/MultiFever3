@@ -30,6 +30,12 @@ class IPeerPort {
   virtual void poll(TimeMs now) = 0;
   [[nodiscard]] virtual bool ready() const = 0;
   [[nodiscard]] virtual std::optional<HaltReason> halted() const = 0;
+  // True while a resync is pending, transferring, loading, or waiting for the caller to
+  // apply the new world_session_nonce via observe(*ResyncCompleted).
+  [[nodiscard]] virtual bool resyncing() const { return false; }
+  // Called by SyncDriver after observe(HostResyncCompleted / ClientResyncCompleted) so the
+  // port clears its nonce-change barrier and resets pacing timers.
+  virtual void on_resync_completed() {}
   // First diverging lane, when known (set by the replay port; otherwise the owner
   // feeds the net event to SyncDriver::observe).
   [[nodiscard]] virtual std::optional<DesyncNote> desync_info() const { return std::nullopt; }
@@ -54,12 +60,17 @@ class IPeerPort {
 class HostPort final : public IPeerPort {
  public:
   HostPort(mf3::net::LockstepHost& host, mf3::core::CompanyId company, std::uint32_t tick_rate_hz,
-           std::uint32_t sum_interval_ticks);
+           std::uint32_t sum_interval_ticks, bool resync_enabled = false);
 
-  void begin() override { begun_ = true; }  // ticks start; hot-join is not supported in v1
+  void begin() override {
+    begun_ = true;
+    observed_nonce_ = host_.nonce();
+  }  // ticks start; hot-join is not supported in v1
   void poll(TimeMs now) override { host_.poll(now); }
   [[nodiscard]] bool ready() const override { return begun_; }
   [[nodiscard]] std::optional<HaltReason> halted() const override;
+  [[nodiscard]] bool resyncing() const override;
+  void on_resync_completed() override;
   [[nodiscard]] mf3::core::ClientId self_id() const override {
     return mf3::net::LockstepHost::kHostClientId;
   }
@@ -77,20 +88,27 @@ class HostPort final : public IPeerPort {
  private:
   mf3::net::LockstepHost& host_;
   mf3::core::CompanyId company_;
+  std::uint32_t tick_rate_hz_;
   std::uint32_t sum_interval_;
   TickTimer timer_;
+  bool resync_enabled_ = false;
+  mf3::core::WorldNonce observed_nonce_ = 0;
   bool begun_ = false;
 };
 
 class ClientPort final : public IPeerPort {
  public:
-  explicit ClientPort(mf3::net::LockstepClient& client) : client_(client) {}
+  explicit ClientPort(mf3::net::LockstepClient& client, bool resync_enabled = false)
+      : client_(client), resync_enabled_(resync_enabled), observed_nonce_(client.nonce()) {}
 
+  void begin() override { observed_nonce_ = client_.nonce(); }
   void poll(TimeMs now) override { client_.poll(now); }
   [[nodiscard]] bool ready() const override {
     return client_.state() == mf3::net::ClientState::Running;
   }
   [[nodiscard]] std::optional<HaltReason> halted() const override;
+  [[nodiscard]] bool resyncing() const override;
+  void on_resync_completed() override { observed_nonce_ = client_.nonce(); }
   [[nodiscard]] mf3::core::ClientId self_id() const override { return client_.client_id(); }
   [[nodiscard]] mf3::core::CompanyId company() const override {
     return client_.assigned_company_id();
@@ -107,6 +125,8 @@ class ClientPort final : public IPeerPort {
 
  private:
   mf3::net::LockstepClient& client_;
+  bool resync_enabled_ = false;
+  mf3::core::WorldNonce observed_nonce_ = 0;
 };
 
 // Plays back a recorded log on the same save: the ticks come from the log, the

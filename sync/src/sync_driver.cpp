@@ -60,6 +60,8 @@ void SyncDriver::observe(const mf3::net::ClientEvent& event) {
     if (recorder_ != nullptr) {
       recorder_->note_desync(notice->tick, notice->sum_id);
     }
+  } else if (const auto* done = std::get_if<mf3::net::ClientResyncCompleted>(&event)) {
+    finish_resync_epoch(done->new_world_session_nonce, done->new_start_tick);
   }
 }
 
@@ -69,6 +71,8 @@ void SyncDriver::observe(const mf3::net::HostEvent& event) {
     if (recorder_ != nullptr) {
       recorder_->note_desync(d->tick, d->sum_id);
     }
+  } else if (const auto* done = std::get_if<mf3::net::HostResyncCompleted>(&event)) {
+    finish_resync_epoch(done->new_world_session_nonce, done->new_start_tick);
   }
 }
 
@@ -85,6 +89,44 @@ std::vector<SyncEvent> SyncDriver::take_events() {
     out.emplace_back(h);
   }
   return out;
+}
+
+void SyncDriver::reject_all_pending(Errc error) {
+  auto stale = std::exchange(pending_, {});
+  for (const PendingLocal& p : stale) {
+    if (p.token != 0) {
+      reject_local(p.token, error);
+    }
+  }
+}
+
+void SyncDriver::enter_resync() {
+  if (state_ == SyncState::Resyncing || state_ == SyncState::Halted) {
+    return;
+  }
+  state_ = SyncState::Resyncing;
+  stepping_ = false;
+  reject_all_pending(Errc::OutOfOrder);
+  events_.emplace_back(ResyncStarted{});
+}
+
+void SyncDriver::finish_resync_epoch(mf3::core::WorldNonce new_nonce,
+                                     mf3::core::Tick new_start_tick) {
+  if (state_ == SyncState::Halted) {
+    return;
+  }
+  stepping_ = false;
+  current_tick_ = new_start_tick;
+  last_completed_.reset();
+  shown_state_.reset();
+  exec_digest_ = 14695981039346656037ULL;
+  notice_.reset();
+  reject_all_pending(Errc::OutOfOrder);
+  port_->on_resync_completed();
+  game_.freeze();
+  state_ = SyncState::Running;
+  events_.emplace_back(
+      ResyncCompleted{.new_world_session_nonce = new_nonce, .new_start_tick = new_start_tick});
 }
 
 void SyncDriver::halt(HaltReason reason) {
@@ -109,6 +151,13 @@ bool SyncDriver::check_halted() {
   return state_ == SyncState::Halted;
 }
 
+bool SyncDriver::check_resyncing() {
+  if (state_ == SyncState::Running && port_->resyncing()) {
+    enter_resync();
+  }
+  return state_ == SyncState::Resyncing;
+}
+
 void SyncDriver::pump(TimeMs now) {
   if (state_ == SyncState::Halted) {
     return;
@@ -118,6 +167,12 @@ void SyncDriver::pump(TimeMs now) {
     events_.emplace_back(CommandDropped{.drop = d});
   }
   if (check_halted()) {
+    return;
+  }
+  if (check_resyncing()) {
+    // Keep draining player commands with local rejection so UI tools never hang, and do not
+    // advance ticks until the caller applies the new world_session_nonce and calls observe().
+    send_outbound();
     return;
   }
   send_outbound();
@@ -131,7 +186,7 @@ void SyncDriver::pump(TimeMs now) {
         break;
       }
       finish_tick();
-      if (check_halted()) {
+      if (check_halted() || check_resyncing()) {
         return;
       }
     }
@@ -144,7 +199,7 @@ void SyncDriver::pump(TimeMs now) {
       return;
     }
     start_tick(*bundle);
-    if (state_ == SyncState::Halted) {
+    if (state_ != SyncState::Running) {
       return;
     }
   }

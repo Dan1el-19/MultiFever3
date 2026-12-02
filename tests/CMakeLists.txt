@@ -11,6 +11,7 @@ add_executable(mf3_core_tests
   core/test_lockstep.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
+  core/test_save_provider.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
   core/test_types.cpp
@@ -38,7 +39,9 @@ add_executable(mf3_bridge_tests
   bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
   bridge/test_reseed.cpp
+  bridge/test_save_provider.cpp
   bridge/test_symbol_resolver.cpp)
+target_include_directories(mf3_bridge_tests PRIVATE support)
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_bridge_tests)
 
@@ -47,8 +50,10 @@ add_executable(mf3_sync_tests
   sync/test_flight_recorder.cpp
   sync/test_lua_replay.cpp
   sync/test_pacing.cpp
+  sync/test_resync_driver.cpp
   sync/test_sync_driver.cpp)
-target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
+target_include_directories(mf3_sync_tests PRIVATE support)
+target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
@@ -89,7 +94,7 @@ if(WIN32)
   catch_discover_tests(mf3_proxy_tests)
 
   add_executable(mf3_activate_tests bridge/test_activate.cpp bridge/test_command_log.cpp
-    bridge/test_os_hooks.cpp bridge/test_rotating_log.cpp)
+    bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp bridge/test_rotating_log.cpp)
   target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_activate_tests PRIVATE -static)

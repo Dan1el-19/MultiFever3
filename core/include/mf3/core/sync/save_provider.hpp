@@ -9,10 +9,23 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 
 #include "mf3/core/types.hpp"
 
 namespace mf3::core {
+
+// Maximum length of a resync save stem (ASCII only: TF3 save loader can misbehave on
+// non-ASCII characters and we never allow path separators or traversal).
+inline constexpr std::size_t kMaxSaveStemLength = 64;
+
+// True when `stem` is non-empty, <= kMaxSaveStemLength, and contains only ASCII letters,
+// digits, '_' or '-'.
+[[nodiscard]] bool is_valid_save_stem(std::string_view stem) noexcept;
+
+// Canonical ASCII stem for a resync snapshot file: "mf3_resync_<pid>_<transfer_id>".
+[[nodiscard]] std::string format_resync_save_stem(std::uint32_t pid, std::uint64_t transfer_id);
 
 struct SaveMetadata {
   Tick start_tick = 0;

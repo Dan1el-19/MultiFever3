@@ -18,6 +18,7 @@
 #include "mf3/bridge/event_queue.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/reseed.hpp"
+#include "mf3/bridge/resync_bridge.hpp"
 #include "mf3/bridge/sync_hook.hpp"
 
 namespace mf3::bridge {
@@ -850,9 +851,14 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
       } else if (sync) {
         static_cast<void>(activate_game_time_counter(image, log));
       }
-    } else if (config.lua_bridge && !sync) {
-      // Standalone lua_bridge=1 does not depend on script_log.
-      static_cast<void>(activate_lua_bridge(image, log));
+    } else if ((config.lua_bridge || config.resync_provider) && !sync) {
+      // Standalone lua_bridge=1 / resync_provider=1 do not depend on script_log.
+      if (config.lua_bridge) {
+        static_cast<void>(activate_lua_bridge(image, log));
+      }
+      if (config.resync_provider) {
+        static_cast<void>(activate_resync_bridge(image, log));
+      }
       return;
     } else {
       return;
@@ -860,6 +866,9 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   }
   if (config.lua_bridge) {
     static_cast<void>(activate_lua_bridge(image, log));
+  }
+  if (config.resync_provider) {
+    static_cast<void>(activate_resync_bridge(image, log));
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }

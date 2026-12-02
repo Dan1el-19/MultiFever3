@@ -1,0 +1,187 @@
+-- Tests for mod/mf3_resync/content/mf3_resync_core.lua (Lua 5.2).
+
+local resync_core = require("mf3_resync.content.mf3_resync_core")
+
+local function unwrap(raw)
+  local len_s, body = raw:match("^__MF3_IPC_v1__:(%d+):(.*)$")
+  if not len_s or tonumber(len_s) ~= #body then return nil end
+  return body
+end
+
+local function make_world_api(world_entity, update_count, tick_count)
+  return {
+    type = { ComponentType = { GAME_TIME = 11 } },
+    engine = {
+      util = {
+        getWorld = function() return world_entity end,
+      },
+      getComponent = function(ent, ctype)
+        if ent == world_entity and ctype == 11 then
+          return { updateCount = update_count, tickCount = tick_count }
+        end
+        return nil
+      end,
+    },
+  }
+end
+
+return function(t)
+  t.test("mf3_resync_core stays dormant when bridge IPC is absent", function()
+    local drv = resync_core.new({
+      transport = function() return nil end,
+    })
+    t.eq(drv.gui_update({}), false)
+    t.eq(drv.gen, nil)
+  end)
+
+  t.test("mf3_resync_core executes app.saveGame and attaches world state proof", function()
+    local sent = {}
+    local queue = { "OK:1", "SAVE:5:mf3_resync_10_5", "OK" }
+    local qi = 0
+    local saved_cb = nil
+    local saved_name = nil
+    local fake_app = {
+      saveGame = function(name, cb)
+        saved_name = name
+        saved_cb = cb
+      end,
+    }
+    local fake_api = make_world_api(0, 4200, 4205)
+    local drv = resync_core.new({
+      transport = function(raw)
+        local body = unwrap(raw)
+        t.truthy(body ~= nil, "framed IPC required")
+        sent[#sent + 1] = body
+        qi = qi + 1
+        return queue[qi]
+      end,
+    })
+
+    t.eq(drv.gui_update(fake_app, fake_api), true)
+    t.eq(saved_name, "mf3_resync_10_5")
+    t.truthy(type(saved_cb) == "function", "callback passed to app.saveGame")
+    saved_cb(nil)
+    t.eq(sent[1], "resync.hello")
+    t.eq(sent[2], "resync.poll:1")
+    t.eq(sent[3], "resync.done:5:save:ok:0:4200:4205")
+
+    -- Callback with error string reports save failure.
+    queue = { "SAVE:6:mf3_resync_10_6", "OK" }
+    qi = 0
+    sent = {}
+    fake_app.saveGame = function(_, cb) cb("disk:full") end
+    t.eq(drv.gui_update(fake_app, fake_api), true)
+    t.eq(sent[2], "resync.done:6:save:err:disk_full")
+  end)
+
+  t.test("mf3_resync_core requires load_begin with C++ nonce and confirms load only with live world", function()
+    local sent = {}
+    local replies = { "OK:1", "LOAD:7:mf3_resync_10_7:host:987654321", "OK" }
+    local ri = 0
+    local loaded_id = nil
+    local target_entry = { saveGameName = "mf3_resync_10_7", path = "save/mf3_resync_10_7.sav" }
+    local fake_app = {
+      SaveGameNamespace = { getSavegame = function() return "SAVEGAME" end },
+      findAllSavegames = function(ns)
+        t.eq(ns, "SAVEGAME")
+        return { { saveGameName = "other" }, target_entry }
+      end,
+      loadGame = function(id, flag)
+        loaded_id = id
+        t.eq(flag, false)
+      end,
+    }
+    local drv = resync_core.new({
+      transport = function(raw)
+        sent[#sent + 1] = unwrap(raw)
+        ri = ri + 1
+        return replies[ri]
+      end,
+    })
+
+    -- Old Lua state: hello -> poll -> load_begin -> app.loadGame.
+    t.eq(drv.gui_update(fake_app, make_world_api(0, 4200, 4200)), true)
+    t.eq(sent[1], "resync.hello")
+    t.eq(sent[2], "resync.poll:1")
+    t.eq(sent[3], "resync.load_begin:7:987654321:1")
+    t.eq(loaded_id, target_entry)
+    t.eq(drv.loading_tid, "7")
+
+    -- Fresh Lua state after reload: hello returns CONFIRM challenge with C++ nonce.
+    local sent2 = {}
+    local replies2 = { "OK:2:CONFIRM:7:987654321:mf3_resync_10_7", "OK", "NONE" }
+    local ri2 = 0
+    local drv2 = resync_core.new({
+      transport = function(raw)
+        sent2[#sent2 + 1] = unwrap(raw)
+        ri2 = ri2 + 1
+        return replies2[ri2]
+      end,
+    })
+
+    -- Main menu / loading screen (no live world: getWorld() == -1) must NOT send resync.loaded!
+    t.eq(drv2.gui_update(fake_app, make_world_api(-1, 0, 0)), true)
+    t.eq(#sent2, 1)
+    t.eq(sent2[1], "resync.hello")
+    t.truthy(drv2.pending_confirm ~= nil)
+
+    -- Still in main menu with nil api -> still waiting!
+    t.eq(drv2.gui_update(fake_app, nil), true)
+    t.eq(#sent2, 1)
+    t.truthy(drv2.pending_confirm ~= nil)
+
+    -- Live world appears -> sends resync.loaded with C++ nonce, gen, and GameTime proof!
+    t.eq(drv2.gui_update(fake_app, make_world_api(0, 4200, 4210)), true)
+    t.eq(sent2[2], "resync.loaded:7:987654321:2:0:4200:4210")
+    t.eq(sent2[3], "resync.poll:2")
+    t.eq(drv2.pending_confirm, nil)
+  end)
+
+  t.test("mf3_resync_core aborts loadGame if load_begin is rejected or save missing", function()
+    local sent = {}
+    local load_called = false
+    local target_entry = { saveGameName = "mf3_resync_10_8", path = "save/mf3_resync_10_8.sav" }
+    local fake_app = {
+      SaveGameNamespace = { getSavegame = function() return "SAVEGAME" end },
+      findAllSavegames = function() return { target_entry } end,
+      loadGame = function() load_called = true end,
+    }
+    local replies = { "OK:1", "LOAD:8:mf3_resync_10_8:client:555", "ERR:bad_nonce", "OK" }
+    local ri = 0
+    local drv = resync_core.new({
+      transport = function(raw)
+        sent[#sent + 1] = unwrap(raw)
+        ri = ri + 1
+        return replies[ri]
+      end,
+    })
+
+    t.eq(drv.gui_update(fake_app), true)
+    t.eq(load_called, false)
+    t.eq(sent[3], "resync.load_begin:8:555:1")
+    t.eq(sent[4], "resync.done:8:load:err:ERR_bad_nonce")
+
+    -- Missing save reports save_not_found cleanly without calling load_begin.
+    sent = {}
+    replies = { "LOAD:9:mf3_resync_10_9:client:777", "OK" }
+    ri = 0
+    t.eq(drv.gui_update(fake_app), true)
+    t.eq(sent[2], "resync.done:9:load:err:save_not_found")
+  end)
+
+  t.test("mf3_resync_core handles CANCEL and missing app methods without throwing", function()
+    local sent = {}
+    local replies = { "OK:1", "SAVE:9:mf3_resync_10_9", "OK", "CANCEL:9" }
+    local ri = 0
+    local drv = resync_core.new({
+      transport = function(raw)
+        sent[#sent + 1] = unwrap(raw)
+        ri = ri + 1
+        return replies[ri]
+      end,
+    })
+    t.eq(drv.gui_update({}), true)
+    t.eq(sent[3], "resync.done:9:save:err:missing_saveGame")
+    t.eq(drv.gui_update({}), true)
+  end)
+end
