@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -55,7 +56,62 @@ std::uint64_t fake_gmtime64(const std::int64_t*) {
   static std::array<std::int32_t, 9> tm{};
   return reinterpret_cast<std::uint64_t>(tm.data());
 }
-std::uint64_t fake_getenv(const char*) { return reinterpret_cast<std::uint64_t>(g_variable); }
+// The game's getenv wrapper: a std::string through a hidden pointer (rcx = result, rdx = the
+// name), here in the MSVC layout. The fake answers "VALUE".
+struct FakeString {
+  std::uint8_t buffer[16];
+  std::uint64_t size;
+  std::uint64_t capacity;
+};
+std::uint64_t fake_getenv(FakeString* result, const void*) {
+  std::memset(result, 0xCD, sizeof *result);
+  std::memcpy(result->buffer, g_variable, sizeof g_variable);
+  result->size = sizeof g_variable - 1;
+  result->capacity = 15;
+  return reinterpret_cast<std::uint64_t>(result);
+}
+
+struct Answer {
+  std::string text;
+  bool from_fake = false;
+};
+
+// os.getenv(key) as the game calls the wrapper; frees what a hook allocated on the heap.
+Answer call_getenv_in(std::span<std::byte> image, const std::string& key) {
+  FakeString name{};
+  if (key.size() <= 15) {
+    std::memcpy(name.buffer, key.c_str(), key.size() + 1);
+    name.capacity = 15;
+  } else {
+    const auto pointer = reinterpret_cast<std::uint64_t>(key.c_str());
+    std::memcpy(name.buffer, &pointer, sizeof pointer);
+    name.capacity = key.size();
+  }
+  name.size = key.size();
+  FakeString result;
+  std::memset(&result, 0xCD, sizeof result);
+  const auto returned = reinterpret_cast<std::uint64_t (*)(FakeString*, const void*)>(
+      image.data() + kOsGetenv)(&result, &name);
+  REQUIRE(returned == reinterpret_cast<std::uint64_t>(&result));
+  Answer answer;
+  if (result.capacity <= 15) {
+    answer.text.assign(reinterpret_cast<const char*>(result.buffer), result.size);
+  } else {
+    std::uint64_t pointer = 0;
+    std::memcpy(&pointer, result.buffer, sizeof pointer);
+    const auto* data = reinterpret_cast<const char*>(pointer);
+    answer.text.assign(data, result.size);
+    if (result.capacity + 1 >= 4096) {
+      void* block = nullptr;
+      std::memcpy(&block, data - sizeof(void*), sizeof(void*));
+      HeapFree(GetProcessHeap(), 0, block);
+    } else {
+      HeapFree(GetProcessHeap(), 0, const_cast<char*>(data));
+    }
+  }
+  answer.from_fake = (answer.text == g_variable);
+  return answer;
+}
 
 void frame(PeBuilder& pe, std::uint32_t entry, std::uint32_t site, std::uint32_t length,
            bool clear_rcx) {
@@ -144,24 +200,19 @@ TEST_CASE("resync_bridge shares single os.getenv hook cleanly with reseed and lu
   REQUIRE(active_save_bridge_channel() != nullptr);
   CHECK(os_getenv_ipc_route_count() == 2);
 
-  const auto call_getenv = [&](const char* arg) -> std::uint64_t {
-    return reinterpret_cast<std::uint64_t (*)(const char*)>(image.data() + kOsGetenv)(arg);
-  };
+  const auto call_getenv = [&](const std::string& arg) { return call_getenv_in(image, arg); };
 
-  // Inside a script callback: normal getenv returns 0 (PR 19), while BOTH cmd. and resync. work!
+  // Inside a script callback: normal getenv returns nil (an empty string, PR 19), while BOTH
+  // cmd. and resync. work!
   volatile std::uint64_t slot = kCallerReturn;
   os_time_enter_callback(1200, reinterpret_cast<std::uint64_t>(&slot), kCallerReturn);
-  CHECK(call_getenv("PATH") == 0);
+  CHECK(call_getenv("PATH").text.empty());
 
   const std::string cmd_req = wrap_lua_ipc_request("cmd.status");
-  const auto cmd_ptr = call_getenv(cmd_req.c_str());
-  REQUIRE(cmd_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(cmd_ptr)).starts_with("OK:pending=0"));
+  CHECK(call_getenv(cmd_req).text.starts_with("OK:pending=0"));
 
   const std::string hello_req = wrap_lua_ipc_request("resync.hello");
-  const auto hello_ptr = call_getenv(hello_req.c_str());
-  REQUIRE(hello_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(hello_ptr)) == "OK:1");
+  CHECK(call_getenv(hello_req).text == "OK:1");
   CHECK(active_save_bridge_channel()->lua_generation() == 1);
   os_time_leave_callback();
 
@@ -169,17 +220,15 @@ TEST_CASE("resync_bridge shares single os.getenv hook cleanly with reseed and lu
   deactivate_os_time();
   deactivate_lua_bridge();
   CHECK(os_getenv_ipc_route_count() == 1);
-  CHECK(call_getenv("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+  CHECK(call_getenv("PATH").from_fake);
   const auto poll_req = wrap_lua_ipc_request("resync.poll:1");
-  const auto poll_ptr = call_getenv(poll_req.c_str());
-  REQUIRE(poll_ptr != 0);
-  CHECK(std::string(reinterpret_cast<const char*>(poll_ptr)) == "NONE");
+  CHECK(call_getenv(poll_req).text == "NONE");
 
   // Final cleanup removes the shared os.getenv hook cleanly.
   deactivate_resync_bridge();
   CHECK(os_getenv_ipc_route_count() == 0);
   CHECK(active_save_provider() == nullptr);
-  CHECK(call_getenv("PATH") == reinterpret_cast<std::uint64_t>(g_variable));
+  CHECK(call_getenv("PATH").from_fake);
 
   std::filesystem::remove_all(save_dir, ec);
 }
