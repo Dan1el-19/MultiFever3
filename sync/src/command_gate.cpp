@@ -44,6 +44,12 @@ Verdict CommandGate::intercept(EntryPoint entry, const mf3::bridge::AddCall& cal
       return Verdict::PassToGame;
     }
 
+    if (type == mf3::bridge::kGameSaveType) {
+      const std::lock_guard lock(mutex_);
+      ++stats_.passed_local;
+      return Verdict::PassToGame;
+    }
+
     GateDrop drop{.type = type, .entry = entry};
     if (type == mf3::bridge::kUnknownType) {
       drop.reason = DropReason::UnknownType;

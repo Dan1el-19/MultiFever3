@@ -13,7 +13,7 @@
 --      `resync.loaded:<tid>:<load_nonce>:<new_gen>:<world_entity>:<update_count>:<tick_count>`.
 --
 -- [DO WERYFIKACJI W GRZE] exact callback signature of app.saveGame(name, cb, false, true)
--- and SaveGameId fields from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
+-- and the SaveGameId built from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
 
 local M = {}
 
@@ -92,7 +92,8 @@ end
 
 local function matches_save_name(entry, target)
   if entry == nil then return false end
-  local name = safe_get(entry, "saveGameName") or safe_get(entry, "name")
+  local name = safe_get(entry, "saveName") or safe_get(entry, "saveGameName") or
+    safe_get(entry, "name")
   if name == target then return true end
   local path = safe_get(entry, "path")
   if type(path) == "string" then
@@ -105,6 +106,17 @@ local function matches_save_name(entry, target)
     end
   end
   return false
+end
+
+-- app.findAllSavegames returns SaveGameInfo {size, timestamp, path, modId, saveName}, but
+-- app.loadGame takes a SaveGameId {path, saveGameName, saveGameNamespace} ([STAT] api/tealdef,
+-- build 40444; the game's behaviour is still [DO WERYFIKACJI W GRZE]).
+local function to_save_id(info, ns)
+  return {
+    path = safe_get(info, "path"),
+    saveGameName = safe_get(info, "saveName") or safe_get(info, "saveGameName"),
+    saveGameNamespace = ns,
+  }
 end
 
 local function find_save_id(app, save_name)
@@ -130,7 +142,7 @@ local function find_save_id(app, save_name)
     for i = 1, n do
       local item = safe_get(list, i)
       if matches_save_name(item, save_name) then
-        return item
+        return to_save_id(item, ns)
       end
     end
   else
@@ -141,7 +153,7 @@ local function find_save_id(app, save_name)
       return nil
     end)
     if ok_pairs and found ~= nil then
-      return found
+      return to_save_id(found, ns)
     end
   end
   return nil, "save_not_found"

@@ -3,7 +3,7 @@
 local function load_core()
   local ok, core = pcall(require, "mf3_resync_core")
   if ok and type(core) == "table" then return core end
-  ok, core = pcall(require, "mf3_resync_1::/mf3_resync_core")
+  ok, core = pcall(require, "mf3_resync_1::/mf3_resync_core.lua")
   if ok and type(core) == "table" then return core end
   pcall(print, "MF3RESYNC failed to require mf3_resync_core:", tostring(core))
   return nil

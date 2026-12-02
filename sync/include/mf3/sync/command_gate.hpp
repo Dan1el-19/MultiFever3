@@ -58,6 +58,7 @@ struct GateStats {
   std::uint64_t passed_passthrough = 0;
   std::uint64_t passed_simulation = 0;  // engine / script commands, not synchronised
   std::uint64_t passed_replay = 0;      // our own replay going through the hook again
+  std::uint64_t passed_local = 0;       // saving the game: local, not synchronised
   std::uint64_t intercepted = 0;
   std::uint64_t dropped = 0;
 };

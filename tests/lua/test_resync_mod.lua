@@ -79,12 +79,14 @@ return function(t)
     local replies = { "OK:1", "LOAD:7:mf3_resync_10_7:host:987654321", "OK" }
     local ri = 0
     local loaded_id = nil
-    local target_entry = { saveGameName = "mf3_resync_10_7", path = "save/mf3_resync_10_7.sav" }
+    -- SaveGameInfo as app.findAllSavegames returns it ([STAT] api/tealdef).
+    local target_entry = { saveName = "mf3_resync_10_7", path = "save/mf3_resync_10_7.sav",
+      size = 1, timestamp = 2, modId = "" }
     local fake_app = {
       SaveGameNamespace = { getSavegame = function() return "SAVEGAME" end },
       findAllSavegames = function(ns)
         t.eq(ns, "SAVEGAME")
-        return { { saveGameName = "other" }, target_entry }
+        return { { saveName = "other", path = "save/other.sav" }, target_entry }
       end,
       loadGame = function(id, flag)
         loaded_id = id
@@ -104,7 +106,10 @@ return function(t)
     t.eq(sent[1], "resync.hello")
     t.eq(sent[2], "resync.poll:1")
     t.eq(sent[3], "resync.load_begin:7:987654321:1")
-    t.eq(loaded_id, target_entry)
+    -- app.loadGame takes a SaveGameId, not the SaveGameInfo.
+    t.eq(loaded_id.path, "save/mf3_resync_10_7.sav")
+    t.eq(loaded_id.saveGameName, "mf3_resync_10_7")
+    t.eq(loaded_id.saveGameNamespace, "SAVEGAME")
     t.eq(drv.loading_tid, "7")
 
     -- Fresh Lua state after reload: hello returns CONFIRM challenge with C++ nonce.
@@ -140,7 +145,7 @@ return function(t)
   t.test("mf3_resync_core aborts loadGame if load_begin is rejected or save missing", function()
     local sent = {}
     local load_called = false
-    local target_entry = { saveGameName = "mf3_resync_10_8", path = "save/mf3_resync_10_8.sav" }
+    local target_entry = { saveName = "mf3_resync_10_8", path = "save/mf3_resync_10_8.sav" }
     local fake_app = {
       SaveGameNamespace = { getSavegame = function() return "SAVEGAME" end },
       findAllSavegames = function() return { target_entry } end,
