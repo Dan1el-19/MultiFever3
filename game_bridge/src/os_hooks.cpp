@@ -156,8 +156,23 @@ Action apply(safetyhook::Context& context, [[maybe_unused]] std::uint64_t counte
     context.rax = gmtime(reinterpret_cast<const std::int64_t*>(context.rcx));
     return Action::Replace;
   } else {
-    // The getenv wrapper: no variable (a null pointer, which Lua turns into nil).
-    context.rax = 0;
+    // The getenv wrapper returns a std::string through a hidden pointer ([STAT] build 40444,
+    // PR 19 in-game test: rcx = result, rdx = const std::string* with the name). No
+    // variable = an empty MSVC std::string (32 bytes: SSO buffer of 16, size at +0x10,
+    // capacity at +0x18), which os.getenv turns into nil. The result must be written, or
+    // the destructor of the uninitialized string takes the game down.
+    struct EmptyMsvcString {
+      std::uint8_t buffer[16];
+      std::uint64_t size;
+      std::uint64_t capacity;
+    };
+    static_assert(sizeof(EmptyMsvcString) == 32);
+    constexpr EmptyMsvcString kEmpty{.buffer = {}, .size = 0, .capacity = 15};
+    if (!write_memory(context.rcx, &kEmpty, sizeof kEmpty)) {
+      shared.failed.fetch_add(1);
+      return Action::Pass;
+    }
+    context.rax = context.rcx;
     return Action::Replace;
   }
 }

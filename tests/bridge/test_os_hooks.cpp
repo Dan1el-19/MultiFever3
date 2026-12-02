@@ -66,7 +66,20 @@ std::uint64_t fake_gmtime64(const std::int64_t* time) {
   g_gm.year = 2;  // "UTC"
   return reinterpret_cast<std::uint64_t>(&g_gm);
 }
-std::uint64_t fake_getenv(const char*) { return reinterpret_cast<std::uint64_t>(g_variable); }
+// The game's getenv wrapper: a std::string through a hidden pointer (rcx = result,
+// rdx = the name). Here a non-empty "string": size 5 at +0x10.
+struct FakeString {
+  std::uint8_t buffer[16];
+  std::uint64_t size;
+  std::uint64_t capacity;
+};
+std::uint64_t fake_getenv(FakeString* result, const void*) {
+  std::memset(result, 0xCD, sizeof *result);
+  std::memcpy(result->buffer, g_variable, sizeof g_variable);
+  result->size = sizeof g_variable - 1;
+  result->capacity = 15;
+  return reinterpret_cast<std::uint64_t>(result);
+}
 
 // A function that is one call: `sub rsp, 0x28`, optionally `xor ecx, ecx` (a null
 // argument), nops up to the call instruction (already there), then `add rsp, 0x28; ret`.
@@ -134,7 +147,9 @@ struct Module {
   std::uint64_t local_time(const std::int64_t* time) const {
     return function<std::uint64_t (*)(const std::int64_t*)>(kLocalTime)(time);
   }
-  std::uint64_t getenv() const { return function<std::uint64_t (*)()>(kOsGetenv)(); }
+  std::uint64_t getenv(FakeString* result) const {
+    return function<std::uint64_t (*)(FakeString*, const void*)>(kOsGetenv)(result, "NAME");
+  }
 };
 
 }  // namespace
@@ -208,7 +223,9 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     CHECK(module.date_time() == static_cast<std::uint64_t>(kRealTime));
     CivilTime time;
     CHECK(module.mktime(&time) == kRealMktime);
-    CHECK(module.getenv() == reinterpret_cast<std::uint64_t>(g_variable));
+    FakeString outside_result{};
+    CHECK(module.getenv(&outside_result) == reinterpret_cast<std::uint64_t>(&outside_result));
+    CHECK(outside_result.size == 5);
     const std::int64_t now = 5;
     CHECK(module.local_time(&now) == reinterpret_cast<std::uint64_t>(&g_local));
     const auto after = os_time_counts();
@@ -223,7 +240,13 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     CHECK(module.clock() == static_cast<std::uint64_t>(mf3::bridge::game_clock_ticks(kCounter)));
     CHECK(module.time() == static_cast<std::uint64_t>(mf3::bridge::game_unix_time(kCounter)));
     CHECK(module.date_time() == static_cast<std::uint64_t>(mf3::bridge::game_unix_time(kCounter)));
-    CHECK(module.getenv() == 0);
+    // os.getenv: an empty std::string is written to the hidden result (Lua: nil).
+    FakeString inside_result;
+    std::memset(&inside_result, 0xCD, sizeof inside_result);
+    CHECK(module.getenv(&inside_result) == reinterpret_cast<std::uint64_t>(&inside_result));
+    CHECK(inside_result.size == 0);
+    CHECK(inside_result.capacity == 15);
+    CHECK(inside_result.buffer[0] == 0);
 
     // os.time{...}: read as UTC and normalized in the table's memory.
     CivilTime table{.sec = 0, .min = 0, .hour = 12, .mday = 32, .mon = 0, .year = 124};
@@ -288,7 +311,9 @@ TEST_CASE("the hooks replace the calls inside script callbacks and nothing else"
     os_time_leave_callback();
 
     CHECK(module.clock() == kRealClock);
-    CHECK(module.getenv() == reinterpret_cast<std::uint64_t>(g_variable));
+    FakeString after_result{};
+    CHECK(module.getenv(&after_result) == reinterpret_cast<std::uint64_t>(&after_result));
+    CHECK(after_result.size == 5);
   }
 
   SECTION("a callback that has returned is not live") {
