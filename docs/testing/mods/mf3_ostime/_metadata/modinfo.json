@@ -1,0 +1,14 @@
+{
+    "name": "MF3 os.time Probe",
+    "summary": "Read-only probe of os.time/os.clock/os.date/os.getenv for MultiFever3 (writes MF3OSTIME lines to stdout.txt).",
+    "description": "Read-only. Prints what the Lua os library returns in game scripts. Does not change the game.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

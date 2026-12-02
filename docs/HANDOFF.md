@@ -1,5 +1,7 @@
 # MultiFever3: dokument przekazania pracy
 
+> **CZĘŚCIOWO NIEAKTUALNY (stan z 2026-12-01 rano).** Aktualny stan, otwarte PR i kolejność dalszych kroków: [`STATUS.md`](STATUS.md); decyzje z uzasadnieniami: [`DECISIONS.md`](DECISIONS.md). Nieaktualne w tym pliku: §2 (tabela PR kończy się na #4; teraz PR 1-21, patrz STATUS), §4 (plan etapów 1-6, zastąpiony sekcją 4 w STATUS), §8 (kolejne kroki). Wciąż trafne: §1 (cel, zasady), §3 (historia decyzji i uproszczeń), §5.1-5.3 (plan spike'a, archiwalnie), §6 (ryzyka), §7 (build).
+
 Stan na 2026-12-01. Dokument ma pozwolić nowej osobie (lub nowej sesji agenta) przejąć projekt bez dostępu do wcześniejszych rozmów. Czytaj razem z `AGENTS.md` (zasady), `ENTRY.md` (mapa), `docs/ARCHITECTURE.md` i `docs/PROTOCOL.md` (specyfikacja v1). Fakty niepotwierdzone są oznaczone **[DO WERYFIKACJI]**.
 
 ## 1. Cel i zasady

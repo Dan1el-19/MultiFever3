@@ -8,7 +8,7 @@ Status: v1 (uproszczone MVP). Zastępuje oryginalną specyfikację "v1.0-frozen"
 - Język natywny: **C++23**. Rust rozważony i odrzucony.
 - `core/` jest przenośne (MSVC, Clang, GCC) i budowane/testowane w chmurze (Linux + Windows). `game_bridge/` i `proxy/` są tylko dla Windows x64.
 - Reżim prawny: clean-room. Zakaz kopiowania i parafrazowania kodu `MPFever` (GPL-3.0), `SwiftFever`, `FeverLink3` w całości, bez wyjątku wersji. Dozwolone źródła: ten kod, oficjalne definicje typów gry (`base/tealdef`, `api/tealdef`), oficjalna dokumentacja, własne wyniki spike'u.
-- Licencja repo: obecnie GPL-3.0 (plik `LICENSE`, ustawiony przy tworzeniu repo). Oryginalna spec zakładała własną licencję autora. Decyzja otwarta, nie zmieniać bez polecenia właściciela.
+- Licencja repo: obecnie GPL-3.0 (plik `LICENSE`, ustawiony przy tworzeniu repo). Oryginalna spec zakładała własną licencję autora. Obowiązuje GPL-3.0; finalność do potwierdzenia (`docs/DECISIONS.md` D-03), nie zmieniać bez polecenia właściciela.
 - Zależności: wyłącznie permisywne (BSL-1.0, MIT, BSD, Apache-2.0). Wersje i licencje: `THIRD_PARTY_LICENSES.txt`.
 
 ## 2. Decyzje v1
@@ -103,9 +103,9 @@ Przy rozbieżności host zapisuje: dziennik komend z ostatnich N ticków i sumy 
 
 ## 6. Build i weryfikacja
 
-- Presety CMake: `core-test` (Linux/Windows, bez gry), `win64-debug`, `win64-relwithdebinfo` (kompilacja `game_bridge`/`proxy` na Windows).
+- Presety CMake (`CMakePresets.json`): `linux-clang` (z clang-tidy), `linux-gcc`, `windows-msvc`, `windows-mingw`. (Wcześniejsze nazwy `core-test`, `win64-debug`, `win64-relwithdebinfo` z pierwszej wersji tego dokumentu są nieaktualne.)
 - Zależności przez vcpkg w trybie manifestu (`vcpkg.json`, baseline przypięty).
-- CI w GitHub Actions: Linux (clang i gcc) oraz Windows (MSVC), `core-test` + `ctest`. Praca i buildy odbywają się w chmurze. Testów w uruchomionej grze (2 instancje) nie da się wykonać w chmurze: wymagają Windows z grą.
+- CI w GitHub Actions: Linux (clang i gcc) oraz Windows (MSVC), `ctest` na każdym presecie. Do 2026-12-01 praca i buildy odbywały się w chmurze; od tej pory właściciel pracuje w lokalnych sesjach (`docs/STATUS.md` §6), ale CI pozostaje bramką dla merge. Testów w uruchomionej grze (2 instancje) nie da się wykonać w chmurze: wymagają Windows z grą.
 - Wersje narzędzi i obrazów runnerów: `AGENTS.md` §4.
 
 ## 7. Fazy i DoD

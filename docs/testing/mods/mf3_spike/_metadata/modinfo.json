@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Spike Probe",
+    "summary": "Read-only Lua sandbox probe for MultiFever3 (writes MF3PROBE lines to stdout.txt).",
+    "description": "Read-only probe. Prints information about the script sandbox to stdout.txt. Does not change the game.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

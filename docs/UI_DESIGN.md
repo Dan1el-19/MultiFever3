@@ -7,7 +7,7 @@ Status: szkic przed testem w grze. Oznaczenia: **[GRA]** zaobserwowane w grze, *
 - `ModEntryPointExtension` jest montowany w `gui/main/game.tl` (ok. linii 624-637) wewnątrz `EntryPoints` z `meta = { class = "invisible" }` (`visibility = "none"`). **[STAT]**
 - Rozszerzenie nie rysuje się samo: otwiera okno przez `game_react_globals.getDefaultWindowApi().addSingletonWindow(...)`. **[STAT]**
 - W `gui/menu/main_menu.tl` tego punktu nie ma: wtyczka działa tylko po wejściu do gry, nie w menu głównym. **[STAT]**
-- Zasób wtyczki: `type = "react-plugin ::ModEntryPointExtension"`; okno to `builtin.Window`. Próbka `mf3_ui_probe` jest przygotowana, ale nie uruchomiona w grze (część C czeka).
+- Zasób wtyczki: `type = "react-plugin ::ModEntryPointExtension"`; okno to `builtin.Window`. Próbka `mf3_ui_probe`: części A i B (odczyt plików gry, zbudowanie moda) wykonane, mod zainstalowany w grze Daniela; **część C (panel w grze) nie uruchomiona** (plan: `docs/testing/README.md`).
 
 ## 2. Skutek: gdzie jest UI
 
