@@ -282,13 +282,21 @@ class FakeSaveProvider final : public ISaveProvider {
     bool corrupt_client_loaded_hash = false;
     bool fail_capture = false;
     bool fail_load = false;
+    // Host-side failure injection (all default to "works").
+    int fail_capture_times = 0;       // first N begin_capture calls fail
+    int fail_poll_capture_times = 0;  // first N poll_capture calls fail
+    bool stall_capture = false;       // poll_capture never completes
+    bool fail_begin_host_load = false;
+    bool fail_poll_host_load = false;
+    int host_load_polls = 0;  // poll_host_load returns "loading" this many times
+    bool stall_host_load = false;
   };
 
   explicit FakeSaveProvider(FakeWorld& world) : world_(world) {}
   FakeSaveProvider(FakeWorld& world, const Options& opts) : world_(world), opts_(opts) {}
 
   Result<void> begin_capture(std::uint64_t transfer_id, Tick suggested_tick, WorldNonce) override {
-    if (opts_.fail_capture) {
+    if (opts_.fail_capture || begin_capture_calls++ < opts_.fail_capture_times) {
       return fail(Errc::BadValue);
     }
     ++capture_count;
@@ -310,11 +318,42 @@ class FakeSaveProvider final : public ISaveProvider {
     if (it == snapshots_.end()) {
       return fail(Errc::NotFound);
     }
+    if (poll_capture_calls++ < opts_.fail_poll_capture_times) {
+      return fail(Errc::BadValue);
+    }
+    if (opts_.stall_capture) {
+      return std::optional<SaveMetadata>(std::nullopt);
+    }
     if (it->second.remaining_polls > 0) {
       --it->second.remaining_polls;
       return std::optional<SaveMetadata>(std::nullopt);
     }
     return std::optional<SaveMetadata>(it->second.meta);
+  }
+
+  Result<void> begin_host_load(std::uint64_t, const SaveMetadata&, WorldNonce nonce) override {
+    ++host_load_begin_count;
+    host_load_nonce = nonce;
+    if (opts_.fail_begin_host_load) {
+      return fail(Errc::BadValue);
+    }
+    host_load_polls_left_ = opts_.host_load_polls;
+    return {};
+  }
+
+  Result<std::optional<Hash256>> poll_host_load(std::uint64_t, const SaveMetadata& meta) override {
+    ++host_load_poll_count;
+    if (opts_.fail_poll_host_load) {
+      return fail(Errc::BadValue);
+    }
+    if (opts_.stall_host_load || host_load_polls_left_ > 0) {
+      if (host_load_polls_left_ > 0) {
+        --host_load_polls_left_;
+      }
+      return std::optional<Hash256>(std::nullopt);
+    }
+    host_load_done = true;
+    return std::optional<Hash256>(meta.save_sha256);
   }
 
   Result<std::unique_ptr<ISaveReader>> open_reader(std::uint64_t transfer_id) override {
@@ -343,8 +382,15 @@ class FakeSaveProvider final : public ISaveProvider {
   std::size_t release_count = 0;
   std::size_t aborted_count = 0;
   std::size_t loaded_count = 0;
+  int begin_capture_calls = 0;
+  int poll_capture_calls = 0;
+  std::size_t host_load_begin_count = 0;
+  std::size_t host_load_poll_count = 0;
+  WorldNonce host_load_nonce = 0;
+  bool host_load_done = false;
 
  private:
+  int host_load_polls_left_ = 0;
   struct Snapshot {
     int remaining_polls = 0;
     std::shared_ptr<const Bytes> bytes;
@@ -1565,4 +1611,417 @@ TEST_CASE("ResyncAbort from the host is honoured in Running state", "[net][resyn
   REQUIRE(saw_failed);
   REQUIRE(disc.has_value());
   REQUIRE(*disc == DisconnectReason::ResyncTooLarge);
+}
+
+// ---- Host-side resync: host load stage and unified failure policy ----------------------------
+
+namespace {
+
+// In-memory session with one host and N clients, resync started manually via start_resync().
+struct HostRig {
+  InMemoryNetwork net;
+  HostConfig hcfg;
+  FakeWorld host_world;
+  std::unique_ptr<FakeSaveProvider> host_provider;
+  std::unique_ptr<LockstepHost> host;
+  std::vector<FakeWorld> client_worlds;
+  std::vector<std::unique_ptr<FakeSaveProvider>> client_providers;
+  std::vector<std::unique_ptr<LockstepClient>> client_owners;
+  std::vector<LockstepClient*> clients;
+  std::vector<HostEvent> host_events;  // everything the host reported so far
+
+  HostRig(HostConfig cfg, const FakeSaveProvider::Options& host_opts, std::size_t num_clients = 1,
+          bool with_sha = false)
+      : hcfg(std::move(cfg)) {
+    host_provider = std::make_unique<FakeSaveProvider>(host_world, host_opts);
+    host = std::make_unique<LockstepHost>(hcfg, host_provider.get(),
+                                          with_sha ? &host_provider->sha : nullptr);
+    client_worlds.resize(num_clients);
+    for (std::size_t i = 0; i < num_clients; ++i) {
+      auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 5});
+      REQUIRE(host->accept_connection(std::move(hs), net.now_ms()).has_value());
+      client_providers.push_back(std::make_unique<FakeSaveProvider>(
+          client_worlds[i],
+          FakeSaveProvider::Options{.save_size_bytes = host_opts.save_size_bytes}));
+      auto c = std::make_unique<LockstepClient>(
+          std::move(cs), make_client_config("Peer" + std::to_string(i + 1)),
+          client_providers.back().get(), &client_providers.back()->sha);
+      REQUIRE(c->start(net.now_ms()).has_value());
+      clients.push_back(c.get());
+      client_owners.push_back(std::move(c));
+    }
+    handshake_mem(net, *host, clients, hcfg.save_sha256);
+    drain();
+  }
+
+  void drain() {
+    for (auto& ev : host->take_events()) {
+      host_events.push_back(std::move(ev));
+    }
+  }
+
+  void pump(int iterations, TimeMs step_ms = 10) {
+    for (int i = 0; i < iterations; ++i) {
+      pump_mem(net, *host, clients, step_ms);
+      drain();
+    }
+  }
+
+  template <class Pred>
+  bool pump_until(Pred pred, int max_iterations = 600, TimeMs step_ms = 10) {
+    for (int i = 0; i < max_iterations; ++i) {
+      if (pred()) {
+        return true;
+      }
+      pump(1, step_ms);
+    }
+    return pred();
+  }
+
+  template <class T>
+  [[nodiscard]] std::vector<T> events_of() const {
+    std::vector<T> out;
+    for (const auto& ev : host_events) {
+      if (const auto* e = std::get_if<T>(&ev)) {
+        out.push_back(*e);
+      }
+    }
+    return out;
+  }
+
+  [[nodiscard]] bool all_clients_running() const {
+    return std::all_of(clients.begin(), clients.end(),
+                       [](const LockstepClient* c) { return c->state() == ClientState::Running; });
+  }
+  // Host reported completion and every client is back in Running (clients stay Running while
+  // the host retries, so all_clients_running() alone says nothing).
+  [[nodiscard]] bool resync_done() const {
+    return !events_of<HostResyncCompleted>().empty() && all_clients_running();
+  }
+  [[nodiscard]] bool all_clients_disconnected() const {
+    return std::all_of(clients.begin(), clients.end(), [](const LockstepClient* c) {
+      return c->state() == ClientState::Disconnected;
+    });
+  }
+};
+
+std::optional<DisconnectReason> client_disconnect_reason(LockstepClient& c) {
+  std::optional<DisconnectReason> out;
+  for (const auto& ev : c.take_events()) {
+    if (const auto* d = std::get_if<ClientDisconnected>(&ev)) {
+      out = d->reason;
+    }
+  }
+  return out;
+}
+
+HostConfig make_fast_host_config() {
+  HostConfig cfg = make_host_config();
+  cfg.resync_retry_delay_ms = 100;
+  return cfg;
+}
+
+}  // namespace
+
+TEST_CASE("host loads the snapshot into its own game before SESSION_START", "[net][resync][host]") {
+  HostConfig cfg = make_fast_host_config();
+  cfg.heartbeat_interval_ms = 100;
+  HostRig rig(cfg, {.save_size_bytes = 2048, .host_load_polls = 60});
+
+  const auto tid = rig.host->start_resync(rig.net.now_ms());
+  REQUIRE(tid.has_value());
+  REQUIRE(rig.pump_until([&] { return rig.host_provider->host_load_begin_count == 1; }));
+
+  // The host load has begun: clients already hold the save but must not run yet.
+  const std::uint64_t pongs_before = rig.host->heartbeat_pongs_received();
+  rig.pump(20);
+  REQUIRE(rig.host->resync_in_progress());
+  REQUIRE_FALSE(rig.host->can_advance_tick());
+  REQUIRE_FALSE(rig.host_provider->host_load_done);
+  REQUIRE(rig.clients[0]->state() == ClientState::WaitingStart);
+  REQUIRE(rig.client_providers[0]->loaded_count == 1);
+  REQUIRE(rig.events_of<HostResyncCompleted>().empty());
+  REQUIRE(rig.host->nonce() == 1001);  // not switched before the load finished
+
+  REQUIRE(rig.pump_until([&] { return rig.resync_done(); }));
+  // Heartbeats kept flowing while the host was loading.
+  REQUIRE(rig.host->heartbeat_pongs_received() > pongs_before);
+  REQUIRE(rig.host_provider->host_load_done);
+  REQUIRE(rig.host_provider->host_load_nonce == 1002);
+  REQUIRE(rig.host_provider->host_load_poll_count > 60);
+  REQUIRE_FALSE(rig.host->resync_in_progress());
+  REQUIRE_FALSE(rig.host->halted());
+  REQUIRE(rig.host->can_advance_tick());
+  REQUIRE(rig.host->nonce() == 1002);
+
+  const auto done = rig.events_of<HostResyncCompleted>();
+  REQUIRE(done.size() == 1);
+  REQUIRE(done[0].transfer_id == *tid);
+  REQUIRE(done[0].new_world_session_nonce == 1002);
+  REQUIRE(done[0].ready_clients == 1);
+  REQUIRE(rig.events_of<HostResyncAborted>().empty());
+  REQUIRE(rig.host_provider->release_count == 1);
+}
+
+TEST_CASE("host load failure and timeout abort the resync for good", "[net][resync][host]") {
+  SECTION("begin_host_load fails") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_begin_host_load = true});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);  // clients were already told: no retry
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncFailed);
+    REQUIRE(aborted[0].attempt == 1);
+    REQUIRE_FALSE(aborted[0].will_retry);
+    REQUIRE(rig.events_of<HostResyncCompleted>().empty());
+    REQUIRE(rig.host_provider->host_load_poll_count == 0);
+    REQUIRE(rig.host_provider->release_count == 1);
+    REQUIRE_FALSE(rig.host->resync_in_progress());
+    REQUIRE_FALSE(rig.host->can_advance_tick());
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("poll_host_load fails") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_poll_host_load = true});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncFailed);
+    REQUIRE_FALSE(aborted[0].will_retry);
+    REQUIRE(rig.host_provider->release_count == 1);
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("host load times out after resync_load_timeout_ms") {
+    HostConfig cfg = make_fast_host_config();
+    cfg.resync_load_timeout_ms = 500;
+    HostRig rig(cfg, {.save_size_bytes = 1024, .stall_host_load = true});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host_provider->host_load_begin_count == 1; }));
+    const TimeMs load_started = rig.net.now_ms();
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }, 400));
+    REQUIRE(rig.net.now_ms() - load_started >= 500);
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncTimeout);
+    REQUIRE_FALSE(aborted[0].will_retry);
+    // The client is told ResyncFailed (the host is at fault), not ResyncTimeout.
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+}
+
+TEST_CASE("host capture failure is retried once, then clients get ResyncFailed and the host halts",
+          "[net][resync][host]") {
+  SECTION("begin_capture fails once: second attempt succeeds with a new transfer_id") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_capture_times = 1});
+    const auto tid = rig.host->start_resync(rig.net.now_ms());
+    REQUIRE(tid.has_value());  // retry pending: the resync is still in progress
+    REQUIRE(rig.host->resync_in_progress());
+    REQUIRE_FALSE(rig.host->halted());
+    REQUIRE(rig.pump_until([&] { return rig.resync_done(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);
+    REQUIRE(aborted[0].transfer_id == *tid);
+    REQUIRE(aborted[0].attempt == 1);
+    REQUIRE(aborted[0].will_retry);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncFailed);
+
+    const auto done = rig.events_of<HostResyncCompleted>();
+    REQUIRE(done.size() == 1);
+    REQUIRE(done[0].transfer_id != *tid);
+    REQUIRE(done[0].ready_clients == 1);
+    REQUIRE_FALSE(rig.host->halted());
+    REQUIRE(rig.host->nonce() == 1002);
+    REQUIRE(rig.host_provider->capture_count == 1);
+    REQUIRE(rig.client_worlds[0] == rig.host_world);
+  }
+
+  SECTION("begin_capture fails twice: DISCONNECT(ResyncFailed), halted, HELLO rejected") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_capture = true});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 2);
+    REQUIRE(aborted[0].attempt == 1);
+    REQUIRE(aborted[0].will_retry);
+    REQUIRE(aborted[1].attempt == 2);
+    REQUIRE_FALSE(aborted[1].will_retry);
+    REQUIRE(aborted[1].transfer_id != aborted[0].transfer_id);
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+    REQUIRE_FALSE(rig.host->resync_in_progress());
+    REQUIRE_FALSE(rig.host->can_advance_tick());
+    REQUIRE(rig.events_of<HostResyncCompleted>().empty());
+
+    // A new HELLO is refused while halted.
+    auto [cs, hs] = rig.net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    REQUIRE(rig.host->accept_connection(std::move(hs), rig.net.now_ms()).has_value());
+    FakeWorld late_world;
+    FakeSaveProvider late_provider(late_world, {.save_size_bytes = 1024});
+    LockstepClient late(std::move(cs), make_client_config("Late"), &late_provider,
+                        &late_provider.sha);
+    REQUIRE(late.start(rig.net.now_ms()).has_value());
+    std::vector<LockstepClient*> late_clients = {&late};
+    for (int i = 0; i < 20 && late.state() != ClientState::Rejected; ++i) {
+      pump_mem(rig.net, *rig.host, late_clients, 10);
+    }
+    REQUIRE(late.state() == ClientState::Rejected);
+    bool saw_reject = false;
+    for (const auto& ev : late.take_events()) {
+      if (const auto* r = std::get_if<ClientHandshakeRejected>(&ev)) {
+        REQUIRE(r->reason == RejectReason::FailClosed);
+        saw_reject = true;
+      }
+    }
+    REQUIRE(saw_reject);
+  }
+
+  SECTION("resync_max_attempts = 1: begin_capture failure is final and start_resync fails") {
+    HostConfig cfg = make_fast_host_config();
+    cfg.resync_max_attempts = 1;
+    HostRig rig(cfg, {.save_size_bytes = 1024, .fail_capture = true});
+    const auto res = rig.host->start_resync(rig.net.now_ms());
+    REQUIRE_FALSE(res.has_value());
+    REQUIRE(rig.host->halted());
+    REQUIRE_FALSE(rig.host->resync_in_progress());
+    rig.drain();
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);
+    REQUIRE_FALSE(aborted[0].will_retry);
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("poll_capture fails once: retried, resync completes") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_poll_capture_times = 1});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.resync_done(); }));
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);
+    REQUIRE(aborted[0].will_retry);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncFailed);
+    REQUIRE(rig.events_of<HostResyncCompleted>().size() == 1);
+    REQUIRE(rig.host_provider->release_count == 2);  // failed snapshot + the final one
+  }
+
+  SECTION("poll_capture keeps failing: final abort") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024, .fail_poll_capture_times = 99});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+    REQUIRE(rig.events_of<HostResyncAborted>().size() == 2);
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("capture timeout is retried, then final; clients get ResyncFailed not ResyncTimeout") {
+    HostConfig cfg = make_fast_host_config();
+    cfg.resync_capture_timeout_ms = 300;
+    HostRig rig(cfg, {.save_size_bytes = 1024, .stall_capture = true});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }, 800));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 2);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncTimeout);
+    REQUIRE(aborted[0].will_retry);
+    REQUIRE(aborted[1].reason == DisconnectReason::ResyncTimeout);
+    REQUIRE_FALSE(aborted[1].will_retry);
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("captured save above max_resync_save_bytes") {
+    HostConfig cfg = make_fast_host_config();
+    cfg.max_resync_save_bytes = 512;
+    HostRig rig(cfg, {.save_size_bytes = 1024});
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 2);
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncTooLarge);
+    REQUIRE(aborted[1].reason == DisconnectReason::ResyncTooLarge);
+    REQUIRE_FALSE(aborted[1].will_retry);
+    REQUIRE(client_disconnect_reason(*rig.clients[0]) == DisconnectReason::ResyncFailed);
+  }
+
+  SECTION("a failure of one client only drops that client (no host abort)") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024}, 2);
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    rig.clients[1]->disconnect(DisconnectReason::Normal);
+    REQUIRE(rig.pump_until([&] {
+      return !rig.events_of<HostResyncCompleted>().empty() &&
+             rig.clients[0]->state() == ClientState::Running;
+    }));
+    REQUIRE(rig.events_of<HostResyncAborted>().empty());
+    REQUIRE_FALSE(rig.host->halted());
+    REQUIRE(rig.events_of<HostResyncCompleted>().size() == 1);
+  }
+}
+
+TEST_CASE("HostResyncCompleted reports commands dropped by the reset", "[net][resync][host]") {
+  HostRig rig(make_fast_host_config(), {.save_size_bytes = 1024});
+  REQUIRE(rig.host->submit_local_command(1, make_build_cmd(1)).has_value());
+  const auto sub = rig.clients[0]->submit_command(1, make_build_cmd(2));
+  REQUIRE(sub.has_value());
+  rig.pump(6);  // host receives and accepts the client command (CmdAck accepted)
+  bool acked = false;
+  for (const auto& ev : rig.clients[0]->take_events()) {
+    if (const auto* a = std::get_if<ClientCommandAcked>(&ev)) {
+      REQUIRE(a->accepted);
+      acked = true;
+    }
+  }
+  REQUIRE(acked);
+
+  REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.resync_done(); }));
+  const auto done = rig.events_of<HostResyncCompleted>();
+  REQUIRE(done.size() == 1);
+  REQUIRE(done[0].dropped_commands == 2);
+}
+
+TEST_CASE("host verifies the snapshot SHA-256 read by the first reader", "[net][resync][host]") {
+  SECTION("wrong declared hash: host aborts before RESYNC_END, client never loads") {
+    HostRig rig(make_fast_host_config(),
+                {.save_size_bytes = 4096, .corrupt_host_declared_hash = true}, 1, true);
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.host->halted(); }));
+    REQUIRE(rig.pump_until([&] { return rig.all_clients_disconnected(); }));
+
+    const auto aborted = rig.events_of<HostResyncAborted>();
+    REQUIRE(aborted.size() == 1);  // clients already got RESYNC_START: no retry
+    REQUIRE(aborted[0].reason == DisconnectReason::ResyncHashMismatch);
+    REQUIRE_FALSE(aborted[0].will_retry);
+    REQUIRE(rig.client_providers[0]->loaded_count == 0);
+    REQUIRE(rig.client_providers[0]->aborted_count == 1);  // writer aborted, never began load
+    REQUIRE(rig.events_of<HostResyncCompleted>().empty());
+    REQUIRE(rig.events_of<HostResyncClientReady>().empty());
+    bool saw_completed = false;
+    for (const auto& ev : rig.clients[0]->take_events()) {
+      if (std::holds_alternative<ClientResyncCompleted>(ev)) {
+        saw_completed = true;
+      }
+    }
+    REQUIRE_FALSE(saw_completed);
+    REQUIRE(rig.host_provider->release_count == 1);
+  }
+
+  SECTION("correct hash: resync completes normally") {
+    HostRig rig(make_fast_host_config(), {.save_size_bytes = 4096}, 2, true);
+    REQUIRE(rig.host->start_resync(rig.net.now_ms()).has_value());
+    REQUIRE(rig.pump_until([&] { return rig.resync_done(); }));
+    REQUIRE(rig.events_of<HostResyncAborted>().empty());
+    REQUIRE(rig.events_of<HostResyncCompleted>().size() == 1);
+    REQUIRE_FALSE(rig.host->halted());
+  }
 }

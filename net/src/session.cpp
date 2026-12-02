@@ -77,6 +77,7 @@ HostConfig sanitize_host_config(HostConfig cfg) noexcept {
                  mf3::core::kMaxResyncCompressionLevel);
   cfg.resync_max_chunks_per_poll = std::max<std::uint32_t>(1, cfg.resync_max_chunks_per_poll);
   cfg.resync_send_high_water_bytes = std::max<std::size_t>(1, cfg.resync_send_high_water_bytes);
+  cfg.resync_max_attempts = std::max<std::uint32_t>(1, cfg.resync_max_attempts);
   return cfg;
 }
 
@@ -101,6 +102,8 @@ struct LockstepHost::ActiveResyncState {
   enum class Stage : std::uint8_t {
     Capturing,
     Transferring,
+    HostLoading,  // all clients ready, host loads the snapshot into its own game
+    RetryWait,    // attempt failed on the host side, waiting before the next attempt
   };
 
   struct PeerStream {
@@ -114,9 +117,18 @@ struct LockstepHost::ActiveResyncState {
     std::uint64_t uncompressed_read = 0;
     std::uint64_t compressed_sent = 0;
     TimeMs last_progress_ms = 0;
+    // Streaming SHA-256 of the bytes read (first reader only, when an ISha256 is attached).
+    std::unique_ptr<mf3::core::ISha256Stream> sha;
   };
 
   std::uint64_t transfer_id = 0;
+  std::uint32_t attempt = 1;
+  // True once any client was sent RESYNC_START in this attempt: a retry is then impossible
+  // (clients treat RESYNC_ABORT as final).
+  bool clients_notified = false;
+  bool sha_assigned = false;
+  TimeMs retry_at_ms = 0;
+  TimeMs host_load_started_ms = 0;
   WorldNonce old_nonce = 0;
   WorldNonce new_nonce = 0;
   Stage stage = Stage::Capturing;
@@ -179,11 +191,16 @@ Result<void> validate_host_config(const HostConfig& config) noexcept {
 LockstepHost::LockstepHost(HostConfig config) : LockstepHost(config, nullptr) {}
 
 LockstepHost::LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider)
+    : LockstepHost(config, save_provider, nullptr) {}
+
+LockstepHost::LockstepHost(HostConfig config, mf3::core::ISaveProvider* save_provider,
+                           const mf3::core::ISha256* sha256)
     : cfg_(sanitize_host_config(config)),
       sequencer_(cfg_.world_session_nonce, cfg_.start_tick, make_sequencer_config(cfg_)),
       pacer_(cfg_.world_session_nonce, cfg_.max_lead_ticks),
       desync_(cfg_.world_session_nonce, make_desync_window(cfg_)),
-      save_provider_(save_provider) {}
+      save_provider_(save_provider),
+      sha256_(sha256) {}
 
 LockstepHost::~LockstepHost() {
   if (active_resync_ != nullptr && save_provider_ != nullptr) {
@@ -207,7 +224,7 @@ HostHandshakeConfig LockstepHost::handshake_config() const noexcept {
   hc.mod_set_sha256 = cfg_.mod_set_sha256;
   hc.save_sha256 = cfg_.save_sha256;
   hc.max_clients = cfg_.max_clients;
-  hc.fail_closed = cfg_.fail_closed;
+  hc.fail_closed = cfg_.fail_closed || halted_;
   hc.session_in_progress =
       session_started_ || sequencer_.next_tick() > cfg_.start_tick || resync_in_progress();
   return hc;
@@ -812,7 +829,8 @@ Result<Tick> LockstepHost::set_speed(std::uint8_t speed) {
 }
 
 bool LockstepHost::can_advance_tick() const noexcept {
-  return !desync_detected_ && !resync_in_progress() && pacer_.can_emit(sequencer_.next_tick());
+  return !desync_detected_ && !halted_ && !resync_in_progress() &&
+         pacer_.can_emit(sequencer_.next_tick());
 }
 
 Result<TickBundle> LockstepHost::advance_tick() {
@@ -855,7 +873,6 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
     return fail(Errc::OutOfOrder);
   }
 
-  const std::uint64_t tid = next_transfer_id_++;
   const WorldNonce old_nonce = sequencer_.nonce();
   WorldNonce new_nonce = old_nonce + 1;
   if (new_nonce == 0) {
@@ -864,23 +881,37 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
 
   session_started_ = true;
   resync_pending_start_ = false;
+  halted_ = false;
   sequencer_.set_resync_in_progress(true);
 
-  const auto cap_res = save_provider_->begin_capture(tid, sequencer_.next_tick(), new_nonce);
-  if (!cap_res) {
-    sequencer_.set_resync_in_progress(false);
-    events_.emplace_back(
-        HostResyncAborted{.transfer_id = tid, .reason = DisconnectReason::ResyncFailed});
-    return fail(cap_res.error());
-  }
-
   auto state = std::make_unique<ActiveResyncState>();
-  state->transfer_id = tid;
   state->old_nonce = old_nonce;
   state->new_nonce = new_nonce;
-  state->stage = ActiveResyncState::Stage::Capturing;
-  state->started_ms = now_ms;
   active_resync_ = std::move(state);
+
+  const auto begin_res = begin_resync_attempt(now_ms);
+  // begin_resync_attempt already ran the common failure path (retry or halt). Only a final
+  // failure (no resync left in progress) is reported to the caller as an error.
+  if (!begin_res && !resync_in_progress()) {
+    return fail(begin_res.error());
+  }
+  const std::uint64_t tid = active_resync_->transfer_id;
+  pump_resync(now_ms);
+  return tid;
+}
+
+Result<void> LockstepHost::begin_resync_attempt(TimeMs now_ms) {
+  ActiveResyncState& st = *active_resync_;
+  st.transfer_id = next_transfer_id_++;
+  st.stage = ActiveResyncState::Stage::Capturing;
+  st.started_ms = now_ms;
+  st.transfer_started_ms = 0;
+  st.meta = SaveMetadata{};
+  st.last_compressed_bytes = 0;
+  st.streams.clear();
+  st.reported_failures.clear();
+  st.clients_notified = false;
+  st.sha_assigned = false;
 
   for (auto& entry : peers_) {
     if (entry.second.phase == PeerPhase::Running) {
@@ -889,8 +920,14 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
     }
   }
 
-  pump_resync(now_ms);
-  return tid;
+  const auto cap_res =
+      save_provider_->begin_capture(st.transfer_id, sequencer_.next_tick(), st.new_nonce);
+  if (!cap_res) {
+    const auto err = cap_res.error();
+    abort_host_resync(DisconnectReason::ResyncFailed, "save capture could not start", now_ms);
+    return fail(err);
+  }
+  return {};
 }
 
 Result<void> LockstepHost::kick(mf3::core::ClientId client_id, DisconnectReason reason,
@@ -982,13 +1019,25 @@ void LockstepHost::report_desync_findings(const std::vector<DesyncFinding>& find
         .sum_id = f.sum_id,
     });
   }
-  if (save_provider_ != nullptr && cfg_.auto_resync_on_desync && !resync_in_progress()) {
+  if (save_provider_ != nullptr && cfg_.auto_resync_on_desync && !resync_in_progress() &&
+      !halted_) {
     resync_pending_start_ = true;
   }
 }
 
 void LockstepHost::pump_resync(TimeMs now_ms) {
   if (active_resync_ == nullptr || save_provider_ == nullptr) {
+    return;
+  }
+
+  if (active_resync_->stage == ActiveResyncState::Stage::RetryWait) {
+    if (now_ms >= active_resync_->retry_at_ms) {
+      (void)begin_resync_attempt(now_ms);  // failure goes through abort_host_resync
+    }
+    return;
+  }
+  if (active_resync_->stage == ActiveResyncState::Stage::HostLoading) {
+    pump_host_load(now_ms);
     return;
   }
 
@@ -1049,7 +1098,12 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
       ps.read_buf.resize(kResyncReadChunkSize);
       ps.chunk_buf.resize(cfg_.resync_chunk_bytes);
       ps.last_progress_ms = now_ms;
+      if (sha256_ != nullptr && !active_resync_->sha_assigned) {
+        ps.sha = sha256_->create_stream();
+        active_resync_->sha_assigned = ps.sha != nullptr;
+      }
       active_resync_->streams.emplace(conn_id, std::move(ps));
+      active_resync_->clients_notified = true;
 
       ResyncStart start_msg;
       start_msg.transfer_id = tid;
@@ -1107,6 +1161,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
     }
 
     bool peer_failed = false;
+    bool host_wide_failure = false;
     DisconnectReason fail_reason = DisconnectReason::ResyncFailed;
     std::string fail_text;
 
@@ -1133,7 +1188,19 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
               fail_text = "save reader ended before declared size";
               break;
             }
+            if (ps.sha != nullptr && ps.sha->finalize() != active_resync_->meta.save_sha256) {
+              // The snapshot itself is bad: every client would receive the same bytes.
+              // Checked before the compressor is flushed, so no RESYNC_END is sent.
+              peer_failed = true;
+              host_wide_failure = true;
+              fail_reason = DisconnectReason::ResyncHashMismatch;
+              fail_text = "captured save sha256 mismatch";
+              break;
+            }
           } else {
+            if (ps.sha != nullptr) {
+              ps.sha->update(std::span<const std::uint8_t>(ps.read_buf).first(*read_res));
+            }
             ps.read_pos = 0;
             ps.read_len = *read_res;
             ps.uncompressed_read += *read_res;
@@ -1214,6 +1281,10 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
     }
 
     if (peer_failed) {
+      if (host_wide_failure) {
+        abort_host_resync(fail_reason, fail_text, now_ms);
+        return;
+      }
       fail_resync_peer(conn_id, fail_reason, fail_text, now_ms);
       continue;
     }
@@ -1262,8 +1333,30 @@ void LockstepHost::abort_host_resync(DisconnectReason reason, std::string_view t
   if (active_resync_ == nullptr) {
     return;
   }
-  const std::uint64_t tid = active_resync_->transfer_id;
+  ActiveResyncState& st = *active_resync_;
+  const std::uint64_t tid = st.transfer_id;
+  const std::uint32_t attempt = st.attempt;
 
+  // Always release: a failed begin_capture may have allocated partial state.
+  if (save_provider_ != nullptr) {
+    save_provider_->release_snapshot(tid);
+  }
+
+  // Retry is transparent only while no client was told about this attempt (clients treat
+  // RESYNC_ABORT as final).
+  if (!st.clients_notified && attempt < cfg_.resync_max_attempts) {
+    events_.emplace_back(HostResyncAborted{
+        .transfer_id = tid, .reason = reason, .attempt = attempt, .will_retry = true});
+    st.streams.clear();
+    st.reported_failures.clear();
+    st.attempt = attempt + 1;
+    st.stage = ActiveResyncState::Stage::RetryWait;
+    st.retry_at_ms = now_ms + cfg_.resync_retry_delay_ms;
+    return;
+  }
+
+  // Final: every client that took part gets DISCONNECT(ResyncFailed) (the host is at fault,
+  // not the client), and the host halts.
   std::vector<ConnectionId> affected;
   for (const auto& entry : peers_) {
     if (is_resync_phase(entry.second.phase)) {
@@ -1271,16 +1364,15 @@ void LockstepHost::abort_host_resync(DisconnectReason reason, std::string_view t
     }
   }
   for (const ConnectionId conn_id : affected) {
-    fail_resync_peer(conn_id, reason, text, now_ms);
+    fail_resync_peer(conn_id, DisconnectReason::ResyncFailed, text, now_ms);
   }
 
-  if (save_provider_ != nullptr) {
-    save_provider_->release_snapshot(tid);
-  }
   active_resync_.reset();
   resync_pending_start_ = false;
+  halted_ = true;
   sequencer_.set_resync_in_progress(false);
-  events_.emplace_back(HostResyncAborted{.transfer_id = tid, .reason = reason});
+  events_.emplace_back(HostResyncAborted{
+      .transfer_id = tid, .reason = reason, .attempt = attempt, .will_retry = false});
 }
 
 void LockstepHost::fail_resync_peer(ConnectionId conn_id, DisconnectReason reason,
@@ -1322,10 +1414,58 @@ void LockstepHost::maybe_complete_resync(TimeMs now_ms) {
     }
   }
 
+  // All remaining clients loaded the save: now load it into the host's own game.
+  const auto load_res =
+      save_provider_ != nullptr
+          ? save_provider_->begin_host_load(active_resync_->transfer_id, active_resync_->meta,
+                                            active_resync_->new_nonce)
+          : Result<void>{};
+  if (!load_res) {
+    abort_host_resync(DisconnectReason::ResyncFailed, "host save load could not start", now_ms);
+    return;
+  }
+  active_resync_->stage = ActiveResyncState::Stage::HostLoading;
+  active_resync_->host_load_started_ms = now_ms;
+  pump_host_load(now_ms);
+}
+
+void LockstepHost::pump_host_load(TimeMs now_ms) {
+  if (active_resync_ == nullptr || active_resync_->stage != ActiveResyncState::Stage::HostLoading) {
+    return;
+  }
+  if (save_provider_ != nullptr) {
+    const auto poll_res =
+        save_provider_->poll_host_load(active_resync_->transfer_id, active_resync_->meta);
+    if (!poll_res) {
+      abort_host_resync(DisconnectReason::ResyncFailed, "host save load failed", now_ms);
+      return;
+    }
+    const std::optional<Hash256>& loaded = *poll_res;
+    if (!loaded.has_value()) {
+      const TimeMs started = active_resync_->host_load_started_ms;
+      if (cfg_.resync_load_timeout_ms != 0 && now_ms >= started &&
+          now_ms - started >= cfg_.resync_load_timeout_ms) {
+        abort_host_resync(DisconnectReason::ResyncTimeout, "host save load timed out", now_ms);
+      }
+      return;
+    }
+    if (*loaded != active_resync_->meta.save_sha256) {
+      abort_host_resync(DisconnectReason::ResyncHashMismatch, "host loaded save sha256 mismatch",
+                        now_ms);
+      return;
+    }
+  }
+  finish_resync(now_ms);
+}
+
+void LockstepHost::finish_resync(TimeMs now_ms) {
   const std::uint64_t tid = active_resync_->transfer_id;
   const WorldNonce new_nonce = active_resync_->new_nonce;
   const SaveMetadata meta = active_resync_->meta;
   const std::uint64_t compressed_bytes = active_resync_->last_compressed_bytes;
+
+  // Accepted but not yet emitted commands vanish with the reset.
+  const std::size_t dropped_commands = sequencer_.pending_command_count();
 
   cfg_.world_session_nonce = new_nonce;
   cfg_.start_tick = meta.start_tick;
@@ -1334,6 +1474,7 @@ void LockstepHost::maybe_complete_resync(TimeMs now_ms) {
   desync_.reset(new_nonce);
   pacer_.reset(new_nonce);
   desync_detected_ = false;
+  halted_ = false;
   resync_pending_start_ = false;
 
   std::size_t ready_clients = 0;
@@ -1363,6 +1504,8 @@ void LockstepHost::maybe_complete_resync(TimeMs now_ms) {
   }
   active_resync_.reset();
 
+  // Emitted in the same poll() that re-enables can_advance_tick(): the caller drains events
+  // (and applies new_world_session_nonce to the host's reseed) before the first advance_tick().
   events_.emplace_back(HostResyncCompleted{
       .transfer_id = tid,
       .new_world_session_nonce = new_nonce,
@@ -1370,6 +1513,7 @@ void LockstepHost::maybe_complete_resync(TimeMs now_ms) {
       .save_sha256 = meta.save_sha256,
       .compressed_bytes = compressed_bytes,
       .ready_clients = ready_clients,
+      .dropped_commands = dropped_commands,
   });
 }
 
