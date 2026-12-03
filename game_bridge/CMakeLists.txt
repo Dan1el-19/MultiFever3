@@ -45,6 +45,10 @@ if(WIN32)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver mf3::syncbridge mf3::bcrypt
     PRIVATE safetyhook::safetyhook mf3_warnings)
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # __try/__except around the GameTime getter (command_log.cpp).
+    set_source_files_properties(src/command_log.cpp PROPERTIES COMPILE_OPTIONS "-fms-extensions")
+  endif()
 
   add_library(mf3_bridge SHARED src/dllmain.cpp)
   set_target_properties(mf3_bridge PROPERTIES PREFIX "")

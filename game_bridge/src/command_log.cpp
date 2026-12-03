@@ -179,13 +179,21 @@ void on_script_update(safetyhook::Context& context) noexcept {
 // The getter of the game, guarded: with the engine pointer of a world that is gone it reads
 // unmapped memory (in-game test of PR 19, 2026-12-02: the second load of a world in one
 // process crashed with 0xc0000005 inside it). 0 = no component.
+// SEH is available in MSVC and in clang for the MinGW target (CMake adds -fms-extensions there).
+// In-game test of PR 19, 2026-12-03: the local llvm-mingw build without the guard crashed again
+// on the second load of a world.
+#if defined(_MSC_VER) || (defined(__clang__) && defined(__MINGW32__))
 #if defined(_MSC_VER)
+#define MF3_EXCEPTION_CODE() GetExceptionCode()
+#else
+#define MF3_EXCEPTION_CODE() __exception_code()
+#endif
 std::uint64_t call_component_getter(State& state, std::uint64_t engine,
                                     std::uint32_t entity) noexcept {
   __try {
     return state.component_getter(engine, entity);
-  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
-                                                               : EXCEPTION_CONTINUE_SEARCH) {
+  } __except (MF3_EXCEPTION_CODE() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                                 : EXCEPTION_CONTINUE_SEARCH) {
     return 0;
   }
 }
