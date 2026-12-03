@@ -179,6 +179,23 @@ return function(t)
     t.truthy(e2)
   end)
 
+  test("mf3_ui_wrap encodes EntitySetName called with two arguments (forceSameEntity optional)", function()
+    local sender_api = make_tf3_like_api()
+    local bridge_state, transport = make_fake_bridge()
+    local native = mf3_native.with_transport(transport)
+    local stats, werr = mf3_ui_wrap.install(sender_api, {
+      codec = codec,
+      schema = schema,
+      native = native,
+    })
+    eq(werr, nil)
+    t.truthy(stats ~= nil)
+    local before = #bridge_state.staged_history
+    sender_api.cmd.sendCommand(sender_api.cmd.makeEntitySetNameCmd(5, "ab"))
+    eq(#bridge_state.staged_history, before + 1)
+    eq(bridge_state.staged_history[#bridge_state.staged_history].type_id, 10)
+  end)
+
   test("mf3_ui_wrap wraps TF3 callable-table api.cmd and stages golden commands", function()
     local sender_api = make_tf3_like_api()
     local receiver_api = make_tf3_like_api()
