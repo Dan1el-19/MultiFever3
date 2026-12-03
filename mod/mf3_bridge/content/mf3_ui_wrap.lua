@@ -13,6 +13,7 @@ local M = {}
 local GAME_SET_SPEED_ID = 17
 local SCRIPTING_SEND_EVENT_ID = 27
 local VEHICLE_REPLACE_ID = 43
+local ENTITY_SET_NAME_ID = 10
 
 local unpack = table.unpack or unpack
 local select = select
@@ -64,6 +65,11 @@ local function capture_values(spec, cmd_obj, ...)
     else
       raw_values.applyPurchaseCost = true
     end
+  end
+  -- EntitySetName (10): forceSameEntity is optional in api/tealdef, the codec needs a value
+  -- (in-game test of PR 25, 2026-12-03: the two-argument call was rejected by the encoder).
+  if spec.id == ENTITY_SET_NAME_ID and raw_values.forceSameEntity == nil then
+    raw_values.forceSameEntity = false
   end
   -- Shape into the table layout expected by codec.encode's field_raw (respecting f.get and f.sub,
   -- e.g. LineCreate's {name={name=...}, playerOwned={player=...}} and ScriptingSendEvent's fileName).
