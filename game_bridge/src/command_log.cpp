@@ -272,9 +272,6 @@ void on_random_install(safetyhook::Context& context) noexcept {
   const DWORD last_error = GetLastError();
   std::uint64_t lua_state = 0;
   read_memory(context.rcx, &lua_state, sizeof lua_state);
-  // New Lua states are created when a world is loaded: the engine pointer of the previous
-  // world is stale until the first script update of the new one stores the current one.
-  state.engine.store(0);
   post(state, {.kind = EventKind::LuaState,
                .thread = GetCurrentThreadId(),
                .a = context.rcx,
