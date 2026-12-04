@@ -1,6 +1,6 @@
 # STATUS: punkt wejścia dla nowej sesji
 
-Stan na **2026-12-02** (poprzednio 2026-12-01, 23:45; `main` = `b25bacd`). Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
+Stan na **2026-12-04** (poprzednio 2026-12-02; `main` = `af8f747` + PR tego wątku; tabele PR poniżej nie były przeliczane od 2026-12-02, aktualny stan PR 19/24/25/26 jest na ich gałęziach). Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
 
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 4 (co robić), 6 (zasady pracy).
 
@@ -45,10 +45,12 @@ PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_
 ## 4. Co robić dalej
 
 ### 4.1. Najbliższy krok: jedna sesja testowa w grze
+**Automatyzacja (od 2026-12-04, PR tego wątku, nieuruchomiona jeszcze w grze):** `tools/mf3_auto.ps1` uruchamia grę z `--script`, sam wczytuje zapis, wykonuje kroki, zbiera logi i wypisuje PASS/FAIL (`docs/testing/AUTOMATION.md`). Zastępuje ręczne odliczanie i klikanie dla sond PR 32 (A1, A2), PR 29 (A3) i testów B (sesja, resync, desync, zmiana świata). Zostaje ręcznie: budowa, UI, interpretacja. Pierwsze uruchomienie w grze: `run S -Save <kopia>` (scenariusze `discover` i `smoke`), dopiero potem A i B.
 Wszystkie czekające testy są złożone w jeden plan: **`docs/testing/README.md`** (priorytety, kolejność, stan każdego testu) i gotowy prompt do wklejenia lokalnemu agentowi: `docs/testing/session_prompt.md`. Priorytet przy braku czasu: zszycie próba A, potem UI część C, potem zszycie próba B.
 Zanim zaczniesz: w grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`). Po testach `tools/mf3_dev.ps1 restore`.
 
 ### 4.2. Brakuje do v1 (kolejność)
+Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`) wskazuje poprawki możliwe bez gry: `res.lua` w formie `filePath="mod_1::/plik.script"` + `doReplaceFn="doReplace"` (tekst), `api.type.SavegameId.new()` w `mf3_resync_core.lua`, IPC przez `char*` (MidHook na `call [getenv]` wewnątrz wrappera), odczyt licznika w hooku `GameTimeChanged`. Autozapis: `docs/AUTOSAVE_DESIGN.md` (D-58).
 1. **Most C++ ↔ Lua**: wykonanie przesłanej komendy u drugiego gracza. Dziś siecią idzie tylko pauza/prędkość (typ 17); komendy innych typów są wstrzymywane i zgłaszane (`sync_intercept`), cudze nie są odtwarzane. Kodek po stronie Lua jest (`mod/mf3_codec`).
 2. **Krokowanie gry pod tick**: dziś gra biega swobodnie, `sync/` tylko mierzy dryf (`GameTime.updateCount` vs tick sieci). Do skalibrowania `steps_per_tick_1x`.
 3. **Przesyłanie budowy (typ 52, `WorldBuildProposal`)**: największa niewiadoma, brak kodera. Bez tego budowa dróg/torów nie przejdzie przez sieć (`command suppressed ... encode_failed type=52`). Natywny kodek bajtowy odrzucono (`Proposal` to graf C++, `docs/DECISIONS.md` D-46); do zbadania, co niesie `param` zdarzeń GUI `builder.proposal*`.
@@ -81,7 +83,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 - Eksperymentalne funkcje bridge'a są **domyślnie WYŁĄCZONE** i włącza je `%APPDATA%\Transport Fever 3\mf3\config.txt` (`log_commands`, `log_scripts`, `reseed`, `sync=...`); brak lub błąd pliku = wyłączone. Nie zmieniaj tej domyślnej.
 - **Fail-closed**: brak któregokolwiek krytycznego celu = żadnych zapisów do pamięci gry ani hooków zmieniających zachowanie.
 - **Nie zgadywać faktów RE.** Oznaczaj: **[STAT]** (analiza statyczna, Ghidra/pliki), **[GRA]** (zaobserwowane w uruchomionej grze), **[HIPOTEZA]**, **[DO WERYFIKACJI]**, "nie ustalono" (z opisem, co sprawdzono).
-- **Clean-room**: zakaz kopiowania/parafrazowania kodu MPFever, SwiftFever, FeverLink3 (`AGENTS.md` §1).
+- **Clean-room (zmiana 2026-12-04, D-57)**: kod MPFever wolno kopiować z atrybucją (nagłówek pliku, `THIRD_PARTY_LICENSES.txt`); zakaz kopiowania/parafrazowania SwiftFever i FeverLink3 bez zmian (`AGENTS.md` §1).
 - **Testy w grze robi Daniel.** Łącz je w jedną sesję i daj krótki prompt (wzór: `docs/testing/session_prompt.md`). Z gry wychodzi się BEZ zapisu, na KOPII zapisu. Do instalacji i przywracania używaj `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`), nie ręcznego kopiowania.
 - Gra: GOG, `C:\GOG Games\Transport Fever 3`. **Innych instalacji (np. `F:\`) nie ruszać.** Plików exe/dll gry nie modyfikujemy; pamięć gry w procesie wolno (decyzja właściciela, `docs/DECISIONS.md`).
 - Zmiany w `net/` robi osobny zewnętrzny agent Daniela: zmiany w tym katalogu przygotuj jako prompt dla niego (wzór: `docs/reviews/pr16_fix_prompt.md`, `docs/testing/archive/modset_net_agent.md`), chyba że Daniel poleci inaczej.
@@ -102,6 +104,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | :--- | :--- |
 | Rejestr decyzji z uzasadnieniami | `docs/DECISIONS.md` |
 | Plan i prompty testów w grze | `docs/testing/README.md`, `docs/testing/session_prompt.md` |
+| Automatyczne testy w grze (`tools/mf3_auto.ps1`, scenariusze JSON, sterownik Lua) | `docs/testing/AUTOMATION.md` |
 | Zasady, clean-room, build | `AGENTS.md` |
 | Mapa modułów i routing zadań | `ENTRY.md` |
 | Architektura v1 (decyzje, fazy, DoD) | `docs/ARCHITECTURE.md` |
@@ -114,7 +117,9 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Porównanie logów dwóch instancji | `docs/LOGDIFF.md` |
 | Narzędzie deweloperskie (install/restore/start) | `docs/MF3_DEV.md` |
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
-| Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (tylko opis mechanizmów, clean-room) |
+| Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (opis mechanizmów; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3/SwiftFever nie) |
+| MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
+| Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md` |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |
 | Historia pierwszego przekazania (częściowo nieaktualna) | `docs/HANDOFF.md` |
