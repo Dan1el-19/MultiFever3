@@ -7,6 +7,7 @@ add_library(mf3_resolver STATIC
   src/mod_collect.cpp
   src/mod_json.cpp
   src/os_time.cpp
+  src/probe_report.cpp
   src/reseed.cpp
   src/save_provider.cpp
   src/symbol_resolver.cpp)
@@ -39,15 +40,16 @@ if(WIN32)
   add_library(mf3::bcrypt ALIAS mf3_bcrypt)
   target_link_libraries(mf3_bcrypt PUBLIC mf3::resolver bcrypt PRIVATE mf3_warnings)
 
-  add_library(mf3_activate STATIC src/activate.cpp src/command_log.cpp src/os_hooks.cpp
-    src/resync_bridge.cpp src/rotating_log.cpp src/sync_hook.cpp)
+  add_library(mf3_activate STATIC src/activate.cpp src/alloc_probe.cpp src/command_log.cpp
+    src/os_hooks.cpp src/resync_bridge.cpp src/rotating_log.cpp src/sync_hook.cpp)
   add_library(mf3::activate ALIAS mf3_activate)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver mf3::syncbridge mf3::bcrypt
     PRIVATE safetyhook::safetyhook mf3_warnings)
   if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # __try/__except around the GameTime getter (command_log.cpp).
-    set_source_files_properties(src/command_log.cpp PROPERTIES COMPILE_OPTIONS "-fms-extensions")
+    # __try/__except around the GameTime getter (command_log.cpp) and HeapSize (alloc_probe.cpp).
+    set_source_files_properties(src/command_log.cpp src/alloc_probe.cpp
+      PROPERTIES COMPILE_OPTIONS "-fms-extensions")
   endif()
 
   add_library(mf3_bridge SHARED src/dllmain.cpp)
