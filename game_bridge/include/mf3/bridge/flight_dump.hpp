@@ -1,9 +1,10 @@
 #pragma once
 
 // Writes the black box (mf3::sync::FlightRecorder) to disk, for tools/mf3_logdiff
-// (docs/LOGDIFF.md §4): `flight_<pid>.mf3l` (binary MF3L v1, FlightRecorder::serialize) and
-// `flight_<pid>.txt` (FlightRecorder::format_text). The pid is in the name because two game
-// instances share the folder.
+// (docs/LOGDIFF.md §4): `flight_<pid>_s<N>.mf3l` (binary MF3L v1, FlightRecorder::serialize) and
+// `flight_<pid>_s<N>.txt` (FlightRecorder::format_text). The pid is in the name because two
+// game instances share the folder; N is the session number in the process (1, 2, ...; a
+// world change starts a new session, D-76), so a later session never overwrites an earlier one.
 //
 // Threads. The recorder belongs to the UI thread (SyncRuntime::pump). `submit` copies it
 // there (memory only, once per session end) and a worker thread serializes and writes, so
@@ -15,6 +16,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -35,8 +37,8 @@ class IFileSink {
   virtual bool replace(std::string_view name, std::span<const std::uint8_t> data) noexcept = 0;
 };
 
-[[nodiscard]] std::string flight_binary_name(std::uint32_t pid);
-[[nodiscard]] std::string flight_text_name(std::uint32_t pid);
+[[nodiscard]] std::string flight_binary_name(std::uint32_t pid, std::uint32_t session);
+[[nodiscard]] std::string flight_text_name(std::uint32_t pid, std::uint32_t session);
 
 struct DumpStats {
   std::uint64_t written = 0;           // dumps that reached the disk (both files)
@@ -58,13 +60,16 @@ class FlightDumper {
   FlightDumper& operator=(FlightDumper&&) = delete;
 
   // Hands a copy of the recorder to the worker thread (started on first use). A newer
-  // submit replaces one the worker has not taken yet. Nothing for an empty recorder.
-  // Never throws, never blocks on the disk.
-  void submit(const mf3::sync::FlightRecorder& recorder, std::string_view reason) noexcept;
+  // submit of the same session replaces one the worker has not taken yet (a submit of
+  // another session queues behind it). Nothing for an empty recorder. Never throws, never
+  // blocks on the disk. `session`: the session number in the process (file names).
+  void submit(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+              std::uint32_t session) noexcept;
 
   // Writes now on the calling thread. Skipped (and counted) when the same content was
   // written already. False: nothing written (empty, unchanged, busy or a disk error).
-  bool write_now(const mf3::sync::FlightRecorder& recorder, std::string_view reason) noexcept;
+  bool write_now(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+                 std::uint32_t session) noexcept;
 
   // Waits until the worker has nothing left to write (tests, orderly shutdown).
   void wait_idle() noexcept;
@@ -75,19 +80,23 @@ class FlightDumper {
   struct Job {
     mf3::sync::FlightRecorder recorder;
     std::string reason;
+    std::uint32_t session = 1;
   };
   struct Signature {
     std::size_t records = 0;
     mf3::core::Tick last_tick = 0;
     bool desync = false;
+    std::uint32_t session = 1;
     friend bool operator==(const Signature&, const Signature&) = default;
   };
 
   static bool worth_writing(const mf3::sync::FlightRecorder& recorder) noexcept;
-  static Signature signature_of(const mf3::sync::FlightRecorder& recorder) noexcept;
+  static Signature signature_of(const mf3::sync::FlightRecorder& recorder,
+                                std::uint32_t session) noexcept;
   void run() noexcept;
   // Caller holds write_mutex_.
-  bool write_locked(const mf3::sync::FlightRecorder& recorder, std::string_view reason) noexcept;
+  bool write_locked(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+                    std::uint32_t session) noexcept;
   void say(const std::string& line) noexcept;
 
   IFileSink& sink_;
@@ -97,7 +106,7 @@ class FlightDumper {
   mutable std::mutex mutex_;  // guards the job slot, worker state and stats
   std::condition_variable wake_;
   std::condition_variable idle_;
-  std::optional<Job> job_;
+  std::deque<Job> jobs_;  // oldest first; at most one per session
   bool busy_ = false;
   bool stopping_ = false;
   bool started_ = false;

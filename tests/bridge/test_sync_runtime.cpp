@@ -7,7 +7,11 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <random>
+#include <span>
 #include <string>
 #include <thread>
 
@@ -15,6 +19,7 @@
 #include "../support/temp_token.hpp"
 #include "fake_add.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
@@ -1051,6 +1056,45 @@ TEST_CASE("a reload without the menu ends the session and starts a fresh one",
   REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
   world(game, now, 40, true);
   CHECK(game.original.calls.size() == 1);
+}
+
+namespace {
+struct KeepSink final : mf3::bridge::IFileSink {
+  std::mutex mutex;
+  std::map<std::string, std::vector<std::uint8_t>> files;
+  bool replace(std::string_view name, std::span<const std::uint8_t> data) noexcept override {
+    const std::lock_guard lock(mutex);
+    files[std::string(name)].assign(data.begin(), data.end());
+    return true;
+  }
+};
+}  // namespace
+
+TEST_CASE("each session of a process writes its own black box files", "[runtime][rearm][flight]") {
+  KeepSink sink;
+  mf3::bridge::FlightDumper dumper(sink, 55, [](const std::string&) {});
+  Instance game(loopback());
+  game.runtime->set_flight_dumper(&dumper);
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 1000);
+  world(game, now, 120, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+
+  load_world(game, now, 900);  // a reload: session 1 ends, session 2 starts
+  REQUIRE(game.runtime->status().state == RuntimeState::Stopped);
+  dumper.wait_idle();
+  REQUIRE(sink.files.count("flight_55_s1.mf3l") == 1);
+  const auto first_bytes = sink.files["flight_55_s1.mf3l"];
+  CHECK(sink.files.count("flight_55_s2.mf3l") == 0);
+
+  world(game, now, 120, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  game.runtime->stop("test");
+  dumper.wait_idle();
+  CHECK(sink.files.count("flight_55_s2.mf3l") == 1);
+  CHECK(sink.files.count("flight_55_s2.txt") == 1);
+  CHECK(sink.files["flight_55_s1.mf3l"] == first_bytes);  // the first session is untouched
+  CHECK(sink.files.count("flight_55_s3.mf3l") == 0);
 }
 
 TEST_CASE("a save made in the previous session grants no grace in the next one",

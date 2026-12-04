@@ -202,6 +202,7 @@ class SyncRuntime {
   std::unique_ptr<SaveChannelAutosaveWriter> autosave_writer_;
   std::unique_ptr<mf3::sync::AutosaveController> autosave_;
   FlightDumper* dumper_ = nullptr;
+  std::uint32_t session_number_ = 1;  // session in this process, 1-based; rearm() increments
   std::optional<mf3::core::Tick> next_flight_dump_;
   std::optional<mf3::core::Tick> last_tick_;
 
