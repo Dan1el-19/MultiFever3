@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Auto Test Driver",
+    "summary": "Test driver for MultiFever3 (started with TransportFever3.exe --script; prints MF3AUTO lines to stdout.txt).",
+    "description": "Used only by tools/mf3_auto.ps1. Loads a save, runs a scripted scenario and quits without saving. Not meant to be enabled in normal games.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}
