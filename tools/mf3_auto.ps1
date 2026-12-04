@@ -450,18 +450,54 @@ function Merge-AutoMarkerEvent {
         ForEach-Object { $_.Event })
 }
 
-# Dopisuje zdarzenia z bieżącej zawartości stdout.txt do tabeli (klucz = pełny segment). Wołane co ułamek
-# sekundy w trakcie gry: dwie instancje nadpisują sobie bajty tego pliku, więc linia widoczna teraz może
-# zniknąć przy następnym zapisie drugiej instancji.
+# Dopisuje zdarzenia ze stdout.txt do tabeli (klucz = pełny segment). Wołane co ułamek sekundy w trakcie
+# gry: dwie instancje nadpisują sobie bajty tego pliku, więc linia widoczna teraz może zniknąć przy
+# następnym zapisie drugiej instancji. Z $State (hashtable, stan między wywołaniami) czyta tylko bajty
+# dopisane od ostatniego offsetu (niedokończona ostatnia linia czeka na resztę); plik krótszy niż offset
+# (obcięty/zapisany od nowa) jest czytany od początku, a co 10 s robiony jest pełny odczyt, bo druga
+# instancja potrafi zmienić bajty w środku pliku. Bez $State: pełny odczyt, tylko kompletne linie.
 function Add-AutoMarkerCapture {
-    param([hashtable]$Table, [string]$Path)
+    param([hashtable]$Table, [string]$Path, [hashtable]$State)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
-    try { $lines = @(Read-LogLine -Path $Path) } catch { return }
-    foreach ($e in @(Get-AutoMarkerEvent -Line $lines)) {
+    $offset = [long]0
+    $carry = ''
+    if ($null -ne $State) {
+        if ($State.ContainsKey('Offset')) { $offset = [long]$State['Offset'] }
+        if ($State.ContainsKey('Carry')) { $carry = [string]$State['Carry'] }
+        $full = $State['FullAt']
+        if ($null -eq $full -or ((Get-Date) - $full).TotalSeconds -ge 10) { $offset = 0; $carry = ''; $State['FullAt'] = Get-Date }
+    }
+    $text = ''
+    $length = [long]0
+    try {
+        $stream = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            $length = $stream.Length
+            if ($length -lt $offset) { $offset = 0; $carry = '' }
+            [void]$stream.Seek($offset, [System.IO.SeekOrigin]::Begin)
+            $bytes = New-Object byte[] ($length - $offset)
+            $read = 0
+            while ($read -lt $bytes.Length) {
+                $n = $stream.Read($bytes, $read, $bytes.Length - $read)
+                if ($n -le 0) { break }
+                $read += $n
+            }
+            $text = $carry + [System.Text.Encoding]::UTF8.GetString($bytes, 0, $read)
+            $offset = $offset + $read
+        } finally {
+            $stream.Dispose()
+        }
+    } catch { return }
+    $parts = @($text -split "`n")
+    $tail = $parts[$parts.Count - 1]
+    $complete = @()
+    if ($parts.Count -gt 1) { $complete = @($parts[0..($parts.Count - 2)]) }
+    if ($null -ne $State) { $State['Offset'] = $offset; $State['Carry'] = $tail }
+    foreach ($e in @(Get-AutoMarkerEvent -Line @($complete | ForEach-Object { $_.TrimEnd("`r") }))) {
         $Table["$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)|$($e.Truncated)"] = $e
     }
 }
-
 function Read-AutoTailLine {
     param([string]$Path, [int]$Bytes = 65536)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
@@ -686,7 +722,7 @@ function Test-AutoCheck {
 
 # Punkty wspólne dla każdego scenariusza: sterownik wystartował, scenariusz się skończył, gra nie padła.
 function Get-AutoImplicitResult {
-    param($Events, $Wait, [int]$Instances, [string[]]$NewCrashFile)
+    param($Events, $Wait, [int]$Instances, [string[]]$NewCrashFile, [string[]]$UnattributedCrashFile = @())
     $results = @()
     $startLevel = 'FAIL'
     if ($Instances -gt 1) { $startLevel = 'WARN' }
@@ -749,9 +785,13 @@ function Get-AutoImplicitResult {
     if (@($NewCrashFile).Count -gt 0) {
         $crashStatus = 'FAIL'
         $crashEvidence = 'nowe pliki w crash_dump: ' + (@($NewCrashFile) -join ', ')
+    } elseif (@($UnattributedCrashFile).Count -gt 0) {
+        $crashStatus = 'WARN'
+        $crashEvidence = 'pliki w crash_dump bez przypisania do instancji testowej (' + (@($UnattributedCrashFile) -join ', ') +
+            '), a działa inna gra (TransportFever3.exe spoza testu): mogą być jej; sprawdź ręcznie'
     }
     $results += [pscustomobject]@{ Id = 'G.crashdump'; Title = 'gra nie zostawiła zrzutu awarii'; Status = $crashStatus
-        Count = @($NewCrashFile).Count; Evidence = $crashEvidence; Note = '' }
+        Count = @($NewCrashFile).Count + @($UnattributedCrashFile).Count; Evidence = $crashEvidence; Note = '' }
     return $results
 }
 
@@ -873,18 +913,85 @@ function Test-AutoCrashFileName {
     return $true
 }
 
-function Get-AutoNewCrashFile {
-    param($Ctx, [datetime]$Since)
-    $dir = Split-Path -Parent $Ctx.Layout.StdoutPath
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
-    $names = @()
-    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) {
-        if (-not (Test-AutoCrashFileName -Name $file.Name)) { continue }
-        if ($file.LastWriteTime -ge $Since) { $names += $file.Name }
-    }
-    return $names
+# Zawartość error.json i <uuid>_<nr>.json bez ConvertFrom-Json (prawdziwe pliki gry mają pustą nazwę właściwości,
+# której pwsh nie parsuje): typ i licznik z bloku "errorInfo", uid sesji z "sessionInfo". [GRA] 2026-12-04:
+# error.json z "type": "ping", "count": 0 to rutynowy zapis, nie awaria; awarie mają type crash/error i count >= 1.
+function Get-AutoCrashJsonInfo {
+    param([string]$Path)
+    $info = [pscustomobject]@{ Parsed = $false; Type = ''; Count = -1; Uid = ''; MinidumpId = ''; IsPing = $false }
+    try { $text = [System.IO.File]::ReadAllText($Path) } catch { return $info }
+    $a = $text.IndexOf('"errorInfo"', [System.StringComparison]::Ordinal)
+    if ($a -lt 0) { return $info }
+    $b = $text.IndexOf('"gameInfo"', $a, [System.StringComparison]::Ordinal)
+    if ($b -lt 0) { $b = $text.Length }
+    $block = $text.Substring($a, $b - $a)
+    $typeMatch = [regex]::Match($block, '"type"\s*:\s*"([^"]*)"')
+    $countMatch = [regex]::Match($block, '"count"\s*:\s*(\d+)')
+    if (-not $typeMatch.Success -or -not $countMatch.Success) { return $info }
+    $info.Parsed = $true
+    $info.Type = $typeMatch.Groups[1].Value
+    $info.Count = [int]$countMatch.Groups[1].Value
+    $info.MinidumpId = [regex]::Match($block, '"minidumpId"\s*:\s*"([0-9a-fA-F-]*)"').Groups[1].Value.ToLowerInvariant()
+    $info.Uid = [regex]::Match($text, '"uid"\s*:\s*"([0-9a-fA-F-]{36})"').Groups[1].Value.ToLowerInvariant()
+    $info.IsPing = ($info.Type -eq 'ping' -and $info.Count -eq 0)
+    return $info
 }
 
+# Czy działa jakaś inna gra (TransportFever3.exe) niż instancje testowe, które po scenariuszu już nie żyją.
+function Test-AutoOtherGameRunning {
+    return (@(Get-Process -Name 'TransportFever3' -ErrorAction SilentlyContinue).Count -gt 0)
+}
+
+# Nowe pliki w crash_dump przypisane do instancji testowych. crash_dump jest wspólny dla wszystkich instalacji
+# gry, więc sam czas nie wystarcza. Reguła [GRA 2026-12-04: każdy start gry zakłada <uuid>_<nr>.txt, a pliki tej
+# sesji mają ten sam uuid]: uuid instancji testowych = <uuid>_<nr>.txt utworzone po starcie scenariusza.
+# - <uuid>_<nr>.json: uuid z nazwy; error.json: sessionInfo.uid; .dmp: uuid sesji z json, którego minidumpId
+#   to nazwa dumpa. Ping (count 0) jest ignorowany.
+# - uuid testowy = awaria (Crash); uuid obcy = pomijany; bez możliwości przypisania = Unattributed, a gdy nie
+#   działa żadna inna gra, to też Crash (FAIL).
+function Get-AutoCrashReport {
+    param($Ctx, [datetime]$Since, [bool]$OtherGameRunning)
+    $result = [pscustomobject]@{ Crash = @(); Unattributed = @(); TestSessions = 0 }
+    $dir = Split-Path -Parent $Ctx.Layout.StdoutPath
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $result }
+    $uuid = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+    $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
+    $testSet = @{}
+    foreach ($file in $files) {
+        if ($file.Name -match "^($uuid)_\d+\.txt$" -and $file.CreationTime -ge $Since) { $testSet[$Matches[1].ToLowerInvariant()] = $true }
+    }
+    $recent = @($files | Where-Object { $_.LastWriteTime -ge $Since })
+    $dumpOwner = @{}
+    $infoByName = @{}
+    foreach ($file in @($recent | Where-Object { $_.Extension -eq '.json' })) {
+        $info = Get-AutoCrashJsonInfo -Path $file.FullName
+        $infoByName[$file.Name] = $info
+        $session = $info.Uid
+        if ($file.Name -match "^($uuid)_\d+\.json$") { $session = $Matches[1].ToLowerInvariant() }
+        if ($info.MinidumpId -and $session) { $dumpOwner[$info.MinidumpId] = $session }
+    }
+    $crash = @()
+    $unattributed = @()
+    foreach ($file in $recent) {
+        if (-not (Test-AutoCrashFileName -Name $file.Name)) { continue }
+        $session = ''
+        if ($file.Extension -eq '.json') {
+            $info = $infoByName[$file.Name]
+            if ($info.IsPing) { continue }
+            if ($file.Name -match "^($uuid)_\d+\.json$") { $session = $Matches[1].ToLowerInvariant() } else { $session = $info.Uid }
+        } elseif ($file.Extension -eq '.dmp' -and $file.BaseName -match "^$uuid$") {
+            $key = $file.BaseName.ToLowerInvariant()
+            if ($dumpOwner.ContainsKey($key)) { $session = $dumpOwner[$key] }
+        }
+        if (-not $session -or $testSet.Count -eq 0) { $unattributed += $file.Name }
+        elseif ($testSet.ContainsKey($session)) { $crash += $file.Name }
+    }
+    if (-not $OtherGameRunning) { $crash += $unattributed; $unattributed = @() }
+    $result.Crash = $crash
+    $result.Unattributed = $unattributed
+    $result.TestSessions = $testSet.Count
+    return $result
+}
 # Czeka, aż wszystkie instancje wyjdą. Zwraca @{ Reason; ElapsedSec; ExitCodes; Dumps }.
 # Reason: exited | timeout | stall | hang.
 function Wait-AutoRun {
@@ -897,9 +1004,10 @@ function Wait-AutoRun {
     $dumps = @()
     $files = @($Ctx.Layout.StdoutPath, (Join-Path $Ctx.Layout.Mf3Dir 'bridge.log'), (Join-Path $Ctx.Layout.Mf3Dir 'commands.log'))
     $captured = @{}
+    $captureState = @{}
     while ($true) {
         # wspólny stdout.txt: zbieraj zdarzenia sterownika na bieżąco, zanim druga instancja nadpisze bajty
-        Add-AutoMarkerCapture -Table $captured -Path $Ctx.Layout.StdoutPath
+        Add-AutoMarkerCapture -Table $captured -Path $Ctx.Layout.StdoutPath -State $captureState
         $alive = @($Instances | Where-Object { -not $_.Process.HasExited })
         if ($alive.Count -eq 0) { break }
         $now = Get-Date
@@ -1062,10 +1170,11 @@ function Invoke-AutoScenario {
     if ($discover.Count -gt 0) {
         Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'discover.txt') -Text (($discover -join "`r`n") + "`r`n")
     }
-    $crash = @(Get-AutoNewCrashFile -Ctx $Ctx -Since $startTime)
+    $crashReport = Get-AutoCrashReport -Ctx $Ctx -Since $startTime -OtherGameRunning ([bool](Test-AutoOtherGameRunning))
+    $crash = @($crashReport.Crash)
 
     $result = @()
-    $result += @(Get-AutoImplicitResult -Events $events -Wait $wait -Instances $instanceCount -NewCrashFile $crash)
+    $result += @(Get-AutoImplicitResult -Events $events -Wait $wait -Instances $instanceCount -NewCrashFile $crash -UnattributedCrashFile @($crashReport.Unattributed))
     foreach ($check in @(Get-AutoProp -Object $Scenario -Name 'checks' -Default @())) {
         $result += Test-AutoCheck -Check $check -Logs $logs -Pids $pids -Events $events -ExitCodes $wait.ExitCodes -Instances $instanceCount
     }
