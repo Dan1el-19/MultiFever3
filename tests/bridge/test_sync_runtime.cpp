@@ -14,6 +14,7 @@
 
 #include "../support/sha256_portable.hpp"
 #include "fake_add.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 #include "mf3/core/cmd/api_cmd.hpp"
@@ -867,4 +868,88 @@ TEST_CASE("frozen counter with stalled update_calls (menu without unloading memo
   CHECK(pair.host->env.logged("heartbeat_timeout"));
   CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
   CHECK(pair.join->env.logged("host connection lost"));
+}
+
+TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via LuaBridge",
+          "[runtime][pair][lua_bridge]") {
+  mf3::net::InMemoryNetwork net;
+  auto [client_stream, host_stream] =
+      net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = true;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(host_stream);
+
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = true;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(client_stream);
+
+  auto host = std::make_unique<Instance>(std::move(h));
+  auto join = std::make_unique<Instance>(std::move(j));
+  join->env.counter = 5000;
+
+  auto step = [&](int count) {
+    for (int s = 0; s < count; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host->env.counter) ++*host->env.counter;
+      if (join->env.counter) ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+    }
+  };
+
+  step(60);
+  REQUIRE(host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(join->runtime->status().state == RuntimeState::Running);
+
+  const mf3::core::Bytes proposal_payload = {
+      mf3::core::kApiCmdCodecVersion, 52, 0, 0xDE, 0xAD, 0xBE, 0xEF,
+  };
+  CHECK(host_bridge.handle_ipc("cmd.stage:52:" + mf3::core::hex_encode(proposal_payload), 1) ==
+        "OK");
+
+  FakeCall& build = host->add(52, 2);
+  REQUIRE(host->runtime->on_add(build.call()) == Verdict::Suppress);
+  CHECK(host_bridge.stats().stage_consumed == 1);
+
+  step(40);
+  CHECK(host->original.calls.size() == 1);
+  CHECK(join->original.calls.empty());
+
+  // The session start also queues a GameSetSpeed job (lockstep pause/speed): acknowledge it and
+  // look for the build.
+  std::optional<mf3::sync::ReplayJob> job;
+  int other_acked = 0;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    auto next = join_bridge.poll_replay("sim");
+    if (!next) next = join_bridge.poll_replay("gui");
+    if (!next) break;
+    if (next->cmd_type_id == 52) {
+      job = std::move(next);
+      break;
+    }
+    CHECK(join_bridge.ack_replay(next->job_id, true));
+    ++other_acked;
+  }
+  REQUIRE(job.has_value());
+  CHECK(job->cmd_type_id == 52);
+  CHECK(job->cmd_data == proposal_payload);
+  CHECK(join_bridge.ack_replay(job->job_id, true));
+
+  step(40);
+  CHECK(host->runtime->status().state == RuntimeState::Running);
+  CHECK(join->runtime->status().state == RuntimeState::Running);
+  CHECK(join->runtime->hybrid_executor().remote_enqueued() == 1);
+  CHECK(join->runtime->hybrid_executor().remote_refused() == 0);
+  CHECK(join_bridge.stats().replayed_ok == static_cast<std::uint64_t>(1 + other_acked));
 }

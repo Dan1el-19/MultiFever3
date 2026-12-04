@@ -271,7 +271,7 @@ return function(t)
 
     eq(#orig_sent, 8)
     eq(#captured, 6)
-    eq(t.hex(captured[1].bytes), "010A000500000002000000616201")
+    eq(t.hex(captured[1].bytes), "020A000500000002000000616201")
     eq(stats.staged, 6)
     eq(stats.skipped, 1) -- mf3_ui
 
@@ -410,7 +410,7 @@ return function(t)
         tested = tested + 1
       end
     end
-    eq(tested, 44)
+    eq(tested, 45)
     eq(replayer.replayed_fail, 0)
   end)
 
@@ -596,7 +596,7 @@ return function(t)
     }))
 
     -- Exact payload from C++ mf3::core::encode_game_set_speed_cmd(4).
-    local cpp_bytes = assert(mf3_native.hex_decode("0111000400000000000000"))
+    local cpp_bytes = assert(mf3_native.hex_decode("0211000400000000000000"))
     enqueue(17, cpp_bytes)
     local n, err = replayer.pump(api, "gui")
     eq(err, nil)

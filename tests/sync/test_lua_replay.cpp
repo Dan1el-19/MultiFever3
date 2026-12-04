@@ -68,7 +68,7 @@ class LocalOnlyExecutor final : public ICommandExecutor {
 };
 
 Bytes golden_entity_set_name() {
-  const auto bytes = hex_decode("010a000500000002000000616201");
+  const auto bytes = hex_decode("020a000500000002000000616201");
   REQUIRE(bytes.has_value());
   return *bytes;
 }
@@ -216,11 +216,11 @@ TEST_CASE("HybridCommandExecutor fails closed on NativeCmd, bad header, missing 
 
   // ApiCmd with bad codec version -> BadVersion.
   cmd.cmd_kind = CmdKind::ApiCmd;
-  cmd.cmd_data = Bytes{2, 10, 0};
+  cmd.cmd_data = Bytes{static_cast<std::uint8_t>(mf3::core::kApiCmdCodecVersion + 1), 10, 0};
   CHECK(exec.execute(cmd, remote_ctx).error() == Errc::BadVersion);
 
   // ApiCmd with unknown type_id -> BadValue.
-  cmd.cmd_data = Bytes{1, 99, 0};
+  cmd.cmd_data = Bytes{mf3::core::kApiCmdCodecVersion, 99, 0};
   CHECK(exec.execute(cmd, remote_ctx).error() == Errc::BadValue);
 
   // Valid ApiCmd when queue is full -> TooLarge.

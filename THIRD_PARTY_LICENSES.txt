@@ -144,6 +144,14 @@ dkdknight/MPFever (GNU General Public License v3.0 or later)
 Repository: https://github.com/dkdknight/MPFever (HEAD a9e75db, NOTICE.txt / LICENSE)
 License: GNU GPL v3.0-or-later (compatible with MultiFever3 GNU GPL v3.0).
 
+Attribution for TF3 engine constraints and capture design rules adapted in this branch:
+- Handling TF3 copy-on-read properties on SimpleProposal.streetProposal,
+  NodeAndEntity.comp, and SegmentAndEntity.comp.
+- Preserving playerEntity == -1 (town-owned buildings) and deterministic
+  params.seed fallback for ConstructionEntity.
+- Distinguishing construction tools (builder.proposalPrepareForApply) from
+  street tools (builder.proposalCreate with errorState.critical check and 8 ms
+  frame-budget / 1 s cooldown guard).
 Attribution for design ideas adopted in this branch:
 - Manual resync host-only / in-progress / cooldown guards adapted from MPFever
   launcher manual resync handling.

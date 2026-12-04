@@ -14,6 +14,7 @@ local GAME_SET_SPEED_ID = 17
 local SCRIPTING_SEND_EVENT_ID = 27
 local VEHICLE_REPLACE_ID = 43
 local ENTITY_SET_NAME_ID = 10
+local WORLD_BUILD_PROPOSAL_ID = 52
 
 local unpack = table.unpack or unpack
 local select = select
@@ -70,6 +71,10 @@ local function capture_values(spec, cmd_obj, ...)
   -- (in-game test of PR 25, 2026-12-03: the two-argument call was rejected by the encoder).
   if spec.id == ENTITY_SET_NAME_ID and raw_values.forceSameEntity == nil then
     raw_values.forceSameEntity = false
+  end
+  if spec.id == WORLD_BUILD_PROPOSAL_ID then
+    if raw_values.withCostRep == nil then raw_values.withCostRep = false end
+    if raw_values.ignoreErrors == nil then raw_values.ignoreErrors = false end
   end
   -- Shape into the table layout expected by codec.encode's field_raw (respecting f.get and f.sub,
   -- e.g. LineCreate's {name={name=...}, playerOwned={player=...}} and ScriptingSendEvent's fileName).

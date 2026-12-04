@@ -29,7 +29,7 @@ using mf3::sync::Verdict;
 
 namespace {
 
-constexpr const char* kEntitySetNameHex = "010a000500000002000000616201";
+constexpr const char* kEntitySetNameHex = "020a000500000002000000616201";
 constexpr const char* kSchemaFp = "0123456789abcdef";
 
 std::uint32_t g_thread_id = 42;
@@ -98,11 +98,11 @@ TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and R
   LuaBridge bridge;
 
   // Handshake & schema fingerprint lock.
-  CHECK(bridge.handle_ipc("cmd.ping:1:" + std::string(kSchemaFp), 10) == "OK:bridge_v1:0");
+  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 10) == "OK:bridge_v1:0");
   CHECK(bridge.schema_fingerprint() == kSchemaFp);
-  CHECK(bridge.handle_ipc("cmd.ping:1:" + std::string(kSchemaFp), 11) == "OK:bridge_v1:0");
-  CHECK(bridge.handle_ipc("cmd.ping:1:deadbeef", 11) == "ERR:schema_mismatch");
-  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 11) == "ERR:codec_version");
+  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 11) == "OK:bridge_v1:0");
+  CHECK(bridge.handle_ipc("cmd.ping:2:deadbeef", 11) == "ERR:schema_mismatch");
+  CHECK(bridge.handle_ipc("cmd.ping:3:" + std::string(kSchemaFp), 11) == "ERR:codec_version");
 
   // Stage valid EntitySetName on thread 10; reject mismatched type_id or wrong thread.
   CHECK(bridge.handle_ipc("cmd.stage:10:" + std::string(kEntitySetNameHex), 10) == "OK");
@@ -374,7 +374,7 @@ TEST_CASE("LuaBridge enqueue_sim_control lets gui unpause even when paused_ just
 
   // gui poll skips normal jobs and pulls allow_gui_anytime GameSetSpeed(4) right away!
   const std::string gui_job = bridge.handle_ipc("cmd.poll:gui", 10);
-  CHECK(gui_job == "JOB:2:5:0:0:0:17:0111000400000000000000");
+  CHECK(gui_job == "JOB:2:5:0:0:0:17:0211000400000000000000");
   CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
   CHECK(bridge.handle_ipc("cmd.ack:2:ok", 10) == "OK");
 

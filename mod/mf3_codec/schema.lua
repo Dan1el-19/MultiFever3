@@ -20,7 +20,7 @@
 
 local M = {}
 
-M.CODEC_VERSION = 1
+M.CODEC_VERSION = 2
 
 -- ------------------------------------------------------------------- enumy
 
@@ -47,6 +47,7 @@ M.enums = {
 
 local function L(t) return { "list", t } end
 local function S(n) return { "struct", n } end
+local function O(t) return { "opt", t } end
 
 M.structs = {
   Vec2f = { ctor = "Vec2f", new = "positional", fields = { { "x", "num" }, { "y", "num" } } },
@@ -122,6 +123,87 @@ M.structs = {
       { "comfortScale", "num" },
     },
   },
+  EntityPair = {
+    ctor = "EntityPair", verified = false,
+    fields = { { "key", "entity" }, { "value", "int" } },
+  },
+  IdMapEntry = {
+    ctor = "IdMapEntry", verified = false,
+    fields = { { "key", "entity" }, { "values", L("entity") } },
+  },
+  EdgeObjectRef = {
+    ctor = "EdgeObjectRef", verified = false,
+    fields = { { "entity", "entity" }, { "side", "int" } },
+  },
+  ProposalConstruction = {
+    ctor = "SimpleProposal.ConstructionEntity", verified = false,
+    fields = {
+      { "fileName", "str" }, { "params", "any" }, { "transf", L("num") },
+      { "playerEntity", "entity" }, { "name", "str" }, { "setAsHeadquarterHack", "bool" },
+    },
+  },
+  ProposalNodeComp = {
+    ctor = "BaseNode", verified = false,
+    fields = {
+      { "position", S("Vec3f") }, { "doubleSlipSwitch", "bool" }, { "trafficLightPreference", "int" },
+    },
+  },
+  ProposalNode = {
+    ctor = "NodeAndEntity", verified = false,
+    fields = { { "entity", "entity" }, { "comp", S("ProposalNodeComp") } },
+  },
+  ProposalEdgeComp = {
+    ctor = "BaseEdge", verified = false,
+    fields = {
+      { "node0", "entity" }, { "node1", "entity" },
+      { "tangent0", S("Vec3f") }, { "tangent1", S("Vec3f") },
+      { "type", "int" }, { "typeIndex", "int" },
+      { "hasBus", "bool" }, { "tramTrackType", "int" }, { "catenary", "bool" },
+      { "trackType", "int" }, { "streetType", "int" },
+      { "bridgeType", "int" }, { "tunnelType", "int" },
+      { "playerOwned", "entity" }, { "objects", L(S("EdgeObjectRef")) },
+    },
+  },
+  ProposalSegment = {
+    ctor = "SegmentAndEntity", verified = false,
+    fields = { { "entity", "entity" }, { "comp", S("ProposalEdgeComp") } },
+  },
+  ProposalEdgeObject = {
+    ctor = "SimpleStreetProposal.EdgeObject", verified = false,
+    fields = {
+      { "edgeEntity", "entity" }, { "name", "str" }, { "param", "num" },
+      { "left", "bool" }, { "playerEntity", "entity" }, { "model", "str" },
+    },
+  },
+  SimpleStreetProposal = {
+    ctor = "SimpleStreetProposal", verified = false,
+    fields = {
+      { "nodesToAdd", L(S("ProposalNode")) }, { "edgesToAdd", L(S("ProposalSegment")) },
+      { "nodesToRemove", L("entity") }, { "edgesToRemove", L("entity") },
+      { "edgeObjectsToAdd", L(S("ProposalEdgeObject")) }, { "edgeObjectsToRemove", L("entity") },
+      { "nodeConfigsToAdd", L("any") }, { "nodeConfigsToRemove", L("entity") },
+      { "new2oldSegments", L(S("IdMapEntry")) }, { "old2newSegments", L(S("IdMapEntry")) },
+      { "new2oldNodes", L(S("IdMapEntry")) }, { "old2newNodes", L(S("IdMapEntry")) },
+      { "frozenNodes", L("int") },
+    },
+  },
+  SimpleProposal = {
+    ctor = "SimpleProposal", verified = false,
+    fields = {
+      { "constructionsToAdd", L(S("ProposalConstruction")) },
+      { "constructionsToRemove", L("entity") },
+      { "old2new", L(S("EntityPair")) }, { "old2newByRank", L(S("EntityPair")) },
+      { "streetProposal", O(S("SimpleStreetProposal")) },
+    },
+  },
+  BuildContext = {
+    ctor = "Context", verified = false,
+    fields = {
+      { "player", "entity" }, { "checkTerrainAlignment", "bool" },
+      { "cleanupStreetGraph", "bool" }, { "gatherBuildings", "bool" },
+      { "gatherFields", "bool" },
+    },
+  },
 }
 
 -- ------------------------------------------------------------------ komendy
@@ -149,6 +231,7 @@ local function cmd(id, name, maker, kind, fields, o)
     c.args = o.args
     c.debug = o.debug
     c.unsupported = o.unsupported
+    c.custom_proposal = o.custom_proposal
     c.note = o.note
   end
   C[#C + 1] = c
@@ -294,8 +377,14 @@ cmd(50, "VehicleSetStoppedByUser", "makeVehicleSetStoppedByUserCmd", "plausible"
   F("vehicleEntity", E), F("userStopped", "bool"),
 })
 cmd(51, "VehicleTryToDepart", "makeVehicleTryToDepartCmd", "plausible", { F("vehicleEntity", E) })
-cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "native", nil, {
-  unsupported = "Proposal: osobna ścieżka (ulice przez Proposal w Lua, konstrukcje przez SimpleProposal)",
+cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "observed", {
+  F("proposal", S("SimpleProposal")),
+  F("context", O(S("BuildContext"))),
+  F("withCostRep", "bool"),
+  F("ignoreErrors", "bool"),
+}, {
+  custom_proposal = true,
+  note = "ulice i konstrukcje przez mf3_codec.proposal (HIPOTEZA do weryfikacji w grze)",
 })
 cmd(53, "WorldChangeWind", "makeWorldChangeWindCmd", "script", {
   F("emissionGridEntity", E), F("wind", S("Vec2f")),

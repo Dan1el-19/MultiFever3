@@ -170,7 +170,10 @@ function M.new(deps)
       end
 
       if detail == nil then
-        local call_ok, res_or_err, replay_err = pcall(codec.replay, api, job.data, { api = api })
+        local call_ok, res_or_err, replay_err = pcall(codec.replay, api, job.data, {
+          api = api,
+          tick = job.tick,
+        })
         if not call_ok then
           detail = "exception:" .. tostring(res_or_err)
         elseif not res_or_err then
