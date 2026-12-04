@@ -47,9 +47,10 @@ std::filesystem::path default_save_dir() {
 
 }  // namespace
 
-core::Result<CallSites> activate_resync_bridge(
-    std::span<std::byte> image, LogFn log, const BuildFingerprint& expected_build,
-    const std::filesystem::path& save_dir_override) noexcept {
+core::Result<CallSites> activate_resync_bridge(std::span<std::byte> image, LogFn log,
+                                               const BuildFingerprint& expected_build,
+                                               const std::filesystem::path& save_dir_override,
+                                               bool keep_snapshot_on_failure) noexcept {
   const auto stop = [&](core::Errc error, const char* what) {
     const auto reason = core::to_string(error);
     std::array<char, 256> line{};
@@ -95,6 +96,7 @@ core::Result<CallSites> activate_resync_bridge(
     SaveProviderConfig cfg;
     cfg.save_dir = save_dir;
     cfg.process_id = static_cast<std::uint32_t>(GetCurrentProcessId());
+    cfg.keep_snapshot_on_failure = keep_snapshot_on_failure;
     cfg.on_world_nonce = [log](core::WorldNonce nonce) {
       const bool applied = set_reseed_world_nonce(nonce);
       std::array<char, 128> line{};

@@ -22,6 +22,8 @@ local IPC_PREFIX = "__MF3_IPC_v1__:"
 local math_floor = math.floor
 local pairs = pairs
 local pcall = pcall
+local select = select
+local table = table
 local tonumber = tonumber
 local tostring = tostring
 local type = type
@@ -198,39 +200,65 @@ function M.new(opts)
     return reply
   end
 
+  -- Returns the bridge's reply to `resync.done` (nil when the transport failed).
   local function report_done(tid, op, ok, detail_or_world)
     if ok then
       if type(detail_or_world) == "table" then
-        send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok:" ..
+        return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok:" ..
           tostring(detail_or_world.world) .. ":" ..
           tostring(detail_or_world.update_count) .. ":" ..
           tostring(detail_or_world.tick_count))
-      else
-        send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok")
       end
-    else
-      send("resync.done:" .. tostring(tid) .. ":" .. op .. ":err:" .. sanitize(detail_or_world))
+      return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok")
     end
+    return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":err:" .. sanitize(detail_or_world))
+  end
+
+  -- Reports a save result and logs it once: `MF3RESYNC save reported tid=.. ok=1|0 reply=..`
+  -- (plus ` detail=..` for a failure).
+  local function report_save(tid, ok, detail_or_world)
+    local reply = report_done(tid, "save", ok, detail_or_world)
+    local line = "MF3RESYNC save reported tid=" .. tostring(tid) .. " ok=" .. (ok and "1" or "0") ..
+      " reply=" .. tostring(reply)
+    if not ok then line = line .. " detail=" .. sanitize(detail_or_world) end
+    log_fn(line)
+  end
+
+  -- `MF3RESYNC save cb tid=.. args=<n>[ types=t1,t2,..]`: what the game passes to the
+  -- app.saveGame callback (api/tealdef says nothing; [DO WERYFIKACJI W GRZE]).
+  local function log_save_cb(tid, ...)
+    local n = select("#", ...)
+    local line = "MF3RESYNC save cb tid=" .. tostring(tid) .. " args=" .. tostring(n)
+    if n > 0 then
+      local types = {}
+      for i = 1, n do types[i] = type((select(i, ...))) end
+      line = line .. " types=" .. table.concat(types, ",")
+    end
+    log_fn(line)
   end
 
   local function handle_save(app, api, tid, save_name)
     self.saving_tid = tid
+    log_fn("MF3RESYNC save start tid=" .. tostring(tid) .. " name=" .. tostring(save_name))
     if type(app) ~= "table" and type(app) ~= "userdata" then
       self.saving_tid = nil
-      report_done(tid, "save", false, "app_unavailable")
+      report_save(tid, false, "app_unavailable")
       return
     end
     local save_fn = safe_get(app, "saveGame")
     if save_fn == nil then
       self.saving_tid = nil
-      report_done(tid, "save", false, "missing_saveGame")
+      report_save(tid, false, "missing_saveGame")
       return
     end
     local saved_w, saved_u, saved_t = read_world_state(api)
     local completed = false
-    local function on_saved(err)
+    -- Vararg on purpose: api/tealdef says `function()`, but log what the game really passes.
+    local function on_saved(...)
       if completed then return end
       completed = true
+      log_save_cb(tid, ...)
+      local err = ...
       if self.saving_tid == tid then self.saving_tid = nil end
       -- Treat nil, false, or empty string as success; any other error text as failure.
       if err == nil or err == false or err == "" then
@@ -239,20 +267,21 @@ function M.new(opts)
           w, u, tc = saved_w, saved_u, saved_t
         end
         if w ~= nil then
-          report_done(tid, "save", true, { world = w, update_count = u, tick_count = tc })
+          report_save(tid, true, { world = w, update_count = u, tick_count = tc })
         else
-          report_done(tid, "save", true)
+          report_save(tid, true)
         end
       else
-        report_done(tid, "save", false, err)
+        report_save(tid, false, err)
       end
     end
     local ok, err = pcall(save_fn, save_name, on_saved, false, true)
     if not ok then
+      log_fn("MF3RESYNC save pcall failed tid=" .. tostring(tid) .. " err=" .. sanitize(err))
       if not completed then
         completed = true
         self.saving_tid = nil
-        report_done(tid, "save", false, err)
+        report_save(tid, false, err)
       end
     end
   end

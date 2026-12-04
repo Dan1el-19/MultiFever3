@@ -427,6 +427,7 @@ struct LuaSaveLoop {
   std::optional<std::int64_t>& counter;
   std::int64_t& saved_u;
   std::uint64_t gen = 0;
+  std::string fail_save_detail;  // when set, the save is reported as failed with this detail
 
   void poll() {
     if (gen == 0) {
@@ -441,6 +442,10 @@ struct LuaSaveLoop {
       const std::size_t p1 = reply.find(':', 5);
       const std::string tid = reply.substr(5, p1 - 5);
       const std::string name = reply.substr(p1 + 1);
+      if (!fail_save_detail.empty()) {
+        CHECK(ch.handle_ipc("resync.done:" + tid + ":save:err:" + fail_save_detail) == "OK");
+        return;
+      }
       {
         std::ofstream out(save_dir / (name + ".sav"), std::ios::binary | std::ios::trunc);
         const std::string payload(4096, 'R');
@@ -485,12 +490,14 @@ struct ResyncPair {
   std::int64_t saved_u = 1000;
   std::unique_ptr<LuaSaveLoop> host_lua;
   std::unique_ptr<LuaSaveLoop> join_lua;
+  std::vector<std::string> provider_lines;
 
   explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
                       bool autosave = false) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
+    hc.log = [this](std::string_view l) { provider_lines.emplace_back(l); };
     host_provider = std::make_unique<GameSaveProvider>(sha, host_ch, std::move(hc));
 
     SaveProviderConfig jc;
@@ -529,9 +536,9 @@ struct ResyncPair {
     join = std::make_unique<Instance>(std::move(j));
     join->env.counter = 5000;
     host_lua = std::make_unique<LuaSaveLoop>(
-        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u});
+        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u, 0, {}});
     join_lua = std::make_unique<LuaSaveLoop>(
-        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u});
+        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u, 0, {}});
   }
 
   void run(int steps) {
@@ -1314,4 +1321,35 @@ TEST_CASE("handshake digests: failed digests stop the session before any connect
   pair.run(20);
   CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
   CHECK(pair.join->env.logged("handshake digests: mod set: not installed: x"));
+}
+
+TEST_CASE("a save that fails on the host shows the reason in both the runtime and provider logs",
+          "[runtime][pair][resync][diag]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  pair.host_lua->fail_save_detail = "disk_full";
+  CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
+  pair.run(200);
+
+  const auto find_line = [](const Env& env, std::string_view part) {
+    for (const auto& l : env.lines) {
+      if (l.find(part) != std::string::npos) return l;
+    }
+    return std::string();
+  };
+  const std::string aborted = find_line(pair.host->env, "host resync ABORTED");
+  INFO(aborted);
+  CHECK(aborted.find("reason=ResyncFailed") != std::string::npos);
+  const std::string dropped = find_line(pair.host->env, "disconnected reason=");
+  CHECK(dropped.find("reason=4 name=ResyncFailed") != std::string::npos);
+
+  bool provider_says = false;
+  for (const auto& l : pair.provider_lines) {
+    if (l.find("poll_capture FAILED") != std::string::npos &&
+        l.find("detail=disk_full") != std::string::npos) {
+      provider_says = true;
+    }
+  }
+  CHECK(provider_says);
 }

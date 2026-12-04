@@ -74,6 +74,47 @@ return function(t)
     t.eq(sent[2], "resync.done:6:save:err:disk_full")
   end)
 
+  t.test("mf3_resync_core logs what the save callback receives and the report result", function()
+    local logs = {}
+    local function run(cb_call, done_reply)
+      logs = {}
+      local queue = { "OK:1", "SAVE:5:mf3_resync_10_5", done_reply }
+      local qi = 0
+      local fake_app = { saveGame = function(_, cb) cb_call(cb) end }
+      local drv = resync_core.new({
+        transport = function()
+          qi = qi + 1
+          return queue[qi]
+        end,
+        log = function(msg) logs[#logs + 1] = msg end,
+      })
+      drv.gui_update(fake_app, make_world_api(0, 10, 11))
+    end
+    local function has(text)
+      for _, l in ipairs(logs) do
+        if l:find(text, 1, true) then return true end
+      end
+      return false
+    end
+
+    run(function(cb) cb() end, "OK")
+    t.truthy(has("MF3RESYNC save cb tid=5 args=0"), "no-argument callback logged")
+    t.truthy(has("MF3RESYNC save reported tid=5 ok=1 reply=OK"), "report result logged")
+
+    run(function(cb) cb(true, { 1 }, "x") end, "OK")
+    t.truthy(has("MF3RESYNC save cb tid=5 args=3 types=boolean,table,string"), "types logged")
+    t.truthy(has("MF3RESYNC save reported tid=5 ok=0 reply=OK detail=true"), "failure detail logged")
+
+    run(function(cb) cb("disk:full") end, "ERR:stale_save")
+    t.truthy(has("MF3RESYNC save cb tid=5 args=1 types=string"), "string arg logged")
+    t.truthy(has("MF3RESYNC save reported tid=5 ok=0 reply=ERR:stale_save detail=disk_full"),
+      "ipc reply logged")
+
+    run(function() error("boom") end, "OK")
+    t.truthy(has("MF3RESYNC save pcall failed tid=5"), "pcall failure logged")
+    t.truthy(has("MF3RESYNC save reported tid=5 ok=0"), "pcall failure reported")
+  end)
+
   t.test("mf3_resync_core trigger_resync, resync_status, and force_desync send framed IPC", function()
     local dormant = resync_core.new({ transport = function() return nil end })
     local ok0, err0 = dormant.trigger_resync("x")
