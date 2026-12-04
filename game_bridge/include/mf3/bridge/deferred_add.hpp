@@ -100,6 +100,9 @@ class DeferredStore {
   // Releases everything pending, oldest first; the count.
   std::size_t release_all() noexcept;
 
+  // Forgets everything pending without calling the original (when the world is gone); the count.
+  std::size_t discard_all() noexcept;
+
   [[nodiscard]] std::size_t pending() const noexcept;
   [[nodiscard]] DeferredStats stats() const noexcept;
 

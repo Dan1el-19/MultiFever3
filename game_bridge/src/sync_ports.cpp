@@ -135,4 +135,141 @@ std::vector<mf3::core::SumEntry> GameClock::sample(mf3::core::Tick /*tick*/) {
   return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_}};
 }
 
+const char* world_exit_reason_name(WorldExitReason reason) noexcept {
+  switch (reason) {
+    case WorldExitReason::ExplicitExit:
+      return "explicit_exit";
+    case WorldExitReason::UpdateCountRewound:
+      return "update_count_rewound";
+    case WorldExitReason::TickCountRewound:
+      return "tick_count_rewound";
+    case WorldExitReason::WorldEntityChanged:
+      return "world_entity_changed";
+    case WorldExitReason::CounterUnreadableTimeout:
+      return "counter_unreadable_timeout";
+    case WorldExitReason::HeartbeatTimeout:
+      return "heartbeat_timeout";
+  }
+  return "unknown";
+}
+
+WorldLifecycleMonitor::WorldLifecycleMonitor(WorldLifecycleConfig cfg) noexcept : cfg_(cfg) {}
+
+void WorldLifecycleMonitor::reset() noexcept {
+  last_update_count_.reset();
+  last_tick_count_.reset();
+  last_world_entity_.reset();
+  last_update_calls_.reset();
+  last_gui_heartbeats_ = 0;
+  seen_gui_heartbeat_ = false;
+  last_local_saves_ = 0;
+  save_grace_until_.reset();
+  last_now_.reset();
+  silent_ms_ = 0;
+  unreadable_ms_ = 0;
+}
+
+std::optional<WorldExitReason> WorldLifecycleMonitor::observe(
+    mf3::sync::TimeMs now, const WorldSnapshot& snap, std::uint64_t gui_heartbeats,
+    std::uint64_t local_saves, bool explicit_exit, bool resyncing) noexcept {
+  if (explicit_exit) {
+    return WorldExitReason::ExplicitExit;
+  }
+  if (gui_heartbeats > 0) {
+    seen_gui_heartbeat_ = true;
+  }
+  if (resyncing) {
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+    save_grace_until_.reset();
+    last_now_ = now;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
+    last_gui_heartbeats_ = gui_heartbeats;
+    last_local_saves_ = local_saves;
+    last_update_count_.reset();
+    last_tick_count_.reset();
+    last_world_entity_.reset();
+    return std::nullopt;
+  }
+
+  if (local_saves > last_local_saves_) {
+    last_local_saves_ = local_saves;
+    save_grace_until_ = now + cfg_.save_grace_ms;
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+  }
+
+  if (snap.update_count.has_value() && last_update_count_.has_value() &&
+      *snap.update_count < *last_update_count_) {
+    return WorldExitReason::UpdateCountRewound;
+  }
+  if (snap.tick_count.has_value() && last_tick_count_.has_value() &&
+      *snap.tick_count < *last_tick_count_) {
+    return WorldExitReason::TickCountRewound;
+  }
+  if (snap.world_entity.has_value() && *snap.world_entity >= 0) {
+    if (last_world_entity_.has_value() && *snap.world_entity != *last_world_entity_) {
+      return WorldExitReason::WorldEntityChanged;
+    }
+    last_world_entity_ = snap.world_entity;
+  }
+
+  if (snap.update_count.has_value()) {
+    last_update_count_ = snap.update_count;
+  }
+  if (snap.tick_count.has_value()) {
+    last_tick_count_ = snap.tick_count;
+  }
+
+  const mf3::sync::TimeMs dt = (last_now_.has_value() && now > *last_now_)
+                                   ? std::min(now - *last_now_, cfg_.max_silent_step_ms)
+                                   : 0;
+  last_now_ = now;
+
+  if (save_grace_until_.has_value() && now < *save_grace_until_) {
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
+    last_gui_heartbeats_ = gui_heartbeats;
+    return std::nullopt;
+  }
+
+  if (cfg_.gone_timeout_ms > 0) {
+    if (last_update_count_.has_value() && !snap.update_count.has_value()) {
+      unreadable_ms_ += dt;
+      if (unreadable_ms_ >= cfg_.gone_timeout_ms) {
+        return WorldExitReason::CounterUnreadableTimeout;
+      }
+    } else {
+      unreadable_ms_ = 0;
+    }
+
+    const bool has_heartbeat = snap.has_update_calls || seen_gui_heartbeat_;
+    if (has_heartbeat) {
+      const bool update_active =
+          snap.has_update_calls &&
+          (!last_update_calls_.has_value() || snap.update_calls != *last_update_calls_);
+      const bool gui_active = seen_gui_heartbeat_ && gui_heartbeats != last_gui_heartbeats_;
+      if (snap.has_update_calls) {
+        last_update_calls_ = snap.update_calls;
+      }
+      last_gui_heartbeats_ = gui_heartbeats;
+      if (update_active || gui_active) {
+        silent_ms_ = 0;
+      } else {
+        silent_ms_ += dt;
+        if (silent_ms_ >= cfg_.gone_timeout_ms) {
+          return WorldExitReason::HeartbeatTimeout;
+        }
+      }
+    }
+  }
+
+  return std::nullopt;
+}
+
 }  // namespace mf3::bridge

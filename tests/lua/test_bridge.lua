@@ -92,6 +92,11 @@ local function make_fake_bridge()
       return "OK"
     end
 
+    if body == "cmd.world_exit" then
+      state.world_exit_count = (state.world_exit_count or 0) + 1
+      return "OK"
+    end
+
     local role = body:match("^cmd%.poll:([a-z]+)$")
     if role then
       if role == "gui" and not state.paused then
@@ -553,6 +558,20 @@ return function(t)
     eq(bridge_state.replay_scope_depth, 0)
     eq(native.in_replay_scope(), false)
     eq(replayer.replayed_fail, 1)
+  end)
+
+  test("mf3_native.notify_world_exit sends cmd.world_exit and handles absent IPC", function()
+    local bridge_state, transport = make_fake_bridge()
+    local native = mf3_native.with_transport(transport)
+    local ok, err = native.notify_world_exit()
+    eq(ok, true)
+    eq(err, nil)
+    eq(bridge_state.world_exit_count, 1)
+
+    local offline = mf3_native.with_transport(function() return nil end)
+    local ok2, err2 = offline.notify_world_exit()
+    eq(ok2, false)
+    eq(err2, "bridge_absent")
   end)
 end
 
