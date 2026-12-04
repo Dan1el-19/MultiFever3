@@ -852,3 +852,62 @@ Describe 'Add-AutoMarkerCapture (przyrostowo)' {
         @($table.Values | Where-Object { $_.Ev -eq 'QUIT' }).Count | Should -Be 1
     }
 }
+Describe 'Przechwyt linii MF3RESYNC/MF3BRIDGE (zadanie 4b)' {
+    It 'keeps whole MF3RESYNC and MF3BRIDGE lines across split reads, without duplicates and in order' {
+        $path = Join-Path $TestDrive 'lua_lines.txt'
+        $state = @{}
+        $table = @{}
+        $lines = New-Object System.Collections.Specialized.OrderedDictionary
+        [System.IO.File]::WriteAllText($path, "noise`nMF3RESYNC connected proto=1`nMF3BRIDGE hel")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC connected proto=1')
+        [System.IO.File]::AppendAllText($path, "lo ok`nother`nMF3RESYNC save cb ok=true`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        # pelny odczyt (FullAt) nie powiela linii
+        $state['FullAt'] = (Get-Date).AddSeconds(-60)
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC connected proto=1', 'MF3BRIDGE hello ok', 'MF3RESYNC save cb ok=true')
+    }
+
+    It 'Read-AutoLogSet adds captured lines to stdout.txt without doubling lines present in the file' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path (Split-Path $ctx.Layout.StdoutPath) | Out-Null
+        [System.IO.File]::WriteAllText($ctx.Layout.StdoutPath, "MF3RESYNC a`nx`n")
+        $logs = Read-AutoLogSet -Ctx $ctx -CapturedLine @('MF3RESYNC a', 'MF3RESYNC connected')
+        @($logs['stdout.txt'] | Where-Object { $_ -match '^MF3RESYNC' }) | Should -Be @('MF3RESYNC a', 'MF3RESYNC connected')
+    }
+
+    It 'a log check on stdout.txt finds a hit that exists only in captured lines' {
+        $logs = @{ 'stdout.txt' = @('x', 'MF3RESYNC connected proto=1'); 'bridge.log' = @(); 'commands.log' = @() }
+        $check = [pscustomobject]@{ id = 'L.resync'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC connected' }
+        (Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'PASS'
+    }
+
+    It 'two instances: missing stdout.txt hit is WARN with the note, but max (forbidden) and bridge.log stay FAIL' {
+        $logs = @{ 'stdout.txt' = @('x'); 'bridge.log' = @(); 'commands.log' = @() }
+        $check = [pscustomobject]@{ id = 'L.resync'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC connected' }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'WARN'
+        $r.Note | Should -BeLike '*mogą być niepełne*'
+        (Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 1).Status | Should -Be 'FAIL'
+        $bad = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC boom'; max = 0 }
+        $logs2 = @{ 'stdout.txt' = @('MF3RESYNC boom'); 'bridge.log' = @(); 'commands.log' = @() }
+        (Test-AutoCheck -Check $bad -Logs $logs2 -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+        $bridge = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'nope' }
+        (Test-AutoCheck -Check $bridge -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+    }
+
+    It 'Invoke-AutoScenario writes logs/stdout_captured.txt and uses captured lines in checks' {
+        $fx = New-AutoFixture
+        $script:Fx = $fx
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        $dirOut = Join-Path $fx.Root 'cap'
+        New-Item -ItemType Directory -Force -Path $dirOut | Out-Null
+        $logs = Read-AutoLogSet -Ctx $ctx -CapturedLine @('MF3RESYNC connected')
+        $logs['stdout.txt'] | Should -Contain 'MF3RESYNC connected'
+        (Get-Command Write-AutoCapturedLine -ErrorAction SilentlyContinue) | Should -Not -BeNullOrEmpty
+        Write-AutoCapturedLine -Ctx $ctx -Dir $dirOut -Line @('MF3RESYNC connected', 'MF3BRIDGE x')
+        [System.IO.File]::ReadAllText((Join-Path $dirOut 'logs/stdout_captured.txt')) | Should -BeLike '*MF3RESYNC connected*MF3BRIDGE x*'
+    }
+}

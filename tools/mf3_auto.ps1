@@ -457,7 +457,7 @@ function Merge-AutoMarkerEvent {
 # (obcięty/zapisany od nowa) jest czytany od początku, a co 10 s robiony jest pełny odczyt, bo druga
 # instancja potrafi zmienić bajty w środku pliku. Bez $State: pełny odczyt, tylko kompletne linie.
 function Add-AutoMarkerCapture {
-    param([hashtable]$Table, [string]$Path, [hashtable]$State)
+    param([hashtable]$Table, [string]$Path, [hashtable]$State, $LineStore = $null)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     $offset = [long]0
     $carry = ''
@@ -494,9 +494,26 @@ function Add-AutoMarkerCapture {
     $complete = @()
     if ($parts.Count -gt 1) { $complete = @($parts[0..($parts.Count - 2)]) }
     if ($null -ne $State) { $State['Offset'] = $offset; $State['Carry'] = $tail }
-    foreach ($e in @(Get-AutoMarkerEvent -Line @($complete | ForEach-Object { $_.TrimEnd("`r") }))) {
+    $trimmed = @($complete | ForEach-Object { $_.TrimEnd("`r") })
+    foreach ($e in @(Get-AutoMarkerEvent -Line $trimmed)) {
         $Table["$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)|$($e.Truncated)"] = $e
     }
+    # linie Lua (MF3RESYNC/MF3BRIDGE): pelne linie, bez duplikatow (pelny odczyt co 10 s widzi je ponownie),
+    # w kolejnosci pojawienia sie; $LineStore to OrderedDictionary (klucz = linia)
+    if ($null -ne $LineStore) {
+        foreach ($text in $trimmed) {
+            if ($text -notmatch '^(MF3RESYNC|MF3BRIDGE)( |$)') { continue }
+            if (-not $LineStore.Contains($text)) { $LineStore.Add($text, $true) }
+        }
+    }
+}
+
+# Zapisuje przechwycone w trakcie gry linie Lua do <Dir>\logs\stdout_captured.txt.
+function Write-AutoCapturedLine {
+    param($Ctx, [string]$Dir, [string[]]$Line)
+    $logDir = Join-Path $Dir 'logs'
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    Write-Mf3Text -Ctx $Ctx -Path (Join-Path $logDir 'stdout_captured.txt') -Text ((@($Line) -join "`r`n") + "`r`n")
 }
 
 # Zdarzenia sterownika z trzech źródeł: stdout.txt (wspólny dla obu instancji, linie mogą ginąć), zdarzenia
@@ -562,10 +579,17 @@ function Get-AutoLogPath {
 
 # Wczytuje logi scenariusza: stdout.txt oraz mf3\bridge.log i mf3\commands.log (patrz Get-AutoLogPath).
 function Read-AutoLogSet {
-    param($Ctx)
+    param($Ctx, [string[]]$CapturedLine = @())
     $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
     if (Test-Path -LiteralPath $Ctx.Layout.StdoutPath -PathType Leaf) {
         $logs['stdout.txt'] = @(Read-LogLine -Path $Ctx.Layout.StdoutPath)
+    }
+    # suma: koncowy plik + linie przechwycone w trakcie gry (bez tych, ktore plik juz ma)
+    if (@($CapturedLine).Count -gt 0) {
+        $have = @{}
+        foreach ($l in @($logs['stdout.txt'])) { $have[[string]$l] = $true }
+        $extra = @(@($CapturedLine) | Where-Object { -not $have.ContainsKey([string]$_) })
+        $logs['stdout.txt'] = @(@($logs['stdout.txt']) + $extra)
     }
     foreach ($name in @('bridge.log', 'commands.log')) {
         $lines = @()
@@ -751,6 +775,11 @@ function Test-AutoCheck {
     }
     if ($evidence.Length -gt 220) { $evidence = $evidence.Substring(0, 220) + '...' }
 
+    if ($type -eq 'log' -and $evFile -eq 'stdout.txt' -and $Instances -gt 1 -and $count -eq 0 -and $null -eq $max -and $level -eq 'fail') {
+        # wspolny stdout.txt: brak trafienia moze oznaczac zgubiona linie (zakaz wystapienia, max, zostaje FAIL)
+        $level = 'warn'
+        $note = ($note + ' (stdout.txt wspólny dla instancji: linie mogą być niepełne)').Trim()
+    }
     $status = 'PASS'
     if ($level -eq 'info') {
         $status = 'INFO'
@@ -1062,9 +1091,10 @@ function Wait-AutoRun {
     $dumps = @()
     $captured = @{}
     $captureState = @{}
+    $capturedLines = New-Object System.Collections.Specialized.OrderedDictionary
     while ($true) {
         # wspólny stdout.txt: zbieraj zdarzenia sterownika na bieżąco, zanim druga instancja nadpisze bajty
-        Add-AutoMarkerCapture -Table $captured -Path $Ctx.Layout.StdoutPath -State $captureState
+        Add-AutoMarkerCapture -Table $captured -Path $Ctx.Layout.StdoutPath -State $captureState -LineStore $capturedLines
         $files = @($Ctx.Layout.StdoutPath) + @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'bridge.log') + @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'commands.log')
         $alive = @($Instances | Where-Object { -not $_.Process.HasExited })
         if ($alive.Count -eq 0) { break }
@@ -1119,6 +1149,7 @@ function Wait-AutoRun {
         ExitCodes = $codes
         Dumps = $dumps
         MarkerEvents = @($captured.Values)
+        CapturedLines = @($capturedLines.Keys)
     }
 }
 
@@ -1218,7 +1249,9 @@ function Invoke-AutoScenario {
 
     # po zamknięciu gry: logi do folderu wyników i ocena
     $copied = Copy-AutoLogTo -Ctx $Ctx -Dir (Join-Path $dir 'logs')
-    $logs = Read-AutoLogSet -Ctx $Ctx
+    $capturedLines = @(Get-AutoProp -Object $wait -Name 'CapturedLines' -Default @())
+    if ($capturedLines.Count -gt 0) { Write-AutoCapturedLine -Ctx $Ctx -Dir $dir -Line $capturedLines }
+    $logs = Read-AutoLogSet -Ctx $Ctx -CapturedLine $capturedLines
     # zdarzenia z końcowych plików + zebrane w trakcie gry (wspólny stdout.txt gubi linie)
     $events = @(Get-AutoDriverEvent -Logs $logs -Captured @(Get-AutoProp -Object $wait -Name 'MarkerEvents' -Default @()))
     $driverText = @($events | ForEach-Object { $_.Raw })
