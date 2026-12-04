@@ -10,6 +10,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -49,8 +50,11 @@ struct TempDir {
   std::filesystem::path path;
   explicit TempDir(const char* name) {
     static std::atomic<std::uint64_t> seq{0};
+    // Another test process (ctest -j) must not use the same directory (and delete it).
+    static const std::uint64_t process_token = std::random_device{}();
     path = std::filesystem::temp_directory_path() /
-           ("mf3_sync_resync_test_" + std::string(name) + "_" + std::to_string(++seq));
+           ("mf3_sync_resync_test_" + std::string(name) + "_" + std::to_string(process_token) +
+            "_" + std::to_string(++seq));
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path);
