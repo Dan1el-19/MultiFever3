@@ -12,7 +12,7 @@ Zasady jak w `docs/testing/README.md` §1: KOPIA zapisu, wyjście z gry BEZ zapi
 ## Przygotowanie (obie sondy)
 
 ```powershell
-.\tools\mf3_dev.ps1 install -Pr <numer tego PR>
+.\tools\mf3_dev.ps1 install -Pr 32
 .\tools\mf3_dev.ps1 clean-logs
 ```
 
