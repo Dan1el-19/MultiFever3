@@ -348,6 +348,43 @@ function M.new(opts)
     return true
   end
 
+  function self.trigger_resync(reason)
+    local req = "resync.trigger"
+    if type(reason) == "string" and reason ~= "" then
+      req = "resync.trigger:" .. reason
+    end
+    local reply = send(req)
+    if type(reply) ~= "string" then
+      return false, "bridge_absent"
+    end
+    if reply:sub(1, 3) == "OK:" then
+      return true, reply:sub(4)
+    end
+    return false, reply
+  end
+
+  function self.resync_status()
+    local reply = send("resync.status")
+    if type(reply) ~= "string" then
+      return nil, "bridge_absent"
+    end
+    if reply:sub(1, 3) == "OK:" then
+      return reply:sub(4), nil
+    end
+    return nil, reply
+  end
+
+  function self.force_desync()
+    local reply = send("resync.force_desync")
+    if type(reply) ~= "string" then
+      return false, "bridge_absent"
+    end
+    if reply:sub(1, 3) == "OK:" then
+      return true, reply:sub(4)
+    end
+    return false, reply
+  end
+
   return self
 end
 

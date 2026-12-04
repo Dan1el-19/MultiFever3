@@ -38,6 +38,12 @@ struct WorldStateProof {
   friend bool operator==(const WorldStateProof&, const WorldStateProof&) = default;
 };
 
+struct ResyncControlHandlers {
+  std::function<std::string(std::string_view reason)> on_trigger;
+  std::function<std::string()> on_status;
+  std::function<std::string()> on_force_desync;
+};
+
 struct SaveRequest {
   std::uint64_t transfer_id = 0;
   std::string save_name;            // ASCII stem (mf3_resync_<pid>_<tid>)
@@ -234,9 +240,16 @@ class SaveBridgeChannel final : public IGameSaveDriver {
       std::uint64_t transfer_id) const noexcept override;
   [[nodiscard]] std::optional<WorldStateProof> last_loaded_world_state() const noexcept;
 
+  void set_control_handlers(ResyncControlHandlers handlers) noexcept;
+  void clear_control_handlers() noexcept;
+
   // Handles one unwrapped body starting with "resync.". Thread-safe, never throws.
   [[nodiscard]] std::string handle_ipc(std::string_view body) noexcept;
 
+ private:
+  ResyncControlHandlers control_handlers_;
+
+ public:
   [[nodiscard]] SaveBridgeStats stats() const noexcept;
   [[nodiscard]] std::uint64_t lua_generation() const noexcept;
   [[nodiscard]] std::string last_error_detail() const;

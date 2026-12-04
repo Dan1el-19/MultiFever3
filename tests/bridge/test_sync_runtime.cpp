@@ -2,11 +2,18 @@
 // fake original Add, a fake game counter. Loopback (one instance) and host + join over the
 // in-memory network (the in-game test of two instances, minus the game).
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
 
+#include "../support/sha256_portable.hpp"
 #include "fake_add.hpp"
+#include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 #include "mf3/net/memory_transport.hpp"
 
@@ -338,4 +345,220 @@ TEST_CASE("two instances: a command only one side can run ends as a detected des
   CHECK(pair.join->runtime->executor().remote_refused() == 1);
   CHECK((pair.host->env.logged("DESYNC") || pair.host->env.logged("STOPPED")));
   CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+}
+
+namespace {
+
+struct ResyncTempDir {
+  std::filesystem::path path;
+  explicit ResyncTempDir(const char* tag) {
+    static std::atomic<std::uint64_t> seq{0};
+    path = std::filesystem::temp_directory_path() /
+           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + std::to_string(++seq));
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directories(path);
+  }
+  ~ResyncTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+struct LuaSaveLoop {
+  SaveBridgeChannel& ch;
+  std::filesystem::path save_dir;
+  std::optional<std::int64_t>& counter;
+  std::int64_t& saved_u;
+  std::uint64_t gen = 0;
+
+  void poll() {
+    if (gen == 0) {
+      const auto hello = ch.handle_ipc("resync.hello");
+      if (hello.starts_with("OK:")) {
+        gen = std::stoull(hello.substr(3));
+      }
+      return;
+    }
+    const auto reply = ch.handle_ipc("resync.poll:" + std::to_string(gen));
+    if (reply.starts_with("SAVE:")) {
+      const std::size_t p1 = reply.find(':', 5);
+      const std::string tid = reply.substr(5, p1 - 5);
+      const std::string name = reply.substr(p1 + 1);
+      {
+        std::ofstream out(save_dir / (name + ".sav"), std::ios::binary | std::ios::trunc);
+        const std::string payload(4096, 'R');
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+      }
+      saved_u = counter.value_or(0);
+      if (counter) *counter += 50;
+      CHECK(ch.handle_ipc("resync.done:" + tid + ":save:ok:0:" + std::to_string(saved_u) + ":" +
+                          std::to_string(saved_u)) == "OK");
+    } else if (reply.starts_with("LOAD:")) {
+      const std::size_t p1 = reply.find(':', 5);
+      const std::size_t p2 = reply.find(':', p1 + 1);
+      const std::size_t p3 = reply.find(':', p2 + 1);
+      const std::string tid = reply.substr(5, p1 - 5);
+      const std::string nonce = reply.substr(p3 + 1);
+      // Reloading the saved world rewinds the engine counter back to `saved_u`.
+      counter = saved_u;
+      CHECK(ch.handle_ipc("resync.load_begin:" + tid + ":" + nonce + ":" + std::to_string(gen)) ==
+            "OK");
+      const auto hello2 = ch.handle_ipc("resync.hello");
+      REQUIRE(hello2.starts_with("OK:"));
+      const std::size_t c1 = hello2.find(':', 3);
+      REQUIRE(c1 != std::string::npos);
+      gen = std::stoull(hello2.substr(3, c1 - 3));
+      CHECK(ch.handle_ipc("resync.loaded:" + tid + ":" + nonce + ":" + std::to_string(gen) +
+                          ":0:" + std::to_string(saved_u) + ":" + std::to_string(saved_u)) == "OK");
+    }
+  }
+};
+
+struct ResyncPair {
+  mf3::net::InMemoryNetwork net;
+  ResyncTempDir host_dir{"host"};
+  ResyncTempDir join_dir{"join"};
+  mf3::test::PortableSha256 sha;
+  SaveBridgeChannel host_ch;
+  SaveBridgeChannel join_ch;
+  std::unique_ptr<GameSaveProvider> host_provider;
+  std::unique_ptr<GameSaveProvider> join_provider;
+  std::unique_ptr<Instance> host;
+  std::unique_ptr<Instance> join;
+  std::int64_t saved_u = 1000;
+  std::unique_ptr<LuaSaveLoop> host_lua;
+  std::unique_ptr<LuaSaveLoop> join_lua;
+
+  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true) {
+    SaveProviderConfig hc;
+    hc.save_dir = host_dir.path;
+    hc.process_id = 101;
+    host_provider = std::make_unique<GameSaveProvider>(sha, host_ch, std::move(hc));
+
+    SaveProviderConfig jc;
+    jc.save_dir = join_dir.path;
+    jc.process_id = 202;
+    join_provider = std::make_unique<GameSaveProvider>(sha, join_ch, std::move(jc));
+
+    auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+    SyncOptions h;
+    h.mode = mf3::bridge::SyncMode::Host;
+    h.intercept = true;
+    h.sum_interval_ticks = 2;
+    h.save_provider = host_provider.get();
+    h.resync_sha256 = &sha;
+    h.save_bridge_channel = &host_ch;
+    h.auto_resync_on_desync = auto_resync;
+    h.manual_resync_cooldown_ms = cooldown_ms;
+    h.prepared_stream = std::move(hs);
+
+    SyncOptions j;
+    j.mode = mf3::bridge::SyncMode::Join;
+    j.intercept = true;
+    j.sum_interval_ticks = 2;
+    j.save_provider = join_provider.get();
+    j.resync_sha256 = &sha;
+    j.save_bridge_channel = &join_ch;
+    j.prepared_stream = std::move(cs);
+
+    host = std::make_unique<Instance>(std::move(h));
+    join = std::make_unique<Instance>(std::move(j));
+    join->env.counter = 5000;
+    host_lua = std::make_unique<LuaSaveLoop>(
+        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u});
+    join_lua = std::make_unique<LuaSaveLoop>(
+        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u});
+  }
+
+  void run(int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(20);
+      const auto now = net.now_ms();
+      if (host->env.counter) ++*host->env.counter;
+      if (join->env.counter) ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+      host_lua->poll();
+      join_lua->poll();
+      if (host->runtime->host() != nullptr && host->runtime->host()->resync_in_progress()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("two instances: manual resync.trigger completes full-save reload across counter rewind",
+          "[runtime][pair][resync]") {
+  ResyncPair pair(/*cooldown_ms=*/5000);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.host->env.nonce == 1);
+  REQUIRE(pair.join->env.nonce == 1);
+  const auto tick_before = *pair.host->runtime->status().last_tick;
+
+  // Client cannot initiate manual resync.
+  CHECK(pair.join_ch.handle_ipc("resync.trigger:join_try") == "ERR:not_host");
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:manual_test") == "OK:queued");
+  // Duplicate manual trigger while queued is rejected cleanly.
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:dup") == "ERR:already_queued");
+
+  pair.run(120);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(pair.host->env.logged("world changed"));
+  CHECK_FALSE(pair.join->env.logged("world changed"));
+  CHECK(pair.host->env.logged("host resync COMPLETED"));
+  CHECK(pair.join->env.logged("client resync COMPLETED"));
+
+  // World nonces updated identically to new post-resync nonce > 1, and simulation stepped past.
+  CHECK(pair.host->env.nonce > 1);
+  CHECK(pair.host->env.nonce == pair.join->env.nonce);
+  CHECK(*pair.host->runtime->status().last_tick > tick_before);
+  CHECK(*pair.join->runtime->status().last_tick > tick_before);
+  CHECK(pair.host->runtime->resync_status().find("completed=1") != std::string::npos);
+
+  // Cooldown rejects an immediate repeat trigger, then allows after 5s elapses.
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:too_soon") == "ERR:cooldown");
+  pair.run(260);  // > 5000ms
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:after_cooldown") == "OK:queued");
+}
+
+TEST_CASE("two instances: resync.force_desync triggers automatic resync and resumes running",
+          "[runtime][pair][resync]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+
+  CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
+  pair.run(120);
+
+  CHECK(pair.host->env.logged("DESYNC"));
+  CHECK(pair.host->env.logged("host resync COMPLETED"));
+  CHECK(pair.join->env.logged("client resync COMPLETED"));
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.nonce > 1);
+  CHECK(pair.host->env.nonce == pair.join->env.nonce);
+}
+
+TEST_CASE("resync controls stay disabled when save_provider is absent (off-flag guard)",
+          "[runtime][resync]") {
+  Pair pair(/*intercept=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+
+  CHECK(pair.host->runtime->request_manual_resync("test") == "ERR:no_save_provider");
+  CHECK(pair.host->runtime->resync_status().find("provider=0") != std::string::npos);
+
+  // Without save_provider, forcing a desync halts cleanly instead of resyncing.
+  CHECK(pair.host->runtime->request_force_desync() == "OK:armed");
+  pair.run(80);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK_FALSE(pair.host->env.logged("resync STARTED"));
 }

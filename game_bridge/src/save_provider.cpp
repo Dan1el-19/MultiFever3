@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1012,6 +1013,16 @@ std::optional<WorldStateProof> SaveBridgeChannel::saved_world_state(
   return std::nullopt;
 }
 
+void SaveBridgeChannel::set_control_handlers(ResyncControlHandlers handlers) noexcept {
+  const std::lock_guard lock(mutex_);
+  control_handlers_ = std::move(handlers);
+}
+
+void SaveBridgeChannel::clear_control_handlers() noexcept {
+  const std::lock_guard lock(mutex_);
+  control_handlers_ = {};
+}
+
 std::optional<WorldStateProof> SaveBridgeChannel::last_loaded_world_state() const noexcept {
   const std::lock_guard lock(mutex_);
   return last_loaded_world_;
@@ -1023,6 +1034,54 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
     std::optional<std::int64_t> engine_update_count;
     if (body.starts_with("resync.loaded:") && cfg_.read_engine_update_count) {
       engine_update_count = cfg_.read_engine_update_count();
+    }
+
+    if (body == "resync.trigger" || body.starts_with("resync.trigger:")) {
+      std::string_view reason = "manual";
+      if (body.size() > 14) {
+        reason = body.substr(15);
+        if (reason.empty() || reason.size() > 64) {
+          return "ERR:bad_reason";
+        }
+        for (const unsigned char ch : reason) {
+          if (ch < 0x20 || ch > 0x7E) {
+            return "ERR:bad_reason";
+          }
+        }
+      }
+      std::function<std::string(std::string_view)> cb;
+      {
+        const std::lock_guard lock(mutex_);
+        cb = control_handlers_.on_trigger;
+      }
+      if (!cb) {
+        return "ERR:no_sync_runtime";
+      }
+      return cb(reason);
+    }
+
+    if (body == "resync.status") {
+      std::function<std::string()> cb;
+      {
+        const std::lock_guard lock(mutex_);
+        cb = control_handlers_.on_status;
+      }
+      if (!cb) {
+        return "ERR:no_sync_runtime";
+      }
+      return "OK:" + cb();
+    }
+
+    if (body == "resync.force_desync") {
+      std::function<std::string()> cb;
+      {
+        const std::lock_guard lock(mutex_);
+        cb = control_handlers_.on_force_desync;
+      }
+      if (!cb) {
+        return "ERR:no_sync_runtime";
+      }
+      return cb();
     }
 
     const std::lock_guard lock(mutex_);

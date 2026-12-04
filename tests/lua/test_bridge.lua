@@ -409,6 +409,32 @@ return function(t)
     eq(replayer.replayed_fail, 0)
   end)
 
+  test("mf3_native exposes trigger_resync, resync_status, and force_desync over framed IPC", function()
+    local replies = { "OK:queued", "OK:queued", "OK:state=running", "OK:armed" }
+    local sent = {}
+    local idx = 0
+    local client = mf3_native.with_transport(function(raw)
+      local len_s, body = raw:match("^__MF3_IPC_v1__:(%d+):(.*)$")
+      assert(len_s and tonumber(len_s) == #body)
+      sent[#sent + 1] = body
+      idx = idx + 1
+      return replies[idx]
+    end)
+    local ok1, r1 = client.trigger_resync()
+    eq(ok1, true)
+    eq(r1, "queued")
+    local ok2, r2 = client.trigger_resync("console")
+    eq(ok2, true)
+    eq(r2, "queued")
+    local st, serr = client.resync_status()
+    eq(st, "state=running")
+    eq(serr, nil)
+    local fd, ferr = client.force_desync()
+    eq(fd, true)
+    eq(ferr, "armed")
+    t.deep_eq(sent, { "resync.trigger", "resync.trigger:console", "resync.status", "resync.force_desync" })
+  end)
+
   test("mf3_replay retries transient ack failures and drops terminal ERR:timed_out cleanly", function()
     local api = make_tf3_like_api()
     local bridge_state, base_transport, enqueue = make_fake_bridge()

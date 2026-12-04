@@ -137,6 +137,11 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   [[nodiscard]] std::int64_t max_abs_drift() const noexcept { return max_abs_drift_; }
   // The counter went backwards: another world was loaded, the session is void.
   [[nodiscard]] bool world_changed() const noexcept { return world_changed_; }
+  // Resets counter baseline after a resync reload so the reloaded save starts cleanly.
+  void clear_world_changed() noexcept;
+  // Arms a one-shot perturbation added to the next sampled kLaneSimTick digest (for testing
+  // auto-resync).
+  void inject_one_shot_desync_offset(std::uint64_t delta = 1) noexcept;
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] std::uint8_t speed() const noexcept { return speed_; }
 
@@ -151,6 +156,7 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   bool world_changed_ = false;
   bool paused_ = false;
   std::uint8_t speed_ = 1;
+  std::atomic<std::uint64_t> pending_desync_offset_{0};
 };
 
 }  // namespace mf3::bridge

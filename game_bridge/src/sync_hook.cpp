@@ -24,6 +24,7 @@
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/lua_ipc.hpp"
 #include "mf3/bridge/os_hooks.hpp"
+#include "mf3/bridge/resync_bridge.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 
 namespace mf3::bridge {
@@ -337,6 +338,12 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (config.lua_bridge) {
       options.lua_bridge = active_lua_bridge();
     }
+    if (config.resync_provider) {
+      options.save_provider = active_save_provider();
+      options.resync_sha256 = active_resync_sha256();
+      options.save_bridge_channel = active_save_bridge_channel();
+      options.manual_resync_cooldown_ms = 5000;
+    }
     // The black box goes to disk when the session ends and when the game closes
     // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.
     static WinFileSink sink;
@@ -371,12 +378,13 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     }
     std::array<char, 256> line{};
     std::snprintf(line.data(), line.size(),
-                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x lua_bridge=%d (EXPERIMENTAL, "
-                  "game stepping not controlled)",
+                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x lua_bridge=%d resync=%d "
+                  "(EXPERIMENTAL, game stepping not controlled)",
                   config.sync == SyncMode::Loopback ? "loopback"
                   : config.sync == SyncMode::Host   ? "host"
                                                     : "join",
-                  targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0);
+                  targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0,
+                  active_save_provider() != nullptr ? 1 : 0);
     log(line.data());
     return {};
   } catch (...) {
