@@ -1,0 +1,564 @@
+local codec = require("mf3_codec.codec")
+local proposal = require("mf3_codec.proposal")
+local capture = require("mf3_bridge.content.mf3_build_capture")
+local mock = require("mock_api")
+
+local function make_transf(tx, ty, tz)
+  return {
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    tx or 0, ty or 0, tz or 0, 1,
+  }
+end
+
+local function make_rich_simple_cmd()
+  return {
+    proposal = {
+      constructionsToAdd = {
+        {
+          fileName = "station/rail/CargoStation.con",
+          params = { seed = 42, tracks = 2, catenary = true },
+          transf = make_transf(120, 45, 12),
+          playerEntity = 7,
+          name = "StacjaTowarowa",
+          setAsHeadquarterHack = false,
+        },
+        {
+          fileName = "industry/bakery.con",
+          params = { level = 1 },
+          transf = make_transf(-30, 80, 10),
+          playerEntity = -1,
+          name = "",
+          setAsHeadquarterHack = true,
+        },
+      },
+      constructionsToRemove = { 101, 102 },
+      old2new = {
+        { key = 101, value = 201 },
+        { key = 102, value = 202 },
+      },
+      old2newByRank = {
+        { key = 1, value = 201 },
+        { key = 2, value = 202 },
+      },
+      streetProposal = {
+        nodesToAdd = {
+          {
+            entity = -1,
+            comp = {
+              position = { x = 10.5, y = 20.5, z = 0 },
+              doubleSlipSwitch = false,
+              trafficLightPreference = 0,
+            },
+          },
+          {
+            entity = -2,
+            comp = {
+              position = { x = 50.5, y = 20.5, z = 0 },
+              doubleSlipSwitch = true,
+              trafficLightPreference = 2,
+            },
+          },
+        },
+        edgesToAdd = {
+          {
+            entity = -3,
+            comp = {
+              node0 = -1,
+              node1 = -2,
+              tangent0 = { x = 40, y = 0, z = 0 },
+              tangent1 = { x = 40, y = 0, z = 0 },
+              type = 0,
+              typeIndex = 3,
+              hasBus = true,
+              tramTrackType = 1,
+              catenary = true,
+              trackType = 2,
+              streetType = -1,
+              bridgeType = 4,
+              tunnelType = -1,
+              playerOwned = 7,
+              objects = { { entity = 900, side = 1 } },
+            },
+          },
+        },
+        nodesToRemove = { 11, 12 },
+        edgesToRemove = { 21 },
+        edgeObjectsToAdd = {
+          {
+            edgeEntity = -3,
+            name = "signal_block",
+            param = 0.5,
+            left = false,
+            playerEntity = 7,
+            model = "railroad/signal.mdl",
+          },
+        },
+        edgeObjectsToRemove = { 31 },
+        nodeConfigsToAdd = { { kind = "junction", priority = 1 } },
+        nodeConfigsToRemove = { 41 },
+        new2oldSegments = { { key = -3, values = { 21 } } },
+        old2newSegments = { { key = 21, values = { -3 } } },
+        new2oldNodes = { { key = -1, values = { 11 } } },
+        old2newNodes = { { key = 11, values = { -1 } } },
+        frozenNodes = { 12 },
+      },
+    },
+    context = {
+      player = 7,
+      checkTerrainAlignment = true,
+      cleanupStreetGraph = true,
+      gatherBuildings = false,
+      gatherFields = true,
+    },
+    withCostRep = true,
+    ignoreErrors = false,
+  }
+end
+
+return function(t)
+  local test, eq = t.test, t.eq
+
+  test("proposal: round-trip SimpleProposal i replay na mock_api", function()
+    local orig = make_rich_simple_cmd()
+    local bytes, err = codec.encode(52, orig)
+    t.truthy(bytes, err)
+    local d, derr = codec.decode(bytes)
+    t.truthy(d, derr)
+    eq(d.id, 52)
+    eq(d.name, "WorldBuildProposal")
+    eq(d.kind, "observed")
+    t.deep_eq(d.values, orig)
+    eq(codec.encode(52, d.values), bytes)
+
+    local api = mock.new()
+    local args, aerr = codec.build_args(api, d, { tick = 77 })
+    t.truthy(args, aerr)
+    eq(args.n, 4)
+    local sp = args[1]
+    -- Sprawdzenie copy-on-read w mock_api: streetProposal i comp zostały zapisane z powrotem.
+    eq(sp.streetProposal.nodesToAdd[1].comp.position.x, 10.5)
+    eq(sp.streetProposal.edgesToAdd[1].comp.node0, -1)
+    eq(sp.streetProposal.edgesToAdd[1].comp.catenary, true)
+    eq(sp.streetProposal.edgeObjectsToAdd[1].model, "railroad/signal.mdl")
+    -- Pułapki MPFever: playerEntity == -1 zachowane, brak seed -> tick*1000+i, brak nazwy -> basename.
+    eq(sp.constructionsToAdd[1].params.seed, 42)
+    eq(sp.constructionsToAdd[2].playerEntity, -1)
+    eq(sp.constructionsToAdd[2].params.seed, 77 * 1000 + 2)
+    eq(sp.constructionsToAdd[2].name, "bakery")
+    eq(args[2].player, 7)
+    eq(args[3], true)
+    eq(args[4], false)
+
+    local ok, rerr = codec.replay(api, bytes, { tick = 77 })
+    t.truthy(ok, rerr)
+  end)
+
+  test("proposal: normalizacja natywnego Proposal (toAdd/toRemove/proposal) do identycznych bajtów", function()
+    local ref = {
+      proposal = {
+        constructionsToAdd = {
+          {
+            fileName = "street/town_small.con",
+            params = { seed = 9 },
+            transf = make_transf(1, 2, 3),
+            playerEntity = -1,
+            name = "Ulica",
+            setAsHeadquarterHack = false,
+          },
+        },
+        constructionsToRemove = { 55 },
+        old2new = { [55] = 88 },
+        streetProposal = {
+          nodesToAdd = {
+            { entity = -1, position = { x = 1, y = 2, z = 3 }, doubleSlipSwitch = false, trafficLightPreference = 0 },
+          },
+          edgesToAdd = {
+            {
+              entity = -2,
+              node0 = -1,
+              node1 = 9,
+              tangent0 = { x = 10, y = 0, z = 0 },
+              tangent1 = { x = 10, y = 0, z = 0 },
+              streetType = 2,
+              objects = { { 700, 0 } },
+            },
+          },
+          nodesToRemove = { 5 },
+          edgesToRemove = { 6 },
+          edgeObjectsToAdd = { { segmentEntity = -2, name = "stop", param = 0.25, left = true, playerEntity = 2, model = "bus.mdl" } },
+          edgeObjectsToRemove = { 7 },
+          nodeConfigsToAdd = {},
+          nodeConfigsToRemove = { 8 },
+          new2oldSegments = { [-2] = { 6 } },
+          old2newSegments = { [6] = { -2 } },
+          new2oldNodes = { [-1] = { 5 } },
+          old2newNodes = { [5] = { -1 } },
+          frozenNodes = { 5 },
+        },
+      },
+      context = nil,
+      withCostRep = false,
+      ignoreErrors = true,
+    }
+
+    local native_form = {
+      proposal = {
+        toAdd = {
+          {
+            fileName = "street/town_small.con",
+            construction = { params = { seed = 9 } },
+            transf = make_transf(1, 2, 3),
+            playerEntity = -1,
+            name = "Ulica",
+          },
+        },
+        toRemove = { { entity = 55 } },
+        old2new = { [55] = 88 },
+        proposal = {
+          addedNodes = ref.proposal.streetProposal.nodesToAdd,
+          addedSegments = ref.proposal.streetProposal.edgesToAdd,
+          removedNodes = { 5 },
+          removedSegments = { 6 },
+          edgeObjectsToAdd = ref.proposal.streetProposal.edgeObjectsToAdd,
+          edgeObjectsToRemove = { 7 },
+          nodeConfigsToRemove = { 8 },
+          new2oldSegments = { [-2] = { 6 } },
+          old2newSegments = { [6] = { -2 } },
+          new2oldNodes = { [-1] = { 5 } },
+          old2newNodes = { [5] = { -1 } },
+          frozenNodes = { 5 },
+        },
+      },
+      context = nil,
+      withCostRep = false,
+      ignoreErrors = true,
+    }
+
+    local b_ref, e1 = codec.encode(52, ref)
+    local b_nat, e2 = codec.encode(52, native_form)
+    t.truthy(b_ref, e1)
+    t.truthy(b_nat, e2)
+    eq(b_nat, b_ref)
+
+    local d = codec.decode(b_nat)
+    eq(#d.values.proposal.old2newByRank, 1)
+    eq(d.values.proposal.old2newByRank[1].key, 1)
+    eq(d.values.proposal.old2newByRank[1].value, 88)
+  end)
+
+  test("proposal: deterministyczne sortowanie map niezależnie od pairs()", function()
+    local p1 = {
+      proposal = {
+        constructionsToAdd = {},
+        constructionsToRemove = {},
+        old2new = { [30] = 300, [5] = 50, [17] = 170 },
+        streetProposal = {
+          nodesToAdd = {},
+          edgesToAdd = {},
+          nodesToRemove = {},
+          edgesToRemove = {},
+          new2oldSegments = { [20] = { 2, 3 }, [-4] = { 1 }, [9] = { 7 } },
+        },
+      },
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+    local p2 = {
+      proposal = {
+        constructionsToAdd = {},
+        constructionsToRemove = {},
+        old2new = { [5] = 50, [17] = 170, [30] = 300 },
+        streetProposal = {
+          nodesToAdd = {},
+          edgesToAdd = {},
+          nodesToRemove = {},
+          edgesToRemove = {},
+          new2oldSegments = { [9] = { 7 }, [20] = { 2, 3 }, [-4] = { 1 } },
+        },
+      },
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+    local b1, e1 = codec.encode(52, p1)
+    local b2, e2 = codec.encode(52, p2)
+    t.truthy(b1, e1)
+    t.truthy(b2, e2)
+    eq(b1, b2)
+  end)
+
+  test("proposal: odrzuca czysty terrain oraz błędy limitów/kolejności w encode i decode", function()
+    local terrain_only = {
+      proposal = { terrain = { raise = true }, constructionsToAdd = {}, constructionsToRemove = {} },
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+    local bt, et = codec.encode(52, terrain_only)
+    t.is_nil_err(bt, et, "terrain")
+
+    -- Terrain + konstrukcja jest dozwolona (np. wyrównanie przy stacji).
+    local terrain_with_con = {
+      proposal = {
+        terrain = { raise = true },
+        constructionsToAdd = { { fileName = "a.con", params = {}, transf = {} } },
+      },
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+    local btc, etc = codec.encode(52, terrain_with_con)
+    t.truthy(btc, etc)
+
+    -- Limit konstrukcji > max_constructions
+    local too_many = { proposal = { constructionsToAdd = {} }, withCostRep = false, ignoreErrors = false }
+    for i = 1, proposal.LIMITS.max_constructions + 1 do
+      too_many.proposal.constructionsToAdd[i] = { fileName = "c.con", params = {}, transf = {} }
+    end
+    local bm, em = codec.encode(52, too_many)
+    t.is_nil_err(bm, em, "limit")
+
+    -- Nieposortowane / duplikat klucza w decode (ochrona spójności z fuzz)
+    local valid = make_rich_simple_cmd()
+    local bad_sorted = make_rich_simple_cmd()
+    bad_sorted.proposal.old2new = { { key = 200, value = 1 }, { key = 100, value = 2 } }
+    local okv, errv = proposal.validate_decoded(bad_sorted)
+    t.truthy(not okv and errv:find("rosnąć", 1, true))
+
+    -- Nieskończony transf lub nie-tabela params odrzucone w validate_decoded
+    local bad_tr = make_rich_simple_cmd()
+    bad_tr.proposal.constructionsToAdd[1].transf[1] = 1 / 0
+    local ok_tr, err_tr = proposal.validate_decoded(bad_tr)
+    t.truthy(not ok_tr and err_tr)
+
+    local bad_params = make_rich_simple_cmd()
+    bad_params.proposal.constructionsToAdd[1].params = 123
+    local ok_p, err_p = proposal.validate_decoded(bad_params)
+    t.truthy(not ok_p and err_p)
+  end)
+
+  test("mf3_build_capture: Prepare vs Create, errorState.critical, budżet 8ms + cooldown, scope i Apply", function()
+    local staged = {}
+    local cleared = 0
+    local in_replay = false
+    local t_now = 10.0
+    local logs = {}
+
+    local cap = capture.new({
+      codec = codec,
+      native = {
+        in_replay_scope = function() return in_replay end,
+        stage_cmd = function(type_id, bytes)
+          staged[#staged + 1] = { type_id = type_id, bytes = bytes }
+          return true
+        end,
+        clear_stage = function() cleared = cleared + 1 end,
+      },
+      clock = function() return t_now end,
+      log = function(msg) logs[#logs + 1] = msg end,
+    })
+
+    local street_prop = {
+      streetProposal = {
+        nodesToAdd = { { entity = -1, position = { x = 1, y = 2, z = 0 } } },
+        edgesToAdd = {},
+      },
+    }
+    local con_prop = {
+      toAdd = { { fileName = "station.con", params = {}, transf = make_transf(0, 0, 0) } },
+    }
+
+    -- Krytyczny podgląd na Create pomijany i czyści poprzedni staged z create.
+    local ok1, e1 = cap.handle_event("streetBuilder", "builder.proposalCreate", { street_prop })
+    t.truthy(ok1, e1)
+    eq(#staged, 1)
+    eq(staged[1].type_id, 52)
+    eq(cap.stats.staged_create, 1)
+
+    local ok_crit, e_crit = cap.handle_event("streetBuilder", "builder.proposalCreate", {
+      street_prop,
+      { errorState = { critical = true } },
+    })
+    eq(ok_crit, false)
+    eq(e_crit, "critical")
+    eq(cleared, 1)
+    eq(cap.stats.skipped_critical, 1)
+
+    -- Narzędzie używające Prepare wycisza przyszłe proposalCreate dla tego tool_id.
+    local ok_prep, e_prep = cap.handle_event("conBuilder", "builder.proposalPrepareForApply", { con_prop })
+    t.truthy(ok_prep, e_prep)
+    eq(cap.stats.staged_prepare, 1)
+    local ok_sup, e_sup = cap.handle_event("conBuilder", "builder.proposalCreate", { con_prop })
+    eq(ok_sup, false)
+    eq(e_sup, "uses_prepare")
+
+    -- Apply czyści bufor stage.
+    local ok_app, e_app = cap.handle_event("conBuilder", "builder.proposalApply", {})
+    eq(ok_app, true)
+    eq(e_app, "applied")
+    eq(cleared, 2)
+    eq(cap.stats.cleared_apply, 1)
+
+    -- Przekroczenie budżetu 8ms na proposalCreate aktywuje 1s cooldown.
+    local slow_native = {
+      in_replay_scope = function() return false end,
+      stage_cmd = function(type_id, bytes)
+        t_now = t_now + 0.012
+        staged[#staged + 1] = { type_id = type_id, bytes = bytes }
+        return true
+      end,
+      clear_stage = function() cleared = cleared + 1 end,
+    }
+    local cap_slow = capture.new({
+      codec = codec,
+      native = slow_native,
+      clock = function() return t_now end,
+      log = function(msg) logs[#logs + 1] = msg end,
+    })
+    t.truthy(cap_slow.handle_event("roadTool", "builder.proposalCreate", { street_prop }))
+    eq(cap_slow.stats.skipped_slow_budget, 1)
+    t_now = t_now + 0.2
+    local ok_cd, e_cd = cap_slow.handle_event("roadTool", "builder.proposalCreate", { street_prop })
+    eq(ok_cd, false)
+    eq(e_cd, "cooldown")
+    eq(cap_slow.stats.skipped_cooldown, 1)
+    t_now = t_now + 1.0
+    t.truthy(cap_slow.handle_event("roadTool", "builder.proposalCreate", { street_prop }))
+
+    -- Wywołanie z wnętrza replay scope nie powinno ponownie buforować.
+    in_replay = true
+    local ok_rep, e_rep = cap.handle_event("streetBuilder", "builder.proposalCreate", { street_prop })
+    eq(ok_rep, false)
+    eq(e_rep, "in_replay_scope")
+    eq(cap.stats.skipped_replay, 1)
+
+    -- Gdy native.stage_cmd zgłasza bridge_absent, nie zlicza błędów kodowania.
+    local cap_dormant = capture.new({
+      codec = codec,
+      native = {
+        in_replay_scope = function() return false end,
+        stage_cmd = function() return false, "bridge_absent" end,
+        clear_stage = function() end,
+      },
+    })
+    local ok_abs, e_abs = cap_dormant.handle_event("streetBuilder", "builder.proposalCreate", { street_prop })
+    eq(ok_abs, false)
+    eq(e_abs, "bridge_absent")
+    eq(cap_dormant.stats.encode_errors, 0)
+  end)
+
+  test("benchmark: 200x encode+decode propozycji 16-węzłowej poniżej 2.0s (<8ms/iter) i mniejsze od tekstu Lua", function()
+    local nodes, edges = {}, {}
+    for i = 1, 16 do
+      nodes[i] = {
+        entity = -i,
+        comp = {
+          position = { x = i * 25.0, y = (i % 4) * 15.0, z = 0.0 },
+          doubleSlipSwitch = (i % 2 == 0),
+          trafficLightPreference = i % 3,
+        },
+      }
+      edges[i] = {
+        entity = -(100 + i),
+        comp = {
+          node0 = -i,
+          node1 = -(i == 16 and 1 or i + 1),
+          tangent0 = { x = 25.0, y = 0.0, z = 0.0 },
+          tangent1 = { x = 25.0, y = 0.0, z = 0.0 },
+          type = 0,
+          typeIndex = 2,
+          hasBus = true,
+          tramTrackType = 1,
+          catenary = true,
+          trackType = -1,
+          streetType = 3,
+          bridgeType = -1,
+          tunnelType = -1,
+          playerOwned = 1,
+          objects = { { entity = 1000 + i, side = 0 } },
+        },
+      }
+    end
+    local big = {
+      proposal = {
+        constructionsToAdd = {
+          {
+            fileName = "station/street/bus_hub.con",
+            params = { seed = 100, lanes = 4, shelter = true, style = "modern" },
+            transf = make_transf(400, -120, 14.5),
+            playerEntity = 1,
+            name = "DworzecGlowny",
+            setAsHeadquarterHack = false,
+          },
+          {
+            fileName = "depot/tram_depot.con",
+            params = { seed = 200, bays = 2 },
+            transf = make_transf(440, -120, 14.5),
+            playerEntity = 1,
+            name = "Zajezdnia",
+            setAsHeadquarterHack = false,
+          },
+        },
+        constructionsToRemove = {},
+        old2new = {},
+        old2newByRank = {},
+        streetProposal = {
+          nodesToAdd = nodes,
+          edgesToAdd = edges,
+          nodesToRemove = {},
+          edgesToRemove = {},
+          edgeObjectsToAdd = {},
+          edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {},
+          nodeConfigsToRemove = {},
+          new2oldSegments = {},
+          old2newSegments = {},
+          new2oldNodes = {},
+          old2newNodes = {},
+          frozenNodes = {},
+        },
+      },
+      context = {
+        player = 1,
+        checkTerrainAlignment = true,
+        cleanupStreetGraph = true,
+        gatherBuildings = true,
+        gatherFields = false,
+      },
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+
+    local function serialize_lua_text(v)
+      local tv = type(v)
+      if tv == "string" then
+        return string.format("%q", v)
+      elseif tv == "number" or tv == "boolean" then
+        return tostring(v)
+      elseif tv ~= "table" then
+        return "nil"
+      end
+      local parts = { "{" }
+      for k, val in pairs(v) do
+        local ks = type(k) == "string" and ("[" .. string.format("%q", k) .. "]=") or ("[" .. tostring(k) .. "]=")
+        parts[#parts + 1] = ks .. serialize_lua_text(val) .. ","
+      end
+      parts[#parts + 1] = "}"
+      return table.concat(parts)
+    end
+
+    local t0 = os.clock()
+    local bytes
+    for _ = 1, 200 do
+      bytes = codec.encode(52, big)
+      local d = codec.decode(bytes)
+      if not d then error("decode failed in benchmark") end
+    end
+    local dt = os.clock() - t0
+    t.truthy(bytes and #bytes > 0)
+    -- Średnio poniżej 8 ms na (encode+decode) nawet w czystym Lua 5.2 (lokalnie ~2.5 ms).
+    t.truthy(dt < 2.0, "200x encode+decode zbyt wolne: " .. tostring(dt) .. "s")
+
+    local lua_text = serialize_lua_text(big)
+    t.truthy(#bytes < #lua_text, "binarka (" .. #bytes .. " B) nie jest mniejsza od tekstu Lua (" .. #lua_text .. " B)")
+  end)
+end

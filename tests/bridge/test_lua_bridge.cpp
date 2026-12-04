@@ -29,7 +29,7 @@ using mf3::sync::Verdict;
 
 namespace {
 
-constexpr const char* kEntitySetNameHex = "010a000500000002000000616201";
+constexpr const char* kEntitySetNameHex = "020a000500000002000000616201";
 constexpr const char* kSchemaFp = "0123456789abcdef";
 
 std::uint32_t g_thread_id = 42;
@@ -98,11 +98,11 @@ TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and R
   LuaBridge bridge;
 
   // Handshake & schema fingerprint lock.
-  CHECK(bridge.handle_ipc("cmd.ping:1:" + std::string(kSchemaFp), 10) == "OK:bridge_v1:0");
+  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 10) == "OK:bridge_v1:0");
   CHECK(bridge.schema_fingerprint() == kSchemaFp);
-  CHECK(bridge.handle_ipc("cmd.ping:1:" + std::string(kSchemaFp), 11) == "OK:bridge_v1:0");
-  CHECK(bridge.handle_ipc("cmd.ping:1:deadbeef", 11) == "ERR:schema_mismatch");
-  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 11) == "ERR:codec_version");
+  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 11) == "OK:bridge_v1:0");
+  CHECK(bridge.handle_ipc("cmd.ping:2:deadbeef", 11) == "ERR:schema_mismatch");
+  CHECK(bridge.handle_ipc("cmd.ping:3:" + std::string(kSchemaFp), 11) == "ERR:codec_version");
 
   // Stage valid EntitySetName on thread 10; reject mismatched type_id or wrong thread.
   CHECK(bridge.handle_ipc("cmd.stage:10:" + std::string(kEntitySetNameHex), 10) == "OK");
@@ -222,6 +222,13 @@ TEST_CASE("2-peer SyncRuntime delivers staged ApiCmd from Host to Join Lua repla
   CHECK(FakeCall::get(host.original.calls[0].function.data()) == 0xCAFE);
   CHECK(host.runtime->hybrid_executor().local_executed() == 1);
 
+  // Initial tick 0 syncs {paused=false, speed=1} as a gui-allowed GameSetSpeed job when
+  // intercept=true; drain and ack it first before polling EntitySetName on "sim".
+  const auto init_polled = join.ipc.dispatch(wrap_lua_ipc_request("cmd.poll:gui"), 99);
+  REQUIRE(init_polled.has_value());
+  CHECK(init_polled->find(":17:") != std::string::npos);
+  CHECK(join.ipc.dispatch(wrap_lua_ipc_request("cmd.ack:1:ok"), 99) == "OK");
+
   // Join receives the exact EntitySetName ApiCmd over IPC for Lua replay!
   CHECK(join.runtime->hybrid_executor().remote_enqueued() == 1);
   CHECK(join.runtime->hybrid_executor().remote_refused() == 0);
@@ -230,9 +237,9 @@ TEST_CASE("2-peer SyncRuntime delivers staged ApiCmd from Host to Join Lua repla
   CHECK(polled->find(":10:" + std::string(kEntitySetNameHex)) != std::string::npos);
 
   // Join Lua acknowledges successful codec.replay.
-  const auto acked = join.ipc.dispatch(wrap_lua_ipc_request("cmd.ack:1:ok"), 99);
+  const auto acked = join.ipc.dispatch(wrap_lua_ipc_request("cmd.ack:2:ok"), 99);
   CHECK(acked == "OK");
-  CHECK(join.bridge.stats().replayed_ok == 1);
+  CHECK(join.bridge.stats().replayed_ok == 2);
   CHECK(host.runtime->status().state == RuntimeState::Running);
   CHECK(join.runtime->status().state == RuntimeState::Running);
 }
@@ -345,4 +352,51 @@ TEST_CASE("LuaBridge cmd.replay_scope:reset force-closes nested ReplayScopes fai
   CHECK_FALSE(ReplayScope::active());
   CHECK(LuaBridge::replay_scope_depth_current_thread() == 0);
   CHECK(bridge.handle_ipc("cmd.replay_scope:reset", 10) == "OK:0");
+}
+
+TEST_CASE("LuaBridge enqueue_sim_control lets gui unpause even when paused_ just became false",
+          "[bridge][lua_bridge][sim_control]") {
+  LuaBridge bridge;
+  const auto payload = hex_decode(kEntitySetNameHex, mf3::core::kMaxCmdData);
+  REQUIRE(payload.has_value());
+
+  // A normal command sits at front of pending_, while paused_ is already false (just unpaused).
+  mf3::sync::ReplayJob normal;
+  normal.tick = 4;
+  normal.client_id = 0;
+  normal.client_seq = 1;
+  normal.acting_company_id = 1;
+  normal.cmd_data = *payload;
+  REQUIRE(bridge.enqueue_replay(normal).has_value());
+
+  bridge.set_paused(false);
+  REQUIRE(bridge.enqueue_sim_control(5, /*paused=*/false, /*speed=*/4));
+
+  // gui poll skips normal jobs and pulls allow_gui_anytime GameSetSpeed(4) right away!
+  const std::string gui_job = bridge.handle_ipc("cmd.poll:gui", 10);
+  CHECK(gui_job == "JOB:2:5:0:0:0:17:0211000400000000000000");
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.handle_ipc("cmd.ack:2:ok", 10) == "OK");
+
+  // Normal job still waits cleanly for sim role once simulation resumes.
+  const std::string sim_job = bridge.handle_ipc("cmd.poll:sim", 12);
+  CHECK(sim_job == "JOB:1:4:0:1:1:10:" + std::string(kEntitySetNameHex));
+}
+
+TEST_CASE("LuaBridge tracks cmd.poll:gui heartbeats and cmd.world_exit IPC",
+          "[bridge][lua_bridge]") {
+  LuaBridge bridge;
+  CHECK(bridge.gui_heartbeats() == 0);
+  CHECK_FALSE(bridge.consume_world_exit_request());
+
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 0);
+
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 2);
+
+  CHECK(bridge.handle_ipc("cmd.world_exit", 10) == "OK");
+  CHECK(bridge.consume_world_exit_request());
+  CHECK_FALSE(bridge.consume_world_exit_request());
 }

@@ -48,11 +48,31 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
                opt_.lua_bridge, current_thread),
       executor_(store_),
       hybrid_executor_(executor_, opt_.lua_bridge),
-      clock_(env),
+      clock_(env, opt_.lua_bridge),
+      world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
+                                          .max_silent_step_ms = 250,
+                                          .save_grace_ms = 30'000}),
       gate_(encoder_, &classifier_),
-      recorder_(1, 0) {}
+      recorder_(1, 0) {
+  if (opt_.save_bridge_channel != nullptr) {
+    opt_.save_bridge_channel->set_control_handlers(ResyncControlHandlers{
+        .on_trigger = [this](std::string_view reason) { return request_manual_resync(reason); },
+        .on_status = [this]() { return resync_status(); },
+        .on_force_desync = [this]() { return request_force_desync(); },
+    });
+  }
+}
 
-SyncRuntime::~SyncRuntime() = default;
+SyncRuntime::~SyncRuntime() {
+  if (opt_.save_bridge_channel != nullptr) {
+    opt_.save_bridge_channel->clear_control_handlers();
+  }
+}
+
+void SyncRuntime::set_state(RuntimeState next) noexcept {
+  state_ = next;
+  atomic_state_.store(next, std::memory_order_release);
+}
 
 mf3::sync::ICommandExecutor& SyncRuntime::active_executor() noexcept {
   if (opt_.lua_bridge != nullptr) {
@@ -72,10 +92,69 @@ mf3::sync::Verdict SyncRuntime::on_add(const AddCall& call) noexcept {
   return gate_.on_add(call, read_);
 }
 
+std::string SyncRuntime::request_manual_resync(std::string_view reason) noexcept {
+  try {
+    if (opt_.mode != SyncMode::Host) return "ERR:not_host";
+    if (opt_.save_provider == nullptr) return "ERR:no_save_provider";
+    if (atomic_state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+      return "ERR:not_running";
+    }
+    if (in_resync_.load(std::memory_order_acquire)) return "ERR:resync_in_progress";
+    const std::lock_guard lock(control_mutex_);
+    if (opt_.manual_resync_cooldown_ms > 0 && last_resync_completed_ms_ && last_pump_ms_ &&
+        *last_pump_ms_ >= *last_resync_completed_ms_ &&
+        (*last_pump_ms_ - *last_resync_completed_ms_) < opt_.manual_resync_cooldown_ms) {
+      return "ERR:cooldown";
+    }
+    if (pending_manual_resync_) return "ERR:already_queued";
+    pending_manual_resync_ = true;
+    pending_manual_resync_reason_ = reason.empty() ? std::string("manual") : std::string(reason);
+    return "OK:queued";
+  } catch (...) {
+    return "ERR:exception";
+  }
+}
+
+std::string SyncRuntime::request_force_desync() noexcept {
+  try {
+    if (atomic_state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+      return "ERR:not_running";
+    }
+    if (in_resync_.load(std::memory_order_acquire)) return "ERR:resync_in_progress";
+    clock_.inject_one_shot_desync_offset(1);
+    return "OK:armed";
+  } catch (...) {
+    return "ERR:exception";
+  }
+}
+
+std::string SyncRuntime::resync_status() const noexcept {
+  try {
+    const RuntimeState st = atomic_state_.load(std::memory_order_acquire);
+    const char* state_str = st == RuntimeState::WaitingForWorld ? "waiting"
+                            : st == RuntimeState::Connecting    ? "connecting"
+                            : st == RuntimeState::Running       ? "running"
+                                                                : "stopped";
+    const char* role_str = opt_.mode == SyncMode::Host       ? "host"
+                           : opt_.mode == SyncMode::Join     ? "join"
+                           : opt_.mode == SyncMode::Loopback ? "loopback"
+                                                             : "off";
+    const bool resyncing = in_resync_.load(std::memory_order_acquire);
+    const std::lock_guard lock(control_mutex_);
+    return std::string("state=") + state_str + " role=" + role_str +
+           " provider=" + (opt_.save_provider != nullptr ? "1" : "0") +
+           " resyncing=" + (resyncing ? "1" : "0") + " started=" + number(resync_started_count_) +
+           " completed=" + number(resync_completed_count_) +
+           " failed=" + number(resync_failed_count_);
+  } catch (...) {
+    return "state=error";
+  }
+}
+
 RuntimeStatus SyncRuntime::status() const {
   RuntimeStatus out;
   out.state = state_;
-  if (driver_) out.last_tick = driver_->last_completed_tick();
+  out.last_tick = driver_ ? driver_->last_completed_tick() : last_tick_;
   out.gate = const_cast<mf3::sync::CommandGate&>(gate_).stats();  // NOLINT: stats() locks only
   out.deferred = store_.stats();
   out.pending = store_.pending();
@@ -109,7 +188,7 @@ void SyncRuntime::pump_world() {
       start_host();
       break;
     case SyncMode::Join:
-      state_ = RuntimeState::Connecting;  // pump_connecting makes the (re)tries
+      set_state(RuntimeState::Connecting);  // pump_connecting makes the (re)tries
       break;
     case SyncMode::Off:
       stop("mode is off");
@@ -131,8 +210,16 @@ mf3::net::HostConfig host_config(const SyncOptions& opt) {
   c.state_sum_interval_ticks = opt.sum_interval_ticks;
   c.tick_rate_hz = opt.tick_rate_hz;
   c.max_clients = 1;
+  c.sim_control_policy = opt.sim_control_policy;
+  c.auto_resync_on_desync = (opt.save_provider != nullptr) && opt.auto_resync_on_desync;
   if (opt.max_cmd_data_bytes != 0) c.max_cmd_data_bytes = opt.max_cmd_data_bytes;
   return c;
+}
+
+mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
+  return mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt.steps_per_tick_1x},
+                               .max_ticks_per_pump = 16,
+                               .speed_dedupe_ms = opt.speed_dedupe_ms};
 }
 
 }  // namespace
@@ -141,18 +228,19 @@ void SyncRuntime::start_loopback() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_,
-      mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
+      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
   begin_driver();
-  state_ = RuntimeState::Running;
+  set_state(RuntimeState::Running);
 }
 
 void SyncRuntime::start_host() {
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
+  const bool resync_enabled = opt_.save_provider != nullptr;
+  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_), opt_.save_provider,
+                                                   opt_.resync_sha256);
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
-      std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_,
-      mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
+      std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
+                                            resync_enabled),
+      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
       stop("host: could not take the connection");
@@ -167,7 +255,7 @@ void SyncRuntime::start_host() {
     listener_ = std::move(*listener);
     say("sync: host listening on port " + number(listener_->local_port()));
   }
-  state_ = RuntimeState::Connecting;
+  set_state(RuntimeState::Connecting);
 }
 
 void SyncRuntime::start_join(mf3::sync::TimeMs now) {
@@ -186,15 +274,21 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   cc.game_build = opt_.game_build;
   cc.mf3_version = opt_.mf3_version;
   cc.player_name = "mf3";
-  client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc);
+  const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
+  if (resync_enabled) {
+    client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc, opt_.save_provider,
+                                                         opt_.resync_sha256);
+  } else {
+    client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc);
+  }
   if (!client_->start(now)) {
     stop("join: handshake could not start");
     return;
   }
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
-      std::make_unique<mf3::sync::ClientPort>(*client_), gate_, active_executor(), clock_, clock_,
-      &recorder_, mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
-  state_ = RuntimeState::Connecting;
+      std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
+      clock_, clock_, &recorder_, make_sync_config(opt_));
+  set_state(RuntimeState::Connecting);
 }
 
 void SyncRuntime::begin_driver() {
@@ -204,12 +298,14 @@ void SyncRuntime::begin_driver() {
     // Shadow session: it ticks and compares sums, the player's commands run at once.
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
   }
+  clock_.set_apply_sim_state(opt_.mode != SyncMode::Loopback && opt_.intercept);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
       (gate_.mode() == mf3::sync::GateMode::Intercept ? "intercept" : "passthrough"));
 }
 
 void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
+  if (check_world_lifecycle(now)) return;
   if (opt_.mode == SyncMode::Join && !client_) {
     start_join(now);
     if (!client_) return;
@@ -233,7 +329,7 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
     }
     if (ready) {
       begin_driver();
-      state_ = RuntimeState::Running;
+      set_state(RuntimeState::Running);
     }
     return;
   }
@@ -254,31 +350,155 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
   }
   if (client_->state() == mf3::net::ClientState::Running) {
     begin_driver();
-    state_ = RuntimeState::Running;
+    set_state(RuntimeState::Running);
   }
 }
 
 void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
+  if (check_world_lifecycle(now)) return;
+  const bool resyncing = in_resync_.load(std::memory_order_acquire) ||
+                         (host_ && host_->resync_in_progress()) ||
+                         (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
+                                      client_->state() == mf3::net::ClientState::ResyncReceiving ||
+                                      client_->state() == mf3::net::ClientState::ResyncLoading));
+  if (!resyncing && !env_.update_count().has_value()) {
+    return;
+  }
+  if (host_) {
+    bool trigger = false;
+    std::string reason;
+    bool in_cooldown = false;
+    {
+      const std::lock_guard lock(control_mutex_);
+      last_pump_ms_ = now;
+      if (pending_manual_resync_) {
+        trigger = true;
+        reason = std::move(pending_manual_resync_reason_);
+        pending_manual_resync_ = false;
+        pending_manual_resync_reason_.clear();
+        if (opt_.manual_resync_cooldown_ms > 0 && last_resync_completed_ms_ &&
+            now >= *last_resync_completed_ms_ &&
+            now - *last_resync_completed_ms_ < opt_.manual_resync_cooldown_ms) {
+          in_cooldown = true;
+        }
+      }
+    }
+    if (trigger) {
+      if (in_cooldown) {
+        say("sync: manual resync ignored (cooldown active) reason=" + reason);
+      } else if (host_->resync_in_progress()) {
+        say("sync: manual resync ignored (already in progress) reason=" + reason);
+      } else if (const auto res = host_->start_resync(now); res.has_value()) {
+        say("sync: manual resync triggered reason=" + reason + " tid=" + number(*res));
+      } else {
+        say("sync: manual resync failed to start reason=" + reason);
+      }
+    }
+  } else {
+    const std::lock_guard lock(control_mutex_);
+    last_pump_ms_ = now;
+  }
+
   driver_->pump(now);
   if (host_) {
     for (const auto& ev : host_->take_events()) {
-      driver_->observe(ev);
-      if (const auto* d = std::get_if<mf3::net::HostDesyncDetected>(&ev)) {
-        say("sync: DESYNC tick=" + number(d->tick) + " lane=" + mf3::sync::lane_name(d->sum_id));
+      if (const auto* started = std::get_if<mf3::net::HostResyncStarted>(&ev)) {
+        in_resync_.store(true, std::memory_order_release);
+        {
+          const std::lock_guard lock(control_mutex_);
+          ++resync_started_count_;
+        }
+        say("sync: host resync STARTED tid=" + number(started->transfer_id) + " start_tick=" +
+            number(started->new_start_tick) + " bytes=" + number(started->uncompressed_bytes) +
+            " peers=" + number(started->peer_count));
+        driver_->observe(ev);
+      } else if (const auto* done = std::get_if<mf3::net::HostResyncCompleted>(&ev)) {
+        // docs/SAVE_PROVIDER.md §2 pkt 5: update world_nonce & clear baseline BEFORE observe/step.
+        env_.world_nonce(done->new_world_session_nonce);
+        clock_.clear_world_changed();
+        driver_->observe(ev);
+        if (opt_.lua_bridge != nullptr) {
+          opt_.lua_bridge->clear_pending();
+        }
+        in_resync_.store(false, std::memory_order_release);
+        {
+          const std::lock_guard lock(control_mutex_);
+          last_resync_completed_ms_ = now;
+          ++resync_completed_count_;
+        }
+        say("sync: host resync COMPLETED tid=" + number(done->transfer_id) + " nonce=" +
+            number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick) +
+            " ready=" + number(done->ready_clients) +
+            " dropped_cmds=" + number(done->dropped_commands));
+      } else if (const auto* aborted = std::get_if<mf3::net::HostResyncAborted>(&ev)) {
+        driver_->observe(ev);
+        if (!aborted->will_retry) {
+          in_resync_.store(false, std::memory_order_release);
+          const std::lock_guard lock(control_mutex_);
+          ++resync_failed_count_;
+        }
+        say("sync: host resync ABORTED tid=" + number(aborted->transfer_id) +
+            " attempt=" + number(aborted->attempt) + " retry=" + (aborted->will_retry ? "1" : "0"));
+      } else {
+        driver_->observe(ev);
+        if (const auto* d = std::get_if<mf3::net::HostDesyncDetected>(&ev)) {
+          say("sync: DESYNC tick=" + number(d->tick) + " lane=" + mf3::sync::lane_name(d->sum_id) +
+              " auto_resync=" +
+              ((opt_.save_provider != nullptr && opt_.auto_resync_on_desync) ? "1" : "0"));
+        } else if (const auto* dc = std::get_if<mf3::net::HostClientDisconnected>(&ev)) {
+          say("sync: client " + number(dc->client_id) +
+              " disconnected reason=" + number(static_cast<std::uint16_t>(dc->reason)));
+        }
       }
     }
   }
   if (client_) {
     for (const auto& ev : client_->take_events()) {
-      driver_->observe(ev);
-      if (std::holds_alternative<mf3::net::ClientDisconnected>(ev)) {
-        stop("host connection lost");
-        return;
+      if (const auto* started = std::get_if<mf3::net::ClientResyncStarted>(&ev)) {
+        in_resync_.store(true, std::memory_order_release);
+        {
+          const std::lock_guard lock(control_mutex_);
+          ++resync_started_count_;
+        }
+        say("sync: client resync STARTED tid=" + number(started->transfer_id) +
+            " start_tick=" + number(started->new_start_tick));
+        driver_->observe(ev);
+      } else if (const auto* done = std::get_if<mf3::net::ClientResyncCompleted>(&ev)) {
+        // docs/SAVE_PROVIDER.md §2 pkt 5: update world_nonce & clear baseline BEFORE observe/step.
+        env_.world_nonce(done->new_world_session_nonce);
+        clock_.clear_world_changed();
+        driver_->observe(ev);
+        if (opt_.lua_bridge != nullptr) {
+          opt_.lua_bridge->clear_pending();
+        }
+        in_resync_.store(false, std::memory_order_release);
+        {
+          const std::lock_guard lock(control_mutex_);
+          last_resync_completed_ms_ = now;
+          ++resync_completed_count_;
+        }
+        say("sync: client resync COMPLETED tid=" + number(done->transfer_id) + " nonce=" +
+            number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick));
+      } else if (const auto* failed = std::get_if<mf3::net::ClientResyncFailed>(&ev)) {
+        driver_->observe(ev);
+        in_resync_.store(false, std::memory_order_release);
+        {
+          const std::lock_guard lock(control_mutex_);
+          ++resync_failed_count_;
+        }
+        say("sync: client resync FAILED tid=" + number(failed->transfer_id));
+      } else {
+        driver_->observe(ev);
+        if (std::holds_alternative<mf3::net::ClientDisconnected>(ev)) {
+          stop("host connection lost");
+          return;
+        }
       }
     }
   }
   for (const auto& ev : driver_->take_events()) handle(ev);
   if (state_ == RuntimeState::Stopped) return;
+  in_resync_.store(driver_->state() == mf3::sync::SyncState::Resyncing, std::memory_order_release);
   if (opt_.lua_bridge != nullptr) {
     opt_.lua_bridge->set_paused(clock_.paused());
     static_cast<void>(opt_.lua_bridge->reap_timed_out_in_flight());
@@ -290,8 +510,8 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
       }
     }
   }
-  if (clock_.world_changed()) {
-    stop("world changed (the game counter went backwards)");
+  if (!in_resync_.load(std::memory_order_acquire) && clock_.world_changed()) {
+    stop("world changed (the game counter went backwards)", /*world_unloaded=*/true);
     return;
   }
   log_status(now);
@@ -344,9 +564,9 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
       opt_.lua_bridge != nullptr ? hybrid_executor_.remote_refused() : executor_.remote_refused();
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
-      " passed_sim=" + number(g.passed_simulation) + " other_thread=" +
-      number(classifier_.other_thread_calls()) + " deferred taken=" + number(d.taken) +
-      " released=" + number(d.released) + " pending=" + number(store_.pending()) +
+      " passed_sim=" + number(g.passed_simulation) + " passed_local=" + number(g.passed_local) +
+      " other_thread=" + number(classifier_.other_thread_calls()) + " deferred taken=" +
+      number(d.taken) + " released=" + number(d.released) + " pending=" + number(store_.pending()) +
       " drift=" + drift + " remote_refused=" + number(refused));
   if (opt_.lua_bridge != nullptr) {
     const auto ls = opt_.lua_bridge->stats();
@@ -358,17 +578,54 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   }
 }
 
-void SyncRuntime::stop(std::string_view reason) noexcept {
+bool SyncRuntime::check_world_lifecycle(mf3::sync::TimeMs now) {
+  const WorldSnapshot snap = env_.world_snapshot();
+  const std::uint64_t gui_hb = opt_.lua_bridge != nullptr ? opt_.lua_bridge->gui_heartbeats() : 0U;
+  const bool explicit_exit =
+      opt_.lua_bridge != nullptr && opt_.lua_bridge->consume_world_exit_request();
+  const std::uint64_t local_saves = gate_.stats().passed_local;
+  const bool resyncing = in_resync_.load(std::memory_order_acquire) ||
+                         (host_ && host_->resync_in_progress()) ||
+                         (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
+                                      client_->state() == mf3::net::ClientState::ResyncReceiving ||
+                                      client_->state() == mf3::net::ClientState::ResyncLoading));
+  const auto exit_reason =
+      world_monitor_.observe(now, snap, gui_hb, local_saves, explicit_exit, resyncing);
+  if (!exit_reason) {
+    return false;
+  }
+  stop(std::string("world changed or exited (") + world_exit_reason_name(*exit_reason) + ")",
+       /*world_unloaded=*/true);
+  return true;
+}
+
+void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   if (state_ == RuntimeState::Stopped) return;
-  state_ = RuntimeState::Stopped;
+  set_state(RuntimeState::Stopped);
+  in_resync_.store(false, std::memory_order_release);
   try {
+    if (driver_) last_tick_ = driver_->last_completed_tick();
+    clock_.set_apply_sim_state(false);
+    if (opt_.save_bridge_channel != nullptr) {
+      opt_.save_bridge_channel->clear_control_handlers();
+    }
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
+    static_cast<void>(gate_.drain());
+    static_cast<void>(gate_.take_drops());
     if (opt_.lua_bridge != nullptr) opt_.lua_bridge->clear_pending();
-    const std::size_t released = store_.release_all();
-    say("sync: STOPPED: " + std::string(reason) +
-        "; pending commands released: " + number(released));
+    if (world_unloaded) {
+      const std::size_t discarded = store_.discard_all();
+      say("sync: STOPPED: " + std::string(reason) +
+          "; pending commands discarded (world unloaded): " + number(discarded));
+    } else {
+      const std::size_t released = store_.release_all();
+      say("sync: STOPPED: " + std::string(reason) +
+          "; pending commands released: " + number(released));
+    }
     if (host_) host_->shutdown();
     if (client_) client_->disconnect();
+    listener_.reset();
+    driver_.reset();
     // After the shutdown, so the sums that arrived during it are in the record.
     if (dumper_ != nullptr) dumper_->submit(recorder_, reason);
   } catch (...) {  // NOLINT(bugprone-empty-catch): shutting down anyway

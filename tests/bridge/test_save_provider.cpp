@@ -1,0 +1,570 @@
+#include <atomic>
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "mf3/bridge/save_provider.hpp"
+#include "sha256_portable.hpp"
+
+using namespace mf3::bridge;
+using namespace mf3::core;
+using mf3::test::PortableSha256;
+
+namespace {
+
+struct TempDir {
+  std::filesystem::path path;
+  explicit TempDir(const char* tag) {
+    static std::atomic<std::uint64_t> seq{0};
+    path = std::filesystem::temp_directory_path() /
+           ("mf3_bridge_save_test_" + std::string(tag) + "_" + std::to_string(++seq));
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+class ScriptedSaveDriver final : public IGameSaveDriver {
+ public:
+  std::vector<std::uint8_t> save_bytes;
+  GameOpState save_state = GameOpState::Succeeded;
+  GameOpState load_state = GameOpState::Succeeded;
+  bool write_save_on_start = true;
+  bool tamper_on_load = false;
+  int cancel_save_calls = 0;
+  int cancel_load_calls = 0;
+  std::vector<LoadRequest> loads;
+
+  Result<void> start_save(const SaveRequest& req) override {
+    if (write_save_on_start) {
+      std::ofstream out(req.save_path, std::ios::binary | std::ios::trunc);
+      if (!save_bytes.empty()) {
+        out.write(reinterpret_cast<const char*>(save_bytes.data()),
+                  static_cast<std::streamsize>(save_bytes.size()));
+      }
+    }
+    saves_[req.transfer_id] = req;
+    return {};
+  }
+  Result<GameOpState> poll_save(std::uint64_t tid) override {
+    if (!saves_.contains(tid)) return fail(Errc::NotFound);
+    return save_state;
+  }
+  void cancel_save(std::uint64_t tid) noexcept override {
+    ++cancel_save_calls;
+    saves_.erase(tid);
+  }
+  Result<void> start_load(const LoadRequest& req) override {
+    loads.push_back(req);
+    loads_map_[req.transfer_id] = req;
+    return {};
+  }
+  Result<GameOpState> poll_load(std::uint64_t tid) override {
+    const auto it = loads_map_.find(tid);
+    if (it == loads_map_.end()) return fail(Errc::NotFound);
+    if (tamper_on_load && load_state == GameOpState::Succeeded) {
+      std::ofstream out(it->second.save_path, std::ios::binary | std::ios::trunc);
+      const std::string bad = "corrupted";
+      out.write(bad.data(), static_cast<std::streamsize>(bad.size()));
+    }
+    return load_state;
+  }
+  void cancel_load(std::uint64_t tid) noexcept override {
+    ++cancel_load_calls;
+    loads_map_.erase(tid);
+  }
+
+ private:
+  std::map<std::uint64_t, SaveRequest> saves_;
+  std::map<std::uint64_t, LoadRequest> loads_map_;
+};
+
+SaveMetadata wait_capture(GameSaveProvider& provider, std::uint64_t tid) {
+  for (int i = 0; i < 200; ++i) {
+    const auto res = provider.poll_capture(tid);
+    REQUIRE(res.has_value());
+    if (res->has_value()) return **res;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  FAIL("poll_capture timed out");
+  return {};
+}
+
+Hash256 wait_host_load(GameSaveProvider& provider, std::uint64_t tid, const SaveMetadata& meta) {
+  for (int i = 0; i < 200; ++i) {
+    const auto res = provider.poll_host_load(tid, meta);
+    REQUIRE(res.has_value());
+    if (res->has_value()) return **res;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  FAIL("poll_host_load timed out");
+  return {};
+}
+
+Hash256 wait_writer_load(ISaveWriter& writer) {
+  for (int i = 0; i < 200; ++i) {
+    const auto res = writer.poll_load();
+    REQUIRE(res.has_value());
+    if (res->has_value()) return **res;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  FAIL("poll_load timed out");
+  return {};
+}
+
+std::string extract_load_nonce(std::string_view reply) {
+  const std::size_t last = reply.rfind(':');
+  REQUIRE(last != std::string_view::npos);
+  return std::string(reply.substr(last + 1));
+}
+
+}  // namespace
+
+TEST_CASE("GameSaveProvider captures, serves concurrent readers, runs B1 host load, and cleans up",
+          "[bridge][save_provider]") {
+  TempDir dir("capture");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.resize(20000);
+  for (std::size_t i = 0; i < drv.save_bytes.size(); ++i) {
+    drv.save_bytes[i] = static_cast<std::uint8_t>((i * 37U + 11U) & 0xFFU);
+  }
+  const Hash256 expected_hash = sha.compute(drv.save_bytes);
+
+  std::vector<WorldNonce> nonces;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 77;
+  cfg.on_world_nonce = [&](WorldNonce n) { nonces.push_back(n); };
+
+  GameSaveProvider provider(sha, drv, cfg);
+  REQUIRE(provider.begin_capture(1, 50, 9001).has_value());
+  const SaveMetadata meta = wait_capture(provider, 1);
+  CHECK(meta.start_tick == 50);
+  CHECK(meta.uncompressed_bytes == drv.save_bytes.size());
+  CHECK(meta.save_sha256 == expected_hash);
+
+  // Two independent readers reading at different chunk sizes.
+  auto r1 = provider.open_reader(1);
+  auto r2 = provider.open_reader(1);
+  REQUIRE(r1.has_value());
+  REQUIRE(r2.has_value());
+
+  std::vector<std::uint8_t> out1;
+  std::array<std::uint8_t, 333> buf1{};
+  for (;;) {
+    const auto got = (*r1)->read(buf1);
+    REQUIRE(got.has_value());
+    if (*got == 0) break;
+    out1.insert(out1.end(), buf1.begin(), buf1.begin() + static_cast<std::ptrdiff_t>(*got));
+  }
+  CHECK(out1 == drv.save_bytes);
+  r1->reset();
+
+  // B1: host loads its own captured save and verifies disk hash.
+  REQUIRE(provider.begin_host_load(1, meta, 9001).has_value());
+  REQUIRE(nonces.size() == 1);
+  CHECK(nonces[0] == 9001);
+  REQUIRE(drv.loads.size() == 1);
+  CHECK(drv.loads[0].is_host);
+  const Hash256 host_hash = wait_host_load(provider, 1, meta);
+  CHECK(host_hash == expected_hash);
+
+  const std::filesystem::path snap_path = drv.loads[0].save_path;
+  REQUIRE(std::filesystem::exists(snap_path));
+
+  // Release snapshot while reader r2 is STILL open: file must remain readable until r2 closes!
+  provider.release_snapshot(1);
+  CHECK(provider.active_snapshot_count() == 0);
+  std::vector<std::uint8_t> out2;
+  std::array<std::uint8_t, 4096> buf2{};
+  for (;;) {
+    const auto got = (*r2)->read(buf2);
+    REQUIRE(got.has_value());
+    if (*got == 0) break;
+    out2.insert(out2.end(), buf2.begin(), buf2.begin() + static_cast<std::ptrdiff_t>(*got));
+  }
+  CHECK(out2 == drv.save_bytes);
+  r2->reset();
+  // Once last reader closed after release_snapshot, snapshot file is removed from disk.
+  CHECK_FALSE(std::filesystem::exists(snap_path));
+}
+
+TEST_CASE("GameSaveProvider supports 0-byte saves and detects host post-load tampering",
+          "[bridge][save_provider]") {
+  TempDir dir("zero_and_tamper");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 88;
+  GameSaveProvider provider(sha, drv, cfg);
+
+  // 0-byte capture.
+  drv.save_bytes.clear();
+  REQUIRE(provider.begin_capture(1, 0, 11).has_value());
+  const SaveMetadata meta0 = wait_capture(provider, 1);
+  CHECK(meta0.uncompressed_bytes == 0);
+  CHECK(meta0.save_sha256 == sha.compute({}));
+  provider.release_snapshot(1);
+
+  // Tampered file during B1 host load -> poll_host_load reports error (size mismatch) or bad hash.
+  drv.save_bytes = {1, 2, 3, 4, 5};
+  drv.tamper_on_load = true;
+  REQUIRE(provider.begin_capture(2, 10, 22).has_value());
+  const SaveMetadata meta2 = wait_capture(provider, 2);
+  REQUIRE(provider.begin_host_load(2, meta2, 22).has_value());
+  bool saw_error = false;
+  for (int i = 0; i < 200; ++i) {
+    const auto res = provider.poll_host_load(2, meta2);
+    if (!res) {
+      saw_error = true;
+      break;
+    }
+    if (res->has_value()) {
+      CHECK(**res != meta2.save_sha256);
+      saw_error = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(saw_error);
+  provider.release_snapshot(2);
+}
+
+TEST_CASE("GameSaveProvider FileSaveWriter stages atomically, verifies hash, and cleans on abort",
+          "[bridge][save_provider]") {
+  TempDir dir("writer");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  std::vector<WorldNonce> nonces;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 99;
+  cfg.on_world_nonce = [&](WorldNonce n) { nonces.push_back(n); };
+  GameSaveProvider provider(sha, drv, cfg);
+
+  const std::vector<std::uint8_t> payload = {'M', 'F', '3', 'S', 'A', 'V', 0, 1, 2, 3};
+  const SaveMetadata meta{
+      .start_tick = 15,
+      .uncompressed_bytes = payload.size(),
+      .save_sha256 = sha.compute(payload),
+  };
+
+  // Happy path: write in pieces, begin_load renames .sav.tmp -> .sav, poll_load verifies disk hash.
+  {
+    auto w = provider.begin_receive(3, meta, 777);
+    REQUIRE(w.has_value());
+    REQUIRE((*w)->write(std::span<const std::uint8_t>(payload).first(4)).has_value());
+    REQUIRE((*w)->write(std::span<const std::uint8_t>(payload).subspan(4)).has_value());
+    // Overflow beyond declared uncompressed_bytes rejected.
+    const std::array<std::uint8_t, 1> extra = {9};
+    CHECK((*w)->write(extra).error() == Errc::TooLarge);
+    REQUIRE((*w)->begin_load(meta, 777).has_value());
+    REQUIRE(nonces.size() == 1);
+    CHECK(nonces[0] == 777);
+    CHECK(wait_writer_load(**w) == meta.save_sha256);
+  }
+  // Destructor removed staged files.
+  CHECK(std::filesystem::is_empty(dir.path));
+
+  // Abort path cleans up .sav.tmp immediately.
+  auto w2 = provider.begin_receive(4, meta, 888);
+  REQUIRE(w2.has_value());
+  REQUIRE((*w2)->write(std::span<const std::uint8_t>(payload).first(3)).has_value());
+  CHECK_FALSE(std::filesystem::is_empty(dir.path));
+  (*w2)->abort();
+  CHECK(std::filesystem::is_empty(dir.path));
+  CHECK((*w2)->write(std::span<const std::uint8_t>(payload).first(1)).error() == Errc::OutOfOrder);
+}
+
+TEST_CASE(
+    "SaveBridgeChannel requires C++ load_nonce, load_begin, and live world state to complete LOAD",
+    "[bridge][save_provider][load_confirm]") {
+  std::optional<std::int64_t> engine_counter;
+  SaveBridgeChannelConfig cfg;
+  cfg.read_engine_update_count = [&engine_counter]() { return engine_counter; };
+  SaveBridgeChannel ch(cfg);
+
+  // Poll before hello or with spoofed generation is rejected.
+  CHECK(ch.handle_ipc("resync.poll") == "ERR:missing_gen");
+  CHECK(ch.handle_ipc("resync.poll:1") == "ERR:stale_gen");
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+  CHECK(ch.handle_ipc("resync.poll:99") == "ERR:stale_gen");
+  CHECK(ch.handle_ipc("resync.poll:1") == "NONE");
+
+  // Save flow captures world state proof for B1 host reload.
+  REQUIRE(
+      ch.start_save(SaveRequest{.transfer_id = 5, .save_name = "mf3_resync_1_5", .save_path = {}})
+          .has_value());
+  CHECK(*ch.poll_save(5) == GameOpState::Pending);
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:5:mf3_resync_1_5");
+  CHECK(ch.handle_ipc("resync.poll:1") == "NONE");
+  CHECK(ch.handle_ipc("resync.done:5:save:ok:0:4200:4205") == "OK");
+  CHECK(*ch.poll_save(5) == GameOpState::Succeeded);
+  const auto saved_world = ch.saved_world_state(5);
+  REQUIRE(saved_world.has_value());
+  CHECK(*saved_world ==
+        WorldStateProof{.world_entity = 0, .update_count = 4200, .tick_count = 4205});
+
+  // Start LOAD with expected_update_count = 4200.
+  REQUIRE(ch.start_load(LoadRequest{.transfer_id = 5,
+                                    .save_name = "mf3_resync_1_5",
+                                    .save_path = {},
+                                    .meta = {},
+                                    .is_host = true,
+                                    .expected_update_count = 4200,
+                                    .max_update_count_ahead = 20})
+              .has_value());
+  CHECK(*ch.poll_load(5) == GameOpState::Pending);
+
+  const std::string load_msg = ch.handle_ipc("resync.poll:1");
+  REQUIRE(load_msg.starts_with("LOAD:5:mf3_resync_1_5:host:"));
+  const std::string nonce = extract_load_nonce(load_msg);
+  CHECK(nonce != "0");
+
+  // Unauthenticated resync.done:...:load:ok is forbidden.
+  CHECK(ch.handle_ipc("resync.done:5:load:ok") == "ERR:use_resync_loaded");
+  CHECK(*ch.poll_load(5) == GameOpState::Pending);
+
+  // Spurious resync.hello BEFORE load_begin must NOT complete LOAD and must NOT issue CONFIRM.
+  CHECK(ch.handle_ipc("resync.hello") == "OK:2");
+  CHECK(*ch.poll_load(5) == GameOpState::Pending);
+  // Trying resync.loaded before load_begin is rejected.
+  CHECK(ch.handle_ipc("resync.loaded:5:" + nonce + ":2:0:4200:4205") == "ERR:not_invoked");
+  CHECK(*ch.poll_load(5) == GameOpState::Pending);
+
+  // Cancel and start a fresh load on gen 2 for clean load_begin -> hello -> loaded flow.
+  ch.cancel_load(5);
+  CHECK(ch.handle_ipc("resync.poll:2") == "CANCEL:5");
+
+  REQUIRE(ch.start_load(LoadRequest{.transfer_id = 6,
+                                    .save_name = "mf3_resync_1_6",
+                                    .save_path = {},
+                                    .meta = {},
+                                    .is_host = true,
+                                    .expected_update_count = 4200,
+                                    .max_update_count_ahead = 20})
+              .has_value());
+  const std::string load6 = ch.handle_ipc("resync.poll:2");
+  REQUIRE(load6.starts_with("LOAD:6:mf3_resync_1_6:host:"));
+  const std::string nonce6 = extract_load_nonce(load6);
+  CHECK(nonce6 != nonce);
+
+  // Wrong nonce or stale gen on load_begin rejected.
+  CHECK(ch.handle_ipc("resync.load_begin:6:12345:2") == "ERR:bad_nonce");
+  CHECK(ch.handle_ipc("resync.load_begin:6:" + nonce6 + ":1") == "ERR:stale_gen");
+  CHECK(ch.handle_ipc("resync.load_begin:6:" + nonce6 + ":2") == "OK");
+
+  // Fresh Lua state says resync.hello -> gets gen 3 + CONFIRM challenge, LOAD stays Pending!
+  CHECK(ch.handle_ipc("resync.hello") == "OK:3:CONFIRM:6:" + nonce6 + ":mf3_resync_1_6");
+  CHECK(*ch.poll_load(6) == GameOpState::Pending);
+
+  // Another spurious resync.hello (e.g. second VM / menu) STILL leaves LOAD Pending!
+  CHECK(ch.handle_ipc("resync.hello") == "OK:4:CONFIRM:6:" + nonce6 + ":mf3_resync_1_6");
+  CHECK(*ch.poll_load(6) == GameOpState::Pending);
+
+  // Wrong nonce, stale generation, or no live world (-1) all rejected without completing LOAD.
+  CHECK(ch.handle_ipc("resync.loaded:6:999:4:0:4200:4205") == "ERR:bad_nonce");
+  CHECK(ch.handle_ipc("resync.loaded:6:" + nonce6 + ":3:0:4200:4205") == "ERR:stale_gen");
+  CHECK(ch.handle_ipc("resync.loaded:6:" + nonce6 + ":2:0:4200:4205") == "ERR:stale_gen");
+  CHECK(ch.handle_ipc("resync.loaded:6:" + nonce6 + ":4:-1:0:0") == "ERR:no_world");
+  CHECK(*ch.poll_load(6) == GameOpState::Pending);
+
+  // Engine counter matches live reloaded world -> resync.loaded succeeds!
+  engine_counter = 4202;
+  CHECK(ch.handle_ipc("resync.loaded:6:" + nonce6 + ":4:0:4200:4205") == "OK");
+  CHECK(*ch.poll_load(6) == GameOpState::Succeeded);
+  REQUIRE(ch.last_loaded_world_state().has_value());
+  CHECK(*ch.last_loaded_world_state() ==
+        WorldStateProof{.world_entity = 0, .update_count = 4200, .tick_count = 4205});
+}
+
+TEST_CASE(
+    "SaveBridgeChannel rejects wrong world state and engine counter mismatch on resync.loaded",
+    "[bridge][save_provider][load_confirm]") {
+  std::optional<std::int64_t> engine_counter;
+  SaveBridgeChannelConfig cfg;
+  cfg.read_engine_update_count = [&engine_counter]() { return engine_counter; };
+  SaveBridgeChannel ch(cfg);
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+
+  // Case 1: loaded world's update_count is behind expected_update_count -> Failed (world_mismatch).
+  REQUIRE(ch.start_load(LoadRequest{.transfer_id = 10,
+                                    .save_name = "mf3_resync_1_10",
+                                    .save_path = {},
+                                    .meta = {},
+                                    .is_host = true,
+                                    .expected_update_count = 5000,
+                                    .max_update_count_ahead = 10})
+              .has_value());
+  const std::string n10 = extract_load_nonce(ch.handle_ipc("resync.poll:1"));
+  CHECK(ch.handle_ipc("resync.load_begin:10:" + n10 + ":1") == "OK");
+  CHECK(ch.handle_ipc("resync.hello") == "OK:2:CONFIRM:10:" + n10 + ":mf3_resync_1_10");
+  CHECK(ch.handle_ipc("resync.loaded:10:" + n10 + ":2:0:100:100") == "ERR:world_mismatch");
+  CHECK(*ch.poll_load(10) == GameOpState::Failed);
+  CHECK(ch.last_error_detail() == "world_mismatch");
+
+  // Case 2: Lua claims update_count=5000 but C++ engine counter says 9999 -> engine_world_mismatch.
+  engine_counter = 9999;
+  REQUIRE(ch.start_load(LoadRequest{.transfer_id = 11,
+                                    .save_name = "mf3_resync_1_11",
+                                    .save_path = {},
+                                    .meta = {},
+                                    .is_host = false,
+                                    .expected_update_count = std::nullopt,
+                                    .max_update_count_ahead = 50})
+              .has_value());
+  const std::string n11 = extract_load_nonce(ch.handle_ipc("resync.poll:2"));
+  CHECK(ch.handle_ipc("resync.load_begin:11:" + n11 + ":2") == "OK");
+  CHECK(ch.handle_ipc("resync.hello") == "OK:3:CONFIRM:11:" + n11 + ":mf3_resync_1_11");
+  CHECK(ch.handle_ipc("resync.loaded:11:" + n11 + ":3:0:5000:5000") == "ERR:engine_world_mismatch");
+  CHECK(*ch.poll_load(11) == GameOpState::Failed);
+  CHECK(ch.last_error_detail() == "engine_world_mismatch");
+
+  // Case 3: Lua-side load failure (e.g. save_not_found) still reports cleanly via resync.done.
+  REQUIRE(ch.start_load(LoadRequest{.transfer_id = 12,
+                                    .save_name = "mf3_resync_1_12",
+                                    .save_path = {},
+                                    .meta = {},
+                                    .is_host = false})
+              .has_value());
+  static_cast<void>(ch.handle_ipc("resync.poll:3"));
+  CHECK(ch.handle_ipc("resync.done:12:load:err:save_not_found") == "OK");
+  CHECK(*ch.poll_load(12) == GameOpState::Failed);
+  CHECK(ch.last_error_detail() == "save_not_found");
+}
+
+TEST_CASE("SaveBridgeChannel dispatches resync.trigger, resync.status, and resync.force_desync",
+          "[bridge][save_provider][control_ipc]") {
+  SaveBridgeChannel ch;
+  CHECK(ch.handle_ipc("resync.trigger") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.status") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.force_desync") == "ERR:no_sync_runtime");
+
+  CHECK(ch.handle_ipc("resync.trigger:") == "ERR:bad_reason");
+  CHECK(ch.handle_ipc("resync.trigger:" + std::string(65, 'a')) == "ERR:bad_reason");
+  CHECK(ch.handle_ipc("resync.trigger:bad\nline") == "ERR:bad_reason");
+
+  std::string captured_reason;
+  int force_calls = 0;
+  ch.set_control_handlers(ResyncControlHandlers{
+      .on_trigger =
+          [&](std::string_view reason) {
+            captured_reason = std::string(reason);
+            return std::string("OK:queued");
+          },
+      .on_status = []() { return std::string("state=running role=host resyncing=0"); },
+      .on_force_desync =
+          [&]() {
+            ++force_calls;
+            return std::string("OK:armed");
+          },
+  });
+
+  CHECK(ch.handle_ipc("resync.trigger") == "OK:queued");
+  CHECK(captured_reason == "manual");
+  CHECK(ch.handle_ipc("resync.trigger:manual_console") == "OK:queued");
+  CHECK(captured_reason == "manual_console");
+  CHECK(ch.handle_ipc("resync.status") == "OK:state=running role=host resyncing=0");
+  CHECK(ch.handle_ipc("resync.force_desync") == "OK:armed");
+  CHECK(force_calls == 1);
+
+  ch.clear_control_handlers();
+  CHECK(ch.handle_ipc("resync.trigger") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.status") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.force_desync") == "ERR:no_sync_runtime");
+}
+
+TEST_CASE("SaveBridgeChannel and GameSaveProvider never overwrite an in-progress save or load",
+          "[bridge][save_provider][no_overwrite]") {
+  SaveBridgeChannel ch;
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+
+  // Pending save blocks both overlapping start_save and overlapping start_load.
+  REQUIRE(
+      ch.start_save(SaveRequest{.transfer_id = 1, .save_name = "mf3_resync_1_1", .save_path = {}})
+          .has_value());
+  CHECK(ch.start_save(SaveRequest{.transfer_id = 2, .save_name = "mf3_resync_1_2", .save_path = {}})
+            .error() == Errc::OutOfOrder);
+  CHECK(ch.start_load(LoadRequest{.transfer_id = 3, .save_name = "mf3_resync_1_3", .save_path = {}})
+            .error() == Errc::OutOfOrder);
+  CHECK(ch.stats().saves_started == 1);
+  CHECK(ch.stats().loads_started == 0);
+  CHECK(*ch.poll_save(1) == GameOpState::Pending);
+  CHECK(ch.poll_save(2).error() == Errc::NotFound);
+
+  // Original save still completes intact.
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:1:mf3_resync_1_1");
+  CHECK(ch.handle_ipc("resync.done:1:save:ok") == "OK");
+  CHECK(*ch.poll_save(1) == GameOpState::Succeeded);
+
+  // Pending load blocks both overlapping start_load and overlapping start_save.
+  REQUIRE(
+      ch
+          .start_load(LoadRequest{
+              .transfer_id = 4, .save_name = "mf3_resync_1_4", .save_path = {}, .is_host = true})
+          .has_value());
+  CHECK(ch.start_load(LoadRequest{.transfer_id = 5, .save_name = "mf3_resync_1_5", .save_path = {}})
+            .error() == Errc::OutOfOrder);
+  CHECK(ch.start_save(SaveRequest{.transfer_id = 6, .save_name = "mf3_resync_1_6", .save_path = {}})
+            .error() == Errc::OutOfOrder);
+  CHECK(ch.stats().loads_started == 1);
+  CHECK(ch.stats().saves_started == 1);
+  CHECK(*ch.poll_load(4) == GameOpState::Pending);
+
+  // After cancel_load, a new operation is accepted cleanly.
+  ch.cancel_load(4);
+  REQUIRE(
+      ch.start_save(SaveRequest{.transfer_id = 6, .save_name = "mf3_resync_1_6", .save_path = {}})
+          .has_value());
+  CHECK(*ch.poll_save(6) == GameOpState::Pending);
+
+  // GameSaveProvider + SaveBridgeChannel end-to-end: overlapping capture & B1 host load proof.
+  TempDir dir("no_overwrite");
+  PortableSha256 sha;
+  SaveBridgeChannel drv;
+  CHECK(drv.handle_ipc("resync.hello") == "OK:1");
+  SaveProviderConfig pcfg;
+  pcfg.save_dir = dir.path;
+  pcfg.process_id = 55;
+  GameSaveProvider provider(sha, drv, pcfg);
+
+  REQUIRE(provider.begin_capture(10, 100, 777).has_value());
+  // Overlapping capture with another transfer_id is rejected without overwriting transfer 10.
+  CHECK(provider.begin_capture(11, 101, 778).error() == Errc::OutOfOrder);
+  CHECK(provider.active_snapshot_count() == 1);
+
+  // Complete capture 10 with saved world proof update_count=8800.
+  CHECK(drv.handle_ipc("resync.poll:1") == "SAVE:10:mf3_resync_55_10");
+  {
+    std::ofstream out(dir.path / "mf3_resync_55_10.sav", std::ios::binary);
+    out << "SAVE_DATA";
+  }
+  CHECK(drv.handle_ipc("resync.done:10:save:ok:0:8800:8805") == "OK");
+  const SaveMetadata meta10 = wait_capture(provider, 10);
+
+  // B1 host load automatically propagates expected_update_count=8800 from saved_world_state(10).
+  REQUIRE(provider.begin_host_load(10, meta10, 777).has_value());
+  // Overlapping begin_capture while host load is pending is rejected.
+  CHECK(provider.begin_capture(12, 102, 779).error() == Errc::OutOfOrder);
+
+  const std::string load10 = drv.handle_ipc("resync.poll:1");
+  REQUIRE(load10.starts_with("LOAD:10:mf3_resync_55_10:host:"));
+  const std::string n10 = extract_load_nonce(load10);
+  CHECK(drv.handle_ipc("resync.load_begin:10:" + n10 + ":1") == "OK");
+  CHECK(drv.handle_ipc("resync.hello") == "OK:2:CONFIRM:10:" + n10 + ":mf3_resync_55_10");
+  CHECK(drv.handle_ipc("resync.loaded:10:" + n10 + ":2:0:8800:8805") == "OK");
+  CHECK(wait_host_load(provider, 10, meta10) == meta10.save_sha256);
+  provider.release_snapshot(10);
+}

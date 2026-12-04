@@ -15,8 +15,10 @@
 // goes back to pass-through and every pending command is released into the game, so the
 // game goes on as single player.
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,7 +27,10 @@
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
+#include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_ports.hpp"
+#include "mf3/core/hash.hpp"
+#include "mf3/core/sync/save_provider.hpp"
 #include "mf3/net/session.hpp"
 #include "mf3/net/tcp_transport.hpp"
 #include "mf3/sync/command_gate.hpp"
@@ -53,8 +58,19 @@ struct SyncOptions {
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
+  mf3::net::SimControlPolicy sim_control_policy = mf3::net::SimControlPolicy::Anyone;
+  mf3::sync::TimeMs speed_dedupe_ms = 1000;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
+  // How long a missing counter or silent heartbeat may persist before treating the world as
+  // unloaded (0 = disabled).
+  mf3::sync::TimeMs world_gone_timeout_ms = 3000;
+  // Optional v1 full-save resync dependencies (non-owning; must outlive SyncRuntime).
+  mf3::core::ISaveProvider* save_provider = nullptr;
+  const mf3::core::ISha256* resync_sha256 = nullptr;
+  SaveBridgeChannel* save_bridge_channel = nullptr;
+  bool auto_resync_on_desync = true;
+  mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -98,8 +114,15 @@ class SyncRuntime {
   // UI thread only; `now` is a monotonic clock in milliseconds. Never throws.
   void pump(mf3::sync::TimeMs now) noexcept;
 
-  // Ends the session now (UI thread). Pending commands run in the game.
-  void stop(std::string_view reason) noexcept;
+  // Ends the session now (UI thread). Pending commands run in the game unless the world has
+  // already unloaded (`world_unloaded`), in which case they are discarded safely without calling
+  // CommandList::Add.
+  void stop(std::string_view reason, bool world_unloaded = false) noexcept;
+
+  // Thread-safe resync controls (safe from GUI/Lua IPC thread or UI thread).
+  [[nodiscard]] std::string request_manual_resync(std::string_view reason = "manual") noexcept;
+  [[nodiscard]] std::string request_force_desync() noexcept;
+  [[nodiscard]] std::string resync_status() const noexcept;
 
   [[nodiscard]] RuntimeStatus status() const;
   [[nodiscard]] const GameClock& clock() const noexcept { return clock_; }
@@ -117,6 +140,8 @@ class SyncRuntime {
 
  private:
   [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
+  [[nodiscard]] bool check_world_lifecycle(mf3::sync::TimeMs now);
+  void set_state(RuntimeState next) noexcept;
   void pump_world();
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
@@ -138,17 +163,30 @@ class SyncRuntime {
   DeferredExecutor executor_;
   mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
+  WorldLifecycleMonitor world_monitor_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   FlightDumper* dumper_ = nullptr;
   std::optional<mf3::core::Tick> next_flight_dump_;
+  std::optional<mf3::core::Tick> last_tick_;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
+  std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};
+  std::atomic<bool> in_resync_{false};
   bool in_pump_ = false;
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
   bool begun_ = false;
   std::uint32_t connect_attempts_ = 0;
+
+  mutable std::mutex control_mutex_;
+  bool pending_manual_resync_ = false;
+  std::string pending_manual_resync_reason_;
+  std::optional<mf3::sync::TimeMs> last_resync_completed_ms_;
+  std::optional<mf3::sync::TimeMs> last_pump_ms_;
+  std::uint64_t resync_started_count_ = 0;
+  std::uint64_t resync_completed_count_ = 0;
+  std::uint64_t resync_failed_count_ = 0;
 
   std::unique_ptr<mf3::net::TcpListener> listener_;
   std::unique_ptr<mf3::net::LockstepHost> host_;

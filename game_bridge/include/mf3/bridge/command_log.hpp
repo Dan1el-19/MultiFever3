@@ -70,6 +70,14 @@ using SinkFn = void (*)(std::string_view block) noexcept;
     std::span<std::byte> image, LogFn log,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
+// PROBE (config.txt `probe_gametime=1`, docs/testing/probes_alloc_gametime.md): the hooks on
+// GameTimeChanged and on the script update also report what they read, and the writer thread
+// logs the first calls one by one and a summary every 10 s (call rates, threads, counter
+// steps, the value in the hook against the Update's). Observes only. Needs the script update
+// hook and the GameTime hooks (reseed, sync or activate_game_time_counter): false and logged
+// when they are not there.
+bool activate_gametime_probe(LogFn log) noexcept;
+
 // Makes the simulation thread publish GameTime.updateCount at every update, for
 // published_update_count. Needs the counter machinery (reseed or activate_game_time_counter).
 void publish_update_count() noexcept;
@@ -81,6 +89,18 @@ void publish_update_count() noexcept;
 // read (no world, entity not learned yet). Safe to call from any thread. It stands while
 // the game is paused.
 [[nodiscard]] std::optional<std::int64_t> published_update_count() noexcept;
+
+struct PublishedWorldState {
+  std::optional<std::int64_t> update_count;
+  std::optional<std::int64_t> tick_count;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool available = false;
+};
+
+// Snapshot of the simulation's last published counters and update call count. Safe to call
+// from any thread.
+[[nodiscard]] PublishedWorldState published_world_state() noexcept;
 
 // Sets the world nonce of the reseeding: pass the session's `world_session_nonce`
 // (HELLO_ACCEPT / SESSION_START / RESYNC_START), which is the same on every peer

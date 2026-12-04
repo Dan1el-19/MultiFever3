@@ -81,6 +81,11 @@ void unregister_os_getenv_ipc_route(std::string_view prefix) noexcept;
     std::span<std::byte> image, LogFn log,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
+// The address of the function that every os.getenv site calls (the game's getenv wrapper), as
+// read before the sites were hooked, or 0 when the sites are not hooked or do not all call one
+// function through `call rel32`. The bytes at a hooked site cannot be read for this any more.
+[[nodiscard]] std::uint64_t os_getenv_wrapper_address() noexcept;
+
 // Removes the hooks (a no-op when there are none). `deactivate_os_getenv_ipc` removes
 // standalone getenv-only hooks only once no IPC routes remain registered.
 void deactivate_os_time() noexcept;

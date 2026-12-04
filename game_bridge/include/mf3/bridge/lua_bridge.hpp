@@ -89,7 +89,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   [[nodiscard]] core::Result<std::uint64_t> enqueue_replay(mf3::sync::ReplayJob job) override;
 
-  // Polls next pending replay job for `role` ("sim" always; "gui" only while paused).
+  // Queues a lockstep GameSetSpeed command to be replayed by the GUI state at `tick`, even when
+  // `paused_` has just transitioned to false (so unpausing never stalls behind paused
+  // updateScript).
+  [[nodiscard]] bool enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint8_t speed);
+
+  // Polls next pending replay job for `role` ("sim" always; "gui" while paused or for
+  // sim-control jobs flagged `allow_gui_anytime`).
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
@@ -114,6 +120,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   void set_paused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
   [[nodiscard]] bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
 
+  [[nodiscard]] std::uint64_t gui_heartbeats() const noexcept {
+    return gui_heartbeats_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] bool consume_world_exit_request() noexcept {
+    return world_exit_requested_.exchange(false, std::memory_order_acq_rel);
+  }
+
   // Pushes / pops / force-resets mf3::sync::ReplayScope on the CURRENT thread (GUI replay).
   [[nodiscard]] static bool begin_replay_scope_current_thread() noexcept;
   [[nodiscard]] static bool end_replay_scope_current_thread() noexcept;
@@ -133,6 +146,11 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
     core::Bytes payload;
   };
 
+  struct PendingJob {
+    mf3::sync::ReplayJob job;
+    bool allow_gui_anytime = false;
+  };
+
   struct InFlightEntry {
     mf3::sync::ReplayJob job;
     std::uint64_t dispatched_at_ms = 0;
@@ -145,10 +163,12 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   LuaBridgeConfig cfg_;
   ClockFn clock_;
   std::atomic<bool> paused_{false};
+  std::atomic<std::uint64_t> gui_heartbeats_{0};
+  std::atomic<bool> world_exit_requested_{false};
 
   mutable std::mutex mutex_;
   std::map<std::uint32_t, StagedCommand> staged_;
-  std::deque<mf3::sync::ReplayJob> pending_;
+  std::deque<PendingJob> pending_;
   std::map<std::uint64_t, InFlightEntry> in_flight_;
   std::deque<std::uint64_t> timed_out_order_;
   std::set<std::uint64_t> timed_out_ids_;

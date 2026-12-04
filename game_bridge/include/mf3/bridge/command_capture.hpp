@@ -33,6 +33,10 @@ constexpr std::size_t kMaxVectors = 64;
 // Object a captured pointer leads to, when its first qword points into the image.
 constexpr std::size_t kMaxIndirect = 64;
 constexpr std::uint8_t kUnknownType = 0xFF;
+// GameSave: saving the game does not change the simulation, so it is a local action
+// (docs/re_notes/missing_cmd_types_40444.md; PR 14 in-game test: holding it back hangs
+// the autosave).
+constexpr std::uint8_t kGameSaveType = 13;
 constexpr std::uint32_t kOutsideImage = 0xFFFFFFFF;
 
 // Copies `size` bytes at `address`; false when any of them cannot be read.

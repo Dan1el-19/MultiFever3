@@ -134,3 +134,43 @@ TEST_CASE("lua_bridge switch is off by default and enabled only by 1", "[config]
     CHECK_FALSE(parse_config(text).lua_bridge);
   }
 }
+
+TEST_CASE("resync_provider switch is off by default and enabled only by 1",
+          "[config][resync_provider]") {
+  CHECK_FALSE(parse_config("").resync_provider);
+  const BridgeConfig on = parse_config("resync_provider=1");
+  CHECK(on.resync_provider);
+  CHECK(on.any());
+  CHECK_FALSE(on.reseed);
+  CHECK_FALSE(on.lua_bridge);
+  for (const char* text :
+       {"resync_provider=0", "resync_provider=true", "resync_provider=2", "resync_provider"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_provider);
+  }
+}
+
+TEST_CASE("probe switches are off by default and enabled only by 1", "[config][probe]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.probe_alloc);
+  CHECK_FALSE(none.probe_gametime);
+
+  const BridgeConfig alloc = parse_config("probe_alloc=1");
+  CHECK(alloc.probe_alloc);
+  CHECK_FALSE(alloc.probe_gametime);
+  CHECK(alloc.any());
+
+  const BridgeConfig time = parse_config("probe_gametime=1");
+  CHECK(time.probe_gametime);
+  CHECK_FALSE(time.probe_alloc);
+  CHECK(time.any());
+
+  for (const char* text : {"probe_alloc=0", "probe_alloc=true", "probe_alloc=2", "probe_alloc",
+                           "probe_gametime=0", "probe_gametime=yes", "probe_gametime="}) {
+    CAPTURE(text);
+    const BridgeConfig config = parse_config(text);
+    CHECK_FALSE(config.probe_alloc);
+    CHECK_FALSE(config.probe_gametime);
+    CHECK_FALSE(config.any());
+  }
+}

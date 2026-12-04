@@ -23,6 +23,7 @@ end
 
 local wire = require_sibling("wire")
 local schema = require_sibling("schema")
+local proposal = require_sibling("proposal")
 
 local M = {}
 
@@ -343,6 +344,11 @@ function M.encode(id, data, ctx)
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. tostring(id) end
   if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  if c.custom_proposal then
+    local norm, nerr = proposal.normalize_command(data, ctx)
+    if not norm then return nil, c.name .. ": " .. tostring(nerr) end
+    data = norm
+  end
   local w = wire.writer()
   w:u8(schema.CODEC_VERSION)
   w:u16(id)
@@ -458,6 +464,10 @@ function M.decode(bytes, ctx)
     values[f.name] = v
   end
   if r:remaining() ~= 0 then return nil, c.name .. ": " .. r:remaining() .. " zbędnych bajtów na końcu" end
+  if c.custom_proposal then
+    local okv, verr = proposal.validate_decoded(values)
+    if not okv then return nil, c.name .. ": " .. tostring(verr) end
+  end
   return { id = id, name = c.name, kind = c.kind, values = values }
 end
 
@@ -533,6 +543,9 @@ end
 function M.build_args(api, decoded, ctx)
   ctx = ctx or {}
   local c = schema.by_id[decoded.id]
+  if c.custom_proposal then
+    return proposal.rebuild_args(api, decoded.values, ctx)
+  end
   local order = c.args
   local byname = {}
   for _, f in ipairs(c.fields) do byname[f.name] = f end

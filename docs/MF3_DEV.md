@@ -43,7 +43,7 @@ Automatyczne scenariusze (start do zapisu bez klikania, PASS/FAIL, 2 instancje) 
 .\tools\mf3_dev.ps1 config -Preset host -File C:\Users\Daniel\mf3_re\host.txt   # tylko plik, bez ruszania mf3\config.txt
 ```
 
-Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log_scripts=1`), `reseed` (`log_commands=1`, `log_scripts=1`, `reseed=1`), `loopback`, `host`, `join` (`sync=...`). `-Set` dopisuje lub nadpisuje klucze. Znane klucze: `log_commands`, `log_scripts`, `reseed`, `sync`, `sync_address`, `sync_port`, `sync_intercept`, `sync_steps_per_tick`, `sync_input_delay` (nieznany klucz: ostrzeżenie, mostek go zignoruje). Plik jest zapisywany bez BOM (BOM zepsułby pierwszy klucz), limit 4096 bajtów. Bez `-File` zmienia się `mf3\config.txt`, a oryginał jest zachowany do `restore`.
+Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log_scripts=1`), `reseed` (`log_commands=1`, `log_scripts=1`, `reseed=1`), `loopback`, `host`, `join` (`sync=...`). `-Set` dopisuje lub nadpisuje klucze. Znane klucze: `log_commands`, `log_scripts`, `reseed`, `sync`, `sync_address`, `sync_port`, `sync_intercept`, `sync_steps_per_tick`, `sync_input_delay`, `lua_bridge`, `resync_provider`, `probe_alloc`, `probe_gametime` (nieznany klucz: ostrzeżenie, mostek go zignoruje). Plik jest zapisywany bez BOM (BOM zepsułby pierwszy klucz), limit 4096 bajtów. Bez `-File` zmienia się `mf3\config.txt`, a oryginał jest zachowany do `restore`.
 
 ### clean-logs, collect
 

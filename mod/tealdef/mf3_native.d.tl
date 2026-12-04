@@ -47,6 +47,13 @@ local record mf3_native
 
   -- Returns bridge diagnostic counters as a key=value string.
   status: function(): string, string
+
+  -- Triggers a manual host resync, queries resync state, or injects a one-shot desync (requires resync_provider=1).
+  trigger_resync: function(reason?: string): boolean, string
+  resync_status: function(): string, string
+  force_desync: function(): boolean, string
+  -- Notifies native runtime that the local Lua world is closing / returning to menu.
+  notify_world_exit: function(): boolean, string
 end
 
 return mf3_native

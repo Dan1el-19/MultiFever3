@@ -28,6 +28,7 @@ local function load_deps()
   if not ui_wrap then return nil, "ui_wrap:" .. tostring(e5) end
   local replay_mod, e6 = try_require("mf3_replay", "mf3_bridge_1::/mf3_replay.lua")
   if not replay_mod then return nil, "replay:" .. tostring(e6) end
+  local build_capture_mod = try_require("mf3_build_capture", "mf3_bridge_1::/mf3_build_capture.lua")
   return {
     wire = wire,
     schema = schema,
@@ -35,6 +36,7 @@ local function load_deps()
     native = native,
     ui_wrap = ui_wrap,
     replay_mod = replay_mod,
+    build_capture_mod = build_capture_mod,
     log = function(msg) pcall(print, msg) end,
   }, nil
 end
@@ -45,8 +47,12 @@ if not deps then
 end
 
 local replay_driver = nil
+local build_capture = nil
 if deps then
   replay_driver = deps.replay_mod.new(deps)
+  if deps.build_capture_mod then
+    build_capture = deps.build_capture_mod.new(deps)
+  end
 end
 
 local mod = {}
@@ -67,10 +73,24 @@ mod.gsGuiUpdate = function()
   end
 end
 
+mod.gsGuiHandleEvent = function(_, _, _, _, id, name, param)
+  if build_capture ~= nil and replay_driver ~= nil and replay_driver.connected then
+    pcall(build_capture.handle_event, id, name, param)
+  end
+end
+
 mod.installReactWrap = function()
   if deps ~= nil then
     pcall(deps.ui_wrap.install, api, deps)
   end
+end
+
+-- Called by the game in the React UI Lua state at UI boot, from mf3_ui_wrap.res.lua
+-- (`react-replacement-config`: the game runs "<filePath>@<doReplaceFn>", doReplaceFn is the NAME of
+-- this field). Same entry point as MPFever's doReplace (mod/mpfever_1/content/mpfever_ui.res.lua and
+-- mpfever_ui.script.lua, GPL-3.0-or-later; THIRD_PARTY_LICENSES.txt). Never throws into the loader.
+mod.doReplace = function(_replacement_api)
+  pcall(mod.installReactWrap)
 end
 
 function data()

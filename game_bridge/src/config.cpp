@@ -81,6 +81,12 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       }
     } else if (key == "lua_bridge") {
       config.lua_bridge = on;
+    } else if (key == "resync_provider") {
+      config.resync_provider = on;
+    } else if (key == "probe_alloc") {
+      config.probe_alloc = on;
+    } else if (key == "probe_gametime") {
+      config.probe_gametime = on;
     }
   }
   return config;

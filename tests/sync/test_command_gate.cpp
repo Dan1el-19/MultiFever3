@@ -79,6 +79,19 @@ TEST_CASE("simulation-origin commands pass untouched and are not sent", "[sync][
   CHECK(gate.drain().size() == 1);
 }
 
+TEST_CASE("saving the game passes locally and is neither encoded nor sent", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kA, mf3::bridge::kGameSaveType);
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::PassToGame);
+  CHECK(enc.calls == 0);
+  CHECK(gate.drain().empty());
+  CHECK(gate.take_drops().empty());
+  CHECK(gate.stats().passed_local == 1);
+  CHECK(gate.stats().dropped == 0);
+}
+
 TEST_CASE("replay on this thread passes through the hook", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);
