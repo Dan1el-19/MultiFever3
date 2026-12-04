@@ -12,8 +12,9 @@
 --      `tickCount`) >= 0 (live world, NOT main menu), then sends
 --      `resync.loaded:<tid>:<load_nonce>:<new_gen>:<world_entity>:<update_count>:<tick_count>`.
 --
--- [DO WERYFIKACJI W GRZE] exact callback signature of app.saveGame(name, cb, false, true)
--- and the SaveGameId built from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
+-- [GRA 2026-12-04] app.saveGame(name, cb, false, true) calls cb(GameSave, boolean, table);
+-- the meaning of the boolean (true = success) is still [HIPOTEZA]. [DO WERYFIKACJI W GRZE]
+-- the SaveGameId built from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
 
 local M = {}
 
