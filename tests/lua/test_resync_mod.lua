@@ -135,7 +135,8 @@ return function(t)
   t.test("mf3_resync_core interprets the app.saveGame callback like the game calls it", function()
     local function done_of(cb_call)
       local sent = {}
-      local queue = { "SAVE:5:mf3_resync_10_5", "OK" }
+      -- Fresh driver request sequence: hello -> poll -> done.
+      local queue = { "OK:1", "SAVE:5:mf3_resync_10_5", "OK" }
       local qi = 0
       local fake_app = { saveGame = function(_, cb) cb_call(cb) end }
       local drv = resync_core.new({
@@ -160,7 +161,7 @@ return function(t)
     t.truthy(d ~= nil and d:find("^resync%.done:5:save:err:save_flag_false") ~= nil,
       "flag=false is an error: " .. tostring(d))
     t.truthy(d:find("disk full", 1, true) ~= nil, "table message in detail: " .. tostring(d))
-    -- (GameSave, false, nil-less) without table -> err
+    -- (GameSave, false) with no third argument -> err without extra detail
     d = done_of(function(cb) cb({ gs = 1 }, false) end)
     t.eq(d, "resync.done:5:save:err:save_flag_false")
     -- tealdef shape: no arguments -> ok
