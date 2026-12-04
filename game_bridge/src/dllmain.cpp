@@ -55,8 +55,9 @@ void open_log() noexcept {
 
 void append_log(const char* line) noexcept {
   if (g_log_path.front() == L'\0') return;
-  const HANDLE file = CreateFileW(g_log_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const HANDLE file =
+      CreateFileW(g_log_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return;
   SYSTEMTIME now{};
   GetSystemTime(&now);

@@ -3,7 +3,8 @@
 // Windows only. PROBE, observes only (config.txt `probe_alloc=1`, docs/testing/
 // probes_alloc_gametime.md): finds out whether the `std::string` that the game's `getenv`
 // wrapper returns lives on the process heap, which is what os_hooks.cpp assumes when it
-// answers an IPC request with more than 15 characters (`HeapAlloc`, [HIPOTEZA]).
+// answers an IPC request with more than 15 characters (`HeapAlloc`; [GRA] confirmed by this probe:
+// process_heap, docs/re_notes/session_lifecycle_40444.md section 7).
 //
 // Two parts, both reached from the game's own scripts through the shared os.getenv IPC hook
 // (no new hook):

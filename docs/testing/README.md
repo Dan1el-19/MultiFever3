@@ -40,7 +40,7 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 | Test | PR / temat | Pytanie | Co dalej po wyniku |
 | :--- | :--- | :--- | :--- |
 | **I.A** zszycie, próba A | 14 | Czy przytrzymane akcje wykonują się poprawnie (z opóźnieniem ok. 0,4 s), bez zawieszeń narzędzi budowy; czy `pending` wraca do 0; czy komenda w pauzie się wykonuje; czy powstaje `flight_<pid>.mf3l` i przy jakim powodzie zapisu po wyjściu | poprawki wg wyników w PR 14, merge; następny krok techniczny to most C++↔Lua i krokowanie (`STATUS.md` §4.2) |
-| **I.B** zszycie, próba B | 14 | Czy sesja cieniowa rusza w obu instancjach; dryf ticków (kalibracja `steps_per_tick_1x`); wynik `mf3_logdiff` | kalibracja kroków; uwaga: `commands.log` drugiej instancji może się nie zapisywać (`STATUS.md` §5) |
+| **I.B** zszycie, próba B | 14 | Czy sesja cieniowa rusza w obu instancjach; dryf ticków (kalibracja `steps_per_tick_1x`); wynik `mf3_logdiff` | kalibracja kroków; `commands.log` piszą obie instancje (poprawka D-52; w przebiegach sprzed niej druga instancja pisała dopiero po zamknięciu hosta) |
 | **I.C** zszycie, próba C | 14 | Czy pauza/prędkość z joina dociera do hosta i odwrotnie; co widać przy próbie budowy (`encode_failed type=52`), czy Esc ratuje narzędzie | potwierdzenie sensu przechwytu prędkości; wymóg kodera typu 52 |
 | **III.C** UI | 18 (projekt), `mf3_ui_probe` | Czy okno MF3 pojawia się po wczytaniu zapisu, działa `Ping`, jak UI rozmawia z bridge (typ 27 w `Add`, `saveUserdata`/`loadUserdata`) | zatwierdzenie lub zmiana kontraktu `UI_DESIGN.md` §5; kod moda do repo (`mod/`) |
 | **II** lista modów | 15, 21 | Co jest "listą sesji" (zapis czy zmiany w oknie wczytywania), jak ją odczytać w działającej grze (log, pamięć, parsowanie `.sav`) | zamknięcie N1 w `MOD_SET.md` i podpięcie kolektora |
@@ -88,6 +88,6 @@ Struktura jak w grze: `mod.json` bezpośrednio w katalogu moda; do instalacji `t
 
 - Wynik `OK` z `mf3_logdiff` w sesji cieniowej jeszcze nic nie dowodzi: `sim_tick` to liczba zamówionych kroków, nie prawdziwa suma stanu (`docs/LOGDIFF.md` §4).
 - Handshake w trybach `host/join` PR 14 nie liczy hashy (zera): niezgodny zapis NIE zostanie odrzucony. Obie instancje muszą wczytać TĘ SAMĄ kopię zapisu.
-- Obie instancje dzielą `%APPDATA%`: osobny plik konfiguracji przez `MF3_CONFIG` (robi to `mf3_dev.ps1 start -Instances 2`), `stdout.txt` jest wspólny i nadpisywany; `commands.log` drugiej instancji może się nie zapisywać.
+- Obie instancje dzielą `%APPDATA%`: osobny plik konfiguracji przez `MF3_CONFIG` (robi to `mf3_dev.ps1 start -Instances 2`), `stdout.txt` jest wspólny i nadpisywany; `commands.log` piszą obie instancje (D-52, wspólny plik, wiersze rozróżnia `pid`); w buildach sprzed poprawki druga instancja pisała tylko wtedy, gdy pierwsza nie trzymała pliku.
 - `stdout.txt` jest nadpisywany przy każdym starcie gry: zbieraj logi (`mf3_dev.ps1 collect`) przed kolejnym uruchomieniem.
 - Gra domyślnie wysyła zrzuty awarii (`uploadCrashDumps` w `settings.lua`).
