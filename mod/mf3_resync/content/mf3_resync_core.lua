@@ -20,6 +20,8 @@ local M = {}
 local IPC_PREFIX = "__MF3_IPC_v1__:"
 
 local math_floor = math.floor
+local ipairs = ipairs
+local math = math
 local pairs = pairs
 local pcall = pcall
 local select = select
@@ -224,8 +226,32 @@ function M.new(opts)
     log_fn(line)
   end
 
-  -- `MF3RESYNC save cb tid=.. args=<n>[ types=t1,t2,..]`: what the game passes to the
-  -- app.saveGame callback (api/tealdef says nothing; [DO WERYFIKACJI W GRZE]).
+  -- Up to 8 string keys of a table (sorted) with value types, for the diagnostic line:
+  -- `k=number`, short strings (<= 40 chars) as `k=string(text)`. Never throws.
+  local function summarize_table(tbl)
+    local ok, parts = pcall(function()
+      local keys = {}
+      for k in pairs(tbl) do
+        if type(k) == "string" then keys[#keys + 1] = k end
+      end
+      table.sort(keys)
+      local out = {}
+      for i = 1, math.min(#keys, 8) do
+        local v = tbl[keys[i]]
+        local item = sanitize(keys[i]) .. "=" .. type(v)
+        if type(v) == "string" and #v <= 40 then item = item .. "(" .. sanitize(v) .. ")" end
+        out[#out + 1] = item
+      end
+      return out
+    end)
+    if not ok or #parts == 0 then return nil end
+    return table.concat(parts, ",")
+  end
+
+  -- `MF3RESYNC save cb tid=.. args=<n>[ types=t1,t2,..][ flag=true|false][ keys=k=type,..]`:
+  -- what the game passes to the app.saveGame callback. [GRA 2026-12-04] the game calls it as
+  -- (GameSave userdata, boolean, table); api/tealdef says `function()` [STAT]. `flag` is the
+  -- boolean second argument, `keys` summarizes the first table among arguments 2..n.
   local function log_save_cb(tid, ...)
     local n = select("#", ...)
     local line = "MF3RESYNC save cb tid=" .. tostring(tid) .. " args=" .. tostring(n)
@@ -233,8 +259,42 @@ function M.new(opts)
       local types = {}
       for i = 1, n do types[i] = type((select(i, ...))) end
       line = line .. " types=" .. table.concat(types, ",")
+      local flag = select(2, ...)
+      if type(flag) == "boolean" then line = line .. " flag=" .. tostring(flag) end
+      for i = 2, n do
+        local arg = select(i, ...)
+        if type(arg) == "table" then
+          local keys = summarize_table(arg)
+          if keys ~= nil then line = line .. " keys=" .. keys end
+          break
+        end
+      end
     end
     log_fn(line)
+  end
+
+  -- Decides the save result from the callback arguments. [GRA] the game passes
+  -- (GameSave, boolean, table): a boolean second argument decides. Otherwise (tealdef shape
+  -- `function()` or an older error-text shape) a non-empty string first argument is an error
+  -- text and everything else is success. Returns `ok, detail`.
+  local function interpret_save_cb(...)
+    local first, flag, extra = ...
+    if type(flag) == "boolean" then
+      if flag then return true end
+      local detail = "save_flag_false"
+      if type(extra) == "table" then
+        for _, key in ipairs({ "error", "err", "message", "reason" }) do
+          local v = safe_get(extra, key)
+          if type(v) == "string" and v ~= "" then
+            detail = detail .. "_" .. v
+            break
+          end
+        end
+      end
+      return false, detail
+    end
+    if type(first) == "string" and first ~= "" then return false, first end
+    return true
   end
 
   local function handle_save(app, api, tid, save_name)
@@ -258,10 +318,9 @@ function M.new(opts)
       if completed then return end
       completed = true
       log_save_cb(tid, ...)
-      local err = ...
+      local saved_ok, fail_detail = interpret_save_cb(...)
       if self.saving_tid == tid then self.saving_tid = nil end
-      -- Treat nil, false, or empty string as success; any other error text as failure.
-      if err == nil or err == false or err == "" then
+      if saved_ok then
         local w, u, tc = read_world_state(api)
         if w == nil then
           w, u, tc = saved_w, saved_u, saved_t
@@ -272,7 +331,7 @@ function M.new(opts)
           report_save(tid, true)
         end
       else
-        report_save(tid, false, err)
+        report_save(tid, false, fail_detail)
       end
     end
     local ok, err = pcall(save_fn, save_name, on_saved, false, true)

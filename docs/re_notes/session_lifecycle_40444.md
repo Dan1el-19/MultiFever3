@@ -67,7 +67,7 @@ Bez zawieszeń i minidumpów. `L.bridge_alive` i `L.resync_alive`: PASS we wszys
 3. **Budowa drogi u drugiego gracza:** **nie sprawdzone** (wymaga ręcznego kliknięcia).
 4. **Wyjście do menu:** gdy wychodzi host, kończą obaj (host `world changed or exited`, join `host connection lost`). Gdy wychodzi join, kończy join; host widzi rozłączenie i zostaje `Running`. W menu żadna strona nie zaczyna nowej sesji.
 
-## 5. Przerwanie resyncu (otwarte, nienaprawiane)
+## 5. Przerwanie resyncu (przyczyna ustalona i poprawiona, zadanie 8)
 
 2 próby na 2 (automatyczna po `force_desync` i ręczna) **[GRA]**. Linii `host resync STARTED` nie ma w żadnej: host `host resync ABORTED tid=1 attempt=1 retry=1` ok. 1-2 s po wyzwoleniu, potem `tid=2 attempt=2 retry=0`, `client 1 disconnected reason=4`, `session halted`; join `client resync FAILED`.
 
@@ -75,6 +75,8 @@ Bez zawieszeń i minidumpów. `L.bridge_alive` i `L.resync_alive`: PASS we wszys
 - Z lektury `net/` (`session.cpp`, `pump_resync`) **[STAT]**: przerwanie przed powiadomieniem joina wskazuje na etap przechwytywania zapisu u hosta ("save capture failed / timed out"). Nie potwierdzone logiem.
 - `HostResyncAborted` ma pole `reason`, którego `pump_running` nie loguje. Przed następną próbą: dopisać je do linii w `bridge.log`.
 - Brak `mf3_resync_*.sav` na dysku niczego nie dowodzi: `SnapshotFile` usuwa plik przy zwalnianiu (miniatury `.jpg` zostają).
+
+**Przyczyna ustalona (B_desync, 2026-12-04 23:29, 11+ GB wolnego commit) [GRA].** `bridge.log`: `poll_capture FAILED tid=1 stage=saving err=bad_value detail=GameSave__0x...`, potem ABORTED; `stdout.txt`: `MF3RESYNC save cb tid=2 args=3 types=userdata,boolean,table`, `save reported ... ok=0 detail=GameSave_ 0x...`. Pliki `mf3_resync_<pid>_<tid>.sav` (ok. 18,8 MB) były pełne. Gra woła callback `app.saveGame` jako `(GameSave, boolean, table)` (tealdef: `function()` **[STAT]**, niezgodne); stary `on_saved` brał pierwszy argument za tekst błędu. Poprawione w zadaniu 8 (`mf3_resync_core.lua`: wartość logiczna rozstrzyga; linia `save cb` ma teraz `flag=` i `keys=`); opis: `docs/SAVE_PROVIDER.md` §5.2. Znaczenie flagi i pól tabeli: **[HIPOTEZA]** do potwierdzenia w kolejnym przebiegu.
 
 ## 6. Fałszywe wyniki `mf3_auto` i pułapki
 

@@ -118,12 +118,14 @@ sync: client resync FAILED tid=<tid> reason=<Nazwa>(<kod>)
 
 ```
 MF3RESYNC save start tid=<tid> name=<nazwa>
-MF3RESYNC save cb tid=<tid> args=<n> [types=<typ1,typ2,...>]
+MF3RESYNC save cb tid=<tid> args=<n> [types=<typ1,typ2,...>] [flag=<true|false>] [keys=<klucz>=<typ>[(<krótki tekst>)],... (max 8)]
 MF3RESYNC save pcall failed tid=<tid> err=<tekst>
 MF3RESYNC save reported tid=<tid> ok=<1|0> reply=<odpowiedź mostka> [detail=<tekst>]
 ```
 
-`save cb` pokazuje, czy gra przekazuje callbackowi `app.saveGame` jakiekolwiek argumenty (tealdef: `function()`; **[STAT]**). Uwaga: argument inny niż `nil`/`false`/`""` jest dziś traktowany jako błąd zapisu (`detail=` w `save reported`), więc `save cb ... args=1 types=boolean` z `ok=0` byłby tropem.
+`save cb` pokazuje, co gra przekazuje callbackowi `app.saveGame`. **[GRA 2026-12-04, B_desync/B_resync]:** gra woła callback z trzema argumentami `(GameSave userdata, boolean, table)` (`args=3 types=userdata,boolean,table`), a nie bez argumentów, jak opisuje tealdef (`api/tealdef/app.d.tl:88`: `function()`; **[STAT]**, niezgodne z grą). Dawna wersja `on_saved` traktowała każdy pierwszy argument inny niż `nil`/`false`/`""` jako tekst błędu, więc udany zapis (plik pełny, 18,8 MB) kończył się `ok=0 detail=GameSave_ 0x...` i `poll_capture FAILED ... bad_value`.
+
+Reguła od zadania 8: gdy drugi argument jest wartością logiczną, on rozstrzyga (`true` = sukces, `false` = błąd `save_flag_false`, z polem `error`/`err`/`message`/`reason` pierwszej tabeli, jeśli jest tekstem). Bez wartości logicznej: niepusty tekst jako pierwszy argument = błąd, wszystko inne (też brak argumentów, kształt z tealdef) = sukces. Plik i tak jest weryfikowany hashem po stronie C++. Znaczenie wartości logicznej i pól trzeciego argumentu jest **[HIPOTEZA]** (flaga = sukces), dopóki kolejny przebieg nie pokaże `flag=` i `keys=` w linii `save cb`.
 
 ### 5.3. `resync_debug=1`
 

@@ -101,9 +101,26 @@ return function(t)
     t.truthy(has("MF3RESYNC save cb tid=5 args=0"), "no-argument callback logged")
     t.truthy(has("MF3RESYNC save reported tid=5 ok=1 reply=OK"), "report result logged")
 
-    run(function(cb) cb(true, { 1 }, "x") end, "OK")
-    t.truthy(has("MF3RESYNC save cb tid=5 args=3 types=boolean,table,string"), "types logged")
-    t.truthy(has("MF3RESYNC save reported tid=5 ok=0 reply=OK detail=true"), "failure detail logged")
+    run(function(cb) cb({ 1 }, true, "x") end, "OK")
+    t.truthy(has("MF3RESYNC save cb tid=5 args=3 types=table,boolean,string flag=true"),
+      "types and flag logged")
+    t.truthy(has("MF3RESYNC save reported tid=5 ok=1 reply=OK"), "boolean flag true is success")
+
+    -- In-game shape [GRA]: (GameSave userdata, boolean, table). Table keys are listed sorted,
+    -- max 8, with value types; short strings shown, long strings not.
+    run(function(cb)
+      cb({ gamesave = true }, true,
+        { zeta = 1, alpha = "ok", longtxt = string.rep("x", 41), flagged = false })
+    end, "OK")
+    t.truthy(has("flag=true keys=alpha=string(ok),flagged=boolean,longtxt=string,zeta=number"),
+      "table keys with types logged: " .. tostring(logs[1]))
+
+    local many = {}
+    for i = 1, 12 do many[string.format("k%02d", i)] = i end
+    run(function(cb) cb(nil, true, many) end, "OK")
+    t.truthy(has("keys=k01=number,k02=number,k03=number,k04=number,k05=number,k06=number,"
+      .. "k07=number,k08=number"), "at most 8 keys")
+    t.truthy(not has("k09"), "ninth key not logged")
 
     run(function(cb) cb("disk:full") end, "ERR:stale_save")
     t.truthy(has("MF3RESYNC save cb tid=5 args=1 types=string"), "string arg logged")
@@ -113,6 +130,47 @@ return function(t)
     run(function() error("boom") end, "OK")
     t.truthy(has("MF3RESYNC save pcall failed tid=5"), "pcall failure logged")
     t.truthy(has("MF3RESYNC save reported tid=5 ok=0"), "pcall failure reported")
+  end)
+
+  t.test("mf3_resync_core interprets the app.saveGame callback like the game calls it", function()
+    local function done_of(cb_call)
+      local sent = {}
+      local queue = { "SAVE:5:mf3_resync_10_5", "OK" }
+      local qi = 0
+      local fake_app = { saveGame = function(_, cb) cb_call(cb) end }
+      local drv = resync_core.new({
+        transport = function(raw)
+          sent[#sent + 1] = unwrap(raw)
+          qi = qi + 1
+          return queue[qi]
+        end,
+      })
+      drv.gui_update(fake_app, make_world_api(0, 10, 11))
+      for _, b in ipairs(sent) do
+        if b:find("^resync%.done:") then return b end
+      end
+      return nil
+    end
+    -- (GameSave, true, {}) -> ok
+    t.eq(done_of(function(cb) cb({ gs = 1 }, true, {}) end), "resync.done:5:save:ok:0:10:11")
+    -- GameSave as non-table userdata stand-in (any non-string) -> ok
+    t.eq(done_of(function(cb) cb(function() end, true, {}) end), "resync.done:5:save:ok:0:10:11")
+    -- (GameSave, false, {...}) -> err with flag and a table message field
+    local d = done_of(function(cb) cb({ gs = 1 }, false, { error = "disk full" }) end)
+    t.truthy(d ~= nil and d:find("^resync%.done:5:save:err:save_flag_false") ~= nil,
+      "flag=false is an error: " .. tostring(d))
+    t.truthy(d:find("disk full", 1, true) ~= nil, "table message in detail: " .. tostring(d))
+    -- (GameSave, false, nil-less) without table -> err
+    d = done_of(function(cb) cb({ gs = 1 }, false) end)
+    t.eq(d, "resync.done:5:save:err:save_flag_false")
+    -- tealdef shape: no arguments -> ok
+    t.eq(done_of(function(cb) cb() end), "resync.done:5:save:ok:0:10:11")
+    -- old error shape: non-empty string first, no boolean second -> err
+    t.eq(done_of(function(cb) cb("disk:full") end), "resync.done:5:save:err:disk_full")
+    -- nil hole before the flag still reads the flag
+    t.eq(done_of(function(cb) cb(nil, true, {}) end), "resync.done:5:save:ok:0:10:11")
+    -- string first plus true flag: flag decides (success)
+    t.eq(done_of(function(cb) cb("name", true) end), "resync.done:5:save:ok:0:10:11")
   end)
 
   t.test("mf3_resync_core trigger_resync, resync_status, and force_desync send framed IPC", function()
