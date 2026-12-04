@@ -101,6 +101,7 @@ Szczegóły i oznaczenia [GRA]/[STAT]: `docs/spike_40444.md`.
 | ID | Decyzja | Uzasadnienie | Status |
 | :--- | :--- | :--- | :--- |
 | D-80 | W porównaniu z MPFever / FeverLink3 **w v1 różnice w rozgrywce będą małe** (GOG, brak launchera, docelowo brak przycięć). Realna przewaga dopiero w v2 (szybki resync). Zaraz po v1: **próbka wykonalności szybkiego resyncu** | ocena koordynatora (bez badania konkurencji w repo) | obowiązuje jako rekomendacja |
+| D-81 | **Automat nie może przejść bez strony Lua ani po cichu pominąć brakującego moda**: scenariusz z `mods`, którego moda brak w drzewie repo, kończy się SKIP (nie przerwaniem całego `run`), a scenariusze `B_*` i `A3` mają punkty `L.bridge`, `L.resync`, `L.failclosed` (linie `MF3BRIDGE connected`, `MF3RESYNC connected` w `stdout.txt`) | [GRA] 2026-12-04: grupa B przeszła bez załadowanych `mf3_bridge`/`mf3_resync` i żaden punkt tego nie zgłosił; `run A` z `main` przerywał się na brakującym modzie z innej gałęzi | zmiana w PR tego wątku, **nie sprawdzona w grze**; `docs/testing/AUTOMATION.md` §2, §8 |
 
 ## 7. Decyzje otwarte (do rozstrzygnięcia)
 

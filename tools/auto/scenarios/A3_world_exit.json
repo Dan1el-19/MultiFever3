@@ -7,10 +7,18 @@
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
     "zapis testowy (kopia) w -Save",
-    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+    "kopia zapisu z WŁĄCZONYM modem mf3_bridge_1 (skrypt instaluje go z drzewa repo; punkt L.bridge to sprawdza)"
   ],
   "mods": [
-    "mod/mf3_bridge"
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    }
   ],
   "timeoutSec": 600,
   "stallSec": 180,
@@ -66,6 +74,22 @@
     }
   ],
   "checks": [
+    {
+      "id": "L.bridge",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE connected proto=",
+      "title": "strona Lua mostka działa (mod mf3_bridge włączony w zapisie)",
+      "note": "FAIL = mod nie jest włączony w kopii zapisu albo nie załadował zależności; reszta punktów nie ma wtedy znaczenia"
+    },
+    {
+      "id": "L.failclosed",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE (FAIL-CLOSED|failed to load)",
+      "max": 0,
+      "title": "mod mostka nie wyłączył się sam (fail-closed)"
+    },
     {
       "id": "A3.listening",
       "type": "log",

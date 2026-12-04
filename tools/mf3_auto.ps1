@@ -149,6 +149,9 @@ function Assert-AutoScenario {
             if ([string]$entry -notmatch '^[A-Za-z0-9_]+=\S.*$') { throw "Scenariusz '$id', slot ${number}: zły wpis config '$entry'." }
         }
     }
+    foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
+        if (-not $spec.Path) { throw "Scenariusz '$id': wpis 'mods' bez ścieżki." }
+    }
     $seen = @{}
     foreach ($check in @(Get-AutoProp -Object $Scenario -Name 'checks' -Default @())) {
         $checkId = Get-AutoProp -Object $check -Name 'id' -Default ''
@@ -298,6 +301,57 @@ function New-AutoSlotScenario {
         max_total_sec = [math]::Max(30, [math]::Floor($limit - 20))
         steps = $steps
     }
+}
+
+# Mody dodatkowe scenariusza ('mods'): ścieżka (względem korzenia repo) albo obiekt
+# { "path": "mod/mf3_bridge", "include": [ { "from": "mod/mf3_codec", "to": "content/mf3_codec" } ] }.
+# 'include' kopiuje dodatkowy folder do moda (mf3_bridge wymaga mf3_codec w content/).
+function Get-AutoModSpec {
+    param($Scenario)
+    $specs = @()
+    foreach ($entry in @(Get-AutoProp -Object $Scenario -Name 'mods' -Default @())) {
+        if ($entry -is [string]) {
+            $specs += [pscustomobject]@{ Path = [string]$entry; Include = @() }
+        } else {
+            $include = @()
+            foreach ($item in @(Get-AutoProp -Object $entry -Name 'include' -Default @())) {
+                $include += [pscustomobject]@{ From = [string](Get-AutoProp -Object $item -Name 'from' -Default ''); To = [string](Get-AutoProp -Object $item -Name 'to' -Default '') }
+            }
+            $specs += [pscustomobject]@{ Path = [string](Get-AutoProp -Object $entry -Name 'path' -Default ''); Include = $include }
+        }
+    }
+    return $specs
+}
+
+# Lista brakujących elementów (puste = wszystko jest).
+function Get-AutoMissingMod {
+    param($Spec)
+    $missing = @()
+    foreach ($item in @($Spec)) {
+        $modPath = Join-Path (Get-AutoRoot) $item.Path
+        if (-not (Test-Path -LiteralPath (Join-Path $modPath 'mod.json') -PathType Leaf)) { $missing += $item.Path }
+        foreach ($include in @($item.Include)) {
+            if (-not (Test-Path -LiteralPath (Join-Path (Get-AutoRoot) $include.From) -PathType Container)) { $missing += $include.From }
+        }
+    }
+    return $missing
+}
+
+# Zwraca folder do zainstalowania (dla 'include' kopia w katalogu roboczym, nazwa folderu = nazwa moda).
+function New-AutoExtraMod {
+    param($Spec, [string]$Root)
+    $source = Join-Path (Get-AutoRoot) $Spec.Path
+    if (@($Spec.Include).Count -eq 0) { return $source }
+    $target = Join-Path $Root (Split-Path -Leaf $source)
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $Root | Out-Null
+    Copy-Item -LiteralPath $source -Destination $target -Recurse
+    foreach ($include in @($Spec.Include)) {
+        $destination = Join-Path $target $include.To
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath (Join-Path (Get-AutoRoot) $include.From) -Destination $destination -Recurse
+    }
+    return $target
 }
 
 # Tworzy folder moda <Root>\mf3_auto_1 z plikami moda i sterownikiem per slot.
@@ -651,13 +705,22 @@ public static class Mf3DumpNative {
     return [bool]$ok
 }
 
+# Czy plik z crash_dump to ślad awarii. Pomijane: stdout.txt i log startowy hosta gry
+# (<uuid>_<nr>.txt, [GRA] 2026-12-04: powstaje przy każdym starcie i kończy się w chwili startu drugiej instancji).
+function Test-AutoCrashFileName {
+    param([string]$Name)
+    if ($Name -eq 'stdout.txt') { return $false }
+    if ($Name -match '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}_\d+\.txt$') { return $false }
+    return $true
+}
+
 function Get-AutoNewCrashFile {
     param($Ctx, [datetime]$Since)
     $dir = Split-Path -Parent $Ctx.Layout.StdoutPath
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
     $names = @()
     foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) {
-        if ($file.Name -eq 'stdout.txt') { continue }
+        if (-not (Test-AutoCrashFileName -Name $file.Name)) { continue }
         if ($file.LastWriteTime -ge $Since) { $names += $file.Name }
     }
     return $names
@@ -764,14 +827,19 @@ function Invoke-AutoScenario {
     Write-Info "=== ${id}: $($Scenario.title) ($instanceCount instancje) ==="
     foreach ($need in @(Get-AutoProp -Object $Scenario -Name 'needs' -Default @())) { Write-Info "  wymaga: $need" }
 
+    $missingMod = @(Get-AutoMissingMod -Spec @(Get-AutoModSpec -Scenario $Scenario))
+    if ($missingMod.Count -gt 0) {
+        $hint = "brak: $($missingMod -join ', ') (w tym drzewie repo; mod jest na innej gałęzi? uruchom skrypt z drzewa, które go zawiera)"
+        Write-Warn "  POMINIĘTY: $hint"
+        return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
+    }
+
     $staging = Join-Path $RunDir "_staging_$id"
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale
     $mods = @($modDir)
-    foreach ($extra in @(Get-AutoProp -Object $Scenario -Name 'mods' -Default @())) {
-        $path = Join-Path (Get-AutoRoot) ([string]$extra)
-        if (-not (Test-Path -LiteralPath (Join-Path $path 'mod.json') -PathType Leaf)) { throw "Scenariusz '$id': brak moda '$extra' ($path)." }
-        $mods += $path
+    foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
+        $mods += New-AutoExtraMod -Spec $spec -Root (Join-Path $staging 'extra')
     }
 
     # instalacja modów (DLL zostały zainstalowane wcześniej, raz na całe wywołanie)

@@ -7,10 +7,18 @@
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
     "ta sama kopia zapisu w obu instancjach (-Save)",
-    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+    "kopia zapisu z WŁĄCZONYMI modami mf3_bridge_1 i mf3_resync_1 (skrypt instaluje oba z drzewa repo; w zapisie włącza je tylko gracz)"
   ],
   "mods": [
-    "mod/mf3_bridge",
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
     "mod/mf3_resync"
   ],
   "timeoutSec": 1500,
