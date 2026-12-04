@@ -188,8 +188,8 @@ void on_script_update(safetyhook::Context& context) noexcept {
 #else
 #define MF3_EXCEPTION_CODE() __exception_code()
 #endif
-std::uint64_t call_component_getter(State& state, std::uint64_t engine,
-                                    std::uint32_t entity) noexcept {
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
   __try {
     return state.component_getter(engine, entity);
   } __except (MF3_EXCEPTION_CODE() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
@@ -198,11 +198,24 @@ std::uint64_t call_component_getter(State& state, std::uint64_t engine,
   }
 }
 #else
-std::uint64_t call_component_getter(State& state, std::uint64_t engine,
-                                    std::uint32_t entity) noexcept {
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
   return state.component_getter(engine, entity);
 }
 #endif
+
+// A C++ exception from the getter (in-game test of PR 24, 2026-12-04: exit code 0xE06D7363 and
+// __clang_call_terminate in the first seconds of a world, 2 of 6 loads) must not reach the
+// noexcept callers: it would end the process. [HIPOTEZA] the getter throws for an entity that is
+// not in the world yet; the type of the exception is not known.
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  try {
+    return call_component_getter_seh(state, engine, entity);
+  } catch (...) {  // NOLINT: the game goes on, the counter is just unknown
+    return 0;
+  }
+}
 
 // The counters in the world's GameTime component; nothing when the pieces are
 // not known yet or what is read does not look right.
