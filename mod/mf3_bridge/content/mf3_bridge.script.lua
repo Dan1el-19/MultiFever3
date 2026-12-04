@@ -73,6 +73,14 @@ mod.installReactWrap = function()
   end
 end
 
+-- Called by the game in the React UI Lua state at UI boot, from mf3_ui_wrap.res.lua
+-- (`react-replacement-config`: the game runs "<filePath>@<doReplaceFn>", doReplaceFn is the NAME of
+-- this field). Same entry point as MPFever's doReplace (mod/mpfever_1/content/mpfever_ui.res.lua and
+-- mpfever_ui.script.lua, GPL-3.0-or-later; THIRD_PARTY_LICENSES.txt). Never throws into the loader.
+mod.doReplace = function(_replacement_api)
+  pcall(mod.installReactWrap)
+end
+
 function data()
   return mod
 end
