@@ -2,7 +2,7 @@
 
 Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swoim PC (Windows, GOG, build 40444), a przy nim lokalny agent Claude Code, który prowadzi kroki, zbiera logi i pisze raport. Wszystkie oczekujące testy są złożone w **jedną sesję**, żeby nie uruchamiać gry kilka razy.
 
-- **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33; ręcznie zostaje budowa, UI i interpretacja. Niesprawdzone jeszcze w prawdziwej grze: zacząć od `run S`.
+- **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33; ręcznie zostaje budowa, UI i interpretacja. Sprawdzone w grze 2026-12-04: wyniki i znane błędy w [`wyniki_2026-12-04.md`](wyniki_2026-12-04.md).
 - **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
 - Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
 - Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).
@@ -17,7 +17,7 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 4. **Nie zgadywać.** Czego nie ustalono: "nie ustalono" + co sprawdzono. Oznaczenia [GRA], [STAT], [HIPOTEZA].
 5. Surowe logi zostają lokalnie (`C:\Users\Daniel\mf3_re\...`), do raportu tylko wycinki. Raport po polsku, krótko.
 6. Jeśli coś się wywróci: zapisać wynik (ostatnie 30 linii `bridge.log`, godzina) i przejść do następnego niezależnego kroku.
-7. Na końcu **`tools/mf3_dev.ps1 restore`** (przywraca DLL, mody i `config.txt` sprzed testów). Uwaga: w grze Daniela jest teraz **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów: `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`); przed normalną grą przywrócić backup.
+7. Na końcu **`tools/mf3_dev.ps1 restore`** (przywraca DLL, mody i `config.txt` sprzed testów). Po rundzie 2026-12-04 DLL mostka nie są zainstalowane; backup sprzed wcześniejszych testów: `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`.
 8. Eksperymenty bridge'a są domyślnie wyłączone; test włącza je jawnie przez `mf3\config.txt` albo `MF3_CONFIG` (osobny plik per instancja).
 
 ## 2. Kolejność w sesji (wspólny plan)
