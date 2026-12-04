@@ -32,7 +32,7 @@ To szacunek koordynatora z końca dnia, nie pomiar.
 | 20 | `tools/mf3_dev.ps1`: instalacja, config, start 1-2 instancji, zbieranie logów, restore | nie |
 | 16 | resync v1 w `core/` i `net/` (`ISaveProvider`, zstd) | tylko testy |
 | 23, 27 | notatki: prior art, blokery a MPFever, kopiowanie z atrybucją (D-57), projekt autozapisu (D-58) | n/d |
-| 34 | `tools/mf3_auto.ps1`: automatyczne testy w grze | tak, 2026-12-04 (znane błędy: `docs/testing/AUTOMATION.md` §8) |
+| 34 | `tools/mf3_auto.ps1`: automatyczne testy w grze | tak, 2026-12-04 (błędy z tego uruchomienia poprawione w kolejnym PR, jeszcze nie sprawdzone w grze: `docs/testing/AUTOMATION.md` §8) |
 
 Szczegóły techniczne: `ENTRY.md` (mapa modułów) i dokumenty z sekcji 8.
 
@@ -49,7 +49,7 @@ PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_
 ## 4. Co robić dalej
 
 ### 4.1. Najbliższy krok: jedna sesja testowa w grze
-**Automatyzacja (PR 34, pierwsze uruchomienie w grze 2026-12-04):** `tools/mf3_auto.ps1` uruchamia grę z `--script`, sam wczytuje zapis, wykonuje kroki, zbiera logi i wypisuje PASS/FAIL (`docs/testing/AUTOMATION.md`). Zostaje ręcznie: budowa, UI, interpretacja. Wyniki rundy i lista następnych kroków: `docs/testing/wyniki_2026-12-04.md` §5 (poprawki sond PR 32; kopia zapisu z modami mostka; grupa B dopiero na buildzie z PR 29, 30, 31, 33).
+**Automatyzacja (PR 34, pierwsze uruchomienie w grze 2026-12-04):** `tools/mf3_auto.ps1` uruchamia grę z `--script`, sam wczytuje zapis, wykonuje kroki, zbiera logi i wypisuje PASS/FAIL (`docs/testing/AUTOMATION.md`). Zostaje ręcznie: budowa, UI, interpretacja. Wyniki rundy i lista następnych kroków: `docs/testing/wyniki_2026-12-04.md` §5 (poprawki sond PR 32; grupa B dopiero na buildzie z PR 29, 30, 31, 33). Poprawki narzędzia po tej rundzie (fałszywy `G.crashdump`, `Invoke-Gh`, mody mostka w B i A3, SKIP przy brakującym modzie, `A1.done`; D-81): do sprawdzenia w grze; do B i A3 potrzebna kopia zapisu `MF3_TEST_B` z włączonymi `mf3_bridge_1` i `mf3_resync_1`.
 Wszystkie czekające testy są złożone w jeden plan: **`docs/testing/README.md`** (priorytety, kolejność, stan każdego testu) i gotowy prompt do wklejenia lokalnemu agentowi: `docs/testing/session_prompt.md`. Priorytet przy braku czasu: zszycie próba A, potem UI część C, potem zszycie próba B.
 Po rundzie 2026-12-04 `version.dll` i `mf3_bridge.dll` nie są zainstalowane (`mf3_dev status`); w `mods\` zostały `mf3_spike` i `mf3_ui_probe`. Po testach `tools/mf3_dev.ps1 restore`.
 
