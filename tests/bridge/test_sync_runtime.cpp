@@ -7,7 +7,9 @@
 #include <string>
 
 #include "fake_add.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
+#include "mf3/core/cmd/api_cmd.hpp"
 #include "mf3/net/memory_transport.hpp"
 
 using namespace mf3::bridge;
@@ -338,4 +340,74 @@ TEST_CASE("two instances: a command only one side can run ends as a detected des
   CHECK(pair.join->runtime->executor().remote_refused() == 1);
   CHECK((pair.host->env.logged("DESYNC") || pair.host->env.logged("STOPPED")));
   CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+}
+
+TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via LuaBridge",
+          "[runtime][pair][lua_bridge]") {
+  mf3::net::InMemoryNetwork net;
+  auto [client_stream, host_stream] =
+      net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = true;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(host_stream);
+
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = true;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(client_stream);
+
+  auto host = std::make_unique<Instance>(std::move(h));
+  auto join = std::make_unique<Instance>(std::move(j));
+  join->env.counter = 5000;
+
+  auto step = [&](int count) {
+    for (int s = 0; s < count; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host->env.counter) ++*host->env.counter;
+      if (join->env.counter) ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+    }
+  };
+
+  step(60);
+  REQUIRE(host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(join->runtime->status().state == RuntimeState::Running);
+
+  const mf3::core::Bytes proposal_payload = {
+      mf3::core::kApiCmdCodecVersion, 52, 0, 0xDE, 0xAD, 0xBE, 0xEF,
+  };
+  CHECK(host_bridge.handle_ipc("cmd.stage:52:" + mf3::core::hex_encode(proposal_payload), 1) ==
+        "OK");
+
+  FakeCall& build = host->add(52, 2);
+  REQUIRE(host->runtime->on_add(build.call()) == Verdict::Suppress);
+  CHECK(host_bridge.stats().stage_consumed == 1);
+
+  step(40);
+  CHECK(host->original.calls.size() == 1);
+  CHECK(join->original.calls.empty());
+
+  const auto job = join_bridge.poll_replay("sim");
+  REQUIRE(job.has_value());
+  CHECK(job->cmd_type_id == 52);
+  CHECK(job->cmd_data == proposal_payload);
+  CHECK(join_bridge.ack_replay(job->job_id, true));
+
+  step(40);
+  CHECK(host->runtime->status().state == RuntimeState::Running);
+  CHECK(join->runtime->status().state == RuntimeState::Running);
+  CHECK(join->runtime->hybrid_executor().remote_enqueued() == 1);
+  CHECK(join->runtime->hybrid_executor().remote_refused() == 0);
+  CHECK(join_bridge.stats().replayed_ok == 1);
 }

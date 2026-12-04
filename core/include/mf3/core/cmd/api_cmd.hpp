@@ -19,7 +19,7 @@
 
 namespace mf3::core {
 
-inline constexpr std::uint8_t kApiCmdCodecVersion = 1;
+inline constexpr std::uint8_t kApiCmdCodecVersion = 2;
 inline constexpr std::uint16_t kMaxApiCmdTypeId = 62;
 inline constexpr std::size_t kApiCmdHeaderBytes = 3;
 

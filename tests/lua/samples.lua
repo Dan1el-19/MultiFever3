@@ -35,8 +35,47 @@ local function gen(t, rng, spec, depth)
     if rng.int(0, 1) == 0 then return nil end
     return gen(t, rng, arg, depth + 1)
   elseif kind == "struct" then
+    if arg == "ProposalConstruction" then
+      local tr = {}
+      if rng.int(0, 1) == 1 then
+        for i = 1, 16 do tr[i] = (i % 5 == 1) and 1 or 0 end
+      end
+      return {
+        fileName = "station/rail/modular_station.con",
+        params = { seed = rng.int(1, 50000), size = rng.int(1, 4) },
+        transf = tr,
+        playerEntity = rng.int(0, 1) == 0 and -1 or rng.int(1, 100),
+        name = "con_" .. rng.int(1, 999),
+        setAsHeadquarterHack = rng.int(0, 1) == 1,
+      }
+    end
     local out = {}
     for _, f in ipairs(schema.structs[arg].fields) do out[f[1]] = gen(t, rng, f[2], depth + 1) end
+    if arg == "SimpleProposal" then
+      local key = rng.int(1, 20)
+      for i = 1, #out.old2new do
+        out.old2new[i].key = key
+        key = key + rng.int(1, 10)
+      end
+      out.old2newByRank = {}
+    elseif arg == "SimpleStreetProposal" then
+      for _, k in ipairs({ "new2oldSegments", "old2newSegments", "new2oldNodes", "old2newNodes" }) do
+        local key = rng.int(1, 20)
+        for i = 1, #out[k] do
+          out[k][i].key = key
+          key = key + rng.int(1, 10)
+        end
+      end
+      out.nodeConfigsToAdd = {}
+      for i = 1, rng.int(0, 2) do
+        out.nodeConfigsToAdd[i] = { node = rng.int(1, 50) }
+      end
+    elseif arg == "ProposalEdgeComp" then
+      out.objects = {}
+      for i = 1, rng.int(0, 2) do
+        out.objects[i] = { entity = rng.int(-400000005, 500), side = rng.int(0, 2) }
+      end
+    end
     return out
   elseif kind == "enum" then
     local names = schema.enums[arg].names

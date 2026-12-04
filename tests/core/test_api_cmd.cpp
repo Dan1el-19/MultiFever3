@@ -17,9 +17,9 @@ using mf3::core::parse_api_cmd_header;
 TEST_CASE("parse_api_cmd_header validates canonical mf3_codec header and golden vector",
           "[core][api_cmd]") {
   // Golden vector from tests/lua/test_codec.lua: EntitySetName(5, "ab", true).
-  const auto decoded = hex_decode("010a000500000002000000616201");
+  const auto decoded = hex_decode("020a000500000002000000616201");
   REQUIRE(decoded.has_value());
-  CHECK(hex_encode(*decoded) == "010a000500000002000000616201");
+  CHECK(hex_encode(*decoded) == "020a000500000002000000616201");
 
   const auto header = parse_api_cmd_header(*decoded);
   REQUIRE(header.has_value());
@@ -27,12 +27,12 @@ TEST_CASE("parse_api_cmd_header validates canonical mf3_codec header and golden 
   CHECK(header->type_id == 10);
 
   // Boundary type_id = 0 and type_id = kMaxApiCmdTypeId (62).
-  const Bytes min_cmd{1, 0, 0};
+  const Bytes min_cmd{2, 0, 0};
   const auto min_h = parse_api_cmd_header(min_cmd);
   REQUIRE(min_h.has_value());
   CHECK(min_h->type_id == 0);
 
-  const Bytes max_cmd{1, static_cast<std::uint8_t>(kMaxApiCmdTypeId), 0};
+  const Bytes max_cmd{2, static_cast<std::uint8_t>(kMaxApiCmdTypeId), 0};
   const auto max_h = parse_api_cmd_header(max_cmd);
   REQUIRE(max_h.has_value());
   CHECK(max_h->type_id == kMaxApiCmdTypeId);
@@ -41,16 +41,16 @@ TEST_CASE("parse_api_cmd_header validates canonical mf3_codec header and golden 
 TEST_CASE("parse_api_cmd_header rejects truncated, oversized, bad version, and unknown type_id",
           "[core][api_cmd]") {
   CHECK(parse_api_cmd_header({}).error() == Errc::Truncated);
-  CHECK(parse_api_cmd_header(Bytes{1, 10}).error() == Errc::Truncated);
+  CHECK(parse_api_cmd_header(Bytes{2, 10}).error() == Errc::Truncated);
 
   CHECK(parse_api_cmd_header(Bytes{0, 10, 0}).error() == Errc::BadVersion);
-  CHECK(parse_api_cmd_header(Bytes{2, 10, 0}).error() == Errc::BadVersion);
+  CHECK(parse_api_cmd_header(Bytes{3, 10, 0}).error() == Errc::BadVersion);
 
-  CHECK(parse_api_cmd_header(Bytes{1, 63, 0}).error() == Errc::BadValue);
-  CHECK(parse_api_cmd_header(Bytes{1, 0xFF, 0x01}).error() == Errc::BadValue);
+  CHECK(parse_api_cmd_header(Bytes{2, 63, 0}).error() == Errc::BadValue);
+  CHECK(parse_api_cmd_header(Bytes{2, 0xFF, 0x01}).error() == Errc::BadValue);
 
   Bytes huge(kMaxCmdData + 1U, 0);
-  huge[0] = 1;
+  huge[0] = 2;
   huge[1] = 10;
   CHECK(parse_api_cmd_header(huge).error() == Errc::TooLarge);
 }

@@ -3,5 +3,6 @@ function data()
   return {
     updateScript = { fileName = "mf3_bridge.script@gsUpdate" },
     guiUpdateScript = { fileName = "mf3_bridge.script@gsGuiUpdate" },
+    guiHandleEventScript = { fileName = "mf3_bridge.script@gsGuiHandleEvent" },
   }
 end

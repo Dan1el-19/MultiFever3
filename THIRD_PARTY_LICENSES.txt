@@ -127,3 +127,19 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+===============================================================================
+dkdknight/MPFever (GNU General Public License v3.0 or later)
+===============================================================================
+
+Repository: https://github.com/dkdknight/MPFever (HEAD a9e75db, NOTICE.txt / LICENSE)
+License: GNU GPL v3.0-or-later (compatible with MultiFever3 GNU GPL v3.0).
+
+Attribution for TF3 engine constraints and capture design rules adapted in this branch:
+- Handling TF3 copy-on-read properties on SimpleProposal.streetProposal,
+  NodeAndEntity.comp, and SegmentAndEntity.comp.
+- Preserving playerEntity == -1 (town-owned buildings) and deterministic
+  params.seed fallback for ConstructionEntity.
+- Distinguishing construction tools (builder.proposalPrepareForApply) from
+  street tools (builder.proposalCreate with errorState.critical check and 8 ms
+  frame-budget / 1 s cooldown guard).

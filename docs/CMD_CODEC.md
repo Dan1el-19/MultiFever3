@@ -1,14 +1,14 @@
 # CMD_CODEC: kodek komend `api.cmd` (`mod/mf3_codec/`)
 
-Status: kod i testy gotowe (`lua5.2 tests/lua/run.lua`), **nie sprawdzone w grze**. Wszystko oznaczone **[DO WERYFIKACJI]** to założenie z tealdef lub z analizy statycznej, którego żadna uruchomiona instancja gry jeszcze nie potwierdziła. Pola, indeksy i offsety typów komend: `docs/re_notes/command_layer_40444.md` (§3; plik wchodzi z PR #7, do czasu jego merge nie ma go na `main`). Stan formatu: `CODEC_VERSION = 1`.
+Status: kod i testy gotowe (`lua5.2 tests/lua/run.lua`), **nie sprawdzone w grze**. Wszystko oznaczone **[DO WERYFIKACJI]** to założenie z tealdef lub z analizy statycznej, którego żadna uruchomiona instancja gry jeszcze nie potwierdziła. Pola, indeksy i offsety typów komend: `docs/re_notes/command_layer_40444.md` (§3; plik wchodzi z PR #7, do czasu jego merge nie ma go na `main`). Stan formatu: `CODEC_VERSION = 2`.
 
 ## 1. Rola
 
 Zamienia komendę gracza z `api.cmd` na bajty (`cmd_data` w `CMD_SUBMIT`, `cmd_kind = 1 = API_CMD`, `docs/PROTOCOL.md`) i odtwarza ją u każdego klienta: dekodowanie, budowa obiektu fabryką `api.cmd.make*Cmd`, `api.cmd.sendCommand`. Rewizje encji (`Command +0x08`) liczy gra lokalnie przy `make*Cmd`, więc nie są przesyłane (`command_layer_40444.md` §2).
 
-Poza kodekiem: `WorldBuildProposal` (id 52) i inne typy `native`. Ulice idą osobną ścieżką (Proposal w Lua, konstrukcje przez `SimpleProposal`), natywny kodek Proposal odrzucony.
+Obsługiwane jest także `WorldBuildProposal` (id 52) przez dedykowany adapter `mod/mf3_codec/proposal.lua` (normalizacja natywnego `Proposal` oraz `SimpleProposal` do kanonicznej postaci binarnej i odbudowa na `api.type.SimpleProposal*`) **[DO WERYFIKACJI]**. Poza kodekiem pozostają wyłącznie typy `native` bez wsparcia (`GameSave`).
 
-Moduły: `wire.lua` (prymitywy, f64 przez bity), `schema.lua` (63 typy, struktury, enumy, odcisk), `codec.lua` (`encode`, `decode`, `build_args`, `replay`). Bez stanu globalnego, bez zależności od gry poza przekazanym `api`.
+Moduły: `wire.lua` (prymitywy, f64 przez bity), `schema.lua` (63 typy, struktury, enumy, odcisk), `proposal.lua` (normalizacja, walidacja i odbudowa `WorldBuildProposal` z obsługą pułapek silnika TF3), `codec.lua` (`encode`, `decode`, `build_args`, `replay`). Bez stanu globalnego, bez zależności od gry poza przekazanym `api`.
 
 ## 2. Format ładunku
 
@@ -43,18 +43,18 @@ Limity i ochrona dekodera (każda naruszona = błąd, nigdy wyjątek ani duża a
 ## 3. Wersjonowanie schematu
 
 - `CODEC_VERSION` (bajt 0 ładunku): zmiana = nowy format; dekoder odrzuca inną wersję.
-- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **1231621680**. Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
+- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **1302974454**. Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
 - Zmiana kolejności nazw enuma lub pól łamie format bez zmiany `type_id`, dlatego odcisk obejmuje wszystko, nie tylko listę typów.
 
 ## 4. Klasyfikacja komend
 
 | Klasa (`kind`) | Znaczenie | Typy |
 | :--- | :--- | :--- |
-| `observed` (W grze) | przechwycone w uruchomionej grze na `CommandList::Add` (`command_layer_40444.md` §1/§3) | 10 EntitySetName, 17 GameSetSpeed, 24 LineCreate, 26 LineUpdate, 27 ScriptingSendEvent, 42 VehicleBuy, 45 VehicleSell, 47 VehicleSetLine oraz 52 WorldBuildProposal (poza kodekiem, `native`) |
+| `observed` (W grze) | przechwycone w uruchomionej grze na `CommandList::Add` (`command_layer_40444.md` §1/§3) | 10 EntitySetName, 17 GameSetSpeed, 24 LineCreate, 26 LineUpdate, 27 ScriptingSendEvent, 42 VehicleBuy, 45 VehicleSell, 47 VehicleSetLine, 52 WorldBuildProposal |
 | `plausible` | akcje UI gracza wg semantyki, **hipoteza, niezaobserwowane** | 14, 20, 25, 41, 43, 44, 46, 48, 50, 51 |
 | `script` | wołane przez skrypty gry i edytor map; skrypty silnika **nie** przechodzą przez `CommandList::Add` (zaobserwowane w grze, `command_layer_40444.md` §1), więc nie trafiają do synchronizacji tą ścieżką; kodek je obsługuje tylko dla pełności | 0-9, 11, 12, 15, 16, 18, 19, 21-23, 28-40, 49, 53-55 (nieobsługiwane z nich: 1, 5-7, 21, 23, 33, 35, 54) |
 | `debug` | `api.cmd.debug.*` (fabryki w osobnej tabeli) | 56-62 |
-| `native` | poza kodekiem | 13 GameSave, 52 WorldBuildProposal |
+| `native` | poza kodekiem | 13 GameSave |
 
 W protokole `GameSetSpeed` (17) jest mapowane na `SIM_CONTROL_REQ`, nie na `CMD_SUBMIT`; kodek obsługuje je dla pełności.
 
@@ -118,7 +118,7 @@ Komendy `plausible` i `script` są zakodowane na podstawie tealdef i rejestru Lu
 | 49 | VehicleSetModifiers | skrypt/edytor | tak | entity:entity, modifiers:struct(TransportVehicleModifiers) |
 | 50 | VehicleSetStoppedByUser | hipoteza UI | tak | vehicleEntity:entity, userStopped:bool |
 | 51 | VehicleTryToDepart | hipoteza UI | tak | vehicleEntity:entity |
-| 52 | WorldBuildProposal | natywny | nie | Proposal: osobna ścieżka (ulice przez Proposal w Lua, konstrukcje przez SimpleProposal) |
+| 52 | WorldBuildProposal | W grze | tak | proposal:struct(SimpleProposal), context:opt<struct(BuildContext)>, withCostRep:bool, ignoreErrors:bool — normalizacja `Proposal` i `SimpleProposal` w `proposal.lua` **[DO WERYFIKACJI]** |
 | 53 | WorldChangeWind | skrypt/edytor | tak | emissionGridEntity:entity, wind:struct(Vec2f) |
 | 54 | WorldReplaceTerrain | skrypt/edytor | nie | GameMap + BaseConfig.Terrain (edytor map) |
 | 55 | WorldSetBulldozable | skrypt/edytor | tak | entity:entity, bulldozable:bool |
@@ -153,6 +153,18 @@ Konstruktor: `api.type.<ścieżka>`. `new(pola po kolei)` = fabryka z argumentam
 | Line | `api.type.Line` | new() + przypisania | tealdef, nie sprawdzone w grze | stops:list<struct(Stop)>, vehicleInfo:struct(LineVehicleInfo), customFilters:bool, reservationPriority:num |
 | StockListModifiers | `api.type.StockList.Modifiers` | new() + przypisania | [DO WERYFIKACJI] | productivity:num |
 | TransportVehicleModifiers | `api.type.TransportVehicle.Modifiers` | new() + przypisania | [DO WERYFIKACJI] | topSpeedScale:num, noiseScale:num, pollutionScale:num, comfortScale:num |
+| EntityPair | `proposal.lua` | para klucz/wartość | [DO WERYFIKACJI] | key:entity, value:int |
+| IdMapEntry | `proposal.lua` | wpis mapy list | [DO WERYFIKACJI] | key:entity, values:list<entity> |
+| EdgeObjectRef | `proposal.lua` | `{entity, side}` | [DO WERYFIKACJI] | entity:entity, side:int |
+| ProposalConstruction | `api.type.SimpleProposal.ConstructionEntity` | new() + przypisania | [DO WERYFIKACJI] | fileName:str, params:any, transf:list<num>, playerEntity:entity, name:str, setAsHeadquarterHack:bool |
+| ProposalNodeComp | `api.type.BaseNode` | new() + przypisania | [DO WERYFIKACJI] | position:struct(Vec3f), doubleSlipSwitch:bool, trafficLightPreference:int |
+| ProposalNode | `api.type.NodeAndEntity` | new() + przypisania | [DO WERYFIKACJI] | entity:entity, comp:struct(ProposalNodeComp) |
+| ProposalEdgeComp | `api.type.BaseEdge` | new() + przypisania | [DO WERYFIKACJI] | node0:entity, node1:entity, tangent0:struct(Vec3f), tangent1:struct(Vec3f), type:int, typeIndex:int, hasBus:bool, tramTrackType:int, catenary:bool, trackType:int, streetType:int, bridgeType:int, tunnelType:int, playerOwned:entity, objects:list<struct(EdgeObjectRef)> |
+| ProposalSegment | `api.type.SegmentAndEntity` | new() + przypisania | [DO WERYFIKACJI] | entity:entity, comp:struct(ProposalEdgeComp) |
+| ProposalEdgeObject | `api.type.SimpleStreetProposal.EdgeObject` | new() + przypisania | [DO WERYFIKACJI] | edgeEntity:entity, name:str, param:num, left:bool, playerEntity:entity, model:str |
+| SimpleStreetProposal | `api.type.SimpleStreetProposal` | new() + przypisania + writeback | [DO WERYFIKACJI] | nodesToAdd:list<struct(ProposalNode)>, edgesToAdd:list<struct(ProposalSegment)>, nodesToRemove:list<entity>, edgesToRemove:list<entity>, edgeObjectsToAdd:list<struct(ProposalEdgeObject)>, edgeObjectsToRemove:list<entity>, nodeConfigsToAdd:list<any>, nodeConfigsToRemove:list<entity>, new2oldSegments:list<struct(IdMapEntry)>, old2newSegments:list<struct(IdMapEntry)>, new2oldNodes:list<struct(IdMapEntry)>, old2newNodes:list<struct(IdMapEntry)>, frozenNodes:list<int> |
+| SimpleProposal | `api.type.SimpleProposal` | new() + przypisania | [DO WERYFIKACJI] | constructionsToAdd:list<struct(ProposalConstruction)>, constructionsToRemove:list<entity>, old2new:list<struct(EntityPair)>, old2newByRank:list<struct(EntityPair)>, streetProposal:opt<struct(SimpleStreetProposal)> |
+| BuildContext | `api.type.Context` | new() + przypisania | [DO WERYFIKACJI] | player:entity, checkTerrainAlignment:bool, cleanupStreetGraph:bool, gatherBuildings:bool, gatherFields:bool |
 
 ### Enumy
 
@@ -175,12 +187,13 @@ Konstruktor: `api.type.<ścieżka>`. `new(pola po kolei)` = fabryka z argumentam
 2. **Enumy** `api.type.Line.LoadMode.*` i `api.type.enum.TransportMode.*`: ścieżka i porównywalność wartości z getterem (`enum_name` porównuje przez `==`), reprezentacja `flags` jako tabeli `{[wartość enuma]=bool}`.
 3. **Listy LuaBridge**: indeksowanie, długość, iteracja, możliwość utworzenia i przypisania listy przy odtwarzaniu (`build` zwraca tabele Lua; czy fabryki `make*Cmd` je przyjmują dla `std::vector`).
 4. **Aliasy getterów** (§6) i kształt komponentów w `LineCreate` (`name`, `color`, `playerOwned`).
-5. **Fabryki**: sygnatura i kolejność argumentów każdej z 51 obsługiwanych (tealdef jest jedynym źródłem poza `LineCreate`); `VehicleReplace` bez `applyPurchaseCost`.
+5. **Fabryki**: sygnatura i kolejność argumentów każdej z 52 obsługiwanych (tealdef jest jedynym źródłem poza `LineCreate`); `VehicleReplace` bez `applyPurchaseCost`.
 6. **Zaobserwowane typy**: powtórzyć przechwyt dla `plausible` (14, 20, 25, 41, 43, 44, 46, 48, 50, 51), żeby potwierdzić albo skreślić hipotezę.
 7. **`ScriptingSendEvent.param`** (`any`): rzeczywisty typ gettera (tabela Lua, userdata, wartość prosta) i czy iteracja `pairs()` na nim jest możliwa.
 8. **Zakres liczb**: `int` w grze bywa 64-bitowy (np. `timeStamp`, `purchaseTime`); wartości `> 2^53` zostaną odrzucone przy kodowaniu (jawny błąd, nie utrata precyzji).
 9. **Determinizm odtwarzania**: u obu klientów `replay` tego samego ładunku w tym samym ticku daje ten sam stan (wymaga dwóch instancji; w testach jednostkowych sprawdzone tylko na atrapie `api`).
 10. **Samotest `wire.selftest()`** w stanie Lua gry (`math.frexp`, `math.ldexp`, arytmetyka na doublach); niepowodzenie = fail-closed.
+11. **`WorldBuildProposal` (typ 52) i `mf3_build_capture`**: nazwy zdarzeń `guiHandleEventScript` (`builder.proposalPrepareForApply`, `builder.proposalCreate`, `builder.proposalApply`), `errorState.critical`, ścieżki konstruktorów `api.type.SimpleProposal*` / `NodeAndEntity` / `SegmentAndEntity` / `Context`, zapis powrotny copy-on-read (`sp.streetProposal = ssp`, `ne.comp = comp`, `se.comp = comp`) oraz `playerEntity == -1` **[DO WERYFIKACJI]**.
 
 ## 8. Testy
 
@@ -189,8 +202,9 @@ Konstruktor: `api.type.<ścieżka>`. `new(pola po kolei)` = fabryka z argumentam
 | Plik | Zakres |
 | :--- | :--- |
 | `test_wire.lua` | prymitywy, wektory f64 z Pythona (bity i `%.17g`), NaN, granice całkowitych, limity napisów i `count` |
-| `test_schema.lua` | spójność schematu (63 typy, 51 obsługiwanych, klasy, `args`, odwołania, cykle), odcisk i jego przypięta wartość |
+| `test_schema.lua` | spójność schematu (63 typy, 52 obsługiwanych, klasy, `args`, odwołania, cykle), odcisk i jego przypięta wartość |
 | `test_codec.lua` | wektory bajtowe, round-trip każdego obsługiwanego typu na losowych danych, kanoniczność, aliasy getterów, `any`, limity, błędy dekodera, `ctx.api` i listy 0-indeksowane |
+| `test_proposal.lua` | `WorldBuildProposal` (typ 52): `SimpleProposal`, normalizacja natywnego `Proposal`, pułapki TF3 (copy-on-read, `playerEntity == -1`, seed, nazwa), czysty `terrain`, limity/sortowanie map, `mf3_build_capture` i benchmark |
 | `test_replay.lua` | atrapa `api.cmd`/`api.type` (`tests/lua/mock_api.lua`): właściwa fabryka (także `debug`), argumenty, kolejność, `opt`, brak fabryki/konstruktora/enuma, wyjątki |
 | `test_fuzz.lua` | każdy prefiks jest błędem, mutacje (zmiana, usunięcie, wstawienie, 0xFF) nie rzucają, losowe bajty, fałszywe `count`/`len`, `any` głębokie i szerokie |
 
