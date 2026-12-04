@@ -17,6 +17,7 @@ class RotatingLog {
   static constexpr std::size_t kMaxPath = 1024;
 
   RotatingLog() = default;
+  ~RotatingLog();
   RotatingLog(const RotatingLog&) = delete;
   RotatingLog& operator=(const RotatingLog&) = delete;
 
