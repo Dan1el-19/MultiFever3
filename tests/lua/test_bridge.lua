@@ -581,7 +581,6 @@ return function(t)
     eq(bridge_state.acks[1].status, "ok")
     eq(bridge_state.replay_scope_depth, 0)
   end)
-end
 
   test("mf3_native.notify_world_exit sends cmd.world_exit and handles absent IPC", function()
     local bridge_state, transport = make_fake_bridge()
