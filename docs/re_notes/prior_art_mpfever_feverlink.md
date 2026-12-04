@@ -1,6 +1,6 @@
 # Prior art: MPFever, FeverLink3 (oraz TPF3-MP i TpF2 Multiplayer)
 
-Analiza publicznych repozytoriów, tylko czytanie (2026-12-02, tylko chmura, nic nie uruchamiano, nic nie sięgało do plików ani urządzeń Daniela). Zgoda właściciela: czytamy i wyciągamy wnioski o podejściu; **kodu nie kopiujemy ani nie parafrazujemy**, w tym dokumencie nie ma ich kodu, są nazwy funkcji i plików, opis mechanizmu i link do pliku i linii. Cel: znać standardy, nie błądzić w kółko, wiedzieć, gdzie szukać. Nasz kod piszemy sami (AGENTS.md §1).
+Analiza publicznych repozytoriów, tylko czytanie (2026-12-02, tylko chmura, nic nie uruchamiano, nic nie sięgało do plików ani urządzeń Daniela). Zgoda właściciela: czytamy i wyciągamy wnioski o podejściu; **kodu nie kopiowaliśmy ani nie parafrazowaliśmy (stan z 2026-12-02; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3 i SwiftFever nadal nie)**, w tym dokumencie nie ma ich kodu, są nazwy funkcji i plików, opis mechanizmu i link do pliku i linii. Cel: znać standardy, nie błądzić w kółko, wiedzieć, gdzie szukać. Nasz kod piszemy sami (AGENTS.md §1).
 
 Znaczniki: **[ICH KOD]** przeczytane w kodzie (nie uruchomione przeze mnie), **[ICH DOCS]** deklaracja autorów w dokumentacji (część potwierdzona w ich changelogach testami w grze, część nie), **[WNIOSEK]** mój wniosek dla MF3. Pewność: **W** wysoka (kod i dokumentacja zgodne, albo potwierdzone testami w ich changelogu), **S** średnia (jedno źródło), **N** niska (tylko deklaracja albo "nie uruchomiono" u autorów).
 
