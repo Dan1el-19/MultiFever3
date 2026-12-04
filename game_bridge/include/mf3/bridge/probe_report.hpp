@@ -89,7 +89,7 @@ struct GameTimeProbeSample {
 class GameTimeProbe {
  public:
   static constexpr std::size_t kMaxThreads = 8;
-  static constexpr std::size_t kMaxObjects = 6;  // distinct CGameTime objects told apart
+  static constexpr std::size_t kMaxObjects = 6;        // distinct CGameTime objects told apart
   static constexpr std::uint64_t kDetailHooks = 60;    // hook calls logged one by one
   static constexpr std::uint64_t kDetailUpdates = 40;  // Update calls logged one by one
 

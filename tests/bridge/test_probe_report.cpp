@@ -257,10 +257,10 @@ TEST_CASE("two objects taking turns are told apart", "[probe][time]") {
   for (int step = 0; step < 5; ++step) {
     const std::uint32_t t = 100U + 10U * static_cast<std::uint32_t>(step);
     static_cast<void>(probe.on_hook(hook_sample(1, t, 11 + step, 101 + step, 0x1000, true, 0xA0)));
-    static_cast<void>(probe.on_hook(hook_sample(1, t + 1, 11 + step, 101 + step, 0x2000, false,
-                                                0xB0)));
     static_cast<void>(
-        probe.on_update(update_sample(1, t + 5, 11 + step, 101 + step, 2U + static_cast<unsigned>(step))));
+        probe.on_hook(hook_sample(1, t + 1, 11 + step, 101 + step, 0x2000, false, 0xB0)));
+    static_cast<void>(probe.on_update(
+        update_sample(1, t + 5, 11 + step, 101 + step, 2U + static_cast<unsigned>(step))));
   }
   const std::string summary = probe.summary();
   CHECK(summary.find("hook objects=2") != std::string::npos);
@@ -276,8 +276,8 @@ TEST_CASE("two objects taking turns are told apart", "[probe][time]") {
 TEST_CASE("objects past the table are only counted", "[probe][time]") {
   GameTimeProbe probe;
   for (std::uint64_t o = 0; o < GameTimeProbe::kMaxObjects + 3; ++o) {
-    static_cast<void>(probe.on_hook(hook_sample(1, static_cast<std::uint32_t>(o), 1, 1, 0x1000, true,
-                                                0x100 + o)));
+    static_cast<void>(probe.on_hook(
+        hook_sample(1, static_cast<std::uint32_t>(o), 1, 1, 0x1000, true, 0x100 + o)));
   }
   CHECK(probe.summary().find("calls of further ones=3") != std::string::npos);
 }

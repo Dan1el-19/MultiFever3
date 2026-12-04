@@ -244,8 +244,7 @@ core::Result<void> activate_alloc_probe(std::span<std::byte> image, LogFn log,
     const auto base = reinterpret_cast<std::uint64_t>(image.data());
     const std::uint64_t wrapper = os_getenv_wrapper_address();
     if (wrapper == 0) {
-      return stop(core::Errc::BadValue,
-                  "os.getenv sites are not all direct calls to one function");
+      return stop(core::Errc::BadValue, "os.getenv sites are not all direct calls to one function");
     }
     if (wrapper < base || wrapper - base >= image.size()) {
       return stop(core::Errc::BadValue, "wrapper is outside the image");

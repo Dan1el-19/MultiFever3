@@ -257,15 +257,15 @@ std::string GameTimeProbe::on_hook(const GameTimeProbeSample& sample) {
   if (object != nullptr) note(object->stream, sample);
 
   if (hook_calls_ <= kDetailHooks) {
-    append_written(out, line,
-                   std::snprintf(line.data(), line.size(),
-                                 "gametime hook n=%llu tid=%u object=0x%llx gap_us=%llu "
-                                 "readable=%d ticks=%d updates=%d vs_last_update=%s "
-                                 "engine_same_as_update=%d\n",
-                                 u64(hook_calls_), sample.thread, u64(sample.object),
-                                 u64(hook_.last_gap_us), sample.readable ? 1 : 0, sample.ticks,
-                                 sample.updates, against.data(),
-                                 sample.engine_is_update_engine ? 1 : 0));
+    append_written(
+        out, line,
+        std::snprintf(line.data(), line.size(),
+                      "gametime hook n=%llu tid=%u object=0x%llx gap_us=%llu "
+                      "readable=%d ticks=%d updates=%d vs_last_update=%s "
+                      "engine_same_as_update=%d\n",
+                      u64(hook_calls_), sample.thread, u64(sample.object), u64(hook_.last_gap_us),
+                      sample.readable ? 1 : 0, sample.ticks, sample.updates, against.data(),
+                      sample.engine_is_update_engine ? 1 : 0));
   }
   return out;
 }
@@ -376,13 +376,12 @@ std::string GameTimeProbe::summary() const {
                  std::snprintf(line.data(), line.size(),
                                "gametime probe hook objects=%llu (CGameTime pointers told apart; "
                                "calls of further ones=%llu) engine changes (per object)=%llu\n",
-                               u64(object_count_), u64(other_object_calls_),
-                               u64(engine_changes)));
+                               u64(object_count_), u64(other_object_calls_), u64(engine_changes)));
   for (std::size_t i = 0; i < object_count_; ++i) {
     const Object& object = objects_[i];
     std::array<char, 48> name{};
-    static_cast<void>(std::snprintf(name.data(), name.size(), "object#%zu(0x%llx)", i + 1,
-                                    u64(object.id)));
+    static_cast<void>(
+        std::snprintf(name.data(), name.size(), "object#%zu(0x%llx)", i + 1, u64(object.id)));
     stream_lines(name.data(), object.stream);
     append_written(
         out, line,
