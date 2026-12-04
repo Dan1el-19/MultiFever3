@@ -918,7 +918,7 @@ function Test-AutoCrashFileName {
 # error.json z "type": "ping", "count": 0 to rutynowy zapis, nie awaria; awarie mają type crash/error i count >= 1.
 function Get-AutoCrashJsonInfo {
     param([string]$Path)
-    $info = [pscustomobject]@{ Parsed = $false; Type = ''; Count = -1; Uid = ''; MinidumpId = ''; IsPing = $false }
+    $info = [pscustomobject]@{ Parsed = $false; Type = ''; Count = -1; Uid = ''; MinidumpId = ''; IsPing = $false; Started = $null }
     try { $text = [System.IO.File]::ReadAllText($Path) } catch { return $info }
     $a = $text.IndexOf('"errorInfo"', [System.StringComparison]::Ordinal)
     if ($a -lt 0) { return $info }
@@ -934,6 +934,15 @@ function Get-AutoCrashJsonInfo {
     $info.MinidumpId = [regex]::Match($block, '"minidumpId"\s*:\s*"([0-9a-fA-F-]*)"').Groups[1].Value.ToLowerInvariant()
     $info.Uid = [regex]::Match($text, '"uid"\s*:\s*"([0-9a-fA-F-]{36})"').Groups[1].Value.ToLowerInvariant()
     $info.IsPing = ($info.Type -eq 'ping' -and $info.Count -eq 0)
+    # sessionInfo.started: czas startu sesji gry, UTC ("yyyy-MM-dd HH:mm:ssZ")
+    $startMatch = [regex]::Match($text, '"started"\s*:\s*"([^"]*)"')
+    if ($startMatch.Success) {
+        $parsed = [datetime]::MinValue
+        if ([datetime]::TryParseExact($startMatch.Groups[1].Value, 'yyyy-MM-dd HH:mm:ss\Z', [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$parsed)) {
+            $info.Started = $parsed
+        }
+    }
     return $info
 }
 
@@ -942,19 +951,22 @@ function Test-AutoOtherGameRunning {
     return (@(Get-Process -Name 'TransportFever3' -ErrorAction SilentlyContinue).Count -gt 0)
 }
 
-# Nowe pliki w crash_dump przypisane do instancji testowych. crash_dump jest wspólny dla wszystkich instalacji
-# gry, więc sam czas nie wystarcza. Reguła [GRA 2026-12-04: każdy start gry zakłada <uuid>_<nr>.txt, a pliki tej
-# sesji mają ten sam uuid]: uuid instancji testowych = <uuid>_<nr>.txt utworzone po starcie scenariusza.
-# - <uuid>_<nr>.json: uuid z nazwy; error.json: sessionInfo.uid; .dmp: uuid sesji z json, którego minidumpId
-#   to nazwa dumpa. Ping (count 0) jest ignorowany.
-# - uuid testowy = awaria (Crash); uuid obcy = pomijany; bez możliwości przypisania = Unattributed, a gdy nie
-#   działa żadna inna gra, to też Crash (FAIL).
+# Nowe pliki w crash_dump (po starcie scenariusza, bez pingów) i ich przypisanie do instancji testowych.
+# crash_dump jest wspólny dla wszystkich instalacji gry. [GRA 2026-12-04] log startowy <uuid>_1000.txt niesie uuid
+# POPRZEDNIEJ sesji, więc uuid testowej sesji pojawia się w txt tylko gdy obsługa awarii zapisze własny
+# <uuid>_<nr>.txt; nie wolno na tym opierać wykrycia awarii.
+# - Bez innej działającej gry (Test-AutoOtherGameRunning po scenariuszu): KAŻDY nowy plik awarii = Crash (FAIL).
+# - Z inną grą: Crash, gdy uuid sesji jest wśród <uuid>_<nr>.txt z okna testu; pomijany tylko plik, który
+#   dowodnie jest cudzy (sessionInfo.started przed startem scenariusza); reszta (nowsza sesja, brak czasu,
+#   brak uuid) = Unattributed (WARN z wyjaśnieniem), nigdy ignorowana.
+# Uuid sesji: z nazwy <uuid>_<nr>.json; error.json: sessionInfo.uid; .dmp: sesja json, którego minidumpId to nazwa.
 function Get-AutoCrashReport {
     param($Ctx, [datetime]$Since, [bool]$OtherGameRunning)
     $result = [pscustomobject]@{ Crash = @(); Unattributed = @(); TestSessions = 0 }
     $dir = Split-Path -Parent $Ctx.Layout.StdoutPath
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $result }
     $uuid = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+    $sinceUtc = $Since.ToUniversalTime()
     $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
     $testSet = @{}
     foreach ($file in $files) {
@@ -966,27 +978,32 @@ function Get-AutoCrashReport {
     foreach ($file in @($recent | Where-Object { $_.Extension -eq '.json' })) {
         $info = Get-AutoCrashJsonInfo -Path $file.FullName
         $infoByName[$file.Name] = $info
-        $session = $info.Uid
-        if ($file.Name -match "^($uuid)_\d+\.json$") { $session = $Matches[1].ToLowerInvariant() }
-        if ($info.MinidumpId -and $session) { $dumpOwner[$info.MinidumpId] = $session }
+        if ($info.MinidumpId) { $dumpOwner[$info.MinidumpId] = $info }
     }
     $crash = @()
     $unattributed = @()
     foreach ($file in $recent) {
         if (-not (Test-AutoCrashFileName -Name $file.Name)) { continue }
         $session = ''
+        $started = $null
         if ($file.Extension -eq '.json') {
             $info = $infoByName[$file.Name]
             if ($info.IsPing) { continue }
+            $started = $info.Started
             if ($file.Name -match "^($uuid)_\d+\.json$") { $session = $Matches[1].ToLowerInvariant() } else { $session = $info.Uid }
         } elseif ($file.Extension -eq '.dmp' -and $file.BaseName -match "^$uuid$") {
             $key = $file.BaseName.ToLowerInvariant()
-            if ($dumpOwner.ContainsKey($key)) { $session = $dumpOwner[$key] }
+            if ($dumpOwner.ContainsKey($key)) {
+                $owner = $dumpOwner[$key]
+                $started = $owner.Started
+                $session = $owner.Uid
+            }
         }
-        if (-not $session -or $testSet.Count -eq 0) { $unattributed += $file.Name }
-        elseif ($testSet.ContainsKey($session)) { $crash += $file.Name }
+        if (-not $OtherGameRunning) { $crash += $file.Name }
+        elseif ($session -and $testSet.ContainsKey($session)) { $crash += $file.Name }
+        elseif ($null -ne $started -and $started -lt $sinceUtc) { continue }
+        else { $unattributed += $file.Name }
     }
-    if (-not $OtherGameRunning) { $crash += $unattributed; $unattributed = @() }
     $result.Crash = $crash
     $result.Unattributed = $unattributed
     $result.TestSessions = $testSet.Count
