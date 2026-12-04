@@ -28,7 +28,7 @@ Mod `mf3_spike` i inne mody-sondy wyłączone w grze (nie zakłócają licznikó
 **Co szukać:**
 
 - `bridge.log`: `alloc probe ACTIVE`, potem po starcie moda `alloc probe: direct run begins`, linia `ucrtbase=... crt_heap_is_process_heap=yes|NO|unknown`, trzy linie `alloc probe case=long|mid|huge ... verdict=...` i **`alloc probe RESULT ...`**.
-- `stdout.txt`: linie `MF3ALLOCPROBE`. Oczekiwane: `ping ok`, a na końcu dwie linie `DONE ... bad=0 missing=0` (po jednej dla `gs_update` i `gs_guiUpdate`).
+- `stdout.txt`: linie `MF3ALLOCPROBE state=<znacznik>`. Oczekiwane: `ping ok` i linie `DONE ... bad=0 missing=0` **po jednej na każdy kontekst, który zdążył** (stan Lua x `gs_update` / `gs_guiUpdate`; skrypt ładuje się w ok. 14 do 16 stanach, każdy ma własne liczniki, więc liczba linii `DONE` nie jest stała). Kontekst kończy się po 1500 wywołaniach albo po 60 s od swojego pierwszego wywołania (pole `seconds=`). Kryterium: **żadnej linii z `bad>0` ani `missing>0`**, a suma `ok` duża (tysiące).
 - Czy gra dotrwała do końca bez awarii (kod wyjścia, `crash_dump`).
 
 **Co z wynikiem robić:**
@@ -56,13 +56,14 @@ Wynik końcowy to połączenie dwóch dowodów: `HeapSize` bloków wyprodukowany
 
 - `gametime hook n=... tid=... gap_us=... ticks= updates= vs_last_update=+1|0|-1|? engine_same_as_update=0|1`: pierwsze 60 wywołań hooka jedno po drugim.
 - `gametime update n=...`: pierwsze 40 wywołań `Update`.
-- `gametime probe GameTimeChanged: calls= ... rate_per_s= gap_us_min/avg/max= threads(tid:calls)=`: częstość i wątki hooka; to samo dla `Update`.
+- `gametime probe GameTimeChanged: calls= ... rate_per_s= gap_us_min/avg/max= threads(tid:calls)=`: częstość i wątki hooka (wszystkie obiekty razem); to samo dla `Update`.
+- `gametime probe hook objects=N ...` i dla **każdego obiektu `CGameTime` osobno** (`rcx` hooka) bloki `object#K(0x...)`: własne `calls`, `rate_per_s`, liczniki, `hook minus last Update`, `last call before an Update minus that Update`, `engine equals the Update's` i `engine changes`. Test w grze 2026-12-04 pokazał, że hook woła się dla dwóch obiektów na przemian (dwa razy częściej niż `Update`), więc statystyki łączne mieszały dwa strumienie; wnioski wyciągać z bloków `object#K`.
 - `... counters: updateCount back/same/+1/more=... tickCount ... ticks_grew_while_updates_stood=`: jak liczniki zmieniają się między kolejnymi wywołaniami (pauza: `tickCount` rośnie, `updateCount` stoi).
 - `gametime probe hook minus last Update ... <=-2/-1/0/+1/>=+2: ...`: wartość z hooka minus wartość z ostatniego `Update` przed nim.
 - `gametime probe last hook before an Update minus that Update ...`: ostatni hook przed `Update` minus ten `Update`.
-- `gametime probe engine in the hook equals the Update's: X of Y calls; engine changes=N`: czy `engine` z `CGameTime` (+8) zgadza się z `rdx` z `Update`; `N` powinno wzrosnąć po drugim wczytaniu świata (osobna linia `engine read in GameTimeChanged changed`).
+- `... engine equals the Update's: X of Y calls; engine changes=N` (w bloku obiektu): czy `engine` z `CGameTime` (+8) tego obiektu zgadza się z `rdx` z `Update`; `N` (zmiany `engine` **tego samego obiektu**) powinno wzrosnąć po drugim wczytaniu świata (osobna linia `engine read in GameTimeChanged changed ... (object 0x...)`).
 
-**Jak czytać:**
+**Jak czytać** (każdy wiersz stosować do bloku jednego obiektu, nie do wartości łącznych):
 
 | Obserwacja | Wniosek |
 | :--- | :--- |

@@ -48,11 +48,34 @@ struct Shared {
   std::atomic<std::uint64_t> ipc{0};
   std::uint64_t gmtime_address = 0;  // the CRT's `_gmtime64`, from its import slot
   CallSites getenv_sites{};
+  std::uint64_t getenv_wrapper = 0;  // what every getenv site calls (read before hooking)
   std::uint64_t cached_image_base = 0;
   std::optional<OsTimeTargets> cached_targets;
   std::vector<safetyhook::MidHook> os_time_hooks;  // kClock..kLocal (reseed=1 only)
   std::vector<safetyhook::MidHook> getenv_hooks;   // kGetenv (shared by reseed + all IPC routes)
 };
+
+// The function that all the `call rel32` sites call, as an address, or 0 when a site is not a
+// direct call, they call different functions or the target is outside the image. It must be read
+// BEFORE the sites are hooked: a MidHook overwrites the start of the instruction (with a jump),
+// so the bytes at the site no longer say what the game called.
+std::uint64_t common_call_target(std::span<const std::byte> image, std::uint64_t base,
+                                 const CallSites& sites) noexcept {
+  std::uint64_t common = 0;
+  for (const std::uint32_t site : sites.sites()) {
+    if (site + 5ULL > image.size() || std::to_integer<std::uint8_t>(image[site]) != kCallRel32) {
+      return 0;
+    }
+    std::int32_t relative = 0;
+    std::memcpy(&relative, image.data() + site + 1, sizeof relative);
+    const std::uint64_t target =
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(base + site + 5ULL) + relative);
+    if (target < base || target - base >= image.size()) return 0;
+    if (common != 0 && target != common) return 0;
+    common = target;
+  }
+  return common;
+}
 
 // Never destroyed: unhooking during process exit would race the game's threads.
 Shared* g_shared = nullptr;
@@ -380,6 +403,7 @@ void maybe_release_getenv_hooks_locked(Shared& shared) {
   shared.getenv_hooks.clear();
   shared.cached_targets.reset();
   shared.cached_image_base = 0;
+  shared.getenv_wrapper = 0;
 }
 
 }  // namespace
@@ -505,6 +529,10 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       return stop(core::Errc::BadValue, "_gmtime64 import is not bound");
     }
 
+    // Before any hook exists: the hooks change the bytes at the sites.
+    const std::uint64_t new_wrapper =
+        need_getenv_hooks ? common_call_target(image, base, targets->getenv) : 0;
+
     std::vector<safetyhook::MidHook> time_hooks;
     time_hooks.reserve(planned_time.size());
     for (const Planned& p : planned_time) {
@@ -535,6 +563,7 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
     shared.os_time_hooks = std::move(time_hooks);
     if (need_getenv_hooks) {
       shared.getenv_hooks = std::move(new_getenv_hooks);
+      shared.getenv_wrapper = new_wrapper;
     }
     shared.getenv_hooked.store(true, std::memory_order_release);
     shared.active.store(true, std::memory_order_release);  // before the first hook can run
@@ -600,6 +629,9 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
     const auto targets = resolve_os_time_targets(image, base, &step);
     if (!targets) return stop(targets.error(), step);
 
+    // Before any hook exists: the hooks change the bytes at the sites.
+    const std::uint64_t wrapper = common_call_target(image, base, targets->getenv);
+
     std::vector<safetyhook::MidHook> hooks;
     hooks.reserve(targets->getenv.count);
     std::size_t slot = 0;
@@ -616,6 +648,7 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
       ++slot;
     }
     shared.getenv_sites = targets->getenv;
+    shared.getenv_wrapper = wrapper;
     shared.cached_image_base = base;
     shared.cached_targets = *targets;
     shared.getenv_hooks = std::move(hooks);
@@ -648,6 +681,16 @@ void deactivate_os_time() noexcept {
     g_shared->os_time_hooks.clear();
     maybe_release_getenv_hooks_locked(*g_shared);
   } catch (...) {  // NOLINT: nothing to do
+  }
+}
+
+std::uint64_t os_getenv_wrapper_address() noexcept {
+  try {
+    Shared& shared = shared_state();
+    const std::lock_guard lock(shared.lifecycle_mutex);
+    return shared.getenv_hooks.empty() ? 0 : shared.getenv_wrapper;
+  } catch (...) {
+    return 0;
   }
 }
 

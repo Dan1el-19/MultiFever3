@@ -28,7 +28,7 @@ enum class EventKind : std::uint8_t {
   // The GameTime probe (probe_gametime=1): `a` = tickCount | updateCount << 32 as read,
   // `extra` = low 32 bits of the performance counter in microseconds.
   GameTimeCall,    // in GameTimeChanged: value bit 0 = readable, bit 1 = engine of the CGameTime
-                   // is the one of the Update hook, b = that engine
+                   // is the one of the Update hook, b = that engine, c = the CGameTime
   GameTimeUpdate,  // in GameScriptSystem::Update: value = 1 if readable, b = Update call number
 };
 
@@ -39,6 +39,7 @@ struct LogEvent {
   std::uint32_t extra = 0;
   std::uint64_t a = 0;
   std::uint64_t b = 0;
+  std::uint64_t c = 0;  // GameTimeCall: the CGameTime (rcx)
 };
 
 class EventQueue {

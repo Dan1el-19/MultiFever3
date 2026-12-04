@@ -329,7 +329,8 @@ void probe_game_time_changed(State& state, std::uint64_t game_time, bool have_en
                .value = (counters ? 1U : 0U) | (same_engine ? 2U : 0U),
                .extra = now_us(),
                .a = pack_counters(counters),
-               .b = engine});
+               .b = engine,
+               .c = game_time});
 }
 
 // Entry of CGameTime::GameTimeChanged: rcx is the CGameTime, whose field at +0x10
@@ -496,6 +497,7 @@ void handle_time_probe_event(State& state, const LogEvent& event) noexcept {
     std::string text;
     if (hook) {
       sample.engine = event.b;
+      sample.object = event.c;
       sample.engine_is_update_engine = (event.value & 2U) != 0;
       text = state.time_probe.on_hook(sample);
     } else {

@@ -239,21 +239,13 @@ core::Result<void> activate_alloc_probe(std::span<std::byte> image, LogFn log,
     const auto sites = activate_os_getenv_ipc(image, log, expected_build);
     if (!sites) return stop(sites.error(), "os.getenv hook");
 
-    // The wrapper is what every site calls: `call rel32` (E8) to the same function.
+    // The wrapper is what every site calls (`call rel32` to the same function). It was read
+    // before the sites were hooked: after that the bytes at the sites are our jumps.
     const auto base = reinterpret_cast<std::uint64_t>(image.data());
-    std::uint64_t wrapper = 0;
-    for (const std::uint32_t site : sites->sites()) {
-      std::int32_t relative = 0;
-      if (site + 5U > image.size() || std::to_integer<std::uint8_t>(image[site]) != 0xE8) {
-        return stop(core::Errc::BadValue, "os.getenv site is not a direct call");
-      }
-      std::memcpy(&relative, image.data() + site + 1, sizeof relative);
-      const auto target =
-          static_cast<std::uint64_t>(static_cast<std::int64_t>(base + site + 5U) + relative);
-      if (wrapper != 0 && target != wrapper) {
-        return stop(core::Errc::BadValue, "os.getenv sites call different functions");
-      }
-      wrapper = target;
+    const std::uint64_t wrapper = os_getenv_wrapper_address();
+    if (wrapper == 0) {
+      return stop(core::Errc::BadValue,
+                  "os.getenv sites are not all direct calls to one function");
     }
     if (wrapper < base || wrapper - base >= image.size()) {
       return stop(core::Errc::BadValue, "wrapper is outside the image");

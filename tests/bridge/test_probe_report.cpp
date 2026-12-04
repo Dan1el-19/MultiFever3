@@ -151,12 +151,13 @@ namespace {
 
 GameTimeProbeSample hook_sample(std::uint32_t thread, std::uint32_t time_us, std::int32_t ticks,
                                 std::int32_t updates, std::uint64_t engine = 0x1000,
-                                bool same_engine = true) {
+                                bool same_engine = true, std::uint64_t object = 0xA0) {
   return {.thread = thread,
           .time_us = time_us,
           .readable = true,
           .ticks = ticks,
           .updates = updates,
+          .object = object,
           .engine = engine,
           .engine_is_update_engine = same_engine};
 }
@@ -235,15 +236,50 @@ TEST_CASE("counter movement and a paused game", "[probe][time]") {
   CHECK(summary.find("ticks_grew_while_updates_stood=1") != std::string::npos);
 }
 
-TEST_CASE("a different engine in the hook means a new world", "[probe][time]") {
+TEST_CASE("a different engine in the same object means a new world", "[probe][time]") {
   GameTimeProbe probe;
   static_cast<void>(probe.on_hook(hook_sample(1, 0, 1, 1, 0x1000)));
   const std::string change = probe.on_hook(hook_sample(1, 10, 1, 1, 0x2000, false));
-  CHECK(change.find("engine read in GameTimeChanged changed 0x1000 -> 0x2000") !=
+  CHECK(change.find("engine read in GameTimeChanged changed 0x1000 -> 0x2000 (object 0xa0") !=
         std::string::npos);
   const std::string summary = probe.summary();
-  CHECK(summary.find("engine in the hook equals the Update's: 1 of 2 calls; engine changes=1") !=
+  CHECK(summary.find("object#1(0xa0) hook minus last Update") != std::string::npos);
+  CHECK(summary.find("engine equals the Update's: 1 of 2 calls; engine changes=1") !=
         std::string::npos);
+}
+
+TEST_CASE("two objects taking turns are told apart", "[probe][time]") {
+  GameTimeProbe probe;
+  // Object A has the Update's engine, object B another one. Each is called once per step,
+  // both with the same counter: read together this looks like an engine that changes at every
+  // call, read apart there is no change at all.
+  static_cast<void>(probe.on_update(update_sample(1, 0, 10, 100, 1)));
+  for (int step = 0; step < 5; ++step) {
+    const std::uint32_t t = 100U + 10U * static_cast<std::uint32_t>(step);
+    static_cast<void>(probe.on_hook(hook_sample(1, t, 11 + step, 101 + step, 0x1000, true, 0xA0)));
+    static_cast<void>(probe.on_hook(hook_sample(1, t + 1, 11 + step, 101 + step, 0x2000, false,
+                                                0xB0)));
+    static_cast<void>(
+        probe.on_update(update_sample(1, t + 5, 11 + step, 101 + step, 2U + static_cast<unsigned>(step))));
+  }
+  const std::string summary = probe.summary();
+  CHECK(summary.find("hook objects=2") != std::string::npos);
+  CHECK(summary.find("engine changes (per object)=0") != std::string::npos);
+  CHECK(summary.find("object#1(0xa0) hook minus last Update") != std::string::npos);
+  CHECK(summary.find("object#2(0xb0) hook minus last Update") != std::string::npos);
+  CHECK(summary.find("engine equals the Update's: 5 of 5 calls") != std::string::npos);
+  CHECK(summary.find("engine equals the Update's: 0 of 5 calls") != std::string::npos);
+  CHECK(summary.find("object#1(0xa0): calls=5") != std::string::npos);
+  CHECK(summary.find("object#2(0xb0): calls=5") != std::string::npos);
+}
+
+TEST_CASE("objects past the table are only counted", "[probe][time]") {
+  GameTimeProbe probe;
+  for (std::uint64_t o = 0; o < GameTimeProbe::kMaxObjects + 3; ++o) {
+    static_cast<void>(probe.on_hook(hook_sample(1, static_cast<std::uint32_t>(o), 1, 1, 0x1000, true,
+                                                0x100 + o)));
+  }
+  CHECK(probe.summary().find("calls of further ones=3") != std::string::npos);
 }
 
 TEST_CASE("an unreadable sample is counted and does not move the counters", "[probe][time]") {

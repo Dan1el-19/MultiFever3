@@ -197,30 +197,50 @@ void GameTimeProbe::note(Stream& stream, const GameTimeProbeSample& sample) {
   stream.last_updates = sample.updates;
 }
 
+GameTimeProbe::Object* GameTimeProbe::object_for(std::uint64_t id) {
+  for (std::size_t i = 0; i < object_count_; ++i) {
+    if (objects_[i].id == id) return &objects_[i];
+  }
+  if (object_count_ == kMaxObjects) return nullptr;
+  objects_[object_count_].id = id;
+  return &objects_[object_count_++];
+}
+
 std::string GameTimeProbe::on_hook(const GameTimeProbeSample& sample) {
   std::string out;
   std::array<char, kLineSize> line{};
   ++hook_calls_;
-  if (has_engine_ && sample.engine != last_engine_) {
-    ++engine_changes_;
-    append_written(out, line,
-                   std::snprintf(line.data(), line.size(),
-                                 "gametime probe: engine read in GameTimeChanged changed "
-                                 "0x%llx -> 0x%llx (hook call %llu; a world was loaded)\n",
-                                 u64(last_engine_), u64(sample.engine), u64(hook_calls_)));
-  }
-  has_engine_ = true;
-  last_engine_ = sample.engine;
-  if (sample.engine_is_update_engine) {
-    ++engine_equal_;
+  Object* object = object_for(sample.object);
+  if (object == nullptr) {
+    ++other_object_calls_;
   } else {
-    ++engine_differs_;
+    // The engine is compared with the one the same object showed before: with two objects
+    // taking turns, a comparison with the previous call of any object would change at every
+    // call.
+    if (object->has_engine && sample.engine != object->last_engine) {
+      ++object->engine_changes;
+      append_written(out, line,
+                     std::snprintf(line.data(), line.size(),
+                                   "gametime probe: engine read in GameTimeChanged changed "
+                                   "0x%llx -> 0x%llx (object 0x%llx, hook call %llu; a world was "
+                                   "loaded)\n",
+                                   u64(object->last_engine), u64(sample.engine), u64(object->id),
+                                   u64(hook_calls_)));
+    }
+    object->has_engine = true;
+    object->last_engine = sample.engine;
+    if (sample.engine_is_update_engine) {
+      ++object->engine_equal;
+    } else {
+      ++object->engine_differs;
+    }
   }
 
   std::array<char, 24> against{};
   if (sample.readable && has_update_) {
     const std::int64_t difference = std::int64_t{sample.updates} - last_update_updates_;
     bin(hook_minus_prev_update_, difference);
+    if (object != nullptr) bin(object->minus_prev_update, difference);
     static_cast<void>(std::snprintf(against.data(), against.size(), "%+lld", i64(difference)));
   } else {
     static_cast<void>(std::snprintf(against.data(), against.size(), "?"));
@@ -228,17 +248,24 @@ std::string GameTimeProbe::on_hook(const GameTimeProbeSample& sample) {
   if (sample.readable) {
     has_pending_hook_ = true;
     pending_hook_updates_ = sample.updates;
+    if (object != nullptr) {
+      object->has_pending = true;
+      object->pending_updates = sample.updates;
+    }
   }
   note(hook_, sample);
+  if (object != nullptr) note(object->stream, sample);
 
   if (hook_calls_ <= kDetailHooks) {
     append_written(out, line,
                    std::snprintf(line.data(), line.size(),
-                                 "gametime hook n=%llu tid=%u gap_us=%llu readable=%d ticks=%d "
-                                 "updates=%d vs_last_update=%s engine_same_as_update=%d\n",
-                                 u64(hook_calls_), sample.thread, u64(hook_.last_gap_us),
-                                 sample.readable ? 1 : 0, sample.ticks, sample.updates,
-                                 against.data(), sample.engine_is_update_engine ? 1 : 0));
+                                 "gametime hook n=%llu tid=%u object=0x%llx gap_us=%llu "
+                                 "readable=%d ticks=%d updates=%d vs_last_update=%s "
+                                 "engine_same_as_update=%d\n",
+                                 u64(hook_calls_), sample.thread, u64(sample.object),
+                                 u64(hook_.last_gap_us), sample.readable ? 1 : 0, sample.ticks,
+                                 sample.updates, against.data(),
+                                 sample.engine_is_update_engine ? 1 : 0));
   }
   return out;
 }
@@ -252,6 +279,13 @@ std::string GameTimeProbe::on_update(const GameTimeProbeSample& sample) {
     if (has_pending_hook_) {
       bin(hook_minus_next_update_, std::int64_t{pending_hook_updates_} - sample.updates);
       has_pending_hook_ = false;
+    }
+    for (std::size_t i = 0; i < object_count_; ++i) {
+      Object& object = objects_[i];
+      if (object.has_pending) {
+        bin(object.minus_next_update, std::int64_t{object.pending_updates} - sample.updates);
+        object.has_pending = false;
+      }
     }
     has_update_ = true;
     last_update_updates_ = sample.updates;
@@ -336,12 +370,36 @@ std::string GameTimeProbe::summary() const {
                     u64(hook_minus_next_update_[0]), u64(hook_minus_next_update_[1]),
                     u64(hook_minus_next_update_[2]), u64(hook_minus_next_update_[3]),
                     u64(hook_minus_next_update_[4])));
+  std::uint64_t engine_changes = 0;
+  for (std::size_t i = 0; i < object_count_; ++i) engine_changes += objects_[i].engine_changes;
   append_written(out, line,
                  std::snprintf(line.data(), line.size(),
-                               "gametime probe engine in the hook equals the Update's: %llu of "
-                               "%llu calls; engine changes=%llu\n",
-                               u64(engine_equal_), u64(engine_equal_ + engine_differs_),
-                               u64(engine_changes_)));
+                               "gametime probe hook objects=%llu (CGameTime pointers told apart; "
+                               "calls of further ones=%llu) engine changes (per object)=%llu\n",
+                               u64(object_count_), u64(other_object_calls_),
+                               u64(engine_changes)));
+  for (std::size_t i = 0; i < object_count_; ++i) {
+    const Object& object = objects_[i];
+    std::array<char, 48> name{};
+    static_cast<void>(std::snprintf(name.data(), name.size(), "object#%zu(0x%llx)", i + 1,
+                                    u64(object.id)));
+    stream_lines(name.data(), object.stream);
+    append_written(
+        out, line,
+        std::snprintf(line.data(), line.size(),
+                      "gametime probe %s hook minus last Update <=-2/-1/0/+1/>=+2: "
+                      "%llu/%llu/%llu/%llu/%llu; last call before an Update minus that Update: "
+                      "%llu/%llu/%llu/%llu/%llu; engine equals the Update's: %llu of %llu calls; "
+                      "engine changes=%llu\n",
+                      name.data(), u64(object.minus_prev_update[0]),
+                      u64(object.minus_prev_update[1]), u64(object.minus_prev_update[2]),
+                      u64(object.minus_prev_update[3]), u64(object.minus_prev_update[4]),
+                      u64(object.minus_next_update[0]), u64(object.minus_next_update[1]),
+                      u64(object.minus_next_update[2]), u64(object.minus_next_update[3]),
+                      u64(object.minus_next_update[4]), u64(object.engine_equal),
+                      u64(object.engine_equal + object.engine_differs),
+                      u64(object.engine_changes)));
+  }
   return out;
 }
 

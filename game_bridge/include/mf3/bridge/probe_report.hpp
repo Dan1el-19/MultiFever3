@@ -77,6 +77,8 @@ struct GameTimeProbeSample {
   bool readable = false;
   std::int32_t ticks = 0;
   std::int32_t updates = 0;
+  std::uint64_t object = 0;              // hook only: the CGameTime itself (rcx); the game keeps
+                                         // more than one, each is counted on its own
   std::uint64_t engine = 0;              // hook only: the engine pointer read from the CGameTime
   bool engine_is_update_engine = false;  // hook only: equals the one from the Update hook
   std::uint64_t update_calls = 0;        // Update only: the number of the call
@@ -87,6 +89,7 @@ struct GameTimeProbeSample {
 class GameTimeProbe {
  public:
   static constexpr std::size_t kMaxThreads = 8;
+  static constexpr std::size_t kMaxObjects = 6;  // distinct CGameTime objects told apart
   static constexpr std::uint64_t kDetailHooks = 60;    // hook calls logged one by one
   static constexpr std::uint64_t kDetailUpdates = 40;  // Update calls logged one by one
 
@@ -139,7 +142,23 @@ class GameTimeProbe {
     std::uint64_t paused_ticks = 0;  // tickCount grew while updateCount stood
   };
 
+  // What one CGameTime object (the hook is called for more than one) shows on its own.
+  struct Object {
+    std::uint64_t id = 0;
+    Stream stream;
+    Bins minus_prev_update{};  // its updateCount - the last Update's, per call
+    Bins minus_next_update{};  // its last call before an Update vs that Update's value
+    bool has_pending = false;
+    std::int32_t pending_updates = 0;
+    std::uint64_t engine_equal = 0;
+    std::uint64_t engine_differs = 0;
+    std::uint64_t engine_changes = 0;
+    bool has_engine = false;
+    std::uint64_t last_engine = 0;
+  };
+
   void note(Stream& stream, const GameTimeProbeSample& sample);
+  Object* object_for(std::uint64_t id);
 
   Stream hook_;
   Stream update_;
@@ -148,18 +167,16 @@ class GameTimeProbe {
   std::uint64_t summarized_hook_calls_ = 0;
   std::uint64_t summarized_update_calls_ = 0;
 
-  // The hook against the Update calls around it.
+  // The hook against the Update calls around it, all objects together and each on its own.
   bool has_update_ = false;
   std::int32_t last_update_updates_ = 0;
   Bins hook_minus_prev_update_{};  // hook updateCount - the last Update's, per hook call
   Bins hook_minus_next_update_{};  // the last hook before an Update vs that Update's value
   bool has_pending_hook_ = false;
   std::int32_t pending_hook_updates_ = 0;
-  std::uint64_t engine_equal_ = 0;
-  std::uint64_t engine_differs_ = 0;
-  std::uint64_t engine_changes_ = 0;
-  bool has_engine_ = false;
-  std::uint64_t last_engine_ = 0;
+  std::array<Object, kMaxObjects> objects_{};
+  std::size_t object_count_ = 0;
+  std::uint64_t other_object_calls_ = 0;  // calls of objects past kMaxObjects
 };
 
 }  // namespace mf3::bridge

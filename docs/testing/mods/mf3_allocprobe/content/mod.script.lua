@@ -6,6 +6,10 @@ local IPC_PREFIX = "__MF3_IPC_v1__:"
 local ROUNDS_PER_CALL = 2     -- po 3 pytania (long, mid, huge) na wywolanie
 local CALLS_PER_CONTEXT = 1500
 local REPORT_EVERY = 250
+-- Each Lua state of the game (about 14 to 16) loads this script on its own and gets only its
+-- share of the calls, so a count alone may never be reached. A context is done after the
+-- calls or after this many seconds of its own first call, whichever comes first.
+local TIME_BUDGET_S = 60
 
 local SIZES = { ["probe.long"] = 40, ["probe.mid"] = 200, ["probe.huge"] = 5000 }
 local ORDER = { "probe.long", "probe.mid", "probe.huge" }
@@ -19,10 +23,13 @@ end
 local expected = {}
 for name, n in pairs(SIZES) do expected[name] = make_text(n) end
 
+-- Tells the Lua states apart in the output (the address of a fresh table is different per state).
+local STATE_TAG = tostring({}):sub(-8)
+
 local function say(...)
   local parts = {}
   for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
-  pcall(print, "MF3ALLOCPROBE", table.concat(parts, " "))
+  pcall(print, "MF3ALLOCPROBE", "state=" .. STATE_TAG, table.concat(parts, " "))
 end
 
 local function ask(body)
@@ -51,7 +58,7 @@ local function tick(ctx)
   if not state.usable then return end
   local c = contexts[ctx]
   if not c then
-    c = { calls = 0, ok = 0, bad = 0, missing = 0, done = false }
+    c = { calls = 0, ok = 0, bad = 0, missing = 0, done = false, first = os.clock() }
     contexts[ctx] = c
   end
   if c.done then return end
@@ -74,9 +81,11 @@ local function tick(ctx)
   if c.calls % REPORT_EVERY == 0 then
     say(ctx, "calls=" .. c.calls, "ok=" .. c.ok, "bad=" .. c.bad, "missing=" .. c.missing)
   end
-  if c.calls >= CALLS_PER_CONTEXT then
+  local elapsed = os.clock() - c.first
+  if c.calls >= CALLS_PER_CONTEXT or elapsed >= TIME_BUDGET_S then
     c.done = true
-    say(ctx, "DONE calls=" .. c.calls, "ok=" .. c.ok, "bad=" .. c.bad, "missing=" .. c.missing)
+    say(ctx, "DONE calls=" .. c.calls, "ok=" .. c.ok, "bad=" .. c.bad, "missing=" .. c.missing,
+        "seconds=" .. string.format("%.0f", elapsed))
   end
 end
 
