@@ -1,0 +1,309 @@
+-- Testy sterownika tools/auto/driver/mf3_auto_driver.lua na sztucznym srodowisku (zegar wirtualny,
+-- falszywe app/api). Nie dotyczy gry: sprawdza maszyne krokow, format linii MF3AUTO i degradacje
+-- ("unsupported") bez rzucania wyjatkow.
+local DRIVER_PATH = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$")
+DRIVER_PATH = (DRIVER_PATH and DRIVER_PATH ~= "" and (DRIVER_PATH .. "/") or "") .. "tools/auto/driver/mf3_auto_driver.lua"
+
+local module = assert(loadfile(DRIVER_PATH))()
+
+local function make_env(opts)
+  opts = opts or {}
+  local env = { lines = {}, clock = 0, time = 1000, quit = 0, loads = {}, speeds = {}, saves = {}, calls = {} }
+  env.print = function(line) env.lines[#env.lines + 1] = line end
+  env.os = {
+    clock = function() return env.clock end,
+    time = function() return env.time end,
+  }
+  env.app = {
+    quit = function(save) env.quit = env.quit + 1; env.quit_arg = save end,
+    loadGame = function(id, a, b) env.loads[#env.loads + 1] = { id = id, a = a, b = b } end,
+    getUserProfile = function() return { getLastGame = function() return "LAST" end } end,
+    SaveGameNamespace = { getSavegame = function() return "NS" end },
+    findAllSavegames = function() return { { saveName = "Alpha", path = "/p/a" }, { saveName = "Beta", path = "/p/b" } } end,
+    saveGame = function(name, cb) env.saves[#env.saves + 1] = name; env.save_cb = cb end,
+  }
+  env.api = {
+    cmd = {
+      makeGameSetSpeedCmd = function(s) return { speed = s } end,
+      sendCommand = function(cmd) env.speeds[#env.speeds + 1] = cmd.speed end,
+    },
+    type = { SavegameId = { new = function() return {} end }, ComponentType = { GAME_TIME = "GT" } },
+    engine = {
+      util = { getWorld = function() return 7 end },
+      getComponent = function() return { updateCount = env.uc or 0, tickCount = (env.uc or 0) + 5 } end,
+    },
+  }
+  if opts.no_api_cmd then env.api.cmd = nil end
+  env.package = { loaded = {} }
+  env.require = function(name)
+    if name == "mf3_native" and opts.native then return opts.native end
+    error("module '" .. name .. "' not found")
+  end
+  env.root = { app = env.app, api = env.api, os = env.os, my = { double = function(x) return x * 2 end } }
+  return env
+end
+
+-- Wywoluje update() n razy; po kazdym wywolaniu zegar rosnie o dt sekund.
+local function pump(env, drv, n, dt)
+  for _ = 1, n do
+    env.clock = env.clock + (dt or 0.5)
+    env.time = env.time + (dt or 0.5)
+    drv.update()
+  end
+end
+
+local function evs(env)
+  local out = {}
+  for _, line in ipairs(env.lines) do
+    local ev = line:match("ev=(%S+)")
+    if ev then out[#out + 1] = ev end
+  end
+  return out
+end
+
+local function count(env, ev)
+  local n = 0
+  for _, line in ipairs(env.lines) do
+    if line:match("ev=" .. ev .. "%f[%s%z]") then n = n + 1 end
+  end
+  return n
+end
+
+local function find(env, pattern)
+  for _, line in ipairs(env.lines) do
+    if line:find(pattern) then return line end
+  end
+end
+
+return function(t)
+  local test, eq, truthy = t.test, t.eq, t.truthy
+
+  test("auto: format linii MF3AUTO i przebieg load -> wait -> quit", function()
+    local env = make_env()
+    local drv = module.build(env, {
+      run_id = "r1", slot = 2, title = "x", hb_sec = 100,
+      steps = {
+        { op = "wait_event", name = "mainMenuReady" },
+        { op = "load_save" },
+        { op = "wait_sec", sec = 3 },
+        { op = "quit" },
+      },
+    })
+    pump(env, drv, 4)
+    eq(count(env, "LOAD"), 0, "bez mainMenuReady nic sie nie laduje")
+    drv.handleEvent("main", "mainMenuReady", {})
+    pump(env, drv, 2)
+    eq(#env.loads, 1)
+    eq(env.loads[1].id, "LAST", "domyslnie ostatni zapis")
+    eq(env.loads[1].a, false)
+    drv.handleEvent("main", "ready", {})
+    pump(env, drv, 10)
+    eq(env.quit, 1)
+    eq(env.quit_arg, true, "quit bez zapisu")
+    local line = find(env, "ev=START")
+    truthy(line:find("^MF3AUTO run=r1 slot=2 t=%d+%.%d ev=START"), line)
+    local done = find(env, "ev=DONE")
+    truthy(done and done:find("result=ok") and done:find("failures=0"), done)
+    eq(count(env, "DONE"), 1)
+    eq(count(env, "QUIT"), 1)
+  end)
+
+  test("auto: load_save z nazwa buduje SavegameId, nieznana nazwa spada na ostatni zapis", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 100, steps = { { op = "load_save", name = "Beta", wait = false } } })
+    pump(env, drv, 2)
+    eq(env.loads[1].id.saveGameName, "Beta")
+    eq(env.loads[1].id.path, "/p/b")
+    eq(env.loads[1].id.saveGameNamespace, "NS")
+    eq(env.loads[1].b, nil, "dwa argumenty jak w resyncu")
+    truthy(find(env, "ev=LOAD how=byName ok=true"))
+
+    local env2 = make_env()
+    local drv2 = module.build(env2, { hb_sec = 100, steps = { { op = "load_save", name = "Nope", wait = false } } })
+    pump(env2, drv2, 2)
+    eq(env2.loads[1].id, "LAST")
+    truthy(find(env2, "ev=LOAD_BYNAME_FAILED"))
+    truthy(find(env2, "how=last"))
+  end)
+
+  test("auto: load_save czeka na ready i zglasza timeout", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "load_save", timeout = 5 } } })
+    pump(env, drv, 30, 0.5)
+    truthy(find(env, "STEP_DONE.-status=fail.-timeout_waiting_for_ready"))
+    local done = find(env, "ev=DONE")
+    truthy(done:find("result=with_failures"), done)
+  end)
+
+  test("auto: set_speed przez api.cmd, cykl i powtorzenia z interwalem", function()
+    local env = make_env()
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", cycle = { 2, 4, 1 }, times = 6, interval_sec = 1 }, { op = "quit" } },
+    })
+    pump(env, drv, 40, 0.5)
+    t.deep_eq(env.speeds, { 2, 4, 1, 2, 4, 1 })
+    eq(count(env, "REPEAT"), 5)
+    eq(env.quit, 1)
+  end)
+
+  test("auto: brak api.cmd -> unsupported, bez wyjatku; required przerywa scenariusz", function()
+    local env = make_env({ no_api_cmd = true })
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 2 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 5)
+    truthy(find(env, "status=unsupported"))
+    truthy(find(env, "label=po"), "bez required scenariusz idzie dalej")
+    truthy(find(env, "result=with_failures"))
+
+    local env2 = make_env({ no_api_cmd = true })
+    local drv2 = module.build(env2, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 2, required = true }, { op = "mark", label = "po" } },
+    })
+    pump(env2, drv2, 6)
+    truthy(find(env2, "ev=ABORT"))
+    eq(find(env2, "label=po"), nil)
+    truthy(find(env2, "result=aborted"))
+    eq(env2.quit, 1)
+  end)
+
+  test("auto: nieznany op i wyjatek w kroku nie wywracaja sterownika", function()
+    local env = make_env()
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "nie_ma_takiego" }, { op = "call", path = "my.double", args = { 21 } },
+        { op = "call", path = "my.brak" }, { op = "mark", label = "koniec" } },
+    })
+    pump(env, drv, 8)
+    truthy(find(env, "unknown_op_nie_ma_takiego"))
+    truthy(find(env, "ev=CALL path=my.double ok=true ret=number:42"))
+    truthy(find(env, "path_nil_at_brak"))
+    truthy(find(env, "label=koniec"))
+  end)
+
+  test("auto: native wola mf3_native, a gdy modulu nie ma, zglasza unsupported", function()
+    local env = make_env({ native = { trigger_resync = function(reason) return true, "r=" .. tostring(reason) end } })
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "native", fn = "trigger_resync", args = { "auto" } } } })
+    pump(env, drv, 3)
+    truthy(find(env, "ev=NATIVE fn=trigger_resync ok=true ret=boolean:true,string:r=auto"))
+
+    local env2 = make_env()
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "native", fn = "trigger_resync" } } })
+    pump(env2, drv2, 3)
+    truthy(find(env2, "no_mf3_native"))
+  end)
+
+  test("auto: discover wypisuje klucze i typy w kawalkach", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "discover", targets = { "app", "api.cmd", "nie.ma" } } } })
+    pump(env, drv, 3)
+    truthy(find(env, "ev=DISCOVER path=app state=table count=6"))
+    truthy(find(env, "ev=DISCOVER_KEYS path=app part=1 keys=.-quit:function"))
+    truthy(find(env, "ev=DISCOVER_KEYS path=api.cmd part=1 keys=makeGameSetSpeedCmd:function,sendCommand:function"))
+    truthy(find(env, "ev=DISCOVER path=nie.ma state=missing"))
+  end)
+
+  test("auto: save_game czeka na callback", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "save_game", name = "T1", timeout = 10 }, { op = "mark", label = "po" } } })
+    pump(env, drv, 4)
+    eq(env.saves[1], "T1")
+    eq(find(env, "label=po"), nil, "przed callbackiem krok trwa")
+    env.save_cb("ok")
+    pump(env, drv, 3)
+    truthy(find(env, "ev=SAVE_CB"))
+    truthy(find(env, "label=po"))
+  end)
+
+  test("auto: wait_game_updates liczy updateCount gry, a w pauzie konczy sie timeoutem", function()
+    local env = make_env()
+    env.uc = 100
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "wait_game_updates", n = 50, timeout = 20 }, { op = "mark", label = "po" } } })
+    pump(env, drv, 3)
+    env.uc = 160
+    pump(env, drv, 3)
+    truthy(find(env, "label=po"))
+
+    local env2 = make_env()
+    env2.uc = 5
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "wait_game_updates", n = 50, timeout = 4 } } })
+    pump(env2, drv2, 30)
+    truthy(find(env2, "timeout_game_updates"))
+  end)
+
+  test("auto: zamrozony os.clock -> zegar liczony w wywolaniach update", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 1000, fallback_ups = 10, steps = { { op = "wait_sec", sec = 10 }, { op = "mark", label = "po" } } })
+    for _ = 1, 100 do drv.update() end -- zegar stoi; po wykryciu (update 60) 10 update = 1 s
+    truthy(find(env, "ev=CLOCK_FROZEN"))
+    eq(find(env, "label=po"), nil, "po 100 update minelo ok. 4 s")
+    for _ = 1, 100 do drv.update() end
+    truthy(find(env, "label=po"), "po 200 update minelo ok. 14 s")
+  end)
+
+  test("auto: limit calkowity (max_total_sec) konczy scenariusz i wychodzi z gry", function()
+    local env = make_env()
+    local drv = module.build(env, { hb_sec = 1000, max_total_sec = 5, steps = { { op = "wait_sec", sec = 999 } } })
+    pump(env, drv, 30, 0.5)
+    truthy(find(env, "ev=TIMEOUT"))
+    truthy(find(env, "result=timeout"))
+    eq(env.quit, 1)
+  end)
+
+  test("auto: heartbeat i zdarzenia gry", function()
+    local env = make_env()
+    env.uc = 42
+    local drv = module.build(env, { hb_sec = 2, steps = { { op = "wait_sec", sec = 20 } } })
+    pump(env, drv, 12, 0.5)
+    truthy(find(env, "ev=HB step=1 updates=%d+ uc=42"))
+    drv.handleEvent("x", "ready")
+    truthy(find(env, "ev=EVENT name=ready"))
+  end)
+
+  test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()
+    local env = make_env()
+    local seen_raw
+    env.os.getenv = function(raw) seen_raw = seen_raw or raw; return "ERR:not_host" end
+    local drv = module.build(env, { hb_sec = 1000, steps = {
+      { op = "ipc", body = "resync.trigger:auto", expect = "^ERR:not_host" },
+      { op = "ipc", body = "resync.status", expect = "^OK" } } })
+    pump(env, drv, 4)
+    eq(seen_raw, "__MF3_IPC_v1__:19:resync.trigger:auto")
+    truthy(find(env, "ev=IPC body=resync.trigger:auto ok=true reply=ERR:not_host"))
+    truthy(find(env, "unexpected_reply_ERR:not_host"), "druga odpowiedz nie pasuje do expect")
+
+    local env2 = make_env()
+    env2.os.getenv = function() return nil end
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "ipc", body = "resync.status" } } })
+    pump(env2, drv2, 3)
+    truthy(find(env2, "bridge_absent_or_ipc_off"))
+  end)
+
+  test("auto: ponowne uruchomienie sterownika (znacznik albo duzy os.clock) konczy sie RESTART_DETECTED", function()
+    local env = make_env()
+    local sc = { run_id = "r", slot = 1, hb_sec = 1000, steps = { { op = "mark", label = "x" } } }
+    local first = module.build(env, sc)
+    pump(env, first, 2)
+    truthy(find(env, "label=x"))
+    local second = module.build(env, sc) -- ten sam stan Lua (package.loaded)
+    pump(env, second, 2)
+    truthy(find(env, "ev=RESTART_DETECTED reason=marker"))
+    truthy(find(env, "result=restarted"))
+    eq(env.quit, 2, "oba przebiegi wychodza z gry (pierwszy po DONE, drugi po restarcie)")
+
+    local env2 = make_env()
+    env2.clock = 500
+    local drv = module.build(env2, { run_id = "r2", slot = 1, restart_guard_sec = 240, steps = { { op = "mark", label = "x" } } })
+    pump(env2, drv, 2)
+    truthy(find(env2, "ev=RESTART_DETECTED reason=clock"))
+    eq(find(env2, "label=x"), nil)
+  end)
+
+  test("auto: szablon bez scenariusza nie definiuje data()", function()
+    eq(type(module.build), "function")
+    eq(rawequal(_G.data, nil), true)
+  end)
+end

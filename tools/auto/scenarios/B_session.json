@@ -1,0 +1,367 @@
+{
+  "id": "B_session",
+  "group": "B",
+  "instances": 2,
+  "title": "Sesja 2 instancji: start, pauza i prędkość z obu stron, pauza 25 s, zapis (PR 30, 29)",
+  "description": "B1 (stan po starcie sesji), B2 (pauza i prędkość z hosta, potem z joina, szybkie klikanie), B7 (pauza z sesją), B8 (zapis podczas sesji). Okna hosta i joina są rozsunięte w czasie, bo instancje wczytują zapis w różnych momentach.",
+  "needs": [
+    "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
+    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 240,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "mark",
+          "label": "B1_przed_sesja"
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 2
+        },
+        {
+          "op": "snapshot",
+          "label": "B1_host_przed"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "snapshot",
+          "label": "B1_host_po_starcie"
+        },
+        {
+          "op": "mark",
+          "label": "B2_host_begin"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "mark",
+          "label": "B2_host_rapid"
+        },
+        {
+          "op": "set_speed",
+          "cycle": [
+            2,
+            4,
+            1
+          ],
+          "times": 30,
+          "interval_sec": 0.1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 3
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "mark",
+          "label": "B2_host_end"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 140
+        },
+        {
+          "op": "mark",
+          "label": "B7_pauza_25s"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 25
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "mark",
+          "label": "B8_zapis"
+        },
+        {
+          "op": "save_game",
+          "name": "mf3_auto_B8",
+          "timeout": 90
+        },
+        {
+          "op": "wait_sec",
+          "sec": 40
+        },
+        {
+          "op": "snapshot",
+          "label": "po_zapisie"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "mark",
+          "label": "B1_przed_sesja"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 2
+        },
+        {
+          "op": "snapshot",
+          "label": "B1_join_przed"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 125
+        },
+        {
+          "op": "mark",
+          "label": "B2_join_begin"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "mark",
+          "label": "B2_join_rapid"
+        },
+        {
+          "op": "set_speed",
+          "cycle": [
+            2,
+            4,
+            1
+          ],
+          "times": 30,
+          "interval_sec": 0.1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 3
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "mark",
+          "label": "B2_join_end"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 300
+        },
+        {
+          "op": "snapshot",
+          "label": "koniec"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "B.listening",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: host listening on port",
+      "slot": 1,
+      "title": "host nasłuchuje"
+    },
+    {
+      "id": "B.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona w obu instancjach"
+    },
+    {
+      "id": "B.warn",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync WARNING: could not enqueue lockstep pause/speed",
+      "max": 0,
+      "title": "pauza/prędkość trafiają do kolejki Lua"
+    },
+    {
+      "id": "B.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "max": 0,
+      "title": "brak desyncu podczas pauzy, prędkości i zapisu"
+    },
+    {
+      "id": "B.rewound",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "STOPPED: world changed \\(the game counter went backwards\\)",
+      "max": 0,
+      "title": "monitor świata nie zamknął sesji w pauzie ani przy zapisie (B7, B8)"
+    },
+    {
+      "id": "B.stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED",
+      "level": "info",
+      "title": "zamknięcia sesji (oczekiwane tylko przy wyjściu)"
+    },
+    {
+      "id": "B.speed_host",
+      "type": "driver",
+      "ev": "SPEED",
+      "match": "ok=true",
+      "slot": 1,
+      "min": 10,
+      "title": "host: zmiany prędkości wykonane"
+    },
+    {
+      "id": "B.speed_join",
+      "type": "driver",
+      "ev": "SPEED",
+      "match": "ok=true",
+      "slot": 2,
+      "min": 10,
+      "title": "join: zmiany prędkości wykonane"
+    },
+    {
+      "id": "B.save",
+      "type": "driver",
+      "ev": "SAVE_CB",
+      "slot": 1,
+      "title": "zapis hosta zakończony (callback)"
+    },
+    {
+      "id": "B.hb_host",
+      "type": "driver",
+      "ev": "SNAP",
+      "match": "label=po_zapisie",
+      "slot": 1,
+      "title": "host dotrwał do końca scenariusza"
+    }
+  ],
+  "manual": [
+    "B1: czy po starcie sesji obie gry są na 1x (host 2x, join w pauzie przed startem): odczyt z logów mostka i obserwacja; sterownik zapisuje tylko liczniki (driver.txt, ev=SNAP/HB).",
+    "B2: zgodność ticków pauzy i prędkości: tools/mf3_logdiff na logach z folderu wyniku (docs/LOGDIFF.md).",
+    "B3 (budowa, PR 33): wymaga kliknięcia narzędzia budowy, nie da się wywołać z sterownika.",
+    "Autozapis gry (typ 13) w trakcie sesji: nie wywołujemy; sprawdzić ręcznie przy dłuższej sesji."
+  ]
+}
