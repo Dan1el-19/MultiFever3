@@ -269,6 +269,50 @@ Describe 'Get-AutoImplicitResult' {
     }
 }
 
+Describe 'Test-AutoCrashFileName' {
+    It 'ignores stdout.txt and the host startup log' {
+        Test-AutoCrashFileName -Name 'stdout.txt' | Should -BeFalse
+        Test-AutoCrashFileName -Name '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.txt' | Should -BeFalse
+    }
+
+    It 'counts dumps and other files' {
+        Test-AutoCrashFileName -Name 'crash1.dmp' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'report.txt' | Should -BeTrue
+        Test-AutoCrashFileName -Name '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.dmp' | Should -BeTrue
+    }
+}
+
+Describe 'mods w scenariuszu' {
+    It 'reads plain paths and objects with include' {
+        $scenario = '{"mods":["a/b",{"path":"mod/x","include":[{"from":"mod/y","to":"content/y"}]}]}' | ConvertFrom-Json
+        $specs = @(Get-AutoModSpec -Scenario $scenario)
+        $specs.Count | Should -Be 2
+        $specs[0].Path | Should -Be 'a/b'
+        @($specs[0].Include).Count | Should -Be 0
+        $specs[1].Path | Should -Be 'mod/x'
+        $specs[1].Include[0].From | Should -Be 'mod/y'
+        $specs[1].Include[0].To | Should -Be 'content/y'
+        @(Get-AutoModSpec -Scenario ('{"id":"X"}' | ConvertFrom-Json)).Count | Should -Be 0
+    }
+
+    It 'rejects an entry without a path' {
+        $bad = '{"id":"X","slots":[{"steps":[{"op":"mark"}]}],"mods":[{"include":[]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*mods*'
+    }
+
+    It 'every B scenario and A3 install the bridge mod with the codec and check that its Lua side runs' {
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit', 'A3')) {
+            $scenario = Get-Scenario -Id $id
+            $specs = @(Get-AutoModSpec -Scenario $scenario)
+            @($specs | Where-Object { $_.Path -eq 'mod/mf3_bridge' -and @($_.Include | Where-Object { $_.From -eq 'mod/mf3_codec' }).Count -eq 1 }).Count | Should -Be 1
+            @($scenario.checks | Where-Object { $_.id -eq 'L.bridge' }).Count | Should -Be 1
+        }
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit')) {
+            @(Get-AutoModSpec -Scenario (Get-Scenario -Id $id) | Where-Object { $_.Path -eq 'mod/mf3_resync' }).Count | Should -Be 1
+        }
+    }
+}
+
 Describe 'scenarios' {
     It 'all shipped scenarios are valid, with unique ids' {
         $all = @(Get-AutoScenarioList)
@@ -370,6 +414,15 @@ Describe 'Invoke-AutoScenario (podstawiony start gry)' {
             return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
         }
         Mock Wait-AutoRun { return $script:WaitResult }
+        # atrapa korzenia repo z modami (na gałęzi bez PR 24 folderów mod/mf3_bridge i mod/mf3_resync nie ma)
+        $script:FakeRepo = Join-Path $script:Fx.Root 'repo'
+        foreach ($name in @('mf3_bridge', 'mf3_resync')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo "mod/$name/content") | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:FakeRepo "mod/$name/mod.json") -Value '{}' -NoNewline
+        }
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo 'mod/mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:FakeRepo 'mod/mf3_codec/wire.lua') -Value 'wire' -NoNewline
+        Mock Get-AutoRoot { return $script:FakeRepo }
     }
 
     It 'gives PASS for a clean smoke run and writes report, result.json and driver.txt' {
@@ -425,6 +478,46 @@ Describe 'Invoke-AutoScenario (podstawiony start gry)' {
         $join | Should -BeLike '*sync=join*'
         $host1 = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt'))
         $host1 | Should -BeLike '*sync=host*'
+    }
+
+    It 'installs the extra mods with the codec inside mf3_bridge' {
+        $script:StdoutText = @('x')
+        $script:WaitResult = @{ Reason = 'exited'; ElapsedSec = 5; ExitCodes = @{ '1' = 0; '2' = 0 }; Dumps = @() }
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_resync') }
+        $runDir = Join-Path $script:Fx.Root 'out/run4'
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_resync') -Ctx $ctx -Opt $opt -RunDir $runDir -Template $script:Template | Out-Null
+        Join-Path $script:Fx.User 'mods/mf3_bridge/content/mf3_codec/wire.lua' | Should -Exist
+        Join-Path $script:Fx.User 'mods/mf3_resync/mod.json' | Should -Exist
+        Join-Path $script:Fx.User 'mods/mf3_auto_1/content/mf3_auto_s2.lua' | Should -Exist
+    }
+
+    It 'skips a scenario whose mod is missing instead of running it' {
+        $scenario = '{"id":"X","title":"t","slots":[{"steps":[{"op":"mark"}]}],"mods":["no/such/mod"],"checks":[]}' | ConvertFrom-Json
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx
+        $outcome = Invoke-AutoScenario -Scenario $scenario -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/run5') -Template $script:Template
+        $outcome.Verdict | Should -Be 'SKIP'
+        $outcome.Title | Should -BeLike '*no/such/mod*'
+        Should -Invoke Start-AutoInstance -Times 0 -Exactly
+    }
+
+    It 'does not count the host startup log as a crash artifact' {
+        $script:StdoutText = @(
+            'MF3AUTO run=r slot=1 t=0.0 ev=START steps=1 title=x',
+            'MF3AUTO run=r slot=1 t=1.0 ev=DONE result=ok failures=0 steps=1 updates=1'
+        )
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx
+        Mock Start-AutoInstance {
+            $dir = Join-Path $script:AutoFx.User 'crash_dump'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir 'stdout.txt'), (($script:StdoutText -join "`r`n") + "`r`n"))
+            [System.IO.File]::WriteAllText((Join-Path $dir '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.txt'), 'startup')
+            return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
+        }
+        $outcome = Invoke-AutoScenario -Scenario (Get-Scenario -Id 'smoke') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/run6') -Template $script:Template
+        @($outcome.Result | Where-Object { $_.Id -eq 'G.crashdump' })[0].Status | Should -Be 'PASS'
     }
 }
 
