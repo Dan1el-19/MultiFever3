@@ -169,6 +169,23 @@ TEST_CASE("the clock reports the session's pause and speed", "[ports][clock]") {
   CHECK(env.lines.size() == 2);
 }
 
+TEST_CASE("WorldStartGate opens on a steady heartbeat, not on the calls of a loading world",
+          "[ports][exit][load]") {
+  WorldStartGate gate;
+  CHECK_FALSE(gate.observe(0, 0));  // the first value seen is only the baseline
+  CHECK_FALSE(gate.observe(100, 1));
+  CHECK_FALSE(gate.observe(150, 3));     // a burst while loading
+  CHECK_FALSE(gate.observe(11'000, 4));  // after the stall a new streak begins
+  CHECK_FALSE(gate.observe(11'800, 5));
+  CHECK(gate.observe(12'000, 6));  // 1 s of calls without a long gap
+  CHECK(gate.observe(12'200, 6));
+  CHECK_FALSE(gate.observe(13'500, 6));  // the calls stopped
+
+  gate.reset();
+  CHECK_FALSE(gate.observe(14'000, 100));  // an old, published value is not a heartbeat
+  CHECK_FALSE(gate.observe(20'000, 100));
+}
+
 TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",
           "[ports][lifecycle]") {
   WorldLifecycleMonitor mon;

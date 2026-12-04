@@ -159,6 +159,8 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   [[nodiscard]] bool world_changed() const noexcept { return world_changed_; }
   // Resets counter baseline after a resync reload so the reloaded save starts cleanly.
   void clear_world_changed() noexcept;
+  // Back to the state of a new object: a new session counts from zero, like its peers.
+  void reset() noexcept;
   // Arms a one-shot perturbation added to the next sampled kLaneSimTick digest (for testing
   // auto-resync).
   void inject_one_shot_desync_offset(std::uint64_t delta = 1) noexcept;
@@ -196,6 +198,30 @@ struct WorldLifecycleConfig {
   mf3::sync::TimeMs gone_timeout_ms = 3000;
   mf3::sync::TimeMs max_silent_step_ms = 250;
   mf3::sync::TimeMs save_grace_ms = 30'000;
+};
+
+// Tells a running world from one that is only loading, or gone. [GRA] A2 commands.log
+// (2026-12-04, build 40444): the script update is called once while a world loads and then
+// not for 11 s; while the world runs it is called about every 200 ms, paused or not. The
+// published counter stays readable through the load and in the main menu, so it alone does
+// not say that a world is running. The gate is open once calls have kept coming for
+// `min_span_ms` with no gap above `max_gap_ms`.
+class WorldStartGate {
+ public:
+  explicit WorldStartGate(mf3::sync::TimeMs min_span_ms = 1000,
+                          mf3::sync::TimeMs max_gap_ms = 1000) noexcept
+      : min_span_ms_(min_span_ms), max_gap_ms_(max_gap_ms) {}
+
+  void reset() noexcept;
+  // `update_calls` is the cumulative count of the script update; true while the gate is open.
+  [[nodiscard]] bool observe(mf3::sync::TimeMs now, std::uint64_t update_calls) noexcept;
+
+ private:
+  mf3::sync::TimeMs min_span_ms_;
+  mf3::sync::TimeMs max_gap_ms_;
+  std::optional<std::uint64_t> last_calls_;
+  std::optional<mf3::sync::TimeMs> streak_start_;
+  mf3::sync::TimeMs last_advance_ = 0;
 };
 
 // Detects world exit to main menu or world switch while guarding against long frame hitches,

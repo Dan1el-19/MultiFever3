@@ -48,6 +48,19 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 | **V.B** sonda licznika | sondy (po PR 24) | Jak często woła się `CGameTime::GameTimeChanged`, z jakich wątków, czy licznik w nim jest już zwiększony względem `Update`, czy `engine` z `CGameTime` (+8) zgadza się z `Update` (`probe_gametime=1`) | odczyt licznika w hooku zamiast gettera na wielu wątkach (`docs/re_notes/mpfever_blockers_40444.md` §1) albo krokowanie; instrukcja: `probes_alloc_gametime.md` |
 | **IV** czas w Lua | 19 | Czy `os.time/clock/date` w skryptach dają czas gry u obu instancji, w pauzie stoją, gra się nie wywraca | merge PR 19 lub poprawki; `getLocalTime` jako osobny punkt |
 
+### Stan po rundzie 2026-12-04 (PR 37, testy automatyczne) **[GRA]**
+
+Szczegóły i zastrzeżenia: [`../re_notes/session_lifecycle_40444.md`](../re_notes/session_lifecycle_40444.md). A3 i testy B poszły na lokalnym buildzie mingw z poprawką D-76, nie na artefakcie CI.
+
+| Test | Wynik | Zostaje |
+| :--- | :--- | :--- |
+| S (`discover`, `smoke`), V.A (A1), V.B (A2) | PASS | `[HIPOTEZA]` w `os_hooks.cpp` do zmiany; rozrzut w pierwszym świecie niewyjaśniony |
+| A3 (PR 29) | sesja w każdym z 3 światów; FAIL tylko `L.bridge_alive` (fałszywy u samotnego hosta) | punkt w scenariuszu do poprawki |
+| B1, B2, B7, B8 (`B_session`) | start na 1x, 45/45 zmian prędkości, pauza 25 s i zapis bez zerwania | `mf3_logdiff` nie robiony |
+| B3 (budowa, PR 33) | **niesprawdzone** | ręczne kliknięcie |
+| B4, B5 (resync) | **FAIL**: przerwany 2/2, przyczyna nieustalona | dopisać `reason` do logu, powtórzyć |
+| B6 (`B_exit`) i wyjście do menu | sesje zamykają się; host po wyjściu joina zostaje `Running` | hot-join (v2) |
+
 ## 4. Gdzie zapisać wyniki
 
 | Wynik | Miejsce |
