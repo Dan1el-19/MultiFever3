@@ -1,6 +1,6 @@
 # STATUS: punkt wejścia dla nowej sesji
 
-Stan na **2026-12-04** (poprzednio 2026-12-02; `main` = `af8f747` + PR tego wątku; tabele PR poniżej nie były przeliczane od 2026-12-02, aktualny stan PR 19/24/25/26 jest na ich gałęziach). Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
+Stan na **2026-12-04, po pierwszej rundzie `tools/mf3_auto.ps1` w grze** (`main` = `bf79c25`). Tabele PR nie były w całości przeliczone od 2026-12-02: z 2026-12-04 są wiersze PR 24 i 32 oraz lista zmergowanych; stan PR 19, 25, 26 jest w ich komentarzach i na gałęziach. Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
 
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 4 (co robić), 6 (zasady pracy).
 
@@ -30,24 +30,28 @@ To szacunek koordynatora z końca dnia, nie pomiar.
 | 17 | `tools/mf3_logdiff`: porównanie logów/zapisów dwóch instancji | n/d |
 | 18 | projekt UI sesji (`UI_DESIGN.md`, `UI_NET_API.md`) | n/d |
 | 20 | `tools/mf3_dev.ps1`: instalacja, config, start 1-2 instancji, zbieranie logów, restore | nie |
+| 16 | resync v1 w `core/` i `net/` (`ISaveProvider`, zstd) | tylko testy |
+| 23, 27 | notatki: prior art, blokery a MPFever, kopiowanie z atrybucją (D-57), projekt autozapisu (D-58) | n/d |
+| 34 | `tools/mf3_auto.ps1`: automatyczne testy w grze | tak, 2026-12-04 (znane błędy: `docs/testing/AUTOMATION.md` §8) |
 
 Szczegóły techniczne: `ENTRY.md` (mapa modułów) i dokumenty z sekcji 8.
 
-## 3. Otwarte PR (stan 2026-12-01; główki mogą się przesunąć)
+## 3. Otwarte PR (stan częściowy; otwarte 2026-12-04: 19, 24, 25, 26, 29, 30, 31, 32, 33)
 
 | PR | Gałąź | Co | CI | Co dalej |
 | :--- | :--- | :--- | :--- | :--- |
-| **16** | `net/resync-v1` | resync v1: `ISaveProvider`, strumieniowy zstd 1.6.0, `RESYNC_*`, SHA-256 strumieniowy | do sprawdzenia | **Poprawki po przeglądzie (2026-12-02)**: blokery B1 (host wczytuje zapis: `begin_host_load`/`poll_host_load`) i B2 (jedna polityka błędów hosta, stan `halted()`) oraz uwagi M1-M14 poprawione, poza M11 i znanymi ograniczeniami. Czeka na sprawdzenie CI, przegląd i merge właściciela. Przegląd: `docs/reviews/pr16_review.md`; specyfikacja poprawek: `docs/reviews/pr16_fix_prompt.md` |
 | **19** | `claude/project-thread-rnqozp` (`ac2965c`) | deterministyczne `os.clock/time/date/getenv` w skryptach (za `reseed=1`), opis: `docs/re_notes/lua_os_time_40444.md` (na gałęzi PR 19) | zielone | **FAIL w grze (2026-12-02)**: crash przy wczytaniu zapisu z `reseed=1`; wrapper `getenv` zwraca `std::string` przez ukryty wskaźnik (`rcx` wynik, `rdx` nazwa), hook ustawia tylko `rax=0`. Wymaga poprawki hooka; blokuje też PR 25 i 24 |
+| **24** | `feat/save-provider-bridge` (`01c547d`) | `ISaveProvider` + przeładowanie zapisu przez hosta; zawiera PR 28 (`res.lua` w formie MPFever, typowany `SavegameId`; zmergowany do tej gałęzi, nie do `main`) | zielone | 2026-12-04: 8 startów z `reseed=1` bez crasha, sesja bez `DESYNC`. **Mody Lua nie były załadowane, resync nie testowany** (`docs/testing/wyniki_2026-12-04.md` §2). Wcześniej `9a8bf50`: FAIL (komentarz w PR) |
+| **32** | `claude/project-thread-8csevj` (`b5c3a3f`) | sondy: alokator IPC, licznik w `GameTimeChanged` | zielone | 2026-12-04: sonda A nie włącza się (do poprawki), sonda B zebrała liczby, pytanie o licznik nierozstrzygnięte (`docs/re_notes/probes_alloc_gametime_40444.md`) |
 
-PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_bridge/CMakeLists.txt` i `ENTRY.md`: przy merge 19 spodziewaj się konfliktu (nie sprawdzono). PR 25 (most C++-Lua): FAIL w grze (próba 1: `require` bez `.lua`, crash `getenv`, `mf3_ui_wrap.res.lua` psuje UI). PR 24 (`ISaveProvider`): nietestowany w grze, z analizy kodu FAIL (dziedziczy błędy 19 i 25, złe pola `SaveGameInfo`/`SaveGameId`). Merge'e robi właściciel (Daniel) albo na jego wyraźne polecenie; CI musi być zielone.
+PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_bridge/CMakeLists.txt` i `ENTRY.md`: przy merge 19 spodziewaj się konfliktu (nie sprawdzono). PR 25 (most C++-Lua): FAIL w grze (próba 1: `require` bez `.lua`, crash `getenv`, `mf3_ui_wrap.res.lua` psuje UI). Merge'e robi właściciel (Daniel) albo na jego wyraźne polecenie; CI musi być zielone.
 
 ## 4. Co robić dalej
 
 ### 4.1. Najbliższy krok: jedna sesja testowa w grze
-**Automatyzacja (od 2026-12-04, PR tego wątku, nieuruchomiona jeszcze w grze):** `tools/mf3_auto.ps1` uruchamia grę z `--script`, sam wczytuje zapis, wykonuje kroki, zbiera logi i wypisuje PASS/FAIL (`docs/testing/AUTOMATION.md`). Zastępuje ręczne odliczanie i klikanie dla sond PR 32 (A1, A2), PR 29 (A3) i testów B (sesja, resync, desync, zmiana świata). Zostaje ręcznie: budowa, UI, interpretacja. Pierwsze uruchomienie w grze: `run S -Save <kopia>` (scenariusze `discover` i `smoke`), dopiero potem A i B.
+**Automatyzacja (PR 34, pierwsze uruchomienie w grze 2026-12-04):** `tools/mf3_auto.ps1` uruchamia grę z `--script`, sam wczytuje zapis, wykonuje kroki, zbiera logi i wypisuje PASS/FAIL (`docs/testing/AUTOMATION.md`). Zostaje ręcznie: budowa, UI, interpretacja. Wyniki rundy i lista następnych kroków: `docs/testing/wyniki_2026-12-04.md` §5 (poprawki sond PR 32; kopia zapisu z modami mostka; grupa B dopiero na buildzie z PR 29, 30, 31, 33).
 Wszystkie czekające testy są złożone w jeden plan: **`docs/testing/README.md`** (priorytety, kolejność, stan każdego testu) i gotowy prompt do wklejenia lokalnemu agentowi: `docs/testing/session_prompt.md`. Priorytet przy braku czasu: zszycie próba A, potem UI część C, potem zszycie próba B.
-Zanim zaczniesz: w grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`). Po testach `tools/mf3_dev.ps1 restore`.
+Po rundzie 2026-12-04 `version.dll` i `mf3_bridge.dll` nie są zainstalowane (`mf3_dev status`); w `mods\` zostały `mf3_spike` i `mf3_ui_probe`. Po testach `tools/mf3_dev.ps1 restore`.
 
 ### 4.2. Brakuje do v1 (kolejność)
 Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`) wskazuje poprawki możliwe bez gry: `res.lua` w formie `filePath="mod_1::/plik.script"` + `doReplaceFn="doReplace"` (tekst), `api.type.SavegameId.new()` w `mf3_resync_core.lua`, IPC przez `char*` (MidHook na `call [getenv]` wewnątrz wrappera), odczyt licznika w hooku `GameTimeChanged`. Autozapis: `docs/AUTOSAVE_DESIGN.md` (D-58).
@@ -74,6 +78,8 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 - **`ModEntryPointExtension` działa tylko w grze, nie w menu głównym**: UI pojawia się po wczytaniu zapisu. Rozszerzenie jest niewidoczne i otwiera okno przez `addSingletonWindow` **[STAT]**; czy okno da się otworzyć ponownie po zamknięciu i czy istnieje pole tekstowe: nieustalone (część C).
 - **Dwie instancje TF3 da się uruchomić** na jednym PC (osobne logi per `pid`, konfig przez `MF3_CONFIG`). Pułapka z notatki spike'a: `commands.log` otwarty bez `FILE_SHARE_WRITE`, więc **druga instancja po cichu nie pisze `commands.log`** (`bridge.log` działa). Do testów 2 instancji potrzebne logi per `pid` albo poprawka (kod, nie robiona).
 - **`sim_tick` w czarnej skrzynce to dziś liczba zamówionych kroków**, nie prawdziwa suma stanu gry (`docs/LOGDIFF.md` §4): wynik `OK` z `mf3_logdiff` jeszcze nic nie dowodzi o determinizmie.
+- **`Sonda.sav` ma włączony mod `mf3_spike_1`**: kopia pliku nie jest kopią "bez modów". Mody są częścią zapisu.
+- **Przy dwóch instancjach log startowy pierwszej trafia do `crash_dump\<uuid>_1000.txt`**: to nie awaria.
 - **Ryzyka determinizmu z prior art** (nowe, nasze dokumenty ich dotąd nie wymieniały; **[ICH DOCS/KOD]**, nie sprawdzone na naszym 40444, `docs/re_notes/prior_art_mpfever_feverlink.md` §3.9): (1) silnik seeduje losowania z `GameTime.tickCount` (liczy klatki, rośnie w pauzie), więc dwie gry różnią się samym tym; (2) kolejka wolnych ID encji (`deque`) ma kolejność zależną od historii silnika, bez sortowania nowe ID rozjeżdżają się po kilku budowach; (3) zwierzęta liczone na puli wątków (liczba kawałków zależy od PC), zmieniają ID węzłów octree. Do tego pula wątków skryptów (da się zredukować do jednego workera, trzy projekty to zrobiły). Wchodzą do planu v1 obok krokowania.
 - **Wiele stanów Lua**: skrypty silnika biegną w ok. 14 stanach, osobny `mt19937` na stan; stąd reseed po stronie bridge'a (`docs/re_notes/command_layer_40444.md` §5).
 - Adresy RVA w notatkach RE dotyczą **wyłącznie builda 40444** i nie trafiają do kodu (resolver w runtime, fail-closed). Po patchu gry fakty trzeba zweryfikować od nowa.
@@ -95,7 +101,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 
 - `C:\Users\Daniel\mf3_re\`: surowe logi, sondy, wyniki RE (m.in. `modset\`, `ui_probe\`, `sync_stage_a\`, `Sonda*.sav`). **Tych plików nie ma w repo**; fakty z nich są streszczone w `docs/`. Wyniki spike'a: `docs/spike_40444.md`.
 - Ghidra 12.2 + JDK 25 (analiza zawsze na KOPII exe, tylko odczyt).
-- W grze zainstalowane: stary artefakt PR 14 (`version.dll` + `mf3_bridge.dll`) i mod `mf3_ui_probe` (jego kodu nie ma w repo ani w plikach projektu; prawdopodobnie leży w `C:\Users\Daniel\mf3_re\ui_probe`, nie sprawdzono). Mod `mf3_spike` (sonda Lua) jest w `docs/testing/mods/mf3_spike`: na czas testów `sync` wyłączaj go w grze.
+- Stan gry po 2026-12-04: bez `version.dll` i `mf3_bridge.dll`. Mod `mf3_ui_probe` (jego kodu nie ma w repo) i `mf3_spike` (sonda Lua, źródło w `docs/testing/mods/mf3_spike`) są w `mods\`; na czas testów `sync` `mf3_spike` wyłączać w grze.
 - Dane o platformie testowej: 1 PC AMD, 32 GB RAM; dwie instancje gry zmieściły się w pamięci (`docs/re_notes/sync_spike_40444.md` §4).
 
 ## 8. Mapa dokumentów
@@ -105,6 +111,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Rejestr decyzji z uzasadnieniami | `docs/DECISIONS.md` |
 | Plan i prompty testów w grze | `docs/testing/README.md`, `docs/testing/session_prompt.md` |
 | Automatyczne testy w grze (`tools/mf3_auto.ps1`, scenariusze JSON, sterownik Lua) | `docs/testing/AUTOMATION.md` |
+| Wyniki testów w grze 2026-12-04 i sondy PR 32 | `docs/testing/wyniki_2026-12-04.md`, `docs/re_notes/probes_alloc_gametime_40444.md` |
 | Zasady, clean-room, build | `AGENTS.md` |
 | Mapa modułów i routing zadań | `ENTRY.md` |
 | Architektura v1 (decyzje, fazy, DoD) | `docs/ARCHITECTURE.md` |
