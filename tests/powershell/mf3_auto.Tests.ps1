@@ -537,3 +537,179 @@ Describe 'Invoke-Mf3Auto' {
         Join-Path $fx.User 'mods/mf3_auto_1' | Should -Not -Exist
     }
 }
+
+Describe 'Test-AutoCrashFileName (nazwy z rundy 2026-12-04)' {
+    It 'ignores every startup/lock log the game wrote during the round, never a real crash trace' {
+        # nazwy: <uuid>_<nr>.txt z folderu crash_dump (tylko kształt, syntetyczne uuid)
+        foreach ($n in @(1000, 2002, 3004, 4006, 5008)) {
+            Test-AutoCrashFileName -Name "ee7ca9ae-e94a-45da-9771-bd91edf11888_$n.txt" | Should -BeFalse
+        }
+        Test-AutoCrashFileName -Name '98D6D3AB-AF62-4E8F-89C5-95DCB663493C_1000.txt' | Should -BeFalse
+        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888.dmp' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888_5.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888_1005.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'error.json' | Should -BeTrue
+    }
+}
+
+Describe 'Get-AutoMarkerEvent (przeplecione linie wspolnego stdout.txt)' {
+    It 'finds a marker after a cut game line' {
+        $e = @(Get-AutoMarkerEvent -Line @('[2026-12-04 20:51:2MF3AUTO run=r slot=2 t=20.1 ev=HB step=2 updates=560 uc=n/a'))
+        $e.Count | Should -Be 1
+        $e[0].Slot | Should -Be 2
+        $e[0].Ev | Should -Be 'HB'
+        $e[0].Fields['step'] | Should -Be '2'
+    }
+
+    It 'splits a line with two markers and keeps the segments apart' {
+        $e = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=2 t=203.5 ev=MARK label=B2_joiMF3AUTO run=r slot=1 t=212.3 ev=HB step=23 updates=7374'))
+        $e.Count | Should -Be 2
+        $e[0].Slot | Should -Be 2
+        $e[0].Raw | Should -Not -BeLike '*slot=1*'
+        $e[0].Truncated | Should -BeTrue
+        $e[1].Slot | Should -Be 1
+        $e[1].Fields['step'] | Should -Be '23'
+        $e[1].Truncated | Should -BeFalse
+    }
+
+    It 'drops an incomplete head and recovers the whole marker after it' {
+        $e = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=2 t=MF3AUTO run=r slot=1 t=46.9 ev=SPEED speed=2 ok=true err=-'))
+        $e.Count | Should -Be 1
+        $e[0].Slot | Should -Be 1
+        $e[0].Rest | Should -Be 'speed=2 ok=true err=-'
+        @(Get-AutoMarkerEvent -Line @('MF3AUTOMF3AUTO run=r slot=2 t=126.5 ev=HB step=7')).Count | Should -Be 1
+    }
+
+    It 'does not let a slot-2 segment match a pattern that belongs to slot 1' {
+        $lines = @('MF3AUTO run=r slot=2 t=5.0 ev=SPEED speed=1MF3AUTO run=r slot=1 t=6.0 ev=SPEED speed=2 ok=true err=-')
+        $events = @(Get-AutoMarkerEvent -Line $lines)
+        $check = [pscustomobject]@{ id = 'X'; type = 'driver'; ev = 'SPEED'; match = 'ok=true'; slot = 2 }
+        $r = Test-AutoCheck -Check $check -Logs @{ 'stdout.txt' = $lines } -Pids @{} -Events $events -ExitCodes @{} -Instances 1
+        $r.Count | Should -Be 0
+    }
+}
+
+Describe 'Merge-AutoMarkerEvent' {
+    It 'merges captures taken at different moments, prefers the complete segment and orders by time' {
+        $first = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=9.0 ev=SAVE_CB ok=true', 'MF3AUTO run=r slot=1 t=3.0 ev=MARK label=aMF3AUTO run=r slot=2 t=3.5 ev=HB step=1'))
+        $second = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=3.0 ev=MARK label=abc', 'MF3AUTO run=r slot=1 t=9.0 ev=SAVE_CB ok=true'))
+        $m = @(Merge-AutoMarkerEvent -Event ($first + $second))
+        $m.Count | Should -Be 3
+        $m[0].Ev | Should -Be 'MARK'
+        $m[0].Rest | Should -Be 'label=abc'
+        $m[0].Truncated | Should -BeFalse
+        @($m | Where-Object { $_.Ev -eq 'SAVE_CB' }).Count | Should -Be 1
+    }
+
+    It 'Add-AutoMarkerCapture accumulates lines that a later write destroyed' {
+        $path = Join-Path $TestDrive 'stdout_capture.txt'
+        Set-Content -LiteralPath $path -Value 'MF3AUTO run=r slot=1 t=1.0 ev=SPEED speed=2 ok=true err=-'
+        $table = @{}
+        Add-AutoMarkerCapture -Table $table -Path $path
+        Set-Content -LiteralPath $path -Value 'MF3AUTO run=r slot=2 t=1.5 ev=HB step=1'
+        Add-AutoMarkerCapture -Table $table -Path $path
+        $m = @(Merge-AutoMarkerEvent -Event @($table.Values))
+        $m.Count | Should -Be 2
+        @($m | Where-Object { $_.Ev -eq 'SPEED' -and $_.Slot -eq 1 }).Count | Should -Be 1
+    }
+}
+
+Describe 'A3: L.bridge_alive u samotnego hosta' {
+    It 'passes on lines a lone host really writes and the B scenarios still require gui_hb' {
+        $check = @((Get-Scenario -Id 'A3').checks | Where-Object { $_.id -eq 'L.bridge_alive' })[0]
+        $lone = @(
+            '2026-01-01T00:00:00.000Z pid=11 lua bridge ACTIVE: os.getenv IPC sites=1',
+            '2026-01-01T00:00:01.000Z pid=11 sync: host listening on port 27150'
+        )
+        $logs = @{ 'stdout.txt' = @('MF3BRIDGE connected proto=bridge_v1'); 'bridge.log' = $lone; 'commands.log' = @() }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids @{ '1' = '11' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'PASS'
+        $none = @{ 'stdout.txt' = @(); 'bridge.log' = @('2026-01-01T00:00:01.000Z pid=11 sync: host listening on port 27150'); 'commands.log' = @() }
+        (Test-AutoCheck -Check $check -Logs $none -Pids @{ '1' = '11' } -Events @() -ExitCodes @{} -Instances 1).Status | Should -Be 'FAIL'
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit')) {
+            $b = @((Get-Scenario -Id $id).checks | Where-Object { $_.id -eq 'L.bridge_alive' })[0]
+            $b.pattern | Should -BeLike '*gui_hb=*'
+            $b.slot | Should -Be 'all'
+        }
+    }
+}
+
+Describe 'Dowody w raporcie (plik:linia)' {
+    BeforeAll {
+        $script:EvLogs = @{
+            'stdout.txt' = @()
+            'bridge.log' = @(
+                't pid=1 start', 't pid=1 sync: host listening', 't pid=1 sync: STOPPED a', 't pid=1 x',
+                't pid=1 sync: STOPPED b', 't pid=1 sync: STOPPED c', 't pid=1 sync: STOPPED d'
+            )
+            'commands.log' = @()
+        }
+    }
+
+    It 'gives up to three evidence lines with file and line number for a hit' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'STOPPED'; max = 0 }
+        $r = Test-AutoCheck -Check $check -Logs $script:EvLogs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'FAIL'
+        @($r.EvidenceLines).Count | Should -Be 3
+        $r.EvidenceLines[0] | Should -BeLike 'bridge.log:3: *STOPPED a*'
+        $r.EvidenceLines[1] | Should -BeLike 'bridge.log:5: *'
+    }
+
+    It 'says what was searched when nothing matched' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'nie ma takiej' }
+        $r = Test-AutoCheck -Check $check -Logs $script:EvLogs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'FAIL'
+        ($r.EvidenceLines -join "`n") | Should -BeLike '*bridge.log*brak trafień*7 linii*'
+    }
+
+    It 'prints an evidence section only for FAIL and WARN' {
+        $scenario = [pscustomobject]@{ id = 'X'; title = 'T' }
+        $result = @(
+            [pscustomobject]@{ Id = 'ok'; Title = 'a'; Status = 'PASS'; Count = 1; Evidence = 'e'; EvidenceLines = @('bridge.log:1: dobre'); Note = '' },
+            [pscustomobject]@{ Id = 'zle'; Title = 'b'; Status = 'FAIL'; Count = 1; Evidence = 'e'; EvidenceLines = @('bridge.log:3: zla linia', 'bridge.log:5: druga'); Note = '' }
+        )
+        $text = Format-AutoReport -Scenario $scenario -Result $result -Wait @{ Reason = 'exited'; ElapsedSec = 1 } -Verdict 'FAIL' -Save '' -Manual @() -Started 's'
+        $text | Should -BeLike '*## Dowody*'
+        $text | Should -BeLike '*bridge.log:3: zla linia*'
+        $text | Should -Not -BeLike '*dobre*'
+    }
+}
+
+Describe 'R.abort_reason' {
+    BeforeAll {
+        $script:AbortCheck = [pscustomobject]@{ id = 'R.abort_reason'; type = 'abort'; title = 'przyczyna przerwania resyncu' }
+        $script:AbortLogs = {
+            param([string[]]$Lines)
+            return @{ 'stdout.txt' = @(); 'bridge.log' = $Lines; 'commands.log' = @() }
+        }
+    }
+
+    It 'is INFO when the log has no abort or provider failure' {
+        $logs = & $script:AbortLogs @('t pid=1 sync: host resync started tid=1')
+        $r = Test-AutoCheck -Check $script:AbortCheck -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'INFO'
+    }
+
+    It 'is WARN with the reason and the provider detail' {
+        $logs = & $script:AbortLogs @(
+            't pid=1 resync provider: poll_capture FAILED tid=3 stage=saving err=bad_value detail=disk_full path=mf3_resync_77_3.sav',
+            't pid=1 sync: host resync ABORTED tid=3 attempt=1 retry=1 reason=ResyncFailed(7)',
+            't pid=1 sync: host resync client failed tid=3 client=2 reason=ResyncTimeout(8)',
+            't pid=2 sync: client resync FAILED tid=3 reason=ResyncHashMismatch(9)'
+        )
+        $r = Test-AutoCheck -Check $script:AbortCheck -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'WARN'
+        $r.Evidence | Should -BeLike '*ResyncFailed*'
+        $r.Evidence | Should -BeLike '*ResyncTimeout*'
+        $r.Evidence | Should -BeLike '*ResyncHashMismatch*'
+        $r.Evidence | Should -BeLike '*poll_capture*detail=disk_full*'
+        @($r.EvidenceLines).Count | Should -Be 4
+        $r.EvidenceLines[0] | Should -BeLike 'bridge.log:1: *poll_capture FAILED*'
+    }
+
+    It 'is declared in B_resync and B_desync and accepted by the scenario validator' {
+        foreach ($id in @('B_resync', 'B_desync')) {
+            @((Get-Scenario -Id $id).checks | Where-Object { $_.id -eq 'R.abort_reason' -and $_.type -eq 'abort' }).Count | Should -Be 1
+        }
+    }
+}
