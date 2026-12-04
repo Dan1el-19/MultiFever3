@@ -780,9 +780,9 @@ Result<void> GameSaveProvider::begin_capture(std::uint64_t transfer_id, Tick sug
       .new_nonce = new_nonce,
   };
   if (const auto res = driver_.start_save(req); !res) {
-    log_failure(
-        "begin_capture", transfer_id, "saving", res.error(),
-        {with_driver_detail("start_save", driver_.last_error_detail()), file_name_of(save_path)});
+    log_failure("begin_capture", transfer_id, "saving", res.error(),
+                {with_driver_detail("start_save", driver_.last_error_detail(transfer_id)),
+                 file_name_of(save_path)});
     release_snapshot(transfer_id);
     return fail(res.error());
   }
@@ -832,7 +832,7 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
     const auto op = driver_.poll_save(transfer_id);
     if (!op) {
       log_failure("poll_capture", transfer_id, "saving", op.error(),
-                  {with_driver_detail("poll_save", driver_.last_error_detail()),
+                  {with_driver_detail("poll_save", driver_.last_error_detail(transfer_id)),
                    file_name_of(snapshot->path)});
       mark_failed(op.error());
       return fail(op.error());
@@ -841,7 +841,7 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
       return std::optional<SaveMetadata>{std::nullopt};
     }
     if (*op == GameOpState::Failed) {
-      std::string detail = driver_.last_error_detail();
+      std::string detail = driver_.last_error_detail(transfer_id);
       if (detail.empty()) {
         detail = "lua_reported_failure";
       }
@@ -965,7 +965,7 @@ Result<void> GameSaveProvider::begin_host_load(std::uint64_t transfer_id, const 
   }
   if (const auto res = driver_.start_load(req); !res) {
     log_failure("begin_host_load", transfer_id, "host_loading", res.error(),
-                {with_driver_detail("start_load", driver_.last_error_detail()),
+                {with_driver_detail("start_load", driver_.last_error_detail(transfer_id)),
                  file_name_of(req.save_path)});
     const std::lock_guard lock(mutex_);
     if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
@@ -1025,7 +1025,7 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
     const auto op = driver_.poll_load(transfer_id);
     if (!op) {
       log_failure("poll_host_load", transfer_id, "host_loading", op.error(),
-                  {with_driver_detail("poll_load", driver_.last_error_detail()),
+                  {with_driver_detail("poll_load", driver_.last_error_detail(transfer_id)),
                    file_name_of(snapshot->path)});
       mark_failed(op.error());
       return fail(op.error());
@@ -1034,7 +1034,7 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
       return std::optional<Hash256>{std::nullopt};
     }
     if (*op == GameOpState::Failed) {
-      std::string detail = driver_.last_error_detail();
+      std::string detail = driver_.last_error_detail(transfer_id);
       if (detail.empty()) {
         detail = "lua_reported_failure";
       }
@@ -1165,10 +1165,9 @@ void GameSaveProvider::release_snapshot(std::uint64_t transfer_id) noexcept {
     removed->host_verify_job->cancelled.store(true, std::memory_order_release);
   }
   if (removed->snapshot != nullptr) {
-    // resync_debug: a capture that failed or never finished leaves its file as evidence.
-    const bool unfinished =
-        removed->stage == CaptureStage::Saving || removed->stage == CaptureStage::Hashing;
-    if (cfg_.keep_snapshot_on_failure && (removed->failed || unfinished)) {
+    // resync_debug: keep the file unless the attempt finished successfully (host load verified).
+    const bool completed = removed->stage == CaptureStage::HostVerifying && removed->verify_logged;
+    if (cfg_.keep_snapshot_on_failure && !completed) {
       say("resync provider: kept snapshot tid=" + std::to_string(transfer_id) +
           " stage=" + stage_name(removed->stage) + " path=" +
           sanitize_log_detail(file_name_of(removed->snapshot->path)) + " (resync_debug)");
@@ -1248,6 +1247,7 @@ Result<void> SaveBridgeChannel::start_save(const SaveRequest& req) {
   };
   ++stats_.saves_started;
   last_error_detail_.clear();
+  last_error_tid_ = 0;
   return {};
 }
 
@@ -1293,6 +1293,7 @@ Result<void> SaveBridgeChannel::start_load(const LoadRequest& req) {
   };
   ++stats_.loads_started;
   last_error_detail_.clear();
+  last_error_tid_ = 0;
   return {};
 }
 
@@ -1519,6 +1520,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
           last_error_detail_ = "world_mismatch";
+          last_error_tid_ = active_load_->transfer_id;
           return "ERR:world_mismatch";
         }
       }
@@ -1530,6 +1532,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
           last_error_detail_ = "engine_world_mismatch";
+          last_error_tid_ = active_load_->transfer_id;
           return "ERR:engine_world_mismatch";
         }
       }
@@ -1591,6 +1594,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
             active_save_->state = GameOpState::Failed;
             ++stats_.saves_failed;
             last_error_detail_.assign(detail);
+            last_error_tid_ = *tid;
           }
         }
         return "OK";
@@ -1607,6 +1611,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
           last_error_detail_.assign(detail);
+          last_error_tid_ = *tid;
         }
         return "OK";
       }
@@ -1627,6 +1632,11 @@ SaveBridgeStats SaveBridgeChannel::stats() const noexcept {
 std::uint64_t SaveBridgeChannel::lua_generation() const noexcept {
   const std::lock_guard lock(mutex_);
   return lua_generation_;
+}
+
+std::string SaveBridgeChannel::last_error_detail(std::uint64_t transfer_id) const {
+  const std::lock_guard lock(mutex_);
+  return last_error_tid_ == transfer_id ? last_error_detail_ : std::string();
 }
 
 std::string SaveBridgeChannel::last_error_detail() const {

@@ -127,4 +127,6 @@ MF3RESYNC save reported tid=<tid> ok=<1|0> reply=<odpowiedź mostka> [detail=<te
 
 ### 5.3. `resync_debug=1`
 
-Przy `resync_debug=1` (klucz `config.txt`, poza `resync.force_desync` z D-75) snapshot, którego przechwycenie zawiodło lub się nie skończyło (etap `saving`/`hashing` przy zwolnieniu), NIE jest usuwany: plik `mf3_resync_<pid>_<tid>.sav` zostaje w folderze zapisów jako dowód, a log ma linię `kept snapshot`. Bez klucza zachowanie bez zmian (plik usuwany przy `release_snapshot`).
+Przy `resync_debug=1` (klucz `config.txt`, poza `resync.force_desync` z D-75) snapshot zwalniany (`release_snapshot`) bez udanego zakończenia próby (host nie zakończył wczytania z weryfikacją hasha: porażka przechwytywania, hashowania, `open_reader`/kompresora w pętli transferu, przerwanie) NIE jest usuwany: plik `mf3_resync_<pid>_<tid>.sav` zostaje w folderze zapisów jako dowód, a log ma linię `kept snapshot` (`stage=` saving/hashing/ready/host_loading/host_verifying/failed). Bez klucza i po udanej próbie plik jest usuwany jak dawniej.
+
+Szczegół błędu z Lua (`detail=`) jest przypisany do `transfer_id`, którego dotyczył; porażka innego transferu nie dostaje cudzego tekstu (`IGameSaveDriver::last_error_detail(tid)`).

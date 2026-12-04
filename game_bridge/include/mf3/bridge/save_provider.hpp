@@ -137,7 +137,9 @@ class IGameSaveDriver {
 
   // Detail text of the last failed save/load reported by the game side ("" if none). Diagnostics
   // only.
-  [[nodiscard]] virtual std::string last_error_detail() const { return {}; }
+  [[nodiscard]] virtual std::string last_error_detail(std::uint64_t /*transfer_id*/) const {
+    return {};
+  }
 };
 
 struct SaveProviderConfig {
@@ -305,7 +307,10 @@ class SaveBridgeChannel final : public IGameSaveDriver {
  public:
   [[nodiscard]] SaveBridgeStats stats() const noexcept;
   [[nodiscard]] std::uint64_t lua_generation() const noexcept;
-  [[nodiscard]] std::string last_error_detail() const override;
+  // Detail of the last failure, whatever transfer it belonged to (tests, status).
+  [[nodiscard]] std::string last_error_detail() const;
+  // Detail only if the last failure belonged to `transfer_id`, else "" (no stale text).
+  [[nodiscard]] std::string last_error_detail(std::uint64_t transfer_id) const override;
 
  private:
   struct PendingSave {
@@ -341,6 +346,7 @@ class SaveBridgeChannel final : public IGameSaveDriver {
   std::optional<std::pair<std::uint64_t, WorldStateProof>> last_saved_world_;
   std::optional<WorldStateProof> last_loaded_world_;
   std::string last_error_detail_;
+  std::uint64_t last_error_tid_ = 0;
   SaveBridgeStats stats_;
 };
 
