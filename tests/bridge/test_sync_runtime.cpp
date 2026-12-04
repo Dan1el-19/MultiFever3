@@ -2,12 +2,20 @@
 // fake original Add, a fake game counter. Loopback (one instance) and host + join over the
 // in-memory network (the in-game test of two instances, minus the game).
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <random>
 #include <string>
+#include <thread>
 
+#include "../support/sha256_portable.hpp"
 #include "fake_add.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
+#include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 #include "mf3/core/cmd/api_cmd.hpp"
 #include "mf3/net/memory_transport.hpp"
@@ -23,9 +31,22 @@ std::uint32_t current_thread() noexcept { return g_thread; }
 
 struct Env final : ISyncEnv {
   std::optional<std::int64_t> counter = 1000;
+  std::optional<std::int64_t> ticks;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool has_update_calls = false;
   std::vector<std::string> lines;
   std::uint64_t nonce = 0;
   std::optional<std::int64_t> update_count() noexcept override { return counter; }
+  WorldSnapshot world_snapshot() noexcept override {
+    return WorldSnapshot{
+        .update_count = counter,
+        .tick_count = ticks,
+        .world_entity = world_entity,
+        .update_calls = update_calls,
+        .has_update_calls = has_update_calls,
+    };
+  }
   void log(std::string_view line) noexcept override { lines.emplace_back(line); }
   void world_nonce(std::uint64_t n) noexcept override { nonce = n; }
 
@@ -342,6 +363,513 @@ TEST_CASE("two instances: a command only one side can run ends as a detected des
   CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
 }
 
+namespace {
+
+struct ResyncTempDir {
+  std::filesystem::path path;
+  explicit ResyncTempDir(const char* tag) {
+    static std::atomic<std::uint64_t> seq{0};
+    // Another test process (ctest -j) must not use the same directory.
+    static const std::uint64_t process_token = std::random_device{}();
+    path = std::filesystem::temp_directory_path() /
+           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + std::to_string(process_token) +
+            "_" + std::to_string(++seq));
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directories(path);
+  }
+  ~ResyncTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+struct LuaSaveLoop {
+  SaveBridgeChannel& ch;
+  std::filesystem::path save_dir;
+  std::optional<std::int64_t>& counter;
+  std::int64_t& saved_u;
+  std::uint64_t gen = 0;
+
+  void poll() {
+    if (gen == 0) {
+      const auto hello = ch.handle_ipc("resync.hello");
+      if (hello.starts_with("OK:")) {
+        gen = std::stoull(hello.substr(3));
+      }
+      return;
+    }
+    const auto reply = ch.handle_ipc("resync.poll:" + std::to_string(gen));
+    if (reply.starts_with("SAVE:")) {
+      const std::size_t p1 = reply.find(':', 5);
+      const std::string tid = reply.substr(5, p1 - 5);
+      const std::string name = reply.substr(p1 + 1);
+      {
+        std::ofstream out(save_dir / (name + ".sav"), std::ios::binary | std::ios::trunc);
+        const std::string payload(4096, 'R');
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+      }
+      saved_u = counter.value_or(0);
+      if (counter) *counter += 50;
+      CHECK(ch.handle_ipc("resync.done:" + tid + ":save:ok:0:" + std::to_string(saved_u) + ":" +
+                          std::to_string(saved_u)) == "OK");
+    } else if (reply.starts_with("LOAD:")) {
+      const std::size_t p1 = reply.find(':', 5);
+      const std::size_t p2 = reply.find(':', p1 + 1);
+      const std::size_t p3 = reply.find(':', p2 + 1);
+      const std::string tid = reply.substr(5, p1 - 5);
+      const std::string nonce = reply.substr(p3 + 1);
+      // Reloading the saved world rewinds the engine counter back to `saved_u`.
+      counter = saved_u;
+      CHECK(ch.handle_ipc("resync.load_begin:" + tid + ":" + nonce + ":" + std::to_string(gen)) ==
+            "OK");
+      const auto hello2 = ch.handle_ipc("resync.hello");
+      REQUIRE(hello2.starts_with("OK:"));
+      const std::size_t c1 = hello2.find(':', 3);
+      REQUIRE(c1 != std::string::npos);
+      gen = std::stoull(hello2.substr(3, c1 - 3));
+      CHECK(ch.handle_ipc("resync.loaded:" + tid + ":" + nonce + ":" + std::to_string(gen) +
+                          ":0:" + std::to_string(saved_u) + ":" + std::to_string(saved_u)) == "OK");
+    }
+  }
+};
+
+struct ResyncPair {
+  mf3::net::InMemoryNetwork net;
+  ResyncTempDir host_dir{"host"};
+  ResyncTempDir join_dir{"join"};
+  mf3::test::PortableSha256 sha;
+  SaveBridgeChannel host_ch;
+  SaveBridgeChannel join_ch;
+  std::unique_ptr<GameSaveProvider> host_provider;
+  std::unique_ptr<GameSaveProvider> join_provider;
+  std::unique_ptr<Instance> host;
+  std::unique_ptr<Instance> join;
+  std::int64_t saved_u = 1000;
+  std::unique_ptr<LuaSaveLoop> host_lua;
+  std::unique_ptr<LuaSaveLoop> join_lua;
+
+  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true) {
+    SaveProviderConfig hc;
+    hc.save_dir = host_dir.path;
+    hc.process_id = 101;
+    host_provider = std::make_unique<GameSaveProvider>(sha, host_ch, std::move(hc));
+
+    SaveProviderConfig jc;
+    jc.save_dir = join_dir.path;
+    jc.process_id = 202;
+    join_provider = std::make_unique<GameSaveProvider>(sha, join_ch, std::move(jc));
+
+    auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+    SyncOptions h;
+    h.mode = mf3::bridge::SyncMode::Host;
+    h.intercept = true;
+    h.sum_interval_ticks = 2;
+    h.save_provider = host_provider.get();
+    h.resync_sha256 = &sha;
+    h.save_bridge_channel = &host_ch;
+    h.auto_resync_on_desync = auto_resync;
+    h.manual_resync_cooldown_ms = cooldown_ms;
+    h.prepared_stream = std::move(hs);
+
+    SyncOptions j;
+    j.mode = mf3::bridge::SyncMode::Join;
+    j.intercept = true;
+    j.sum_interval_ticks = 2;
+    j.save_provider = join_provider.get();
+    j.resync_sha256 = &sha;
+    j.save_bridge_channel = &join_ch;
+    j.prepared_stream = std::move(cs);
+
+    host = std::make_unique<Instance>(std::move(h));
+    join = std::make_unique<Instance>(std::move(j));
+    join->env.counter = 5000;
+    host_lua = std::make_unique<LuaSaveLoop>(
+        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u});
+    join_lua = std::make_unique<LuaSaveLoop>(
+        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u});
+  }
+
+  void run(int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(20);
+      const auto now = net.now_ms();
+      if (host->env.counter) ++*host->env.counter;
+      if (join->env.counter) ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+      host_lua->poll();
+      join_lua->poll();
+      if (host->runtime->host() != nullptr && host->runtime->host()->resync_in_progress()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("two instances: manual resync.trigger completes full-save reload across counter rewind",
+          "[runtime][pair][resync]") {
+  ResyncPair pair(/*cooldown_ms=*/5000);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.host->env.nonce == 1);
+  REQUIRE(pair.join->env.nonce == 1);
+  const auto tick_before = *pair.host->runtime->status().last_tick;
+
+  // Client cannot initiate manual resync.
+  CHECK(pair.join_ch.handle_ipc("resync.trigger:join_try") == "ERR:not_host");
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:manual_test") == "OK:queued");
+  // Duplicate manual trigger while queued is rejected cleanly.
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:dup") == "ERR:already_queued");
+
+  pair.run(120);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(pair.host->env.logged("world changed"));
+  CHECK_FALSE(pair.join->env.logged("world changed"));
+  CHECK(pair.host->env.logged("host resync COMPLETED"));
+  CHECK(pair.join->env.logged("client resync COMPLETED"));
+
+  // World nonces updated identically to new post-resync nonce > 1, and simulation stepped past.
+  CHECK(pair.host->env.nonce > 1);
+  CHECK(pair.host->env.nonce == pair.join->env.nonce);
+  CHECK(*pair.host->runtime->status().last_tick > tick_before);
+  CHECK(*pair.join->runtime->status().last_tick > tick_before);
+  CHECK(pair.host->runtime->resync_status().find("completed=1") != std::string::npos);
+
+  // Cooldown rejects an immediate repeat trigger, then allows after 5s elapses.
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:too_soon") == "ERR:cooldown");
+  pair.run(260);  // > 5000ms
+  CHECK(pair.host_ch.handle_ipc("resync.trigger:after_cooldown") == "OK:queued");
+}
+
+TEST_CASE("two instances: resync.force_desync triggers automatic resync and resumes running",
+          "[runtime][pair][resync]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+
+  CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
+  pair.run(120);
+
+  CHECK(pair.host->env.logged("DESYNC"));
+  CHECK(pair.host->env.logged("host resync COMPLETED"));
+  CHECK(pair.join->env.logged("client resync COMPLETED"));
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.nonce > 1);
+  CHECK(pair.host->env.nonce == pair.join->env.nonce);
+}
+
+TEST_CASE("resync controls stay disabled when save_provider is absent (off-flag guard)",
+          "[runtime][resync]") {
+  Pair pair(/*intercept=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+
+  CHECK(pair.host->runtime->request_manual_resync("test") == "ERR:no_save_provider");
+  CHECK(pair.host->runtime->resync_status().find("provider=0") != std::string::npos);
+
+  // Without save_provider, forcing a desync halts cleanly instead of resyncing.
+  CHECK(pair.host->runtime->request_force_desync() == "OK:armed");
+  pair.run(80);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK_FALSE(pair.host->env.logged("resync STARTED"));
+}
+
+TEST_CASE("two instances: sync_intercept=1 routes pause and speed to Lua on identical ticks",
+          "[runtime][pair][sim_control]") {
+  mf3::net::InMemoryNetwork net;
+  auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = true;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(hs);
+
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = true;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(cs);
+
+  Instance host(std::move(h));
+  Instance join(std::move(j));
+
+  const auto pump_both = [&](int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host.env.counter) ++*host.env.counter;
+      if (join.env.counter) ++*join.env.counter;
+      host.runtime->pump(now);
+      join.runtime->pump(now);
+    }
+  };
+  const auto drain_gui_jobs = [](LuaBridge& b) {
+    std::vector<mf3::sync::ReplayJob> out;
+    while (auto job = b.poll_replay("gui")) {
+      out.push_back(*job);
+      CHECK(b.ack_replay(job->job_id, true));
+    }
+    return out;
+  };
+
+  pump_both(40);
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  REQUIRE(join.runtime->status().state == RuntimeState::Running);
+
+  // Initial tick 0 sets {paused=false, speed=1} -> GameSetSpeed(1) delivered identically to both.
+  auto host_init = drain_gui_jobs(host_bridge);
+  auto join_init = drain_gui_jobs(join_bridge);
+  REQUIRE(host_init.size() == 1);
+  REQUIRE(join_init.size() == 1);
+  CHECK(host_init[0].tick == 0);
+  CHECK(join_init[0].tick == 0);
+  CHECK(host_init[0].cmd_data == mf3::core::encode_game_set_speed_cmd(1));
+  CHECK(join_init[0].cmd_data == mf3::core::encode_game_set_speed_cmd(1));
+
+  // Client presses Pause (speedup=0): suppressed locally, executed via lockstep at same tick on
+  // both.
+  FakeCall& pause = join.add(kGameSetSpeedType, 0);
+  const std::int32_t zero = 0;
+  std::memcpy(pause.data.data(), &zero, sizeof zero);
+  CHECK(join.runtime->on_add(pause.call()) == Verdict::Suppress);
+  pump_both(60);
+
+  CHECK(host.runtime->clock().paused());
+  CHECK(join.runtime->clock().paused());
+  auto host_pause = drain_gui_jobs(host_bridge);
+  auto join_pause = drain_gui_jobs(join_bridge);
+  REQUIRE(host_pause.size() == 1);
+  REQUIRE(join_pause.size() == 1);
+  CHECK(host_pause[0].tick == join_pause[0].tick);
+  CHECK(host_pause[0].cmd_data == mf3::core::encode_game_set_speed_cmd(0));
+  CHECK(join_pause[0].cmd_data == mf3::core::encode_game_set_speed_cmd(0));
+
+  // While paused, client selects 4x speed: unpause must still reach "gui" even as paused_ flips
+  // false!
+  FakeCall& speed4 = join.add(kGameSetSpeedType, 0);
+  const std::int32_t four = 4;
+  std::memcpy(speed4.data.data(), &four, sizeof four);
+  CHECK(join.runtime->on_add(speed4.call()) == Verdict::Suppress);
+  pump_both(60);
+
+  CHECK_FALSE(host.runtime->clock().paused());
+  CHECK_FALSE(join.runtime->clock().paused());
+  CHECK(host.runtime->clock().speed() == 4);
+  CHECK(join.runtime->clock().speed() == 4);
+  auto host_speed = drain_gui_jobs(host_bridge);
+  auto join_speed = drain_gui_jobs(join_bridge);
+  REQUIRE(host_speed.size() == 1);
+  REQUIRE(join_speed.size() == 1);
+  CHECK(host_speed[0].tick == join_speed[0].tick);
+  CHECK(host_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
+  CHECK(join_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
+}
+
+TEST_CASE("shadow mode (sync_intercept=0) does not enqueue GameSetSpeed to LuaBridge",
+          "[runtime][pair][sim_control]") {
+  mf3::net::InMemoryNetwork net;
+  auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = false;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(hs);
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = false;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(cs);
+
+  Instance host(std::move(h));
+  Instance join(std::move(j));
+  for (int s = 0; s < 40; ++s) {
+    net.advance_by(50);
+    const auto now = net.now_ms();
+    if (host.env.counter) ++*host.env.counter;
+    if (join.env.counter) ++*join.env.counter;
+    host.runtime->pump(now);
+    join.runtime->pump(now);
+  }
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(host.runtime->clock().apply_sim_state());
+  CHECK_FALSE(join.runtime->clock().apply_sim_state());
+  CHECK(host_bridge.stats().enqueued == 0);
+  CHECK(join_bridge.stats().enqueued == 0);
+}
+
+TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[runtime][exit]") {
+  SyncOptions opts;
+  opts.mode = mf3::bridge::SyncMode::Host;
+  opts.port = 0;
+  opts.world_gone_timeout_ms = 500;
+  Instance game(std::move(opts));
+  game.env.has_update_calls = true;
+  game.env.update_calls = 10;
+
+  mf3::sync::TimeMs now = 0;
+  for (int i = 0; i < 4; ++i) {
+    now += 50;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  REQUIRE(game.runtime->status().state == RuntimeState::Connecting);
+
+  // Heartbeat stalls (menu loaded -> GameScriptSystem::Update no longer ticks).
+  for (int i = 0; i < 15; ++i) {
+    now += 50;
+    game.runtime->pump(now);
+  }
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.logged("heartbeat_timeout"));
+  FakeCall c(52);
+  CHECK(game.runtime->on_add(c.call()) == Verdict::PassToGame);
+}
+
+TEST_CASE("menu exit during Running on 2-peer session discards deferred cmds without UAF",
+          "[runtime][pair][exit]") {
+  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  pair.host->env.has_update_calls = true;
+  pair.host->env.update_calls = 1;
+
+  for (int s = 0; s < 60; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    ++*pair.host->env.counter;
+    ++*pair.join->env.counter;
+    ++pair.host->env.update_calls;
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  const auto running_tick = pair.host->runtime->status().last_tick;
+  REQUIRE(running_tick.has_value());
+
+  // Host queues a command right before player exits to main menu.
+  FakeCall& build = pair.host->add(52);
+  REQUIRE(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
+  REQUIRE(pair.host->runtime->status().pending == 1);
+
+  // Simulate main menu: update_calls stops advancing and counter becomes unreadable for > 3s.
+  pair.host->env.counter = std::nullopt;
+  for (int s = 0; s < 80; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.host->runtime->status().last_tick == running_tick);
+  // Critical safety invariant: deferred command on unloaded world is discarded, NOT released.
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.host->runtime->status().deferred.discarded == 1);
+  CHECK(pair.host->env.logged("discarded (world unloaded)"));
+  // Join peer sees disconnect cleanly and returns to single-player passthrough.
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("host connection lost"));
+}
+
+TEST_CASE("explicit cmd.world_exit ends session immediately without running deferred cmds",
+          "[runtime][exit]") {
+  LuaBridge bridge;
+  auto opts = loopback();
+  opts.lua_bridge = &bridge;
+  opts.world_gone_timeout_ms = 0;  // timeout disabled: only explicit signal triggers exit
+  Instance game(std::move(opts));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 10);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+
+  FakeCall& build = game.add(52);
+  REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
+  REQUIRE(bridge.handle_ipc("cmd.world_exit", 1) == "OK");
+
+  now += 50;
+  game.runtime->pump(now);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.original.calls.empty());
+  CHECK(game.env.logged("explicit_exit"));
+}
+
+TEST_CASE("paused game with advancing update_calls does not false-trigger world exit",
+          "[runtime][pause][exit]") {
+  auto opts = loopback();
+  opts.world_gone_timeout_ms = 500;
+  Instance game(std::move(opts));
+  game.env.has_update_calls = true;
+  game.env.update_calls = 1;
+  game.env.ticks = 1000;
+  mf3::sync::TimeMs now = 0;
+  for (int s = 0; s < 10; ++s) {
+    now += 50;
+    ++*game.env.counter;
+    ++*game.env.ticks;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  REQUIRE(game.runtime->host()->set_pause(true).has_value());
+
+  // Pump for 3000 ms (> 500 ms timeout) while paused: updateCount stands, update_calls & ticks
+  // grow.
+  for (int s = 0; s < 60; ++s) {
+    now += 50;
+    ++*game.env.ticks;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  CHECK(game.runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("frozen counter with stalled update_calls (menu without unloading memory) triggers exit",
+          "[runtime][pair][exit]") {
+  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  pair.host->env.has_update_calls = true;
+  pair.host->env.update_calls = 1;
+  for (int s = 0; s < 60; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    ++*pair.host->env.counter;
+    ++*pair.join->env.counter;
+    ++pair.host->env.update_calls;
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+
+  // Stop update_calls while leaving counter readable at its last value.
+  for (int s = 0; s < 70; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.host->env.logged("heartbeat_timeout"));
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("host connection lost"));
+}
+
 TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via LuaBridge",
           "[runtime][pair][lua_bridge]") {
   mf3::net::InMemoryNetwork net;
@@ -398,7 +926,21 @@ TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via L
   CHECK(host->original.calls.size() == 1);
   CHECK(join->original.calls.empty());
 
-  const auto job = join_bridge.poll_replay("sim");
+  // The session start also queues a GameSetSpeed job (lockstep pause/speed): acknowledge it and
+  // look for the build.
+  std::optional<mf3::sync::ReplayJob> job;
+  int other_acked = 0;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    auto next = join_bridge.poll_replay("sim");
+    if (!next) next = join_bridge.poll_replay("gui");
+    if (!next) break;
+    if (next->cmd_type_id == 52) {
+      job = std::move(next);
+      break;
+    }
+    CHECK(join_bridge.ack_replay(next->job_id, true));
+    ++other_acked;
+  }
   REQUIRE(job.has_value());
   CHECK(job->cmd_type_id == 52);
   CHECK(job->cmd_data == proposal_payload);
@@ -409,5 +951,5 @@ TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via L
   CHECK(join->runtime->status().state == RuntimeState::Running);
   CHECK(join->runtime->hybrid_executor().remote_enqueued() == 1);
   CHECK(join->runtime->hybrid_executor().remote_refused() == 0);
-  CHECK(join_bridge.stats().replayed_ok == 1);
+  CHECK(join_bridge.stats().replayed_ok == static_cast<std::uint64_t>(1 + other_acked));
 }

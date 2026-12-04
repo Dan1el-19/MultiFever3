@@ -1,0 +1,206 @@
+{
+  "id": "A2",
+  "group": "A",
+  "instances": 1,
+  "title": "Sonda licznika w GameTimeChanged (PR 32), prędkości, pauza, ponowne wczytanie",
+  "description": "probes_alloc_gametime.md, sonda B: 60 s 1x, 20 s 2x, 20 s 4x, pauza 30 s, ponowne wczytanie tego samego zapisu w tym samym procesie, 60 s. Zamiast wyjścia do menu sterownik wczytuje zapis ponownie (nie znamy jeszcze funkcji wyjścia do menu).",
+  "needs": [
+    "build z PR 32 (probe_gametime)",
+    "zapis testowy (kopia) w -Save"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 180,
+  "slots": [
+    {
+      "config": [
+        "probe_gametime=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "mark",
+          "label": "1x_60s"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "mark",
+          "label": "2x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "mark",
+          "label": "4x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "mark",
+          "label": "pauza_30s"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "mark",
+          "label": "ponowne_wczytanie"
+        },
+        {
+          "op": "reload_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "wait_sec",
+          "sec": 12
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "A2.active",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "gametime probe ACTIVE",
+      "title": "sonda licznika aktywna"
+    },
+    {
+      "id": "A2.disabled",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "gametime probe DISABLED",
+      "max": 0,
+      "title": "sonda nie wyłączona"
+    },
+    {
+      "id": "A2.hook",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "gametime hook n=",
+      "title": "linie hooka GameTimeChanged"
+    },
+    {
+      "id": "A2.summary",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "gametime probe GameTimeChanged: calls=",
+      "title": "podsumowania co 10 s"
+    },
+    {
+      "id": "A2.rate",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "rate_per_s=",
+      "level": "info",
+      "title": "częstość wywołań (rate_per_s)"
+    },
+    {
+      "id": "A2.minus",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "hook minus last Update",
+      "level": "info",
+      "title": "rozkład: licznik w hooku minus ostatni Update"
+    },
+    {
+      "id": "A2.before",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "last hook before an Update minus that Update",
+      "level": "info",
+      "title": "ostatni hook przed Update minus ten Update"
+    },
+    {
+      "id": "A2.engine",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "engine in the hook equals the Update's",
+      "level": "info",
+      "title": "czy engine z CGameTime (+8) to ten sam wskaźnik"
+    },
+    {
+      "id": "A2.engine_changed",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "engine read in GameTimeChanged changed",
+      "level": "info",
+      "title": "zmiana engine po ponownym wczytaniu"
+    },
+    {
+      "id": "A2.pause",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "ticks_grew_while_updates_stood=",
+      "level": "info",
+      "title": "tickCount w pauzie"
+    },
+    {
+      "id": "A2.speed",
+      "type": "driver",
+      "ev": "SPEED",
+      "match": "ok=true",
+      "level": "warn",
+      "min": 5,
+      "title": "zmiany prędkości wykonane (sterownik)"
+    },
+    {
+      "id": "A2.reload",
+      "type": "driver",
+      "ev": "LOAD",
+      "match": "ok=true",
+      "level": "warn",
+      "min": 2,
+      "title": "drugie wczytanie w tym samym procesie"
+    }
+  ],
+  "manual": [
+    "Interpretacja liczb wg tabeli 'Jak czytać' w probes_alloc_gametime.md (rozkład hook-minus-Update, wątki, engine). Sterownik tylko zbiera linie."
+  ]
+}

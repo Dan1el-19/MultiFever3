@@ -9,6 +9,8 @@ cd <repo>
 
 Jeśli polityka wykonywania blokuje skrypt: `powershell -ExecutionPolicy Bypass -File .\tools\mf3_dev.ps1 <polecenie> ...`.
 
+Automatyczne scenariusze (start do zapisu bez klikania, PASS/FAIL, 2 instancje) działają na tym narzędziu: `tools/mf3_auto.ps1`, opis w `docs/testing/AUTOMATION.md`.
+
 ## Zasady bezpieczeństwa
 
 - `-GameDir` (domyślnie `C:\GOG Games\Transport Fever 3`) musi zawierać `TransportFever3.exe`, inaczej skrypt odmawia. Dotyka tylko: `version.dll` i `mf3_bridge.dll` w `-GameDir`, `mf3\`, `mods\<nazwa moda>` i `crash_dump\stdout.txt` w `-UserDataDir` (domyślnie `%APPDATA%\Transport Fever 3`) oraz plików wskazanych jawnie (`-File`, `-OutDir`). Innych instalacji (np. `F:\`) nie ruszaj: nie podawaj ich w `-GameDir`.

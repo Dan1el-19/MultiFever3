@@ -92,6 +92,11 @@ local function make_fake_bridge()
       return "OK"
     end
 
+    if body == "cmd.world_exit" then
+      state.world_exit_count = (state.world_exit_count or 0) + 1
+      return "OK"
+    end
+
     local role = body:match("^cmd%.poll:([a-z]+)$")
     if role then
       if role == "gui" and not state.paused then
@@ -409,6 +414,32 @@ return function(t)
     eq(replayer.replayed_fail, 0)
   end)
 
+  test("mf3_native exposes trigger_resync, resync_status, and force_desync over framed IPC", function()
+    local replies = { "OK:queued", "OK:queued", "OK:state=running", "OK:armed" }
+    local sent = {}
+    local idx = 0
+    local client = mf3_native.with_transport(function(raw)
+      local len_s, body = raw:match("^__MF3_IPC_v1__:(%d+):(.*)$")
+      assert(len_s and tonumber(len_s) == #body)
+      sent[#sent + 1] = body
+      idx = idx + 1
+      return replies[idx]
+    end)
+    local ok1, r1 = client.trigger_resync()
+    eq(ok1, true)
+    eq(r1, "queued")
+    local ok2, r2 = client.trigger_resync("console")
+    eq(ok2, true)
+    eq(r2, "queued")
+    local st, serr = client.resync_status()
+    eq(st, "state=running")
+    eq(serr, nil)
+    local fd, ferr = client.force_desync()
+    eq(fd, true)
+    eq(ferr, "armed")
+    t.deep_eq(sent, { "resync.trigger", "resync.trigger:console", "resync.status", "resync.force_desync" })
+  end)
+
   test("mf3_replay retries transient ack failures and drops terminal ERR:timed_out cleanly", function()
     local api = make_tf3_like_api()
     local bridge_state, base_transport, enqueue = make_fake_bridge()
@@ -553,6 +584,42 @@ return function(t)
     eq(bridge_state.replay_scope_depth, 0)
     eq(native.in_replay_scope(), false)
     eq(replayer.replayed_fail, 1)
+  end)
+
+  test("mf3_replay executes C++-encoded GameSetSpeed(4) payload on gui role under ReplayScope", function()
+    local api = make_tf3_like_api()
+    local bridge_state, transport, enqueue = make_fake_bridge()
+    bridge_state.paused = true
+    local native = mf3_native.with_transport(transport)
+    local replayer = assert(mf3_replay.new({
+      wire = wire, schema = schema, codec = codec, native = native,
+    }))
+
+    -- Exact payload from C++ mf3::core::encode_game_set_speed_cmd(4).
+    local cpp_bytes = assert(mf3_native.hex_decode("0211000400000000000000"))
+    enqueue(17, cpp_bytes)
+    local n, err = replayer.pump(api, "gui")
+    eq(err, nil)
+    eq(n, 1)
+    eq(#api.sent, 1)
+    eq(api.sent[1].__cmd, "GameSetSpeed")
+    eq(api.sent[1].args[1], 4)
+    eq(bridge_state.acks[1].status, "ok")
+    eq(bridge_state.replay_scope_depth, 0)
+  end)
+
+  test("mf3_native.notify_world_exit sends cmd.world_exit and handles absent IPC", function()
+    local bridge_state, transport = make_fake_bridge()
+    local native = mf3_native.with_transport(transport)
+    local ok, err = native.notify_world_exit()
+    eq(ok, true)
+    eq(err, nil)
+    eq(bridge_state.world_exit_count, 1)
+
+    local offline = mf3_native.with_transport(function() return nil end)
+    local ok2, err2 = offline.notify_world_exit()
+    eq(ok2, false)
+    eq(err2, "bridge_absent")
   end)
 end
 

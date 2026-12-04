@@ -1,0 +1,103 @@
+{
+  "id": "A3",
+  "group": "A",
+  "instances": 1,
+  "title": "Wyjście ze świata zamyka sesję i port (PR 29), host bez drugiej instancji",
+  "description": "Plan A3 z przeglądu PR 29/30/31/33. Zmiana świata wywołana ponownym wczytaniem zapisu (reload_save) zamiast wyjścia do menu.",
+  "needs": [
+    "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
+    "zapis testowy (kopia) w -Save"
+  ],
+  "timeoutSec": 600,
+  "stallSec": 180,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "mark",
+          "label": "zmiana_swiata_1"
+        },
+        {
+          "op": "reload_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 12
+        },
+        {
+          "op": "mark",
+          "label": "zmiana_swiata_2"
+        },
+        {
+          "op": "reload_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "A3.listening",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: host listening on port",
+      "min": 2,
+      "title": "host nasłuchuje w każdym wczytanym świecie"
+    },
+    {
+      "id": "A3.stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: world changed or exited",
+      "min": 1,
+      "title": "sesja zamknięta po zmianie świata"
+    },
+    {
+      "id": "A3.discarded",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "pending commands discarded \\(world unloaded\\)",
+      "level": "info",
+      "title": "komendy oczekujące odrzucone"
+    },
+    {
+      "id": "A3.port",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "(?i)(address already in use|adres.*zaj|WSAEADDRINUSE|10048)",
+      "max": 0,
+      "title": "port wolny po zamknięciu (brak błędu 'adres zajęty')",
+      "note": "tekst błędu to [HIPOTEZA]: brak trafień nie jest dowodem, gdy host nie startuje wcale; patrz A3.listening"
+    }
+  ],
+  "manual": [
+    "Wyjście do menu głównego przyciskiem: dodać krok call z funkcją znalezioną scenariuszem discover (discover.txt).",
+    "Znana awaria drugiego wczytania w jednym procesie jest naprawiana w PR 26: jeśli się powtórzy, zapisać i nie traktować jako błąd PR 29."
+  ]
+}

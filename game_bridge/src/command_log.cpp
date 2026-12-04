@@ -72,6 +72,7 @@ struct State {
   // touched: the simulation thread publishes it here at every update (-1: not readable).
   std::atomic<bool> publish_counter{false};
   std::atomic<std::int64_t> published_updates{-1};
+  std::atomic<std::int64_t> published_ticks{-1};
 
   // Reseeding. Atomics: written by the hooks (or the session), read by the writer.
   std::atomic<std::uint64_t> world_nonce{0};
@@ -245,8 +246,10 @@ void on_update(safetyhook::Context& context) noexcept {
     try {
       const auto counters = read_game_time(state);
       state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
+      state.published_ticks.store(counters ? counters->ticks : -1, std::memory_order_release);
     } catch (...) {  // NOLINT: the game goes on
       state.published_updates.store(-1, std::memory_order_release);
+      state.published_ticks.store(-1, std::memory_order_release);
     }
     SetLastError(publish_error);
   }
@@ -829,6 +832,7 @@ core::Result<GameTimeTargets> activate_game_time_counter(
       return stop(core::Errc::BadValue, "hook could not be enabled");
     }
     state.published_updates.store(-1);
+    state.published_ticks.store(-1);
     state.publish_counter.store(true);
     std::array<char, 200> line{};
     std::snprintf(line.data(), line.size(),
@@ -854,6 +858,27 @@ std::optional<std::int64_t> published_update_count() noexcept {
   const std::int64_t value = state->published_updates.load(std::memory_order_acquire);
   if (value < 0) return std::nullopt;
   return value;
+}
+
+PublishedWorldState published_world_state() noexcept {
+  PublishedWorldState out;
+  const State* state = g_state;
+  if (state == nullptr) {
+    return out;
+  }
+  out.update_calls = state->update_calls.load(std::memory_order_acquire);
+  if (!state->publish_counter.load(std::memory_order_acquire) ||
+      state->component_getter == nullptr) {
+    return out;
+  }
+  out.available = true;
+  const std::int64_t updates = state->published_updates.load(std::memory_order_acquire);
+  if (updates >= 0) out.update_count = updates;
+  const std::int64_t ticks = state->published_ticks.load(std::memory_order_acquire);
+  if (ticks >= 0) out.tick_count = ticks;
+  const std::int64_t entity = state->world_entity.load(std::memory_order_acquire);
+  if (entity >= 0) out.world_entity = entity;
+  return out;
 }
 
 void publish_update_count() noexcept {

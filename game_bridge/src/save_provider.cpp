@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1012,6 +1013,18 @@ std::optional<WorldStateProof> SaveBridgeChannel::saved_world_state(
   return std::nullopt;
 }
 
+void SaveBridgeChannel::set_control_handlers(ResyncControlHandlers handlers) noexcept {
+  const std::lock_guard lock(control_mutex_);
+  control_handlers_ = std::move(handlers);
+}
+
+// Waits for a handler that is running right now: the handlers capture the runtime, which is
+// destroyed after this returns.
+void SaveBridgeChannel::clear_control_handlers() noexcept {
+  const std::lock_guard lock(control_mutex_);
+  control_handlers_ = {};
+}
+
 std::optional<WorldStateProof> SaveBridgeChannel::last_loaded_world_state() const noexcept {
   const std::lock_guard lock(mutex_);
   return last_loaded_world_;
@@ -1023,6 +1036,43 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
     std::optional<std::int64_t> engine_update_count;
     if (body.starts_with("resync.loaded:") && cfg_.read_engine_update_count) {
       engine_update_count = cfg_.read_engine_update_count();
+    }
+
+    if (body == "resync.trigger" || body.starts_with("resync.trigger:")) {
+      std::string_view reason = "manual";
+      if (body.size() > 14) {
+        reason = body.substr(15);
+        if (reason.empty() || reason.size() > 64) {
+          return "ERR:bad_reason";
+        }
+        for (const unsigned char ch : reason) {
+          if (ch < 0x20 || ch > 0x7E) {
+            return "ERR:bad_reason";
+          }
+        }
+      }
+      // The handler runs under control_mutex_ (not mutex_): see clear_control_handlers().
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_trigger) {
+        return "ERR:no_sync_runtime";
+      }
+      return control_handlers_.on_trigger(reason);
+    }
+
+    if (body == "resync.status") {
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_status) {
+        return "ERR:no_sync_runtime";
+      }
+      return "OK:" + control_handlers_.on_status();
+    }
+
+    if (body == "resync.force_desync") {
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_force_desync) {
+        return "ERR:no_sync_runtime";
+      }
+      return control_handlers_.on_force_desync();
     }
 
     const std::lock_guard lock(mutex_);

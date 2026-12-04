@@ -1,0 +1,99 @@
+{
+  "id": "smoke",
+  "group": "S",
+  "instances": 1,
+  "title": "Test mechanizmu: start do zapisu, kroki, wyjście bez zapisu",
+  "description": "Sprawdza sam mechanizm automatyzacji: --script startuje sterownik, wczytuje zapis, odczytuje licznik, zmienia prędkość i zamyka grę.",
+  "needs": [
+    "zapis testowy (kopia) podany w -Save"
+  ],
+  "timeoutSec": 420,
+  "stallSec": 180,
+  "slots": [
+    {
+      "config": [],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "snapshot",
+          "label": "po_15s"
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 5
+        },
+        {
+          "op": "snapshot",
+          "label": "po_2x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 2
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "S1.load",
+      "type": "driver",
+      "ev": "LOAD",
+      "match": "ok=true",
+      "title": "wczytanie zapisu przez sterownik"
+    },
+    {
+      "id": "S1.ready",
+      "type": "driver",
+      "ev": "EVENT",
+      "match": "name=ready",
+      "title": "zdarzenie ready"
+    },
+    {
+      "id": "S1.counter",
+      "type": "driver",
+      "ev": "SNAP",
+      "match": "updateCount=\\d+",
+      "level": "warn",
+      "title": "licznik GameTime czytelny w stanie --script"
+    },
+    {
+      "id": "S1.speed",
+      "type": "driver",
+      "ev": "SPEED",
+      "match": "ok=true",
+      "level": "warn",
+      "min": 2,
+      "title": "zmiana prędkości przez api.cmd działa w stanie --script"
+    },
+    {
+      "id": "S1.quit",
+      "type": "driver",
+      "ev": "QUIT",
+      "title": "wyjście z gry przez app.quit(true)"
+    }
+  ],
+  "manual": []
+}

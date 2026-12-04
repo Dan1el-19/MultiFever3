@@ -76,3 +76,17 @@ TEST_CASE("hex_encode and hex_decode enforce even length, alphabet, and pre-allo
   CHECK(hex_decode("01020304", 3).error() == Errc::TooLarge);
   CHECK(hex_decode("010203", 3).has_value());
 }
+
+TEST_CASE("encode_game_set_speed_cmd emits canonical GameSetSpeed (type 17) payload",
+          "[core][api_cmd]") {
+  // Matches codec.encode(17, { speedup = ... }) in tests/lua/test_codec.lua.
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(0)) == "0211000000000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(1)) == "0211000100000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(2)) == "0211000200000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(4)) == "0211000400000000000000");
+
+  const auto header = parse_api_cmd_header(mf3::core::encode_game_set_speed_cmd(4));
+  REQUIRE(header.has_value());
+  CHECK(header->codec_version == kApiCmdCodecVersion);
+  CHECK(header->type_id == mf3::core::kGameSetSpeedCmdTypeId);
+}

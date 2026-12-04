@@ -7,6 +7,15 @@ SafetyHook 0.7.0   BSL-1.0                                                      
 Zydis 4.1.1        MIT                                                          https://github.com/zyantific/zydis
 Zycore 1.5.2       MIT (zależność Zydis)                                        https://github.com/zyantific/zycore-c
 
+MPFever (kod skopiowany lub adaptowany wg D-57)
+  Repozytorium: https://github.com/dkdknight/MPFever (stan sprawdzony 2026-12-04: HEAD a9e75db, 0.9.7)
+  Licencja: GPL-3.0-or-later dla wersji po 0.4.5 (LICENSE, README, NOTICE.txt); wersje do 0.4.5 włącznie: MIT.
+  Autorzy: arthur (dkdknight) i współtwórcy MPFever (SlikerDev, Steelworm i inni, lista w README MPFever).
+  Część kodu MPFever pochodzi z TPF3-MP (Julian Cooper, MIT): https://github.com/Juliansgith/Transport-Fever-3-Multiplayer-Mod
+  Stan: na dzień wpisu NIC jeszcze nie skopiowano (analiza: docs/re_notes/mpfever_blockers_40444.md).
+  Przy każdym skopiowanym fragmencie dopisać tu: plik MF3, plik i commit MPFever, zakres, zmiany; w nagłówku pliku MF3 ta sama informacja.
+  Kopiowany kod GPL wiąże repozytorium z GPL-3.0 (D-03, D-57).
+
 Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT).
 Pełne teksty licencji dołączane przy pierwszym użyciu zależności w kodzie.
 Poniżej: zależności linkowane do mf3_core / mf3_bridge.dll.
@@ -143,3 +152,12 @@ Attribution for TF3 engine constraints and capture design rules adapted in this 
 - Distinguishing construction tools (builder.proposalPrepareForApply) from
   street tools (builder.proposalCreate with errorState.critical check and 8 ms
   frame-budget / 1 s cooldown guard).
+Attribution for design ideas adopted in this branch:
+- Manual resync host-only / in-progress / cooldown guards adapted from MPFever
+  launcher manual resync handling.
+- Coalescing duplicate repeated simulation speed requests within a 1 second window
+  so rapid repeated UI speed button presses do not flood peers.
+Attribution for design patterns and TF3-specific safety rules adopted in this branch:
+- Suppressing world-exit timeout detection during active resync reloads so loading a
+  resync save does not tear down the multiplayer session.
+- Never releasing deferred CommandList::Add entries after world unload.

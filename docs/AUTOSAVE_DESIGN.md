@@ -1,0 +1,74 @@
+# Autozapis w sesji (`sync_intercept=1`): projekt
+
+Stan: 2026-12-04, projekt, nic nie zaimplementowane poza P0 (na gałęzi PR 24, nietestowane w grze). Decyzja właściciela (D-58): **autozapisu nie wyłączamy**; przy crashach gry traci się duży postęp. Znaczniki: **[STAT]**, **[GRA]**, **[ICH KOD]** (MPFever, `docs/re_notes/mpfever_blockers_40444.md`), **[HIPOTEZA]**.
+
+## 1. Fakty
+
+- Autozapis gry idzie przez `CommandList::Add` jako typ 13 `GameSave` (pola m.in. `fileName`, `isAutosave`, `isMapsave`; `docs/re_notes/missing_cmd_types_40444.md`). Wołany z wątku UI. `UI::CGameUI::AutoSave` asertuje `!IsCurrentlySaving()` **[STAT, MPFever]**.
+- Test w grze 2026-12-02 (PR 14, `sync_intercept=1`): typ 13 nie ma kodera, bramka go wstrzymywała bez końca, host się zawiesił (D-56). Przyczyna **[HIPOTEZA]**: wstrzymana komenda nigdy się nie kończy, UI zostaje w stanie "zapisuje".
+- Zapis dużego świata blokuje silnik zapisującej gry na 2,4-4 s (mały) do 12-16 s (duży) **[ICH KOD]**; w tym czasie ta gra nie odpowiada na nic.
+- Zapis zmienia świat gry, która zapisuje: obsługa zapisu usuwa puste komponenty `TerrainTileBrush` (MPFever NOP-uje to wywołanie) **[ICH KOD]**. Dwie gry zapisujące w różnych chwilach mają potem różne światy.
+- MPFever: autozapis gry wyłączony na czas sesji, zamiast niego **host** zapisuje co N minut (opcja gry, domyślnie 10) w pauzie wszystkich gier, pod `autosave_<świat>_MPFever 1`/`2` na zmianę, pomija zapis, gdy nic się nie zmieniło, czeka na odtwarzane budowy (do 10 s), na koniec robi ostatni zapis. Klienci nie zapisują. `launcher/Server.cs` 909-960 **[ICH KOD]**.
+
+## 2. Wymagania
+
+1. Autozapis działa w sesji z interwałem z opcji gracza (`autosaveIntervalMinutes`), bez parsowania plików ustawień (GOG ≠ Steam).
+2. Nie zawiesza gry i nie rozjeżdża światów.
+3. Każdy peer ma własną, świeżą kopię (awaria klienta albo hosta nie kasuje postępu).
+4. Nie nadpisuje zapisu, w którym się gra.
+5. Stall zapisu (do 16 s) nie kończy sesji timeoutem.
+
+## 3. Projekt
+
+### P0: typ 13 lokalnie (można od razu, bez nowych celów)
+
+- Bramka daje typowi 13 werdykt **`LocalPassThrough`**: komenda idzie natychmiast do oryginalnego `Add` (bez kodera, bez wstrzymania). Jest na gałęzi PR 24.
+- Dodatkowo: znacznik `local_save tick=<tick sieci> update_count=<n> auto=<0|1>` w `commands.log` i czarnej skrzynce, żeby korelować rozjazdy sum z zapisami (dane do decyzji, czy P1 jest potrzebny już w v1).
+- Stall: wątek sieciowy musi odpowiadać na `HEARTBEAT`/`PING` niezależnie od wątku UI (**sprawdzić w `game_bridge`, który wątek woła `poll()`**; kontrakt: `poll()` ≥ 20 Hz, `docs/SAVE_PROVIDER.md`). Jeśli `poll()` jest na wątku UI, zapis zatrzyma też sieć, a `idle_timeout_ms` musi być > 20 s w trybie testowym.
+- Ryzyko: zapis w dowolnej chwili zmienia świat jednej gry (`TerrainTileBrush`), więc sumy mogą się rozjechać; siatką jest resync v1.
+- NOP czyszczenia `TerrainTileBrush` rozwiązuje to dla zapisów ręcznych i P0; cel (kotwica: nazwa komponentu `TerrainTileBrush`/RTTI w obsłudze `GameSave`) wymaga Ghidry u Daniela. Do czasu NOP-a: zapis ręczny = ryzyko znane, nie blokujemy gracza.
+
+### P1: zapis zsynchronizowany na ticku T (cel v1)
+
+Idea: **wszyscy peerzy zapisują ten sam świat w tym samym ticku, równolegle**, każdy do własnego pliku. Czas całkowity = jeden zapis (nie zapis hosta + transfer), każdy ma kopię, a czyszczenie `TerrainTileBrush` wykonują wszyscy jednakowo na tym samym stanie, więc **światy nadal się zgadzają i NOP nie jest potrzebny dla autozapisu** **[HIPOTEZA, do sprawdzenia sumami]**.
+
+1. **Wyzwalacz = autozapis samej gry.** Gra woła `Add(GameSave, isAutosave=1)` wg własnego timera (interwał gracza). Bramka rozpoznaje to po typie 13 i polu `isAutosave` (czytanie jednego bajtu z danych komendy, jak `speedup` w `NativeCommandEncoder`).
+   - **Host**: żądanie = wyzwalacz. Komenda zostaje wstrzymana (D-42: `Command` + `std::function` + `weak_ptr<CmdProgress>` w magazynie) i **kończona jako zapis zsynchronizowany**: zwalniana w ticku T (patrz 3), albo zakończona bez zapisu, gdy 4. pominie zapis.
+   - **Klient**: żądanie autozapisu jest zgłaszane hostowi (`SAVE_REQ`) tylko informacyjnie; własna komenda klienta jest **kończona bez zapisu** (wynik pusty), bo zapisem steruje host. Zapis klienta wykona się w T przez most GUI (pkt 3).
+   - Interwał pochodzi więc z opcji hosta i nie wymaga czytania ustawień.
+2. **Planowanie.** Host wybiera `T = next_tick + input_delay_ticks + margines`, wstawia do `TICK_BUNDLE(T)` znacznik `save_now` (z nazwą pliku slotu), wstrzymuje emisję bundli po T aż do `SAVE_DONE` od wszystkich (barierą jest istniejący lockstep) i wraca do normalnej emisji. Duplikaty żądań w oknie `0,5 × interwał` są pomijane (odpowiedź `skip`).
+3. **Wykonanie na ticku T u każdego peera**: po wykonaniu komend ticku T i opróżnieniu kolejki odtwarzania (`LuaBridge::in_flight_ == 0`, odpowiednik "czekaj na budowy w toku" z MPFever) wywołanie zapisu przez most GUI (`app.saveGame(nazwa, cb, false, true)`, ten sam kod co resync v1, `mod/mf3_resync`), nazwa `autosave_<świat>_MF3 1`/`2` na zmianę, **nigdy nazwa granego zapisu**. Po `cb`: `SAVE_DONE` do hosta. Host ma własny zapis jak każdy.
+4. **Pomijanie**: bez zmian od ostatniego zapisu (liczba wykonanych komend i `updateCount` bez zmian: w pauzie nic się nie dzieje) zapis jest pomijany (`skip`).
+5. **Timeouty**: na czas zapisu zegary bezczynności są zawieszone; `save_timeout_ms` = 180 s (jak MPFever czeka na odpowiedź gry), po przekroczeniu: ostrzeżenie, sesja trwa dalej, brak zapisu. Zapis nieudany u klienta nie jest rozjazdem.
+6. **Zapis ręczny gracza** (`isAutosave=0`): P0 (lokalnie). Zapis szybki tak samo.
+7. **Koniec sesji**: host przy zamknięciu może zrobić ostatni zapis zsynchronizowany (opcja `autosave_on_close`, domyślnie wyłączona).
+
+### Zależności P1
+
+| Zależność | Stan | Gdzie rozstrzyga |
+| :--- | :--- | :--- |
+| Pauza i krokowanie pod tick (tick T = ten sam stan świata u wszystkich) | **nie ma**: `GameClock::show_sim_state` tylko loguje, gra biega swobodnie (STATUS §4.2 pkt 2) | najpierw krokowanie; P1 bez niego jest nieokreślone |
+| Zakończenie wstrzymanej komendy `GameSave` bez zapisu (wynik pusty, UI wraca do normy) | nieznane | test w grze: czy po "suppress" UI nie wisi i `IsCurrentlySaving()` jest fałszem |
+| `isAutosave` czytelne z danych komendy | z `CL` §3 (pole istnieje), offset nieznany | odczyt danych `Command` w grze, log przy `log_commands=1` |
+| Wywołanie `app.saveGame` z GUI w czasie sesji | `mod/mf3_resync` (PR 24), nietestowane | test resyncu |
+| `SAVE_REQ` / `save_now` / `SAVE_DONE` w protokole | nie ma | `net/`: prompt dla agenta (poniżej) |
+
+### Zmiany w `net/` (prompt dla zewnętrznego agenta, `AGENTS.md` §5 pkt 10)
+
+- `SIM_CONTROL_REQ` action `3 = SAVE_REQ` (`u8 value`: bit0 = isAutosave) C→H; host odpowiada przez pole w `TICK_BUNDLE`.
+- `TICK_BUNDLE`: pole `u8 save_flags` + `u8 save_slot` (0 = brak; 1/2 = slot nazwy); dopisać do `docs/PROTOCOL.md` i wersji protokołu.
+- `SAVE_DONE` C→H (`u64 world_session_nonce`, `u64 tick`, `u8 ok`); host po T wstrzymuje emisję do kompletu `SAVE_DONE` lub `save_timeout_ms`.
+- Zegary bezczynności zawieszone na czas zapisu; testy: zapis klienta wolniejszy niż host, zapis nieudany, rozłączenie w trakcie.
+
+## 4. Czego to NIE robi
+
+- Nie wyłącza autozapisu gry (w P1 jego timer jest wyzwalaczem, nie zapisem).
+- Nie odpowiada na pytanie, czy zapis wpływa na determinizm (sprawdzają sumy po P0 i po P1).
+- Nie obejmuje zapisu na dedykowanym serwerze.
+
+## 5. Kolejność prac
+
+1. P0 w grze (typ 13 lokalnie): potwierdzić, że autozapis nie wiesza i co robią sumy po zapisie.
+2. Odczyt `isAutosave` i test zakończenia komendy bez zapisu.
+3. Krokowanie pod tick i pauza (osobna pozycja v1).
+4. Protokół (`net/`), P1 w `sync/`, test dwóch instancji.
