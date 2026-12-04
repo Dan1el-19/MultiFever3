@@ -144,5 +144,29 @@ int wmain(int argc, wchar_t** argv) {
       status = 1;
     }
   }
+  begin = std::chrono::steady_clock::now();
+  const auto os_time = mf3::bridge::resolve_os_time_targets(mapped->image, mapped->base, &step);
+  if (os_time) {
+    std::printf(
+        "os time: os.clock rva=0x%x os.time rva=0x%x os.date rva=0x%x os.getenv rva=0x%x local "
+        "calendar rva=0x%x gmtime slot rva=0x%x (%lld ms)\n",
+        os_time->os_clock, os_time->os_time, os_time->os_date, os_time->os_getenv,
+        os_time->local_time, os_time->gmtime_slot, elapsed_ms(begin));
+    const auto print_sites = [](const char* name, const mf3::bridge::CallSites& sites) {
+      for (const std::uint32_t site : sites.sites())
+        std::printf("  %s site rva=0x%x\n", name, site);
+    };
+    print_sites("clock", os_time->clock);
+    print_sites("_time64 in os.time", os_time->time_in_time);
+    print_sites("_mktime64", os_time->mktime);
+    print_sites("_time64 in os.date", os_time->time_in_date);
+    print_sites("strftime", os_time->strftime);
+    print_sites("_localtime64", os_time->local);
+    print_sites("getenv wrapper", os_time->getenv);
+  } else {
+    std::printf("os time failed at: %s\n", step);
+    print_error("os time", os_time.error(), elapsed_ms(begin));
+    status = 1;
+  }
   return status;
 }

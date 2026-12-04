@@ -98,4 +98,48 @@ struct ReseedTargets {
     std::span<const std::byte> image, std::uint64_t image_base, const ScriptTargets& scripts,
     const char** failed_step = nullptr);
 
+// Where `os.clock`, `os.time`, `os.date` and `os.getenv` of the Lua scripts get their
+// values, as the call sites inside the game's own `os` functions. The hooks replace
+// the result of a call; nothing outside these functions is touched.
+struct CallSites {
+  static constexpr std::size_t kMax = 4;
+  std::array<std::uint32_t, kMax> rva{};  // of the call instruction
+  std::uint32_t count = 0;
+
+  [[nodiscard]] std::span<const std::uint32_t> sites() const noexcept {
+    return std::span(rva).first(count);
+  }
+};
+
+struct OsTimeTargets {
+  // The functions behind the entries of the `os` table (luaL_Reg: name, function).
+  std::uint32_t os_clock = 0;
+  std::uint32_t os_time = 0;
+  std::uint32_t os_date = 0;
+  std::uint32_t os_getenv = 0;
+  // The function `os_date` calls for the local calendar (it calls `_localtime64`).
+  std::uint32_t local_time = 0;
+  CallSites clock;                // `call [clock]` in os_clock
+  CallSites time_in_time;         // `call [_time64]` in os_time (no argument)
+  CallSites mktime;               // `call [_mktime64]` in os_time (a table argument)
+  CallSites time_in_date;         // `call [_time64]` in os_date (no time argument)
+  CallSites strftime;             // `call [strftime]` in os_date
+  CallSites local;                // `call [_localtime64]` in local_time
+  CallSites getenv;               // `call rel32` in os_getenv to the function that calls `getenv`
+  std::uint32_t gmtime_slot = 0;  // IAT slot of `_gmtime64`: the UTC twin of `_localtime64`
+};
+
+// The `os` library of the game's Lua VM is the standard one (Lua 5.2 luaL_Reg table of
+// `clock`, `date`, `difftime`, `execute`, ..., `time`, `tmpname`, ended by a null
+// entry, in a data section). The table is found by its strings: the one table that has
+// at least the five names the hooks need, every function pointer in code. In those
+// functions the call sites are found by the imports they call (`clock`, `_time64`,
+// `_mktime64`, `strftime`, `_localtime64`, `getenv`): at least one and at most
+// CallSites::kMax of each kind, all of them are returned. `local_time` is the one
+// function `os_date` calls that calls `_localtime64`, and `os_date` is its only caller.
+// `image_base` is the address the absolute pointers in `image` refer to.
+// Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
+[[nodiscard]] core::Result<OsTimeTargets> resolve_os_time_targets(
+    std::span<const std::byte> image, std::uint64_t image_base, const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge
