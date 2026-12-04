@@ -193,6 +193,23 @@ Describe 'install from GitHub (mocked gh)' {
     }
 }
 
+Describe 'Invoke-Gh' {
+    AfterEach {
+        Remove-Item -Path 'Function:\gh' -ErrorAction SilentlyContinue
+    }
+
+    It 'keeps stderr (hints) out of the returned JSON' {
+        function global:gh { $global:LASTEXITCODE = 0; Write-Output '{"a":1}'; Write-Error 'hint: cos' }
+        $text = Invoke-Gh -Arguments @('api', 'x')
+        (ConvertFrom-Json -InputObject $text).a | Should -Be 1
+    }
+
+    It 'puts stdout and stderr into the error on a non-zero exit' {
+        function global:gh { $global:LASTEXITCODE = 3; Write-Output 'out-text'; Write-Error 'boom-text' }
+        { Invoke-Gh -Arguments @('api', 'x') } | Should -Throw '*boom-text*'
+    }
+}
+
 Describe 'mods' {
     It 'installs a mod into mods/ and restore removes it' {
         $fx = New-Fixture
