@@ -50,7 +50,7 @@ class ScriptedSaveDriver final : public IGameSaveDriver {
   std::string detail;
   std::optional<Errc> start_save_error;
 
-  [[nodiscard]] std::string last_error_detail() const override { return detail; }
+  [[nodiscard]] std::string last_error_detail(std::uint64_t) const override { return detail; }
 
   Result<void> start_save(const SaveRequest& req) override {
     if (start_save_error) return fail(*start_save_error);
@@ -855,6 +855,29 @@ TEST_CASE("resync_debug keeps the failed save on disk, the default removes it",
   }
 }
 
+TEST_CASE("resync_debug keeps a Ready snapshot released without a finished host load",
+          "[bridge][save_provider][diag]") {
+  for (const bool keep : {false, true}) {
+    TempDir dir("diag_keep_ready");
+    PortableSha256 sha;
+    ScriptedSaveDriver drv;
+    drv.save_bytes.assign(100, 3);
+    LogSink sink;
+    SaveProviderConfig cfg;
+    cfg.save_dir = dir.path;
+    cfg.process_id = 9;
+    cfg.keep_snapshot_on_failure = keep;
+    cfg.log = sink.fn();
+    GameSaveProvider provider(sha, drv, cfg);
+    REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+    static_cast<void>(wait_capture(provider, 1));
+    // Transfer loop failed (e.g. open_reader / compressor) -> net releases the snapshot.
+    provider.release_snapshot(1);
+    CHECK(std::filesystem::exists(dir.path / "mf3_resync_9_1.sav") == keep);
+    CHECK(sink.has_all({"resync provider: kept snapshot", "stage=ready"}) == keep);
+  }
+}
+
 TEST_CASE("resync_debug still removes a snapshot that was used successfully",
           "[bridge][save_provider][diag]") {
   TempDir dir("diag_keep_ok");
@@ -867,7 +890,44 @@ TEST_CASE("resync_debug still removes a snapshot that was used successfully",
   cfg.keep_snapshot_on_failure = true;
   GameSaveProvider provider(sha, drv, cfg);
   REQUIRE(provider.begin_capture(1, 5, 5).has_value());
-  static_cast<void>(wait_capture(provider, 1));
+  const SaveMetadata meta = wait_capture(provider, 1);
+  REQUIRE(provider.begin_host_load(1, meta, 5).has_value());
+  static_cast<void>(wait_host_load(provider, 1, meta));
   provider.release_snapshot(1);
   CHECK_FALSE(std::filesystem::exists(dir.path / "mf3_resync_9_1.sav"));
+}
+
+TEST_CASE("a failure line only carries the detail of its own transfer",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_stale");
+  PortableSha256 sha;
+  SaveBridgeChannel ch;
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, ch, cfg);
+
+  // Transfer 1 fails with a Lua detail.
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:1:mf3_resync_9_1");
+  CHECK(ch.handle_ipc("resync.done:1:save:err:old_problem") == "OK");
+  REQUIRE_FALSE(provider.poll_capture(1).has_value());
+  provider.release_snapshot(1);
+
+  // Transfer 2 fails without any Lua detail (the file never appears): no stale detail.
+  REQUIRE(provider.begin_capture(2, 5, 5).has_value());
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:2:mf3_resync_9_2");
+  CHECK(ch.handle_ipc("resync.done:2:save:err") == "OK");
+  REQUIRE_FALSE(provider.poll_capture(2).has_value());
+  CHECK(sink.has_all({"poll_capture FAILED tid=2", "detail=lua_reported_failure"}));
+  CHECK(ch.last_error_detail(2).empty());
+  CHECK(ch.last_error_detail(99).empty());
+  for (const auto& l : sink.lines) {
+    if (l.find("tid=2") != std::string::npos) {
+      CHECK(l.find("old_problem") == std::string::npos);
+    }
+  }
 }
