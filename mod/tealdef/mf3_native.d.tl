@@ -47,6 +47,9 @@ local record mf3_native
 
   -- Returns bridge diagnostic counters as a key=value string.
   status: function(): string, string
+
+  -- Notifies native runtime that the local Lua world is closing / returning to menu.
+  notify_world_exit: function(): boolean, string
 end
 
 return mf3_native

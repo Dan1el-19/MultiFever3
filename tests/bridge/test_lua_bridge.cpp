@@ -346,3 +346,21 @@ TEST_CASE("LuaBridge cmd.replay_scope:reset force-closes nested ReplayScopes fai
   CHECK(LuaBridge::replay_scope_depth_current_thread() == 0);
   CHECK(bridge.handle_ipc("cmd.replay_scope:reset", 10) == "OK:0");
 }
+
+TEST_CASE("LuaBridge tracks cmd.poll:gui heartbeats and cmd.world_exit IPC",
+          "[bridge][lua_bridge]") {
+  LuaBridge bridge;
+  CHECK(bridge.gui_heartbeats() == 0);
+  CHECK_FALSE(bridge.consume_world_exit_request());
+
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 0);
+
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 2);
+
+  CHECK(bridge.handle_ipc("cmd.world_exit", 10) == "OK");
+  CHECK(bridge.consume_world_exit_request());
+  CHECK_FALSE(bridge.consume_world_exit_request());
+}

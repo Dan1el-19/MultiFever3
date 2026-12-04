@@ -55,6 +55,9 @@ struct SyncOptions {
   std::uint32_t mf3_version = 0x00000100U;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
+  // How long a missing counter or silent heartbeat may persist before treating the world as
+  // unloaded (0 = disabled).
+  mf3::sync::TimeMs world_gone_timeout_ms = 3000;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -98,8 +101,10 @@ class SyncRuntime {
   // UI thread only; `now` is a monotonic clock in milliseconds. Never throws.
   void pump(mf3::sync::TimeMs now) noexcept;
 
-  // Ends the session now (UI thread). Pending commands run in the game.
-  void stop(std::string_view reason) noexcept;
+  // Ends the session now (UI thread). Pending commands run in the game unless the world has
+  // already unloaded (`world_unloaded`), in which case they are discarded safely without calling
+  // CommandList::Add.
+  void stop(std::string_view reason, bool world_unloaded = false) noexcept;
 
   [[nodiscard]] RuntimeStatus status() const;
   [[nodiscard]] const GameClock& clock() const noexcept { return clock_; }
@@ -117,6 +122,7 @@ class SyncRuntime {
 
  private:
   [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
+  [[nodiscard]] bool check_world_lifecycle(mf3::sync::TimeMs now);
   void pump_world();
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
@@ -138,10 +144,12 @@ class SyncRuntime {
   DeferredExecutor executor_;
   mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
+  WorldLifecycleMonitor world_monitor_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   FlightDumper* dumper_ = nullptr;
   std::optional<mf3::core::Tick> next_flight_dump_;
+  std::optional<mf3::core::Tick> last_tick_;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
   bool in_pump_ = false;
