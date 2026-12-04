@@ -182,8 +182,11 @@ std::optional<std::uint64_t> msvc_string_data(std::uint64_t string_address) noex
 // Writes `text` into the (uninitialized) std::string at `result` so that the game's own
 // destructor can release it. Up to 15 characters sit inline. A longer text goes to the
 // process heap, which is where the CRT of the game allocates, with the same layout as
-// the STL's (over-aligned by hand from 4096 bytes). [HIPOTEZA: not checked in the game;
-// it holds if the game's operator new is the UCRT's malloc.]
+// the STL's (over-aligned by hand from 4096 bytes). [GRA] The game's allocator is the process
+// heap: probe A1 (probe_alloc=1) answered `RESULT process_heap`, bad=0, no crash, with thousands
+// of replies longer than 15 characters (docs/re_notes/session_lifecycle_40444.md section 7,
+// docs/re_notes/probes_alloc_gametime_40444.md). Not covered by the probe: the over-aligned
+// layout from 4096 bytes in real use [HIPOTEZA].
 bool write_msvc_string(std::uint64_t result, std::string_view text) noexcept {
   MsvcString value{};
   value.size = text.size();
