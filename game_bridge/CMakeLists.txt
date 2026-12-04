@@ -49,7 +49,7 @@ if(WIN32)
   if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # __try/__except around the GameTime getter (command_log.cpp) and HeapSize (alloc_probe.cpp).
     set_source_files_properties(src/command_log.cpp src/alloc_probe.cpp
-      PROPERTIES COMPILE_OPTIONS "-fms-extensions")
+      PROPERTIES COMPILE_OPTIONS "-fms-extensions;-Wno-language-extension-token")
   endif()
 
   add_library(mf3_bridge SHARED src/dllmain.cpp)
