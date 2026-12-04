@@ -260,6 +260,44 @@ local function make_client(transport)
     return body, nil
   end
 
+  function client.trigger_resync(reason)
+    local req = "resync.trigger"
+    if type(reason) == "string" and reason ~= "" then
+      req = "resync.trigger:" .. reason
+    end
+    local reply, err = send(req)
+    if not reply then
+      return false, err
+    end
+    if reply:sub(1, 3) == "OK:" then
+      return true, reply:sub(4)
+    end
+    return false, reply
+  end
+
+  function client.resync_status()
+    local reply, err = send("resync.status")
+    if not reply then
+      return nil, err
+    end
+    local body = reply:match("^OK:(.+)$")
+    if not body then
+      return nil, reply
+    end
+    return body, nil
+  end
+
+  function client.force_desync()
+    local reply, err = send("resync.force_desync")
+    if not reply then
+      return false, err
+    end
+    if reply:sub(1, 3) == "OK:" then
+      return true, reply:sub(4)
+    end
+    return false, reply
+  end
+
   function client.notify_world_exit()
     local reply, err = send("cmd.world_exit")
     if not reply then

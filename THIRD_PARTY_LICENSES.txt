@@ -145,6 +145,8 @@ Repository: https://github.com/dkdknight/MPFever (HEAD a9e75db, NOTICE.txt / LIC
 License: GNU GPL v3.0-or-later (compatible with MultiFever3 GNU GPL v3.0).
 
 Attribution for design ideas adopted in this branch:
+- Manual resync host-only / in-progress / cooldown guards adapted from MPFever
+  launcher manual resync handling.
 - Coalescing duplicate repeated simulation speed requests within a 1 second window
   so rapid repeated UI speed button presses do not flood peers.
 Attribution for design patterns and TF3-specific safety rules adopted in this branch:

@@ -142,8 +142,20 @@ void GameClock::show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_
   bridge_->set_paused(paused);
 }
 
+void GameClock::clear_world_changed() noexcept {
+  world_changed_ = false;
+  base_.reset();
+  last_seen_.reset();
+  last_drift_.reset();
+}
+
+void GameClock::inject_one_shot_desync_offset(std::uint64_t delta) noexcept {
+  pending_desync_offset_.fetch_add(delta, std::memory_order_relaxed);
+}
+
 std::vector<mf3::core::SumEntry> GameClock::sample(mf3::core::Tick /*tick*/) {
-  return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_}};
+  const std::uint64_t offset = pending_desync_offset_.exchange(0, std::memory_order_relaxed);
+  return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_ + offset}};
 }
 
 const char* world_exit_reason_name(WorldExitReason reason) noexcept {

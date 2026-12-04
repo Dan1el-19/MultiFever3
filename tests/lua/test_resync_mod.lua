@@ -74,6 +74,47 @@ return function(t)
     t.eq(sent[2], "resync.done:6:save:err:disk_full")
   end)
 
+  t.test("mf3_resync_core trigger_resync, resync_status, and force_desync send framed IPC", function()
+    local dormant = resync_core.new({ transport = function() return nil end })
+    local ok0, err0 = dormant.trigger_resync("x")
+    t.eq(ok0, false)
+    t.eq(err0, "bridge_absent")
+    local st0, serr0 = dormant.resync_status()
+    t.eq(st0, nil)
+    t.eq(serr0, "bridge_absent")
+    local fd0, ferr0 = dormant.force_desync()
+    t.eq(fd0, false)
+    t.eq(ferr0, "bridge_absent")
+
+    local sent = {}
+    local queue = { "OK:queued", "OK:queued", "OK:state=running role=host", "ERR:not_host" }
+    local qi = 0
+    local drv = resync_core.new({
+      transport = function(raw)
+        local body = unwrap(raw)
+        sent[#sent + 1] = body
+        qi = qi + 1
+        return queue[qi]
+      end,
+    })
+    local ok1, r1 = drv.trigger_resync()
+    t.eq(ok1, true)
+    t.eq(r1, "queued")
+    t.eq(sent[1], "resync.trigger")
+    local ok2, r2 = drv.trigger_resync("desync")
+    t.eq(ok2, true)
+    t.eq(r2, "queued")
+    t.eq(sent[2], "resync.trigger:desync")
+    local st1, serr1 = drv.resync_status()
+    t.eq(st1, "state=running role=host")
+    t.eq(serr1, nil)
+    t.eq(sent[3], "resync.status")
+    local fd1, ferr1 = drv.force_desync()
+    t.eq(fd1, false)
+    t.eq(ferr1, "ERR:not_host")
+    t.eq(sent[4], "resync.force_desync")
+  end)
+
   t.test("mf3_resync_core requires load_begin with C++ nonce and confirms load only with live world", function()
     local sent = {}
     local replies = { "OK:1", "LOAD:7:mf3_resync_10_7:host:987654321", "OK" }
