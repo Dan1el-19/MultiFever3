@@ -1,0 +1,104 @@
+{
+  "id": "A1",
+  "group": "A",
+  "instances": 1,
+  "title": "Sonda alokatora odpowiedzi IPC (PR 32)",
+  "description": "docs/testing/probes_alloc_gametime.md, sonda A: czy std::string z wrappera getenv leży na stercie procesu.",
+  "needs": [
+    "build z PR 32 (probe_alloc)",
+    "zapis, w którym włączony jest mod 'MF3 Allocator Probe' (mod jest instalowany z repo; włącz go raz w opcjach zapisu i zapisz kopię testową)"
+  ],
+  "mods": [
+    "docs/testing/mods/mf3_allocprobe"
+  ],
+  "timeoutSec": 540,
+  "stallSec": 180,
+  "slots": [
+    {
+      "config": [
+        "probe_alloc=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 150
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "A1.active",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "alloc probe ACTIVE",
+      "title": "sonda aktywna (mostek ją zainstalował)"
+    },
+    {
+      "id": "A1.mod",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3ALLOCPROBE.*ping ok",
+      "title": "mod-sonda działa w zapisie (jest włączony w zapisie)"
+    },
+    {
+      "id": "A1.result",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "alloc probe RESULT\\s+process_heap",
+      "title": "wynik process_heap (hipoteza potwierdzona)",
+      "note": "inny wynik = hipoteza niepotwierdzona; tabela decyzji w docs/testing/probes_alloc_gametime.md"
+    },
+    {
+      "id": "A1.result_line",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "alloc probe RESULT",
+      "level": "info",
+      "title": "pełna linia wyniku"
+    },
+    {
+      "id": "A1.cases",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "alloc probe case=",
+      "level": "info",
+      "title": "linie case= (long/mid/huge)"
+    },
+    {
+      "id": "A1.done",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3ALLOCPROBE.*DONE.*bad=0.*missing=0",
+      "min": 2,
+      "title": "obie pętle (gs_update, gs_guiUpdate) bez błędów"
+    },
+    {
+      "id": "A1.bad",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3ALLOCPROBE.*(bad=[1-9]|missing=[1-9])",
+      "max": 0,
+      "title": "brak błędnych odpowiedzi"
+    }
+  ],
+  "manual": [
+    "Wynik NOT_process_heap, layout_differs albo inconclusive: wnioski wg tabeli w probes_alloc_gametime.md (to wynik, nie błąd skryptu)."
+  ]
+}

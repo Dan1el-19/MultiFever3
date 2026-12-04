@@ -1,0 +1,196 @@
+{
+  "id": "B_resync",
+  "group": "B",
+  "instances": 2,
+  "title": "Ręczny resync z hosta; join dostaje not_host; monitor nie zamyka sesji (PR 31, 29)",
+  "description": "B4. Po resyncu świat jest przeładowany w obu grach; jeśli stan --script powstaje wtedy od nowa, sterownik zgłosi RESTART_DETECTED i wyjdzie z gry (to też jest wynik).",
+  "needs": [
+    "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
+    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+  ],
+  "timeoutSec": 1200,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 100
+        },
+        {
+          "op": "mark",
+          "label": "B4_resync"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 2
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 150
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 70
+        },
+        {
+          "op": "mark",
+          "label": "B4_join_trigger"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto",
+          "expect": "^ERR:not_host"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 260
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "R.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona"
+    },
+    {
+      "id": "R.triggered",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: manual resync triggered reason=",
+      "slot": 1,
+      "title": "host przyjął ręczny resync"
+    },
+    {
+      "id": "R.host_started",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: host resync STARTED",
+      "slot": 1,
+      "title": "host: resync rozpoczęty"
+    },
+    {
+      "id": "R.host_done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: host resync COMPLETED",
+      "slot": 1,
+      "title": "host: resync zakończony"
+    },
+    {
+      "id": "R.client_started",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client resync STARTED",
+      "slot": 2,
+      "title": "join: resync rozpoczęty"
+    },
+    {
+      "id": "R.client_done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client resync COMPLETED",
+      "slot": 2,
+      "title": "join: resync zakończony"
+    },
+    {
+      "id": "R.aborted",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: (host resync ABORTED|client resync FAILED)",
+      "max": 0,
+      "title": "resync nie przerwany ani nieudany"
+    },
+    {
+      "id": "R.rewound",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "STOPPED: world changed \\(the game counter went backwards\\)",
+      "max": 0,
+      "title": "monitor świata nie zamknął sesji przy resyncu (pkt 3.3 przeglądu)"
+    },
+    {
+      "id": "R.cooldown",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: manual resync ignored",
+      "level": "info",
+      "title": "drugie wywołanie w ciągu 5 s odrzucone (cooldown albo w toku)"
+    },
+    {
+      "id": "R.not_host",
+      "type": "driver",
+      "ev": "IPC",
+      "match": "reply=ERR:not_host",
+      "slot": 2,
+      "title": "join: resync.trigger zwraca ERR:not_host"
+    }
+  ],
+  "manual": [
+    "Po resyncu: czy obie gry biegną na tym samym ticku (mf3_logdiff).",
+    "RESTART_DETECTED w driver.txt = stan --script nie przeżył przeładowania świata: do dalszych testów po resyncu trzeba innego sposobu sterowania."
+  ]
+}
