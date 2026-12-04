@@ -57,10 +57,18 @@ struct BridgeConfig {
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
+  // probe_alloc=1: PROBE, observes only (docs/testing/probes_alloc_gametime.md). Registers an
+  // IPC route "probe." on os.getenv that answers with long strings, and runs the game's own
+  // getenv wrapper on long variables, to find out whether the game's std::string blocks are
+  // blocks of the process heap (what the HeapAlloc replies of os_hooks.cpp assume).
+  bool probe_alloc = false;
+  // probe_gametime=1: PROBE, observes only. Logs how often CGameTime::GameTimeChanged runs, on
+  // which threads, and the counter read inside it against the one read in the script update.
+  bool probe_gametime = false;
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider;
+           resync_provider || probe_alloc || probe_gametime;
   }
 };
 

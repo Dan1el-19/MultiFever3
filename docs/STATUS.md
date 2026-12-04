@@ -47,6 +47,7 @@ PR 14 (zmergowany) i 19 oba zmieniają `game_bridge/src/command_log.cpp`, `game_
 ### 4.1. Najbliższy krok: jedna sesja testowa w grze
 Wszystkie czekające testy są złożone w jeden plan: **`docs/testing/README.md`** (priorytety, kolejność, stan każdego testu) i gotowy prompt do wklejenia lokalnemu agentowi: `docs/testing/session_prompt.md`. Priorytet przy braku czasu: zszycie próba A, potem UI część C, potem zszycie próba B.
 Zanim zaczniesz: w grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`). Po testach `tools/mf3_dev.ps1 restore`.
+**Dwie sondy do dołączenia do sesji (PR z sondami, na bazie PR 24; kod i test w grze czekają):** `probe_alloc=1` (czy odpowiedzi IPC dłuższe niż 15 znaków, `HeapAlloc`, pasują do alokatora gry: [HIPOTEZA] z `os_hooks.cpp`) i `probe_gametime=1` (częstość i moment odczytu licznika w `CGameTime::GameTimeChanged` względem `Update`). Instrukcja, kryteria wyniku i dalsze kroki: `docs/testing/probes_alloc_gametime.md`; każda sonda w osobnym uruchomieniu gry.
 
 ### 4.2. Brakuje do v1 (kolejność)
 1. **Most C++ ↔ Lua**: wykonanie przesłanej komendy u drugiego gracza. Dziś siecią idzie tylko pauza/prędkość (typ 17); komendy innych typów są wstrzymywane i zgłaszane (`sync_intercept`), cudze nie są odtwarzane. Kodek po stronie Lua jest (`mod/mf3_codec`).

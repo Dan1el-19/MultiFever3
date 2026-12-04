@@ -25,6 +25,11 @@ enum class EventKind : std::uint8_t {
   GameTimeSample,  // value = 1 if readable, extra = Update call number (low 32 bits),
                    // a = tickCount, b = updateCount (0 when not readable)
   ReseedNonce,     // a = new world nonce of the reseeding
+  // The GameTime probe (probe_gametime=1): `a` = tickCount | updateCount << 32 as read,
+  // `extra` = low 32 bits of the performance counter in microseconds.
+  GameTimeCall,    // in GameTimeChanged: value bit 0 = readable, bit 1 = engine of the CGameTime
+                   // is the one of the Update hook, b = that engine
+  GameTimeUpdate,  // in GameScriptSystem::Update: value = 1 if readable, b = Update call number
 };
 
 struct LogEvent {

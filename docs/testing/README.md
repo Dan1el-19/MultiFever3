@@ -5,6 +5,7 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 - **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
 - Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
 - Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).
+- Sondy alokatora IPC i licznika `GameTimeChanged` (osobne uruchomienia gry, `probe_alloc=1` / `probe_gametime=1`): [`probes_alloc_gametime.md`](probes_alloc_gametime.md).
 
 ## 1. Zasady (dla każdego testu)
 
@@ -42,6 +43,8 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 | **I.C** zszycie, próba C | 14 | Czy pauza/prędkość z joina dociera do hosta i odwrotnie; co widać przy próbie budowy (`encode_failed type=52`), czy Esc ratuje narzędzie | potwierdzenie sensu przechwytu prędkości; wymóg kodera typu 52 |
 | **III.C** UI | 18 (projekt), `mf3_ui_probe` | Czy okno MF3 pojawia się po wczytaniu zapisu, działa `Ping`, jak UI rozmawia z bridge (typ 27 w `Add`, `saveUserdata`/`loadUserdata`) | zatwierdzenie lub zmiana kontraktu `UI_DESIGN.md` §5; kod moda do repo (`mod/`) |
 | **II** lista modów | 15, 21 | Co jest "listą sesji" (zapis czy zmiany w oknie wczytywania), jak ją odczytać w działającej grze (log, pamięć, parsowanie `.sav`) | zamknięcie N1 w `MOD_SET.md` i podpięcie kolektora |
+| **V.A** sonda alokatora | sondy (po PR 24) | Czy `std::string` z wrappera `getenv` gry leży na stercie procesu i czy odpowiedzi IPC dłuższe niż 15 znaków (`HeapAlloc`) przeżywają destruktor gry (mod `mf3_allocprobe`, `probe_alloc=1`) | `HeapAlloc` zostaje, albo MidHook na `call [getenv]` / odpowiedzi do 15 znaków; instrukcja: `probes_alloc_gametime.md` |
+| **V.B** sonda licznika | sondy (po PR 24) | Jak często woła się `CGameTime::GameTimeChanged`, z jakich wątków, czy licznik w nim jest już zwiększony względem `Update`, czy `engine` z `CGameTime` (+8) zgadza się z `Update` (`probe_gametime=1`) | odczyt licznika w hooku zamiast gettera na wielu wątkach (`docs/re_notes/mpfever_blockers_40444.md` §1) albo krokowanie; instrukcja: `probes_alloc_gametime.md` |
 | **IV** czas w Lua | 19 | Czy `os.time/clock/date` w skryptach dają czas gry u obu instancji, w pauzie stoją, gra się nie wywraca | merge PR 19 lub poprawki; `getLocalTime` jako osobny punkt |
 
 ## 4. Gdzie zapisać wyniki
@@ -63,6 +66,7 @@ Struktura jak w grze: `mod.json` bezpośrednio w katalogu moda; do instalacji `t
 | Mod | Do czego | Uwagi |
 | :--- | :--- | :--- |
 | `mods/mf3_ostime` | test IV (czas w Lua, linie `MF3OSTIME`) | włączyć w grze w MODS; kryteria w `session_prompt.md` IV B |
+| `mods/mf3_allocprobe` | test V.A (odpowiedzi mostu dłuższe niż 15 znaków, linie `MF3ALLOCPROBE`) | tylko z `probe_alloc=1`; instrukcja `probes_alloc_gametime.md` |
 | `mods/mf3_spike` | sonda Lua ze spike'a (linie `MF3PROBE`, `tickCount`/`updateCount`) | na czas testów `sync` **wyłączać**, żeby nie zakłócał; instrukcja i zbieranie: `archive/spike_probe_README.md`, `archive/collect.ps1`, `archive/console_probe.lua` |
 | `mf3_ui_probe` | test III (panel UI) | **tylko lokalnie u Daniela**, nie ma go w repo |
 

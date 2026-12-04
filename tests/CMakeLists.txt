@@ -38,6 +38,7 @@ add_executable(mf3_bridge_tests
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
+  bridge/test_probe_report.cpp
   bridge/test_reseed.cpp
   bridge/test_save_provider.cpp
   bridge/test_symbol_resolver.cpp)
