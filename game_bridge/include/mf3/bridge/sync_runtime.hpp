@@ -181,6 +181,7 @@ class SyncRuntime {
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   FlightDumper* dumper_ = nullptr;
+  std::uint32_t session_number_ = 1;  // session in this process, 1-based; rearm() increments
   std::optional<mf3::core::Tick> next_flight_dump_;
   std::optional<mf3::core::Tick> last_tick_;
 

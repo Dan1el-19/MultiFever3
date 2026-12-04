@@ -573,12 +573,12 @@ void SyncRuntime::dump_flight_periodically() {
   if (!next_flight_dump_) next_flight_dump_ = *tick + opt_.flight_dump_every_ticks;
   if (*tick < *next_flight_dump_) return;
   next_flight_dump_ = *tick + opt_.flight_dump_every_ticks;
-  dumper_->submit(recorder_, "periodic");
+  dumper_->submit(recorder_, "periodic", session_number_);
 }
 
 void SyncRuntime::dump_flight_now(std::string_view reason) noexcept {
   if (dumper_ == nullptr) return;
-  dumper_->write_now(recorder_, reason);
+  dumper_->write_now(recorder_, reason, session_number_);
 }
 
 void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
@@ -683,6 +683,7 @@ void SyncRuntime::rearm() {
   next_attempt_.reset();
   last_status_.reset();
   next_flight_dump_.reset();
+  ++session_number_;  // the next session writes its own flight files (flight_<pid>_s<N>)
   last_tick_.reset();
   recorder_ = mf3::sync::FlightRecorder(1, 0);
   clock_.reset();
@@ -736,7 +737,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
     listener_.reset();
     driver_.reset();
     // After the shutdown, so the sums that arrived during it are in the record.
-    if (dumper_ != nullptr) dumper_->submit(recorder_, reason);
+    if (dumper_ != nullptr) dumper_->submit(recorder_, reason, session_number_);
   } catch (...) {  // NOLINT(bugprone-empty-catch): shutting down anyway
   }
 }

@@ -38,7 +38,7 @@ Sesja startuje dopiero, gdy wywołania `Update` przychodzą przez co najmniej 10
 
 ### 3.3. Skutki i ograniczenia
 
-- **Nowa sesja w tym samym procesie nadpisuje `flight_<pid>.mf3l` i `.txt`** (`docs/SYNC_DESIGN.md` §11.7). Przed poprawką był jeden zapis na proces. Przy diagnozie zebrać pliki przed wczytaniem następnego świata. Do poprawienia: numer sesji w nazwie.
+- **Czarna skrzynka per sesja:** każda sesja w procesie pisze do `flight_<pid>_s<N>.mf3l` i `.txt` (`N` = 1, 2, ...; `rearm()` zwiększa numer), więc nowa sesja nie nadpisuje poprzedniej (`docs/SYNC_DESIGN.md` §11.7). Numer jest też w linii `sync: flight record written` w `bridge.log`. Nie sprawdzone w grze.
 - Wyjście ze świata jest wykrywane po ciszy `Update` (3 s). Przeładowanie z przerwą krótszą niż 3 s i z licznikiem nie mniejszym niż przed nim nadal nie byłoby wykryte **[STAT]**.
 - Join po własnym przeładowaniu, gdy host dalej biegnie, nie dołączy: `join: disconnected` po 10 s (hot-join to v2) **[GRA]**.
 - Host, którego join wyszedł do menu, widzi rozłączenie, ale jego sesja zostaje `Running` bez klienta **[GRA]**.

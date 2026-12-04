@@ -52,6 +52,8 @@ sync=loopback
 
 Czarna skrzynka (próba A): w `%APPDATA%\Transport Fever 3\mf3\` powinien powstać `flight_<pid>.mf3l` i `flight_<pid>.txt` (zapis okresowy co ok. minutę gry, przy końcu sesji i, jeśli gra przepuszcza `WM_QUIT`/`WM_CLOSE`, przy zamknięciu). Sprawdź: czy pliki są, jakie mają rozmiary i czas, czy po wyjściu z gry (bez zapisu) czas pliku jest świeży, czy w `bridge.log` są linie `sync: flight record written (periodic|game closing|...)`. Zapisz, KTÓRY z powodów (`periodic` / `game closing` / powód `STOPPED`) pojawił się po wyjściu z gry: to mówi, czy zapis przy zamknięciu działa, czy tylko okresowy. Skopiuj pliki `flight_*` do `C:\Users\Daniel\mf3_re\sync_stage_a\proba_A\`.
 
+Uwaga (nowszy build): pliki mają numer sesji w procesie, `flight_<pid>_s<N>.mf3l` / `.txt` (N = 1, 2, ...), zob. `docs/SYNC_DESIGN.md` §11.7; w poleceniach niżej podstaw `_s1`.
+
 Zbierz z `bridge.log`: ostatnie `sync status:` (liczniki `intercepted` / `released` / `pending` / `other_thread` / `dropped`), wszystkie linie `sync WARNING`, `STOPPED`, `command rejected`, `suppressed and not sent`, 10 linii `tickmap` (dryf). `pending` powinno wrócić do 0. `other_thread` > 0 oznacza komendy z innych wątków (zapisz ile i kiedy).
 
 ## 2. Próba B: dwie instancje, localhost, sesja cieniowa (Daniel, ok. 10 min)

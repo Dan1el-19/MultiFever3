@@ -57,9 +57,51 @@ FlightDumper::LogFn no_log() {
 
 }  // namespace
 
-TEST_CASE("file names carry the pid", "[flight]") {
-  CHECK(flight_binary_name(4120) == "flight_4120.mf3l");
-  CHECK(flight_text_name(4120) == "flight_4120.txt");
+TEST_CASE("file names carry the pid and the session number", "[flight]") {
+  CHECK(flight_binary_name(4120, 1) == "flight_4120_s1.mf3l");
+  CHECK(flight_text_name(4120, 1) == "flight_4120_s1.txt");
+  CHECK(flight_binary_name(4120, 12) == "flight_4120_s12.mf3l");
+  CHECK(flight_text_name(4120, 12) == "flight_4120_s12.txt");
+}
+
+TEST_CASE("a later session does not overwrite the files of an earlier one", "[flight]") {
+  MemorySink sink;
+  FlightDumper dumper(sink, 6, no_log());
+  const auto first = recorder_with(4);
+  const auto second = recorder_with(9);
+  CHECK(dumper.write_now(first, "session end", 1));
+  // The same content in another session is not "already written".
+  CHECK(dumper.write_now(first, "session end", 2));
+  CHECK(dumper.write_now(second, "session end", 3));
+  dumper.submit(second, "session end", 4);
+  dumper.wait_idle();
+  for (const char* name :
+       {"flight_6_s1.mf3l", "flight_6_s1.txt", "flight_6_s2.mf3l", "flight_6_s2.txt",
+        "flight_6_s3.mf3l", "flight_6_s3.txt", "flight_6_s4.mf3l", "flight_6_s4.txt"}) {
+    CHECK(sink.files.count(name) == 1);
+  }
+  const auto one = mf3::sync::FlightRecorder::deserialize(sink.files["flight_6_s1.mf3l"]);
+  const auto three = mf3::sync::FlightRecorder::deserialize(sink.files["flight_6_s3.mf3l"]);
+  REQUIRE(one);
+  REQUIRE(three);
+  CHECK(one->records().size() == 4);
+  CHECK(three->records().size() == 9);
+  CHECK(sink.files.size() == 8);
+}
+
+TEST_CASE("submits of different sessions both reach the disk", "[flight]") {
+  MemorySink sink;
+  FlightDumper dumper(sink, 7, no_log());
+  for (int n = 1; n <= 5; ++n) {
+    dumper.submit(recorder_with(n), "session end", 1);
+    dumper.submit(recorder_with(n + 10), "session end", 2);
+  }
+  dumper.wait_idle();
+  REQUIRE(sink.files.count("flight_7_s1.mf3l") == 1);
+  REQUIRE(sink.files.count("flight_7_s2.mf3l") == 1);
+  const auto two = mf3::sync::FlightRecorder::deserialize(sink.files["flight_7_s2.mf3l"]);
+  REQUIRE(two);
+  CHECK(two->records().size() >= 11);
 }
 
 TEST_CASE("submit writes the binary and the text log from the worker thread", "[flight]") {
@@ -67,20 +109,21 @@ TEST_CASE("submit writes the binary and the text log from the worker thread", "[
   const auto rec = recorder_with(6);
   {
     FlightDumper dumper(sink, 99, no_log());
-    dumper.submit(rec, "test");
+    dumper.submit(rec, "test", 1);
     dumper.wait_idle();
     CHECK(dumper.stats().written == 1);
   }
-  REQUIRE(sink.files.count("flight_99.mf3l") == 1);
-  REQUIRE(sink.files.count("flight_99.txt") == 1);
+  REQUIRE(sink.files.count("flight_99_s1.mf3l") == 1);
+  REQUIRE(sink.files.count("flight_99_s1.txt") == 1);
   // The binary file is exactly what serialize() gives, and reads back.
   const auto expected = rec.serialize();
   REQUIRE(expected);
-  CHECK(sink.files["flight_99.mf3l"] == *expected);
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_99.mf3l"]);
+  CHECK(sink.files["flight_99_s1.mf3l"] == *expected);
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_99_s1.mf3l"]);
   REQUIRE(back);
   CHECK(back->records().size() == 6);
-  const std::string text(sink.files["flight_99.txt"].begin(), sink.files["flight_99.txt"].end());
+  const std::string text(sink.files["flight_99_s1.txt"].begin(),
+                         sink.files["flight_99_s1.txt"].end());
   CHECK(text == rec.format_text());
   // Not on the calling (game) thread.
   REQUIRE_FALSE(sink.writers.empty());
@@ -91,12 +134,12 @@ TEST_CASE("a copy is taken: later changes of the recorder do not reach the dump"
   MemorySink sink;
   auto rec = recorder_with(3);
   FlightDumper dumper(sink, 1, no_log());
-  dumper.submit(rec, "test");
+  dumper.submit(rec, "test", 1);
   mf3::core::TickBundle more;
   more.target_tick = 4;
   rec.record_tick(more);  // the game goes on recording
   dumper.wait_idle();
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_1.mf3l"]);
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_1_s1.mf3l"]);
   REQUIRE(back);
   CHECK(back->records().size() <= 4);
   CHECK(back->records().size() >= 3);
@@ -106,8 +149,8 @@ TEST_CASE("an empty recorder writes nothing", "[flight]") {
   MemorySink sink;
   FlightDumper dumper(sink, 1, no_log());
   const mf3::sync::FlightRecorder empty(1, 0);
-  dumper.submit(empty, "test");
-  CHECK_FALSE(dumper.write_now(empty, "test"));
+  dumper.submit(empty, "test", 1);
+  CHECK_FALSE(dumper.write_now(empty, "test", 1));
   dumper.wait_idle();
   CHECK(sink.files.empty());
 }
@@ -116,15 +159,15 @@ TEST_CASE("write_now writes on the calling thread, once for the same content", "
   MemorySink sink;
   FlightDumper dumper(sink, 5, no_log());
   const auto rec = recorder_with(4);
-  CHECK(dumper.write_now(rec, "process exit"));
-  CHECK(sink.files.count("flight_5.mf3l") == 1);
-  CHECK_FALSE(dumper.write_now(rec, "process exit"));  // unchanged
+  CHECK(dumper.write_now(rec, "process exit", 1));
+  CHECK(sink.files.count("flight_5_s1.mf3l") == 1);
+  CHECK_FALSE(dumper.write_now(rec, "process exit", 1));  // unchanged
   CHECK(dumper.stats().skipped_unchanged == 1);
   CHECK(dumper.stats().written == 1);
   for (const auto& id : sink.writers) CHECK(id == std::this_thread::get_id());
 
   const auto longer = recorder_with(5);  // the session went on: written again
-  CHECK(dumper.write_now(longer, "process exit"));
+  CHECK(dumper.write_now(longer, "process exit", 1));
   CHECK(dumper.stats().written == 2);
 }
 
@@ -133,8 +176,8 @@ TEST_CASE("a desync note alone is worth a dump", "[flight]") {
   FlightDumper dumper(sink, 5, no_log());
   mf3::sync::FlightRecorder rec(1, 0);
   rec.note_desync(10, 3);
-  CHECK(dumper.write_now(rec, "test"));
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_5.mf3l"]);
+  CHECK(dumper.write_now(rec, "test", 1));
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_5_s1.mf3l"]);
   REQUIRE(back);
   REQUIRE(back->desync().has_value());
   CHECK(back->desync()->tick == 10);
@@ -145,19 +188,19 @@ TEST_CASE("a failing disk is counted, the dump is retried next time", "[flight]"
   sink.fail = true;
   FlightDumper dumper(sink, 5, no_log());
   const auto rec = recorder_with(4);
-  CHECK_FALSE(dumper.write_now(rec, "test"));
+  CHECK_FALSE(dumper.write_now(rec, "test", 1));
   CHECK(dumper.stats().failed == 1);
   sink.fail = false;
-  CHECK(dumper.write_now(rec, "test"));  // not mistaken for "already written"
+  CHECK(dumper.write_now(rec, "test", 1));  // not mistaken for "already written"
   CHECK(dumper.stats().written == 1);
 }
 
 TEST_CASE("the newest submit wins", "[flight]") {
   MemorySink sink;
   FlightDumper dumper(sink, 8, no_log());
-  for (int n = 1; n <= 20; ++n) dumper.submit(recorder_with(n), "test");
+  for (int n = 1; n <= 20; ++n) dumper.submit(recorder_with(n), "test", 1);
   dumper.wait_idle();
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_8.mf3l"]);
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_8_s1.mf3l"]);
   REQUIRE(back);
   CHECK(back->records().size() == 20);
 }
@@ -188,8 +231,8 @@ TEST_CASE("the runtime hands the black box over when the session stops", "[fligh
   CHECK(sink.files.empty());  // nothing before the end of the session
   runtime.stop("test");
   dumper.wait_idle();
-  REQUIRE(sink.files.count("flight_77.mf3l") == 1);
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_77.mf3l"]);
+  REQUIRE(sink.files.count("flight_77_s1.mf3l") == 1);
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_77_s1.mf3l"]);
   REQUIRE(back);
   CHECK_FALSE(back->records().empty());
   bool has_sums = false;
@@ -251,8 +294,8 @@ TEST_CASE("a halted session is dumped with its DESYNC note", "[flight][runtime][
   run(200);
   REQUIRE(host.status().state == RuntimeState::Stopped);
   dumper.wait_idle();
-  REQUIRE(sink.files.count("flight_11.mf3l") == 1);
-  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_11.mf3l"]);
+  REQUIRE(sink.files.count("flight_11_s1.mf3l") == 1);
+  const auto back = mf3::sync::FlightRecorder::deserialize(sink.files["flight_11_s1.mf3l"]);
   REQUIRE(back);
   CHECK(back->desync().has_value());
 }
@@ -293,7 +336,7 @@ TEST_CASE("the runtime hands the black box over now and then, so a crash leaves 
     run(100);
     dumper.wait_idle();
   }
-  REQUIRE(sink.files.count("flight_31.mf3l") == 1);
+  REQUIRE(sink.files.count("flight_31_s1.mf3l") == 1);
   CHECK(runtime.status().state == RuntimeState::Running);  // the session was not touched
   const auto written = dumper.stats().written;
   CHECK(written >= 2);
