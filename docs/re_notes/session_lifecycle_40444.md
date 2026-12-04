@@ -96,6 +96,6 @@ Budowa (typ 52, PR 33) i jej przechwyt; autozapis gry w sesji (sprawdzony tylko 
 ## 9. Odtworzenie
 
 - Stos PR 37 nie zawiera poprawek PR 36: `-Pr` w `mf3_auto.ps1` może paść na wyjściu `gh` (użyć `-From <artefakt>`), a kodek trzeba dołożyć do moda `mf3_bridge`.
-- Lokalny build llvm-mingw wymaga dodatkowo `-DCMAKE_CXX_FLAGS=-Wno-error=language-extension-token` (`__try` w `alloc_probe.cpp` i `command_log.cpp`; `-Werror` bez tego przerywa). Na MSVC nie sprawdzane; CI tego nie potrzebuje.
+- Lokalny build llvm-mingw nie wymaga już flagi `-DCMAKE_CXX_FLAGS=-Wno-error=language-extension-token` (od 2026-12-05 `game_bridge/CMakeLists.txt` ustawia `-Wno-language-extension-token` per plik dla `alloc_probe.cpp` i `command_log.cpp`, gdzie jest `__try`). Na MSVC nie sprawdzane; CI tego nie potrzebowało.
 - Zapis testowy: kopia z włączonymi modami `mf3_bridge` i `mf3_resync` (`docs/testing/AUTOMATION.md` §2).
 - Surowe logi zostają lokalnie u właściciela (poza repo).
