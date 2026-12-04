@@ -1519,7 +1519,10 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
             proof->update_count - expected > active_load_->max_update_count_ahead) {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
-          last_error_detail_ = "world_mismatch";
+          // No spaces: mf3_auto.ps1 reads detail= as one token.
+          last_error_detail_ = "world_mismatch:expected=" + std::to_string(expected) +
+                               ":got=" + std::to_string(proof->update_count) +
+                               ":max=" + std::to_string(active_load_->max_update_count_ahead);
           last_error_tid_ = active_load_->transfer_id;
           return "ERR:world_mismatch";
         }
@@ -1531,7 +1534,10 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
         if (diff > active_load_->max_update_count_ahead) {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
-          last_error_detail_ = "engine_world_mismatch";
+          last_error_detail_ =
+              "engine_world_mismatch:engine=" + std::to_string(*engine_update_count) +
+              ":got=" + std::to_string(proof->update_count) +
+              ":max=" + std::to_string(active_load_->max_update_count_ahead);
           last_error_tid_ = active_load_->transfer_id;
           return "ERR:engine_world_mismatch";
         }

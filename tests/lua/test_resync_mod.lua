@@ -74,6 +74,76 @@ return function(t)
     t.eq(sent[2], "resync.done:6:save:err:disk_full")
   end)
 
+  t.test("mf3_resync_core reports the pre-save world state as save proof", function()
+    local sent, logs = {}, {}
+    local queue = { "OK:1", "SAVE:5:mf3_resync_10_5", "OK" }
+    local qi = 0
+    local clock = 100
+    local api = {
+      type = { ComponentType = { GAME_TIME = 11 } },
+      engine = {
+        util = { getWorld = function() return 7 end },
+        getComponent = function()
+          return { updateCount = clock, tickCount = clock + 1 }
+        end,
+      },
+    }
+    -- The simulation keeps running while the save is written: at callback time the counter
+    -- is already ahead of the saved file.
+    local fake_app = {
+      saveGame = function(_, cb)
+        clock = 150
+        cb({ gamesave = true }, true, {})
+      end,
+    }
+    local drv = resync_core.new({
+      transport = function(raw)
+        sent[#sent + 1] = unwrap(raw)
+        qi = qi + 1
+        return queue[qi]
+      end,
+      log = function(msg) logs[#logs + 1] = msg end,
+    })
+    drv.gui_update(fake_app, api)
+    t.eq(sent[3], "resync.done:5:save:ok:7:100:101")
+    local found = false
+    for _, l in ipairs(logs) do
+      if l:find("MF3RESYNC save cb tid=5", 1, true) and l:find(" u_before=100 u_after=150", 1, true) then
+        found = true
+      end
+    end
+    t.truthy(found, "save cb line carries u_before/u_after")
+  end)
+
+  t.test("mf3_resync_core falls back to the callback-time state without a pre-save read", function()
+    local sent = {}
+    local queue = { "OK:1", "SAVE:5:mf3_resync_10_5", "OK" }
+    local qi = 0
+    local world_live = false
+    local api = {
+      type = { ComponentType = { GAME_TIME = 11 } },
+      engine = {
+        util = { getWorld = function() return world_live and 3 or nil end },
+        getComponent = function() return { updateCount = 42, tickCount = 43 } end,
+      },
+    }
+    local fake_app = {
+      saveGame = function(_, cb)
+        world_live = true
+        cb(nil, true, {})
+      end,
+    }
+    local drv = resync_core.new({
+      transport = function(raw)
+        sent[#sent + 1] = unwrap(raw)
+        qi = qi + 1
+        return queue[qi]
+      end,
+    })
+    drv.gui_update(fake_app, api)
+    t.eq(sent[3], "resync.done:5:save:ok:3:42:43")
+  end)
+
   t.test("mf3_resync_core logs what the save callback receives and the report result", function()
     local logs = {}
     local function run(cb_call, done_reply)

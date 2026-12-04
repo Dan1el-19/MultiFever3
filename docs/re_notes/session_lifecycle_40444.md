@@ -89,6 +89,12 @@ Bez zawieszeń i minidumpów. `L.bridge_alive` i `L.resync_alive`: PASS we wszys
 - **A1 (alokator):** `alloc probe RESULT process_heap`, `bad=0`, bez awarii. Założenie o `HeapAlloc` w `os_hooks.cpp` można oznaczyć jako potwierdzone (zmiana w kodzie niezrobiona).
 - **A2 (licznik w `GameTimeChanged`):** 4 obiekty `CGameTime` (po 2 na świat), każdy wołany raz na krok, w pauzie wcale. Ostatni hook przed `Update` ma zawsze licznik **o 1 mniejszy** niż ten `Update` (1271/1271), czyli hook jest przed zwiększeniem. Rozkład po obiektach w pierwszym świecie ma trzy kubełki (niewyjaśnione). Hipoteza "`CGameTime+8` to ten sam `engine` co w `Update`" niepotwierdzona (200 i 203 z 907 zgodnych w świecie 1, 0 w świecie 2).
 
+## 7b. Przebieg B_resync 2026-12-04 23:36 (artefakt a1f4a39): host odrzuca własny zapis **[GRA]**
+
+- Callback `app.saveGame` działa (poprawka z zadania 8): `save requested tid=1`, `save reported ok exists=1 size=18814721`, `host resync STARTED tid=1 start_tick=487`. Klient wczytał zapis, host wczytał własny (ok. 20 s później), potem `poll_host_load FAILED tid=1 stage=host_loading err=bad_value detail=world_mismatch`, `ABORTED reason=ResyncFailed(4)`.
+- Liczb `updateCount` w logu nie było (linie `load confirm rejected` zginęły we wspólnym `stdout.txt`). Tempo `GameTime.updateCount` ok. 5/s; zapis robi wątek symulacji ("Simulation Thread - Saving").
+- **[HIPOTEZA, najbardziej prawdopodobna]** Lua podawał jako stan zapisu odczyt z chwili callbacku (symulacja poszła dalej), a plik ma `updateCount` z chwili zapisu, więc po wczytaniu `got < expected`. Poprawka (zadanie 8b): Lua zgłasza odczyt SPRZED `app.saveGame` (dolna granica), odczyt z callbacku tylko gdy tamtego nie ma. Diagnostyka: `detail=world_mismatch:expected=<u>:got=<u>:max=<n>` i `detail=engine_world_mismatch:engine=<u>:got=<u>:max=<n>` (bez spacji), linia `MF3RESYNC save cb ... u_before=<u> u_after=<u>`, `load confirm rejected ... updateCount=<u>`. Do potwierdzenia w kolejnym przebiegu.
+
 ## 8. Czego nie sprawdzono
 
 Budowa (typ 52, PR 33) i jej przechwyt; autozapis gry w sesji (sprawdzony tylko zapis wywołany ze skryptu); udany resync; poprawka na DLL z CI (MSVC); drugi komputer i sieć inna niż localhost; długa sesja.
