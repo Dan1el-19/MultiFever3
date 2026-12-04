@@ -18,6 +18,8 @@
 
 namespace mf3::bridge {
 
+class LuaBridge;
+
 // Command variant index of GameSetSpeed (command_layer_40444.md §3); data: int32 speedup at 0.
 constexpr std::uint8_t kGameSetSpeedType = 17;
 
@@ -120,12 +122,16 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
  public:
   static constexpr std::uint64_t kLogEverySteppedTicks = 25;
 
-  explicit GameClock(ISyncEnv& env) noexcept : env_(env) {}
+  explicit GameClock(ISyncEnv& env, LuaBridge* bridge = nullptr) noexcept
+      : env_(env), bridge_(bridge) {}
 
   void freeze() override;
   [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
   [[nodiscard]] bool steps_finished() const override { return true; }
   void show_sim_state(bool paused, std::uint8_t speed) override;
+  void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override;
+  void set_apply_sim_state(bool enabled) noexcept { apply_sim_state_ = enabled; }
+  [[nodiscard]] bool apply_sim_state() const noexcept { return apply_sim_state_; }
 
   // kLaneSimTick: the updates the session has asked for, the same on every peer by
   // construction (the observed counter is not: the game is free running).
@@ -142,6 +148,8 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
 
  private:
   ISyncEnv& env_;
+  LuaBridge* bridge_ = nullptr;
+  bool apply_sim_state_ = false;
   std::optional<std::int64_t> base_;
   std::optional<std::int64_t> last_seen_;
   std::uint64_t expected_ = 0;

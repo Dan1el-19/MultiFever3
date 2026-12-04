@@ -127,3 +127,14 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+===============================================================================
+dkdknight/MPFever (GNU General Public License v3.0 or later)
+===============================================================================
+
+Repository: https://github.com/dkdknight/MPFever (HEAD a9e75db, NOTICE.txt / LICENSE)
+License: GNU GPL v3.0-or-later (compatible with MultiFever3 GNU GPL v3.0).
+
+Attribution for design ideas adopted in this branch:
+- Coalescing duplicate repeated simulation speed requests within a 1 second window
+  so rapid repeated UI speed button presses do not flood peers.

@@ -89,7 +89,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   [[nodiscard]] core::Result<std::uint64_t> enqueue_replay(mf3::sync::ReplayJob job) override;
 
-  // Polls next pending replay job for `role` ("sim" always; "gui" only while paused).
+  // Queues a lockstep GameSetSpeed command to be replayed by the GUI state at `tick`, even when
+  // `paused_` has just transitioned to false (so unpausing never stalls behind paused
+  // updateScript).
+  [[nodiscard]] bool enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint8_t speed);
+
+  // Polls next pending replay job for `role` ("sim" always; "gui" while paused or for
+  // sim-control jobs flagged `allow_gui_anytime`).
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
@@ -133,6 +139,11 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
     core::Bytes payload;
   };
 
+  struct PendingJob {
+    mf3::sync::ReplayJob job;
+    bool allow_gui_anytime = false;
+  };
+
   struct InFlightEntry {
     mf3::sync::ReplayJob job;
     std::uint64_t dispatched_at_ms = 0;
@@ -148,7 +159,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   mutable std::mutex mutex_;
   std::map<std::uint32_t, StagedCommand> staged_;
-  std::deque<mf3::sync::ReplayJob> pending_;
+  std::deque<PendingJob> pending_;
   std::map<std::uint64_t, InFlightEntry> in_flight_;
   std::deque<std::uint64_t> timed_out_order_;
   std::set<std::uint64_t> timed_out_ids_;
