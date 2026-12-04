@@ -247,6 +247,9 @@ class SaveBridgeChannel final : public IGameSaveDriver {
   [[nodiscard]] std::string handle_ipc(std::string_view body) noexcept;
 
  private:
+  // Guards control_handlers_ and is held while a handler runs, so that a handler cannot run
+  // after clear_control_handlers() returned.
+  std::mutex control_mutex_;
   ResyncControlHandlers control_handlers_;
 
  public:

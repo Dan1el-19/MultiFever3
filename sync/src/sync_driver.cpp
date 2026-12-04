@@ -119,6 +119,7 @@ void SyncDriver::finish_resync_epoch(mf3::core::WorldNonce new_nonce,
   current_tick_ = new_start_tick;
   last_completed_.reset();
   shown_state_.reset();
+  last_speed_req_.reset();
   exec_digest_ = 14695981039346656037ULL;
   notice_.reset();
   reject_all_pending(Errc::OutOfOrder);
@@ -172,10 +173,10 @@ void SyncDriver::pump(TimeMs now) {
   if (check_resyncing()) {
     // Keep draining player commands with local rejection so UI tools never hang, and do not
     // advance ticks until the caller applies the new world_session_nonce and calls observe().
-    send_outbound();
+    send_outbound(now);
     return;
   }
-  send_outbound();
+  send_outbound(now);
   if (state_ != SyncState::Running) {
     return;
   }
@@ -205,12 +206,12 @@ void SyncDriver::pump(TimeMs now) {
   }
 }
 
-void SyncDriver::send_outbound() {
+void SyncDriver::send_outbound(TimeMs now) {
   auto items = gate_.drain();
   const bool accepting = state_ == SyncState::Running && port_->ready();
   for (Outbound& item : items) {
     if (accepting) {
-      send_one(item);
+      send_one(item, now);
       continue;
     }
     const std::uint64_t token = std::holds_alternative<OutboundCommand>(item)
@@ -220,7 +221,7 @@ void SyncDriver::send_outbound() {
   }
 }
 
-void SyncDriver::send_one(Outbound& item) {
+void SyncDriver::send_one(Outbound& item, TimeMs now) {
   if (auto* cmd = std::get_if<OutboundCommand>(&item)) {
     const std::uint64_t token = cmd->command.local_token;
     auto seq = port_->submit_command(
@@ -235,7 +236,28 @@ void SyncDriver::send_one(Outbound& item) {
     return;
   }
   const auto& speed = std::get<OutboundSpeed>(item);
-  // Unpausing needs two requests: SET_PAUSE(false) and SET_SPEED.
+  if (cfg_.speed_dedupe_ms > 0 && speed.local_token == 0 && last_speed_req_.has_value() &&
+      last_speed_req_->first == speed.target && now >= last_speed_req_->second &&
+      now - last_speed_req_->second < cfg_.speed_dedupe_ms) {
+    return;  // Coalesce repeated identical speed button presses within the dedupe window.
+  }
+  const auto prev_req = last_speed_req_;
+  last_speed_req_ = std::pair(speed.target, now);
+
+  // If already unpaused (and no pause request is in flight), changing speed needs only SET_SPEED.
+  const bool was_paused_or_unknown = !shown_state_.has_value() || shown_state_->first ||
+                                     (prev_req.has_value() && prev_req->first.paused);
+  if (!speed.target.paused && !was_paused_or_unknown) {
+    auto only_speed = port_->submit_speed(speed.target.speed);
+    if (!only_speed) {
+      reject_local(speed.local_token, only_speed.error());
+      return;
+    }
+    track(*only_speed, speed.local_token, true);
+    return;
+  }
+
+  // Unpausing (or transitioning pause) sends SET_PAUSE and (when unpausing) SET_SPEED.
   auto first = port_->submit_pause(speed.target.paused);
   if (!first) {
     reject_local(speed.local_token, first.error());
@@ -302,7 +324,7 @@ void SyncDriver::start_tick(const mf3::core::TickBundle& bundle) {
   }
   if (!shown_state_ || *shown_state_ != std::pair(bundle.paused, bundle.sim_speed)) {
     shown_state_ = std::pair(bundle.paused, bundle.sim_speed);
-    game_.show_sim_state(bundle.paused, bundle.sim_speed);
+    game_.show_sim_state_at(bundle.target_tick, bundle.paused, bundle.sim_speed);
   }
   execute_bundle(bundle);
   fold(exec_digest_, bundle.target_tick);

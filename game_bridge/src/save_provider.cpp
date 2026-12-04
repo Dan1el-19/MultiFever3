@@ -1014,12 +1014,14 @@ std::optional<WorldStateProof> SaveBridgeChannel::saved_world_state(
 }
 
 void SaveBridgeChannel::set_control_handlers(ResyncControlHandlers handlers) noexcept {
-  const std::lock_guard lock(mutex_);
+  const std::lock_guard lock(control_mutex_);
   control_handlers_ = std::move(handlers);
 }
 
+// Waits for a handler that is running right now: the handlers capture the runtime, which is
+// destroyed after this returns.
 void SaveBridgeChannel::clear_control_handlers() noexcept {
-  const std::lock_guard lock(mutex_);
+  const std::lock_guard lock(control_mutex_);
   control_handlers_ = {};
 }
 
@@ -1049,39 +1051,28 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
           }
         }
       }
-      std::function<std::string(std::string_view)> cb;
-      {
-        const std::lock_guard lock(mutex_);
-        cb = control_handlers_.on_trigger;
-      }
-      if (!cb) {
+      // The handler runs under control_mutex_ (not mutex_): see clear_control_handlers().
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_trigger) {
         return "ERR:no_sync_runtime";
       }
-      return cb(reason);
+      return control_handlers_.on_trigger(reason);
     }
 
     if (body == "resync.status") {
-      std::function<std::string()> cb;
-      {
-        const std::lock_guard lock(mutex_);
-        cb = control_handlers_.on_status;
-      }
-      if (!cb) {
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_status) {
         return "ERR:no_sync_runtime";
       }
-      return "OK:" + cb();
+      return "OK:" + control_handlers_.on_status();
     }
 
     if (body == "resync.force_desync") {
-      std::function<std::string()> cb;
-      {
-        const std::lock_guard lock(mutex_);
-        cb = control_handlers_.on_force_desync;
-      }
-      if (!cb) {
+      const std::lock_guard lock(control_mutex_);
+      if (!control_handlers_.on_force_desync) {
         return "ERR:no_sync_runtime";
       }
-      return cb();
+      return control_handlers_.on_force_desync();
     }
 
     const std::lock_guard lock(mutex_);

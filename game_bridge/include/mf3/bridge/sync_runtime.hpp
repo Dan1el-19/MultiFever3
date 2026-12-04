@@ -58,8 +58,13 @@ struct SyncOptions {
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
+  mf3::net::SimControlPolicy sim_control_policy = mf3::net::SimControlPolicy::Anyone;
+  mf3::sync::TimeMs speed_dedupe_ms = 1000;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
+  // How long a missing counter or silent heartbeat may persist before treating the world as
+  // unloaded (0 = disabled).
+  mf3::sync::TimeMs world_gone_timeout_ms = 3000;
   // Optional v1 full-save resync dependencies (non-owning; must outlive SyncRuntime).
   mf3::core::ISaveProvider* save_provider = nullptr;
   const mf3::core::ISha256* resync_sha256 = nullptr;
@@ -109,8 +114,10 @@ class SyncRuntime {
   // UI thread only; `now` is a monotonic clock in milliseconds. Never throws.
   void pump(mf3::sync::TimeMs now) noexcept;
 
-  // Ends the session now (UI thread). Pending commands run in the game.
-  void stop(std::string_view reason) noexcept;
+  // Ends the session now (UI thread). Pending commands run in the game unless the world has
+  // already unloaded (`world_unloaded`), in which case they are discarded safely without calling
+  // CommandList::Add.
+  void stop(std::string_view reason, bool world_unloaded = false) noexcept;
 
   // Thread-safe resync controls (safe from GUI/Lua IPC thread or UI thread).
   [[nodiscard]] std::string request_manual_resync(std::string_view reason = "manual") noexcept;
@@ -133,6 +140,7 @@ class SyncRuntime {
 
  private:
   [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
+  [[nodiscard]] bool check_world_lifecycle(mf3::sync::TimeMs now);
   void set_state(RuntimeState next) noexcept;
   void pump_world();
   void pump_connecting(mf3::sync::TimeMs now);
@@ -155,10 +163,12 @@ class SyncRuntime {
   DeferredExecutor executor_;
   mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
+  WorldLifecycleMonitor world_monitor_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   FlightDumper* dumper_ = nullptr;
   std::optional<mf3::core::Tick> next_flight_dump_;
+  std::optional<mf3::core::Tick> last_tick_;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
   std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};

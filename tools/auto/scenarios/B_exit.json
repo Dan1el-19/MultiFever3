@@ -1,0 +1,155 @@
+{
+  "id": "B_exit",
+  "group": "B",
+  "instances": 2,
+  "title": "Zmiana świata w trakcie sesji: join, potem host (PR 29)",
+  "description": "B6. Zamiast wyjścia do menu sterownik wczytuje zapis ponownie (reload_save): świat się zmienia, a drugi uczestnik ma zamknąć sesję czysto.",
+  "needs": [
+    "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
+    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 220
+        },
+        {
+          "op": "mark",
+          "label": "B6_host_zmiana_swiata"
+        },
+        {
+          "op": "reload_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 40
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 80
+        },
+        {
+          "op": "mark",
+          "label": "B6_join_zmiana_swiata"
+        },
+        {
+          "op": "reload_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 330
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "E.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona"
+    },
+    {
+      "id": "E.join_stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: world changed or exited",
+      "slot": 2,
+      "title": "join zamknął sesję po zmianie świata"
+    },
+    {
+      "id": "E.host_saw",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "(disconnected reason=|host connection lost)",
+      "min": 1,
+      "title": "druga strona zauważyła rozłączenie"
+    },
+    {
+      "id": "E.discarded",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "pending commands discarded \\(world unloaded\\)",
+      "level": "info",
+      "title": "komendy oczekujące odrzucone"
+    },
+    {
+      "id": "E.host_stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: world changed or exited",
+      "slot": 1,
+      "title": "host zamknął sesję po własnej zmianie świata"
+    },
+    {
+      "id": "E.reloads",
+      "type": "driver",
+      "ev": "LOAD",
+      "match": "ok=true",
+      "min": 4,
+      "level": "warn",
+      "title": "oba wczytania i oba ponowne wczytania wykonane"
+    }
+  ],
+  "manual": [
+    "Wyjście do menu głównego zamiast reload_save: dodać krok call z funkcją z discover.txt."
+  ]
+}

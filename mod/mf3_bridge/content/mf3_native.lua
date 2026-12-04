@@ -298,6 +298,17 @@ local function make_client(transport)
     return false, reply
   end
 
+  function client.notify_world_exit()
+    local reply, err = send("cmd.world_exit")
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   return client
 end
 

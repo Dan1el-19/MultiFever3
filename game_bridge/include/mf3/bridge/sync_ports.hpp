@@ -15,11 +15,22 @@
 
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/sync/ports.hpp"
+#include "mf3/sync/tick_pacing.hpp"
 
 namespace mf3::bridge {
 
+class LuaBridge;
+
 // Command variant index of GameSetSpeed (command_layer_40444.md §3); data: int32 speedup at 0.
 constexpr std::uint8_t kGameSetSpeedType = 17;
+
+struct WorldSnapshot {
+  std::optional<std::int64_t> update_count;
+  std::optional<std::int64_t> tick_count;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool has_update_calls = false;
+};
 
 // What the runtime needs from the process around it.
 class ISyncEnv {
@@ -28,6 +39,11 @@ class ISyncEnv {
   // GameTime.updateCount of the world, nothing when it cannot be read (no world, counter
   // not learned yet). Must be callable from the UI thread.
   [[nodiscard]] virtual std::optional<std::int64_t> update_count() noexcept = 0;
+  [[nodiscard]] virtual WorldSnapshot world_snapshot() noexcept {
+    WorldSnapshot snap;
+    snap.update_count = update_count();
+    return snap;
+  }
   virtual void log(std::string_view line) noexcept = 0;
   // The session's world nonce, once it is known (for the reseeding of the Lua generators).
   virtual void world_nonce(std::uint64_t /*nonce*/) noexcept {}
@@ -120,12 +136,16 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
  public:
   static constexpr std::uint64_t kLogEverySteppedTicks = 25;
 
-  explicit GameClock(ISyncEnv& env) noexcept : env_(env) {}
+  explicit GameClock(ISyncEnv& env, LuaBridge* bridge = nullptr) noexcept
+      : env_(env), bridge_(bridge) {}
 
   void freeze() override;
   [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
   [[nodiscard]] bool steps_finished() const override { return true; }
   void show_sim_state(bool paused, std::uint8_t speed) override;
+  void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override;
+  void set_apply_sim_state(bool enabled) noexcept { apply_sim_state_ = enabled; }
+  [[nodiscard]] bool apply_sim_state() const noexcept { return apply_sim_state_; }
 
   // kLaneSimTick: the updates the session has asked for, the same on every peer by
   // construction (the observed counter is not: the game is free running).
@@ -147,6 +167,8 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
 
  private:
   ISyncEnv& env_;
+  LuaBridge* bridge_ = nullptr;
+  bool apply_sim_state_ = false;
   std::optional<std::int64_t> base_;
   std::optional<std::int64_t> last_seen_;
   std::uint64_t expected_ = 0;
@@ -157,6 +179,52 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   bool paused_ = false;
   std::uint8_t speed_ = 1;
   std::atomic<std::uint64_t> pending_desync_offset_{0};
+};
+
+enum class WorldExitReason : std::uint8_t {
+  ExplicitExit,
+  UpdateCountRewound,
+  TickCountRewound,
+  WorldEntityChanged,
+  CounterUnreadableTimeout,
+  HeartbeatTimeout,
+};
+
+[[nodiscard]] const char* world_exit_reason_name(WorldExitReason reason) noexcept;
+
+struct WorldLifecycleConfig {
+  mf3::sync::TimeMs gone_timeout_ms = 3000;
+  mf3::sync::TimeMs max_silent_step_ms = 250;
+  mf3::sync::TimeMs save_grace_ms = 30'000;
+};
+
+// Detects world exit to main menu or world switch while guarding against long frame hitches,
+// local save stalls, and active resync reloads.
+class WorldLifecycleMonitor {
+ public:
+  explicit WorldLifecycleMonitor(WorldLifecycleConfig cfg = {}) noexcept;
+
+  void reset() noexcept;
+
+  [[nodiscard]] std::optional<WorldExitReason> observe(mf3::sync::TimeMs now,
+                                                       const WorldSnapshot& snap,
+                                                       std::uint64_t gui_heartbeats,
+                                                       std::uint64_t local_saves,
+                                                       bool explicit_exit, bool resyncing) noexcept;
+
+ private:
+  WorldLifecycleConfig cfg_;
+  std::optional<std::int64_t> last_update_count_;
+  std::optional<std::int64_t> last_tick_count_;
+  std::optional<std::int64_t> last_world_entity_;
+  std::optional<std::uint64_t> last_update_calls_;
+  std::uint64_t last_gui_heartbeats_ = 0;
+  bool seen_gui_heartbeat_ = false;
+  std::uint64_t last_local_saves_ = 0;
+  std::optional<mf3::sync::TimeMs> save_grace_until_;
+  std::optional<mf3::sync::TimeMs> last_now_;
+  mf3::sync::TimeMs silent_ms_ = 0;
+  mf3::sync::TimeMs unreadable_ms_ = 0;
 };
 
 }  // namespace mf3::bridge
