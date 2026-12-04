@@ -120,6 +120,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   void set_paused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
   [[nodiscard]] bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
 
+  [[nodiscard]] std::uint64_t gui_heartbeats() const noexcept {
+    return gui_heartbeats_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] bool consume_world_exit_request() noexcept {
+    return world_exit_requested_.exchange(false, std::memory_order_acq_rel);
+  }
+
   // Pushes / pops / force-resets mf3::sync::ReplayScope on the CURRENT thread (GUI replay).
   [[nodiscard]] static bool begin_replay_scope_current_thread() noexcept;
   [[nodiscard]] static bool end_replay_scope_current_thread() noexcept;
@@ -156,6 +163,8 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   LuaBridgeConfig cfg_;
   ClockFn clock_;
   std::atomic<bool> paused_{false};
+  std::atomic<std::uint64_t> gui_heartbeats_{0};
+  std::atomic<bool> world_exit_requested_{false};
 
   mutable std::mutex mutex_;
   std::map<std::uint32_t, StagedCommand> staged_;

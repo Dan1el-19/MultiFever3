@@ -44,7 +44,9 @@ jobs:
         shell: pwsh
         run: |
           Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
-          $results = Invoke-ScriptAnalyzer -Path tools/mf3_dev.ps1 -Settings tools/PSScriptAnalyzerSettings.psd1
+          $results = @('tools/mf3_dev.ps1', 'tools/mf3_auto.ps1') | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_ -Settings tools/PSScriptAnalyzerSettings.psd1
+          }
           if ($results) {
             $results | Format-List RuleName, Severity, Line, Message | Out-String -Width 200 | Write-Host
             exit 1

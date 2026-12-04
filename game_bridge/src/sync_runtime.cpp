@@ -49,6 +49,9 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       executor_(store_),
       hybrid_executor_(executor_, opt_.lua_bridge),
       clock_(env, opt_.lua_bridge),
+      world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
+                                          .max_silent_step_ms = 250,
+                                          .save_grace_ms = 30'000}),
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {}
 
@@ -75,7 +78,7 @@ mf3::sync::Verdict SyncRuntime::on_add(const AddCall& call) noexcept {
 RuntimeStatus SyncRuntime::status() const {
   RuntimeStatus out;
   out.state = state_;
-  if (driver_) out.last_tick = driver_->last_completed_tick();
+  out.last_tick = driver_ ? driver_->last_completed_tick() : last_tick_;
   out.gate = const_cast<mf3::sync::CommandGate&>(gate_).stats();  // NOLINT: stats() locks only
   out.deferred = store_.stats();
   out.pending = store_.pending();
@@ -216,6 +219,7 @@ void SyncRuntime::begin_driver() {
 }
 
 void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
+  if (check_world_lifecycle(now)) return;
   if (opt_.mode == SyncMode::Join && !client_) {
     start_join(now);
     if (!client_) return;
@@ -265,12 +269,23 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
 }
 
 void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
+  if (check_world_lifecycle(now)) return;
+  const bool resyncing = (host_ && host_->resync_in_progress()) ||
+                         (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
+                                      client_->state() == mf3::net::ClientState::ResyncReceiving ||
+                                      client_->state() == mf3::net::ClientState::ResyncLoading));
+  if (!resyncing && !env_.update_count().has_value()) {
+    return;
+  }
   driver_->pump(now);
   if (host_) {
     for (const auto& ev : host_->take_events()) {
       driver_->observe(ev);
       if (const auto* d = std::get_if<mf3::net::HostDesyncDetected>(&ev)) {
         say("sync: DESYNC tick=" + number(d->tick) + " lane=" + mf3::sync::lane_name(d->sum_id));
+      } else if (const auto* dc = std::get_if<mf3::net::HostClientDisconnected>(&ev)) {
+        say("sync: client " + number(dc->client_id) +
+            " disconnected reason=" + number(static_cast<std::uint16_t>(dc->reason)));
       }
     }
   }
@@ -297,7 +312,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
     }
   }
   if (clock_.world_changed()) {
-    stop("world changed (the game counter went backwards)");
+    stop("world changed (the game counter went backwards)", /*world_unloaded=*/true);
     return;
   }
   log_status(now);
@@ -350,9 +365,9 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
       opt_.lua_bridge != nullptr ? hybrid_executor_.remote_refused() : executor_.remote_refused();
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
-      " passed_sim=" + number(g.passed_simulation) + " other_thread=" +
-      number(classifier_.other_thread_calls()) + " deferred taken=" + number(d.taken) +
-      " released=" + number(d.released) + " pending=" + number(store_.pending()) +
+      " passed_sim=" + number(g.passed_simulation) + " passed_local=" + number(g.passed_local) +
+      " other_thread=" + number(classifier_.other_thread_calls()) + " deferred taken=" +
+      number(d.taken) + " released=" + number(d.released) + " pending=" + number(store_.pending()) +
       " drift=" + drift + " remote_refused=" + number(refused));
   if (opt_.lua_bridge != nullptr) {
     const auto ls = opt_.lua_bridge->stats();
@@ -364,18 +379,49 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   }
 }
 
-void SyncRuntime::stop(std::string_view reason) noexcept {
+bool SyncRuntime::check_world_lifecycle(mf3::sync::TimeMs now) {
+  const WorldSnapshot snap = env_.world_snapshot();
+  const std::uint64_t gui_hb = opt_.lua_bridge != nullptr ? opt_.lua_bridge->gui_heartbeats() : 0U;
+  const bool explicit_exit =
+      opt_.lua_bridge != nullptr && opt_.lua_bridge->consume_world_exit_request();
+  const std::uint64_t local_saves = gate_.stats().passed_local;
+  const bool resyncing = (host_ && host_->resync_in_progress()) ||
+                         (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
+                                      client_->state() == mf3::net::ClientState::ResyncReceiving ||
+                                      client_->state() == mf3::net::ClientState::ResyncLoading));
+  const auto exit_reason =
+      world_monitor_.observe(now, snap, gui_hb, local_saves, explicit_exit, resyncing);
+  if (!exit_reason) {
+    return false;
+  }
+  stop(std::string("world changed or exited (") + world_exit_reason_name(*exit_reason) + ")",
+       /*world_unloaded=*/true);
+  return true;
+}
+
+void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   if (state_ == RuntimeState::Stopped) return;
   state_ = RuntimeState::Stopped;
   try {
+    if (driver_) last_tick_ = driver_->last_completed_tick();
     clock_.set_apply_sim_state(false);
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
+    static_cast<void>(gate_.drain());
+    static_cast<void>(gate_.take_drops());
     if (opt_.lua_bridge != nullptr) opt_.lua_bridge->clear_pending();
-    const std::size_t released = store_.release_all();
-    say("sync: STOPPED: " + std::string(reason) +
-        "; pending commands released: " + number(released));
+    if (world_unloaded) {
+      const std::size_t discarded = store_.discard_all();
+      say("sync: STOPPED: " + std::string(reason) +
+          "; pending commands discarded (world unloaded): " + number(discarded));
+    } else {
+      const std::size_t released = store_.release_all();
+      say("sync: STOPPED: " + std::string(reason) +
+          "; pending commands released: " + number(released));
+    }
     if (host_) host_->shutdown();
     if (client_) client_->disconnect();
+    listener_.reset();
+    driver_.reset();
     // After the shutdown, so the sums that arrived during it are in the record.
     if (dumper_ != nullptr) dumper_->submit(recorder_, reason);
   } catch (...) {  // NOLINT(bugprone-empty-catch): shutting down anyway

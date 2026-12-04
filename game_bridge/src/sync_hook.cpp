@@ -111,6 +111,16 @@ class WinFileSink final : public IFileSink {
 class WinEnv final : public ISyncEnv {
  public:
   std::optional<std::int64_t> update_count() noexcept override { return published_update_count(); }
+  WorldSnapshot world_snapshot() noexcept override {
+    const PublishedWorldState state = published_world_state();
+    return WorldSnapshot{
+        .update_count = state.update_count,
+        .tick_count = state.tick_count,
+        .world_entity = state.world_entity,
+        .update_calls = state.update_calls,
+        .has_update_calls = state.available,
+    };
+  }
   void log(std::string_view line) noexcept override {
     try {
       const std::string text(line);

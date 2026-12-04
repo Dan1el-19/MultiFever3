@@ -381,6 +381,9 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     if (role != "sim" && role != "gui") {
       return "ERR:bad_role";
     }
+    if (role == "gui") {
+      gui_heartbeats_.fetch_add(1, std::memory_order_relaxed);
+    }
     const auto job = poll_replay(role);
     if (!job) {
       return "NONE";
@@ -389,6 +392,12 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
            std::to_string(job->client_id) + ":" + std::to_string(job->client_seq) + ":" +
            std::to_string(job->acting_company_id) + ":" + std::to_string(job->cmd_type_id) + ":" +
            core::hex_encode(job->cmd_data);
+  }
+
+  // cmd.world_exit
+  if (body == "cmd.world_exit") {
+    world_exit_requested_.store(true, std::memory_order_release);
+    return "OK";
   }
 
   // cmd.ack:<job_id>:ok | cmd.ack:<job_id>:err[:<detail>]

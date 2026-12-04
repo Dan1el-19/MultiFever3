@@ -142,6 +142,38 @@ return function(t)
     t.eq(drv2.pending_confirm, nil)
   end)
 
+  t.test("mf3_resync_core builds a typed SavegameId through api.type when it exists", function()
+    local replies = { "OK:1", "LOAD:7:mf3_resync_10_7:host:987654321", "OK" }
+    local ri = 0
+    local loaded_id, loaded_args = nil, nil
+    local made = 0
+    local fake_app = {
+      SaveGameNamespace = { getSavegame = function() return "SAVEGAME" end },
+      findAllSavegames = function()
+        return { { saveName = "mf3_resync_10_7", path = "save/mf3_resync_10_7.sav" } }
+      end,
+      loadGame = function(id, ...)
+        loaded_id = id
+        loaded_args = select("#", ...)
+      end,
+    }
+    local api = make_world_api(0, 4200, 4200)
+    api.type.SavegameId = { new = function() made = made + 1; return { typed = true } end }
+    local drv = resync_core.new({
+      transport = function()
+        ri = ri + 1
+        return replies[ri]
+      end,
+    })
+    t.eq(drv.gui_update(fake_app, api), true)
+    t.eq(made, 1)
+    t.eq(loaded_id.typed, true)
+    t.eq(loaded_id.path, "save/mf3_resync_10_7.sav")
+    t.eq(loaded_id.saveGameName, "mf3_resync_10_7")
+    t.eq(loaded_id.saveGameNamespace, "SAVEGAME")
+    t.eq(loaded_args, 1) -- app.loadGame(id, false): two arguments in total, as MPFever calls it
+  end)
+
   t.test("mf3_resync_core aborts loadGame if load_begin is rejected or save missing", function()
     local sent = {}
     local load_called = false

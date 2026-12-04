@@ -111,15 +111,36 @@ end
 -- app.findAllSavegames returns SaveGameInfo {size, timestamp, path, modId, saveName}, but
 -- app.loadGame takes a SaveGameId {path, saveGameName, saveGameNamespace} ([STAT] api/tealdef,
 -- build 40444; the game's behaviour is still [DO WERYFIKACJI W GRZE]).
-local function to_save_id(info, ns)
+-- The id is a typed engine object (`api.type.SavegameId.new()`), not a plain table: MPFever builds it
+-- that way and the engine silently drops plain tables given for typed fields (MPFever,
+-- mod/mpfever_1/content/mpfever_menu.lua loadSave, GPL-3.0-or-later; see THIRD_PARTY_LICENSES.txt
+-- and docs/re_notes/mpfever_blockers_40444.md §6). A plain table stays as the fallback for tests
+-- and for a state without `api.type`.
+local function to_save_id(info, ns, api)
+  local path = safe_get(info, "path")
+  local name = safe_get(info, "saveName") or safe_get(info, "saveGameName")
+  local types = api ~= nil and safe_get(api, "type") or nil
+  local ctor_holder = types ~= nil and (safe_get(types, "SavegameId") or safe_get(types, "SaveGameId")) or nil
+  local new_fn = ctor_holder ~= nil and safe_get(ctor_holder, "new") or nil
+  if new_fn ~= nil then
+    local ok, id = pcall(new_fn)
+    if ok and id ~= nil then
+      local ok_set = pcall(function()
+        id.path = path
+        id.saveGameName = name
+        id.saveGameNamespace = ns
+      end)
+      if ok_set then return id end
+    end
+  end
   return {
-    path = safe_get(info, "path"),
-    saveGameName = safe_get(info, "saveName") or safe_get(info, "saveGameName"),
+    path = path,
+    saveGameName = name,
     saveGameNamespace = ns,
   }
 end
 
-local function find_save_id(app, save_name)
+local function find_save_id(app, save_name, api)
   local find_all = safe_get(app, "findAllSavegames")
   local ns_tbl = safe_get(app, "SaveGameNamespace")
   if find_all == nil then
@@ -142,7 +163,7 @@ local function find_save_id(app, save_name)
     for i = 1, n do
       local item = safe_get(list, i)
       if matches_save_name(item, save_name) then
-        return to_save_id(item, ns)
+        return to_save_id(item, ns, api)
       end
     end
   else
@@ -153,7 +174,7 @@ local function find_save_id(app, save_name)
       return nil
     end)
     if ok_pairs and found ~= nil then
-      return to_save_id(found, ns)
+      return to_save_id(found, ns, api)
     end
   end
   return nil, "save_not_found"
@@ -236,7 +257,7 @@ function M.new(opts)
     end
   end
 
-  local function handle_load(app, tid, save_name, role, load_nonce)
+  local function handle_load(app, api, tid, save_name, role, load_nonce)
     if type(app) ~= "table" and type(app) ~= "userdata" then
       report_done(tid, "load", false, "app_unavailable")
       return
@@ -246,7 +267,7 @@ function M.new(opts)
       report_done(tid, "load", false, "missing_loadGame")
       return
     end
-    local save_id, find_err = find_save_id(app, save_name)
+    local save_id, find_err = find_save_id(app, save_name, api)
     if save_id == nil then
       report_done(tid, "load", false, find_err or "save_not_found")
       return
@@ -261,7 +282,7 @@ function M.new(opts)
     self.loading_tid = tid
     log_fn("MF3RESYNC loading save=" .. save_name .. " tid=" .. tostring(tid) ..
       " role=" .. tostring(role) .. " nonce=" .. tostring(load_nonce))
-    local ok, err = pcall(load_fn, save_id, false, nil)
+    local ok, err = pcall(load_fn, save_id, false)
     if not ok then
       self.loading_tid = nil
       report_done(tid, "load", false, err)
@@ -341,7 +362,7 @@ function M.new(opts)
     local load_tid, load_name, role, load_nonce =
       reply:match("^LOAD:(%d+):([A-Za-z0-9_%-]+):([a-z]+):(%d+)$")
     if load_tid and load_name and load_nonce then
-      handle_load(app, load_tid, load_name, role, load_nonce)
+      handle_load(app, api, load_tid, load_name, role, load_nonce)
       return true
     end
 

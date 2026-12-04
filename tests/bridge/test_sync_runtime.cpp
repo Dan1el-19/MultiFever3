@@ -22,9 +22,22 @@ std::uint32_t current_thread() noexcept { return g_thread; }
 
 struct Env final : ISyncEnv {
   std::optional<std::int64_t> counter = 1000;
+  std::optional<std::int64_t> ticks;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool has_update_calls = false;
   std::vector<std::string> lines;
   std::uint64_t nonce = 0;
   std::optional<std::int64_t> update_count() noexcept override { return counter; }
+  WorldSnapshot world_snapshot() noexcept override {
+    return WorldSnapshot{
+        .update_count = counter,
+        .tick_count = ticks,
+        .world_entity = world_entity,
+        .update_calls = update_calls,
+        .has_update_calls = has_update_calls,
+    };
+  }
   void log(std::string_view line) noexcept override { lines.emplace_back(line); }
   void world_nonce(std::uint64_t n) noexcept override { nonce = n; }
 
@@ -473,4 +486,158 @@ TEST_CASE("shadow mode (sync_intercept=0) does not enqueue GameSetSpeed to LuaBr
   CHECK_FALSE(join.runtime->clock().apply_sim_state());
   CHECK(host_bridge.stats().enqueued == 0);
   CHECK(join_bridge.stats().enqueued == 0);
+}
+
+TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[runtime][exit]") {
+  SyncOptions opts;
+  opts.mode = mf3::bridge::SyncMode::Host;
+  opts.port = 0;
+  opts.world_gone_timeout_ms = 500;
+  Instance game(std::move(opts));
+  game.env.has_update_calls = true;
+  game.env.update_calls = 10;
+
+  mf3::sync::TimeMs now = 0;
+  for (int i = 0; i < 4; ++i) {
+    now += 50;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  REQUIRE(game.runtime->status().state == RuntimeState::Connecting);
+
+  // Heartbeat stalls (menu loaded -> GameScriptSystem::Update no longer ticks).
+  for (int i = 0; i < 15; ++i) {
+    now += 50;
+    game.runtime->pump(now);
+  }
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.logged("heartbeat_timeout"));
+  FakeCall c(52);
+  CHECK(game.runtime->on_add(c.call()) == Verdict::PassToGame);
+}
+
+TEST_CASE("menu exit during Running on 2-peer session discards deferred cmds without UAF",
+          "[runtime][pair][exit]") {
+  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  pair.host->env.has_update_calls = true;
+  pair.host->env.update_calls = 1;
+
+  for (int s = 0; s < 60; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    ++*pair.host->env.counter;
+    ++*pair.join->env.counter;
+    ++pair.host->env.update_calls;
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  const auto running_tick = pair.host->runtime->status().last_tick;
+  REQUIRE(running_tick.has_value());
+
+  // Host queues a command right before player exits to main menu.
+  FakeCall& build = pair.host->add(52);
+  REQUIRE(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
+  REQUIRE(pair.host->runtime->status().pending == 1);
+
+  // Simulate main menu: update_calls stops advancing and counter becomes unreadable for > 3s.
+  pair.host->env.counter = std::nullopt;
+  for (int s = 0; s < 80; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.host->runtime->status().last_tick == running_tick);
+  // Critical safety invariant: deferred command on unloaded world is discarded, NOT released.
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.host->runtime->status().deferred.discarded == 1);
+  CHECK(pair.host->env.logged("discarded (world unloaded)"));
+  // Join peer sees disconnect cleanly and returns to single-player passthrough.
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("host connection lost"));
+}
+
+TEST_CASE("explicit cmd.world_exit ends session immediately without running deferred cmds",
+          "[runtime][exit]") {
+  LuaBridge bridge;
+  auto opts = loopback();
+  opts.lua_bridge = &bridge;
+  opts.world_gone_timeout_ms = 0;  // timeout disabled: only explicit signal triggers exit
+  Instance game(std::move(opts));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 10);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+
+  FakeCall& build = game.add(52);
+  REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
+  REQUIRE(bridge.handle_ipc("cmd.world_exit", 1) == "OK");
+
+  now += 50;
+  game.runtime->pump(now);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.original.calls.empty());
+  CHECK(game.env.logged("explicit_exit"));
+}
+
+TEST_CASE("paused game with advancing update_calls does not false-trigger world exit",
+          "[runtime][pause][exit]") {
+  auto opts = loopback();
+  opts.world_gone_timeout_ms = 500;
+  Instance game(std::move(opts));
+  game.env.has_update_calls = true;
+  game.env.update_calls = 1;
+  game.env.ticks = 1000;
+  mf3::sync::TimeMs now = 0;
+  for (int s = 0; s < 10; ++s) {
+    now += 50;
+    ++*game.env.counter;
+    ++*game.env.ticks;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  REQUIRE(game.runtime->host()->set_pause(true).has_value());
+
+  // Pump for 3000 ms (> 500 ms timeout) while paused: updateCount stands, update_calls & ticks
+  // grow.
+  for (int s = 0; s < 60; ++s) {
+    now += 50;
+    ++*game.env.ticks;
+    ++game.env.update_calls;
+    game.runtime->pump(now);
+  }
+  CHECK(game.runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("frozen counter with stalled update_calls (menu without unloading memory) triggers exit",
+          "[runtime][pair][exit]") {
+  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  pair.host->env.has_update_calls = true;
+  pair.host->env.update_calls = 1;
+  for (int s = 0; s < 60; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    ++*pair.host->env.counter;
+    ++*pair.join->env.counter;
+    ++pair.host->env.update_calls;
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+
+  // Stop update_calls while leaving counter readable at its last value.
+  for (int s = 0; s < 70; ++s) {
+    pair.net.advance_by(50);
+    const auto now = pair.net.now_ms();
+    pair.host->runtime->pump(now);
+    pair.join->runtime->pump(now);
+  }
+  CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.host->env.logged("heartbeat_timeout"));
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("host connection lost"));
 }

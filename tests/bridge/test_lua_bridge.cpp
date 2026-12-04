@@ -382,3 +382,21 @@ TEST_CASE("LuaBridge enqueue_sim_control lets gui unpause even when paused_ just
   const std::string sim_job = bridge.handle_ipc("cmd.poll:sim", 12);
   CHECK(sim_job == "JOB:1:4:0:1:1:10:" + std::string(kEntitySetNameHex));
 }
+
+TEST_CASE("LuaBridge tracks cmd.poll:gui heartbeats and cmd.world_exit IPC",
+          "[bridge][lua_bridge]") {
+  LuaBridge bridge;
+  CHECK(bridge.gui_heartbeats() == 0);
+  CHECK_FALSE(bridge.consume_world_exit_request());
+
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 0);
+
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.gui_heartbeats() == 2);
+
+  CHECK(bridge.handle_ipc("cmd.world_exit", 10) == "OK");
+  CHECK(bridge.consume_world_exit_request());
+  CHECK_FALSE(bridge.consume_world_exit_request());
+}
