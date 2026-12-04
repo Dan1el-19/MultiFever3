@@ -253,7 +253,7 @@ function M.new(opts)
   -- what the game passes to the app.saveGame callback. [GRA 2026-12-04] the game calls it as
   -- (GameSave userdata, boolean, table); api/tealdef says `function()` [STAT]. `flag` is the
   -- boolean second argument, `keys` summarizes the first table among arguments 2..n.
-  local function log_save_cb(tid, ...)
+  local function log_save_cb(tid, u_before, u_after, ...)
     local n = select("#", ...)
     local line = "MF3RESYNC save cb tid=" .. tostring(tid) .. " args=" .. tostring(n)
     if n > 0 then
@@ -271,6 +271,7 @@ function M.new(opts)
         end
       end
     end
+    line = line .. " u_before=" .. tostring(u_before) .. " u_after=" .. tostring(u_after)
     log_fn(line)
   end
 
@@ -318,13 +319,17 @@ function M.new(opts)
     local function on_saved(...)
       if completed then return end
       completed = true
-      log_save_cb(tid, ...)
+      local _, u_after = read_world_state(api)
+      log_save_cb(tid, saved_u, u_after, ...)
       local saved_ok, fail_detail = interpret_save_cb(...)
       if self.saving_tid == tid then self.saving_tid = nil end
       if saved_ok then
-        local w, u, tc = read_world_state(api)
+        -- The simulation keeps running while the save is written, so the callback-time state
+        -- is ahead of the file. The state read before app.saveGame is the lower bound the
+        -- saved file satisfies (updateCount >= u_before); use it as the proof.
+        local w, u, tc = saved_w, saved_u, saved_t
         if w == nil then
-          w, u, tc = saved_w, saved_u, saved_t
+          w, u, tc = read_world_state(api)
         end
         if w ~= nil then
           report_save(tid, true, { world = w, update_count = u, tick_count = tc })
@@ -397,7 +402,8 @@ function M.new(opts)
       return true
     end
     if reply ~= "ERR:no_world" then
-      log_fn("MF3RESYNC load confirm rejected tid=" .. pending.tid .. " reply=" .. tostring(reply))
+      log_fn("MF3RESYNC load confirm rejected tid=" .. pending.tid .. " reply=" .. tostring(reply) ..
+        " updateCount=" .. tostring(u))
       self.pending_confirm = nil
     end
     return false

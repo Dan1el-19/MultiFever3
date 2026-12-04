@@ -425,7 +425,7 @@ TEST_CASE(
   CHECK(ch.handle_ipc("resync.hello") == "OK:2:CONFIRM:10:" + n10 + ":mf3_resync_1_10");
   CHECK(ch.handle_ipc("resync.loaded:10:" + n10 + ":2:0:100:100") == "ERR:world_mismatch");
   CHECK(*ch.poll_load(10) == GameOpState::Failed);
-  CHECK(ch.last_error_detail() == "world_mismatch");
+  CHECK(ch.last_error_detail() == "world_mismatch:expected=5000:got=100:max=10");
 
   // Case 2: Lua claims update_count=5000 but C++ engine counter says 9999 -> engine_world_mismatch.
   engine_counter = 9999;
@@ -442,7 +442,7 @@ TEST_CASE(
   CHECK(ch.handle_ipc("resync.hello") == "OK:3:CONFIRM:11:" + n11 + ":mf3_resync_1_11");
   CHECK(ch.handle_ipc("resync.loaded:11:" + n11 + ":3:0:5000:5000") == "ERR:engine_world_mismatch");
   CHECK(*ch.poll_load(11) == GameOpState::Failed);
-  CHECK(ch.last_error_detail() == "engine_world_mismatch");
+  CHECK(ch.last_error_detail() == "engine_world_mismatch:engine=9999:got=5000:max=50");
 
   // Case 3: Lua-side load failure (e.g. save_not_found) still reports cleanly via resync.done.
   REQUIRE(ch.start_load(LoadRequest{.transfer_id = 12,
