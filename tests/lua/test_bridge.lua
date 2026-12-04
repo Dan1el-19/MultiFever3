@@ -560,6 +560,28 @@ return function(t)
     eq(replayer.replayed_fail, 1)
   end)
 
+  test("mf3_replay executes C++-encoded GameSetSpeed(4) payload on gui role under ReplayScope", function()
+    local api = make_tf3_like_api()
+    local bridge_state, transport, enqueue = make_fake_bridge()
+    bridge_state.paused = true
+    local native = mf3_native.with_transport(transport)
+    local replayer = assert(mf3_replay.new({
+      wire = wire, schema = schema, codec = codec, native = native,
+    }))
+
+    -- Exact payload from C++ mf3::core::encode_game_set_speed_cmd(4).
+    local cpp_bytes = assert(mf3_native.hex_decode("0111000400000000000000"))
+    enqueue(17, cpp_bytes)
+    local n, err = replayer.pump(api, "gui")
+    eq(err, nil)
+    eq(n, 1)
+    eq(#api.sent, 1)
+    eq(api.sent[1].__cmd, "GameSetSpeed")
+    eq(api.sent[1].args[1], 4)
+    eq(bridge_state.acks[1].status, "ok")
+    eq(bridge_state.replay_scope_depth, 0)
+  end)
+
   test("mf3_native.notify_world_exit sends cmd.world_exit and handles absent IPC", function()
     local bridge_state, transport = make_fake_bridge()
     local native = mf3_native.with_transport(transport)

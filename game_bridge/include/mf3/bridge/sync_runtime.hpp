@@ -53,6 +53,8 @@ struct SyncOptions {
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
+  mf3::net::SimControlPolicy sim_control_policy = mf3::net::SimControlPolicy::Anyone;
+  mf3::sync::TimeMs speed_dedupe_ms = 1000;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
   // How long a missing counter or silent heartbeat may persist before treating the world as

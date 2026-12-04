@@ -48,7 +48,7 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
                opt_.lua_bridge, current_thread),
       executor_(store_),
       hybrid_executor_(executor_, opt_.lua_bridge),
-      clock_(env),
+      clock_(env, opt_.lua_bridge),
       world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
                                           .max_silent_step_ms = 250,
                                           .save_grace_ms = 30'000}),
@@ -134,8 +134,15 @@ mf3::net::HostConfig host_config(const SyncOptions& opt) {
   c.state_sum_interval_ticks = opt.sum_interval_ticks;
   c.tick_rate_hz = opt.tick_rate_hz;
   c.max_clients = 1;
+  c.sim_control_policy = opt.sim_control_policy;
   if (opt.max_cmd_data_bytes != 0) c.max_cmd_data_bytes = opt.max_cmd_data_bytes;
   return c;
+}
+
+mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
+  return mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt.steps_per_tick_1x},
+                               .max_ticks_per_pump = 16,
+                               .speed_dedupe_ms = opt.speed_dedupe_ms};
 }
 
 }  // namespace
@@ -144,8 +151,7 @@ void SyncRuntime::start_loopback() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_,
-      mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
+      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
   begin_driver();
   state_ = RuntimeState::Running;
 }
@@ -154,8 +160,7 @@ void SyncRuntime::start_host() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_,
-      mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
+      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
       stop("host: could not take the connection");
@@ -196,7 +201,7 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   }
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::ClientPort>(*client_), gate_, active_executor(), clock_, clock_,
-      &recorder_, mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt_.steps_per_tick_1x}});
+      &recorder_, make_sync_config(opt_));
   state_ = RuntimeState::Connecting;
 }
 
@@ -207,6 +212,7 @@ void SyncRuntime::begin_driver() {
     // Shadow session: it ticks and compares sums, the player's commands run at once.
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
   }
+  clock_.set_apply_sim_state(opt_.mode != SyncMode::Loopback && opt_.intercept);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
       (gate_.mode() == mf3::sync::GateMode::Intercept ? "intercept" : "passthrough"));
@@ -398,6 +404,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   state_ = RuntimeState::Stopped;
   try {
     if (driver_) last_tick_ = driver_->last_completed_tick();
+    clock_.set_apply_sim_state(false);
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
     static_cast<void>(gate_.drain());
     static_cast<void>(gate_.take_drops());

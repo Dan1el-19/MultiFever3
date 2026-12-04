@@ -177,17 +177,33 @@ core::Result<std::uint64_t> LuaBridge::enqueue_replay(mf3::sync::ReplayJob job) 
   const std::uint64_t id = next_job_id_++;
   job.job_id = id;
   job.cmd_type_id = header->type_id;
-  pending_.push_back(std::move(job));
+  pending_.push_back(PendingJob{.job = std::move(job), .allow_gui_anytime = false});
   ++enqueued_;
   return id;
 }
 
+bool LuaBridge::enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint8_t speed) {
+  const std::lock_guard lock(mutex_);
+  if (pending_.size() >= cfg_.max_replay_queue) {
+    return false;
+  }
+  const std::int64_t speedup = paused ? 0 : static_cast<std::int64_t>(speed);
+  mf3::sync::ReplayJob job;
+  job.job_id = next_job_id_++;
+  job.tick = tick;
+  job.client_id = 0;
+  job.client_seq = 0;
+  job.acting_company_id = 0;
+  job.cmd_type_id = core::kGameSetSpeedCmdTypeId;
+  job.cmd_data = core::encode_game_set_speed_cmd(speedup);
+  pending_.push_back(PendingJob{.job = std::move(job), .allow_gui_anytime = true});
+  ++enqueued_;
+  return true;
+}
+
 std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role) {
-  if (role == "gui") {
-    if (!paused_.load(std::memory_order_acquire)) {
-      return std::nullopt;
-    }
-  } else if (role != "sim") {
+  const bool gui_role = (role == "gui");
+  if (!gui_role && role != "sim") {
     return std::nullopt;
   }
   const std::uint64_t now = now_ms();
@@ -196,11 +212,25 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
   if (pending_.empty() || in_flight_.size() >= cfg_.max_in_flight) {
     return std::nullopt;
   }
-  mf3::sync::ReplayJob job = std::move(pending_.front());
-  pending_.pop_front();
-  in_flight_.emplace(job.job_id, InFlightEntry{.job = job, .dispatched_at_ms = now});
+  std::optional<mf3::sync::ReplayJob> picked;
+  if (gui_role && !paused_.load(std::memory_order_acquire)) {
+    for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+      if (it->allow_gui_anytime) {
+        picked = std::move(it->job);
+        pending_.erase(it);
+        break;
+      }
+    }
+    if (!picked) {
+      return std::nullopt;
+    }
+  } else {
+    picked = std::move(pending_.front().job);
+    pending_.pop_front();
+  }
+  in_flight_.emplace(picked->job_id, InFlightEntry{.job = *picked, .dispatched_at_ms = now});
   ++dispatched_;
-  return job;
+  return picked;
 }
 
 AckStatus LuaBridge::ack_replay_status(std::uint64_t job_id, bool ok, std::string detail) {

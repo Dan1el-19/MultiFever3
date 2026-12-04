@@ -8,6 +8,7 @@
 
 #include "fake_add.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
+#include "mf3/core/cmd/api_cmd.hpp"
 #include "mf3/net/memory_transport.hpp"
 
 using namespace mf3::bridge;
@@ -351,6 +352,140 @@ TEST_CASE("two instances: a command only one side can run ends as a detected des
   CHECK(pair.join->runtime->executor().remote_refused() == 1);
   CHECK((pair.host->env.logged("DESYNC") || pair.host->env.logged("STOPPED")));
   CHECK(pair.host->runtime->status().state == RuntimeState::Stopped);
+}
+
+TEST_CASE("two instances: sync_intercept=1 routes pause and speed to Lua on identical ticks",
+          "[runtime][pair][sim_control]") {
+  mf3::net::InMemoryNetwork net;
+  auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = true;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(hs);
+
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = true;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(cs);
+
+  Instance host(std::move(h));
+  Instance join(std::move(j));
+
+  const auto pump_both = [&](int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host.env.counter) ++*host.env.counter;
+      if (join.env.counter) ++*join.env.counter;
+      host.runtime->pump(now);
+      join.runtime->pump(now);
+    }
+  };
+  const auto drain_gui_jobs = [](LuaBridge& b) {
+    std::vector<mf3::sync::ReplayJob> out;
+    while (auto job = b.poll_replay("gui")) {
+      out.push_back(*job);
+      CHECK(b.ack_replay(job->job_id, true));
+    }
+    return out;
+  };
+
+  pump_both(40);
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  REQUIRE(join.runtime->status().state == RuntimeState::Running);
+
+  // Initial tick 0 sets {paused=false, speed=1} -> GameSetSpeed(1) delivered identically to both.
+  auto host_init = drain_gui_jobs(host_bridge);
+  auto join_init = drain_gui_jobs(join_bridge);
+  REQUIRE(host_init.size() == 1);
+  REQUIRE(join_init.size() == 1);
+  CHECK(host_init[0].tick == 0);
+  CHECK(join_init[0].tick == 0);
+  CHECK(host_init[0].cmd_data == mf3::core::encode_game_set_speed_cmd(1));
+  CHECK(join_init[0].cmd_data == mf3::core::encode_game_set_speed_cmd(1));
+
+  // Client presses Pause (speedup=0): suppressed locally, executed via lockstep at same tick on
+  // both.
+  FakeCall& pause = join.add(kGameSetSpeedType, 0);
+  const std::int32_t zero = 0;
+  std::memcpy(pause.data.data(), &zero, sizeof zero);
+  CHECK(join.runtime->on_add(pause.call()) == Verdict::Suppress);
+  pump_both(60);
+
+  CHECK(host.runtime->clock().paused());
+  CHECK(join.runtime->clock().paused());
+  auto host_pause = drain_gui_jobs(host_bridge);
+  auto join_pause = drain_gui_jobs(join_bridge);
+  REQUIRE(host_pause.size() == 1);
+  REQUIRE(join_pause.size() == 1);
+  CHECK(host_pause[0].tick == join_pause[0].tick);
+  CHECK(host_pause[0].cmd_data == mf3::core::encode_game_set_speed_cmd(0));
+  CHECK(join_pause[0].cmd_data == mf3::core::encode_game_set_speed_cmd(0));
+
+  // While paused, client selects 4x speed: unpause must still reach "gui" even as paused_ flips
+  // false!
+  FakeCall& speed4 = join.add(kGameSetSpeedType, 0);
+  const std::int32_t four = 4;
+  std::memcpy(speed4.data.data(), &four, sizeof four);
+  CHECK(join.runtime->on_add(speed4.call()) == Verdict::Suppress);
+  pump_both(60);
+
+  CHECK_FALSE(host.runtime->clock().paused());
+  CHECK_FALSE(join.runtime->clock().paused());
+  CHECK(host.runtime->clock().speed() == 4);
+  CHECK(join.runtime->clock().speed() == 4);
+  auto host_speed = drain_gui_jobs(host_bridge);
+  auto join_speed = drain_gui_jobs(join_bridge);
+  REQUIRE(host_speed.size() == 1);
+  REQUIRE(join_speed.size() == 1);
+  CHECK(host_speed[0].tick == join_speed[0].tick);
+  CHECK(host_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
+  CHECK(join_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
+}
+
+TEST_CASE("shadow mode (sync_intercept=0) does not enqueue GameSetSpeed to LuaBridge",
+          "[runtime][pair][sim_control]") {
+  mf3::net::InMemoryNetwork net;
+  auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = false;
+  h.sum_interval_ticks = 5;
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(hs);
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = false;
+  j.sum_interval_ticks = 5;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(cs);
+
+  Instance host(std::move(h));
+  Instance join(std::move(j));
+  for (int s = 0; s < 40; ++s) {
+    net.advance_by(50);
+    const auto now = net.now_ms();
+    if (host.env.counter) ++*host.env.counter;
+    if (join.env.counter) ++*join.env.counter;
+    host.runtime->pump(now);
+    join.runtime->pump(now);
+  }
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(host.runtime->clock().apply_sim_state());
+  CHECK_FALSE(join.runtime->clock().apply_sim_state());
+  CHECK(host_bridge.stats().enqueued == 0);
+  CHECK(join_bridge.stats().enqueued == 0);
 }
 
 TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[runtime][exit]") {

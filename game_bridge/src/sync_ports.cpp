@@ -131,6 +131,17 @@ void GameClock::show_sim_state(bool paused, std::uint8_t speed) {
   if (size > 0) env_.log(std::string_view(line.data(), static_cast<std::size_t>(size)));
 }
 
+void GameClock::show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) {
+  show_sim_state(paused, speed);
+  if (bridge_ == nullptr) {
+    return;
+  }
+  if (apply_sim_state_ && !bridge_->enqueue_sim_control(tick, paused, speed)) {
+    env_.log("sync WARNING: could not enqueue lockstep pause/speed to Lua replay queue");
+  }
+  bridge_->set_paused(paused);
+}
+
 std::vector<mf3::core::SumEntry> GameClock::sample(mf3::core::Tick /*tick*/) {
   return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_}};
 }

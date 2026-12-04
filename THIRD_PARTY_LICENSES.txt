@@ -144,6 +144,9 @@ dkdknight/MPFever (GNU General Public License v3.0 or later)
 Repository: https://github.com/dkdknight/MPFever (HEAD a9e75db, NOTICE.txt / LICENSE)
 License: GNU GPL v3.0-or-later (compatible with MultiFever3 GNU GPL v3.0).
 
+Attribution for design ideas adopted in this branch:
+- Coalescing duplicate repeated simulation speed requests within a 1 second window
+  so rapid repeated UI speed button presses do not flood peers.
 Attribution for design patterns and TF3-specific safety rules adopted in this branch:
 - Suppressing world-exit timeout detection during active resync reloads so loading a
   resync save does not tear down the multiplayer session.
