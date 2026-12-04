@@ -117,6 +117,7 @@ std::string SyncRuntime::request_manual_resync(std::string_view reason) noexcept
 
 std::string SyncRuntime::request_force_desync() noexcept {
   try {
+    if (!opt_.allow_force_desync) return "ERR:debug_disabled";
     if (atomic_state_.load(std::memory_order_acquire) != RuntimeState::Running) {
       return "ERR:not_running";
     }
@@ -574,7 +575,12 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
         " consumed=" + number(ls.stage_consumed) + " enqueued=" + number(ls.enqueued) +
         " ok=" + number(ls.replayed_ok) + " fail=" + number(ls.replayed_fail) +
         " timeout=" + number(ls.replayed_timeout) + " late_ack=" + number(ls.late_acks) +
-        " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight));
+        " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight) +
+        " gui_hb=" + number(opt_.lua_bridge->gui_heartbeats()));
+  }
+  if (opt_.save_bridge_channel != nullptr) {
+    const auto rs = opt_.save_bridge_channel->stats();
+    say("resync lua status: hellos=" + number(rs.lua_hellos) + " polls=" + number(rs.lua_polls));
   }
 }
 

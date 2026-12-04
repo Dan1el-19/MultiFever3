@@ -259,13 +259,14 @@ struct Pair {
   std::unique_ptr<Instance> host;
   std::unique_ptr<Instance> join;
 
-  explicit Pair(bool intercept, bool opaque = false) {
+  explicit Pair(bool intercept, bool allow_force_desync = false, bool opaque = false) {
     auto [client_stream, host_stream] =
         net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
     SyncOptions h;
     h.mode = mf3::bridge::SyncMode::Host;
     h.intercept = intercept;
     h.opaque_commands = opaque;
+    h.allow_force_desync = allow_force_desync;
     h.sum_interval_ticks = 5;
     h.prepared_stream = std::move(host_stream);
     SyncOptions j;
@@ -350,7 +351,7 @@ TEST_CASE("two instances: any other command is refused while the codec is missin
 
 TEST_CASE("two instances: a command only one side can run ends as a detected desync",
           "[runtime][pair]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.run(60);
   FakeCall& build = pair.host->add(52);
   REQUIRE(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
@@ -470,6 +471,7 @@ struct ResyncPair {
     h.resync_sha256 = &sha;
     h.save_bridge_channel = &host_ch;
     h.auto_resync_on_desync = auto_resync;
+    h.allow_force_desync = true;
     h.manual_resync_cooldown_ms = cooldown_ms;
     h.prepared_stream = std::move(hs);
 
@@ -574,6 +576,18 @@ TEST_CASE("resync controls stay disabled when save_provider is absent (off-flag 
 
   CHECK(pair.host->runtime->request_manual_resync("test") == "ERR:no_save_provider");
   CHECK(pair.host->runtime->resync_status().find("provider=0") != std::string::npos);
+
+  // Debug gate: off by default, the test hook is refused.
+  CHECK(pair.host->runtime->request_force_desync() == "ERR:debug_disabled");
+  pair.run(10);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("force_desync without save_provider halts cleanly when debug is allowed",
+          "[runtime][resync]") {
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
 
   // Without save_provider, forcing a desync halts cleanly instead of resyncing.
   CHECK(pair.host->runtime->request_force_desync() == "OK:armed");
@@ -746,7 +760,7 @@ TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[
 
 TEST_CASE("menu exit during Running on 2-peer session discards deferred cmds without UAF",
           "[runtime][pair][exit]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.host->env.has_update_calls = true;
   pair.host->env.update_calls = 1;
 
@@ -843,7 +857,7 @@ TEST_CASE("paused game with advancing update_calls does not false-trigger world 
 
 TEST_CASE("frozen counter with stalled update_calls (menu without unloading memory) triggers exit",
           "[runtime][pair][exit]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.host->env.has_update_calls = true;
   pair.host->env.update_calls = 1;
   for (int s = 0; s < 60; ++s) {

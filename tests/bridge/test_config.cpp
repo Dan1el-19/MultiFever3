@@ -150,6 +150,18 @@ TEST_CASE("resync_provider switch is off by default and enabled only by 1",
   }
 }
 
+TEST_CASE("resync_debug switch is off by default and enabled only by 1", "[config][resync_debug]") {
+  CHECK_FALSE(parse_config("").resync_debug);
+  const BridgeConfig on = parse_config("resync_debug=1");
+  CHECK(on.resync_debug);
+  CHECK_FALSE(on.any());  // does not enable anything on its own
+  for (const char* text :
+       {"resync_debug=0", "resync_debug=true", "resync_debug=2", "resync_debug"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_debug);
+  }
+}
+
 TEST_CASE("probe switches are off by default and enabled only by 1", "[config][probe]") {
   const BridgeConfig none = parse_config("");
   CHECK_FALSE(none.probe_alloc);

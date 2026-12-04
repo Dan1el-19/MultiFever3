@@ -6,7 +6,12 @@
   "description": "B6. Zamiast wyjścia do menu sterownik wczytuje zapis ponownie (reload_save): świat się zmienia, a drugi uczestnik ma zamknąć sesję czysto.",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+    "ta sama kopia zapisu w obu instancjach (-Save)",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
   ],
   "timeoutSec": 1500,
   "stallSec": 300,
@@ -147,6 +152,22 @@
       "min": 4,
       "level": "warn",
       "title": "oba wczytania i oba ponowne wczytania wykonane"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
     }
   ],
   "manual": [

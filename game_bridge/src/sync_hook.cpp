@@ -353,6 +353,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
       options.resync_sha256 = active_resync_sha256();
       options.save_bridge_channel = active_save_bridge_channel();
       options.manual_resync_cooldown_ms = 5000;
+      options.allow_force_desync = config.resync_debug;
     }
     // The black box goes to disk when the session ends and when the game closes
     // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.

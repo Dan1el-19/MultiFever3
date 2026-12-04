@@ -57,6 +57,11 @@ struct BridgeConfig {
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
+  // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
+  // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
+  // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
+  // resync_provider=1 to be of any use; it switches nothing on by itself.
+  bool resync_debug = false;
   // probe_alloc=1: PROBE, observes only (docs/testing/probes_alloc_gametime.md). Registers an
   // IPC route "probe." on os.getenv that answers with long strings, and runs the game's own
   // getenv wrapper on long variables, to find out whether the game's std::string blocks are

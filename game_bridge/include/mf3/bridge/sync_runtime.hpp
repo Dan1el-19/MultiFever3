@@ -70,6 +70,8 @@ struct SyncOptions {
   const mf3::core::ISha256* resync_sha256 = nullptr;
   SaveBridgeChannel* save_bridge_channel = nullptr;
   bool auto_resync_on_desync = true;
+  // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
+  bool allow_force_desync = false;
   mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;

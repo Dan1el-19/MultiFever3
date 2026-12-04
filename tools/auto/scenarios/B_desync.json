@@ -6,7 +6,12 @@
   "description": "B5. Host wywołuje resync.force_desync; oczekiwane DESYNC, potem automatyczny resync i powrót do pracy.",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+    "ta sama kopia zapisu w obu instancjach (-Save)",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
   ],
   "timeoutSec": 1200,
   "stallSec": 300,
@@ -17,7 +22,8 @@
         "sync_intercept=1",
         "lua_bridge=1",
         "resync_provider=1",
-        "reseed=1"
+        "reseed=1",
+        "resync_debug=1"
       ],
       "steps": [
         {
@@ -61,7 +67,8 @@
         "sync_intercept=1",
         "lua_bridge=1",
         "resync_provider=1",
-        "reseed=1"
+        "reseed=1",
+        "resync_debug=1"
       ],
       "steps": [
         {
@@ -142,6 +149,22 @@
       "match": "reply=OK",
       "slot": 1,
       "title": "host: force_desync przyjęty"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
     }
   ],
   "manual": [

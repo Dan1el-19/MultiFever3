@@ -93,6 +93,7 @@ Szczegóły i oznaczenia [GRA]/[STAT]: `docs/spike_40444.md`.
 | D-72 | Lua 5.2.2 statycznie w exe; brak `io`, `socket`, `loadfile`; brak sieci w Lua (**sieć jest natywna w `game_bridge`**) | `spike_40444.md` §3 |
 | D-73 | `ecs::Engine` i `ecs::ComponentManager` bez własnego RTTI; kotwicą są stringi asercji | `spike_40444.md` §7, §9 |
 | D-74 | TF3 da się uruchomić dwa razy na jednym PC (osobne `pid`, `MF3_CONFIG`) | `sync_spike_40444.md` §4 |
+| D-75 | **`resync.force_desync` (wymuszenie rozjazdu) działa tylko z `resync_debug=1` w `config.txt`**; domyślnie IPC odpowiada `ERR:debug_disabled`, a klucz niczego sam nie włącza (`any()` bez zmian). Scenariusze `A3` i `B_*` instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`) i mają punkty żywotności Lua (`gui_hb`, `hellos`) | wcześniej każdy mod mógł z poziomu Lua zepsuć sesję rozjazdem; test B5 potrzebuje tej funkcji, więc klucz włącza tylko `B_desync`. Mody wymagają włączenia w zapisie, a skrypt je tylko instaluje, więc brak Lua ma być widoczny w raporcie | słowa właściciela 2026-12-04 (zgoda na obie zmiany) | kod i testy w PR tego wątku; **nieuruchomione w grze** |
 
 ## 6. Ocena produktowa
 

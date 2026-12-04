@@ -60,11 +60,13 @@ Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STO
 | `smoke` | S | 1 | sam mechanizm: start do zapisu, licznik, prędkość, wyjście | zapis |
 | `A1` | A | 1 | PR 32, sonda A (alokator IPC): `probe_alloc=1`, 150 s | build z PR 32, zapis z modem sondy |
 | `A2` | A | 1 | PR 32, sonda B (licznik w `GameTimeChanged`): 60 s 1x, 20 s 2x, 20 s 4x, pauza 30 s, ponowne wczytanie, 60 s | build z PR 32 |
-| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29 |
+| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29, zapis z włączonym modem `mf3_bridge` |
 | `B_session` | B | 2 | B1 (stan po starcie sesji), B2 (pauza i prędkość z obu stron, szybkie klikanie), B7 (pauza 25 s), B8 (zapis w sesji): PR 30, 29 | build po scaleniu 29, 30, 31, 33 w PR 24 |
 | `B_resync` | B | 2 | B4: ręczny resync z hosta, `ERR:not_host` z joina, monitor świata nie zamyka sesji (PR 31, pkt 3.3) | j.w. |
-| `B_desync` | B | 2 | B5: `force_desync`, DESYNC, automatyczny resync (PR 31) | j.w. |
+| `B_desync` | B | 2 | B5: `force_desync` (wymaga `resync_debug=1`, ustawiane w scenariuszu, D-75), DESYNC, automatyczny resync (PR 31) | j.w. |
 | `B_exit` | B | 2 | B6: zmiana świata na joinie, potem na hoście, czyste zamknięcie (PR 29) | j.w. |
+
+Scenariusze `A3` i `B_*` same instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`), ale instalacja nie włącza ich w zapisie: zapis testowy musi mieć oba mody włączone (np. kopia `MF3_TEST_B`). Punkty `L.bridge_alive` (`gui_hb>0` w linii `lua bridge status:`) i `L.resync_alive` (`hellos>0` w `resync lua status:`) zgłaszają FAIL, gdy strona Lua nie działa.
 
 Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) i `probes_alloc_gametime.md` (PR 32). Scenariusze `A1`/`A2` korzystają z moda `docs/testing/mods/mf3_allocprobe` i configu `probe_*` z PR 32: bez tego PR skrypt zgłosi brak moda.
 
