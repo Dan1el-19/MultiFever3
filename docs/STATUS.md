@@ -100,6 +100,8 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 
 ## 5. Znane pułapki i fakty, które łatwo przeoczyć
 
+- **Przy wczytywaniu świata gra woła `Update` raz i milknie** (11 s przy pierwszym wczytaniu), a licznik świata jest czytelny także w trakcie ładowania i w menu **[GRA]**. Gotowości świata nie wolno wnioskować z samego licznika (D-76).
+- **Gra sama wysyła producentowi log „nienormalnego zakończenia”**, gdy druga instancja zobaczy plik blokady pierwszej **[GRA]**; stąd też fałszywy `G.crashdump` w testach B.
 - **Add woła tylko wątek UI** (w przebadanych akcjach); `Swap` na UI, dyspozytor i tick na wątku symulacji. Detour musi odroczyć wywołanie oryginału (`Command` + `std::function` + `weak_ptr<CmdProgress>` przenoszone do magazynu), Odroczenie wybrano zamiast `Suppress` z pustym wynikiem w `*rdx` (to tylko plan awaryjny). (`docs/re_notes/sync_spike_40444.md`)
 - **Prędkość/pauza = typ 17 `GameSetSpeed`**, `speedup` 0/1/2/4. **Typ 27 (`ScriptingSendEvent`) widać w `Add` tylko dla jawnego `sendScriptEvent`**; zdarzenia GUI buildera nie przechodzą jako typ 27.
 - **Tick sieci ≠ `updateCount`**. W pauzie `tickCount` rośnie, `updateCount` stoi, ticki sieci lecą (5 Hz), komendy w pauzie wykonują się na ticku bez kroków gry.
@@ -127,7 +129,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 
 - `C:\Users\Daniel\mf3_re\`: surowe logi, sondy, wyniki RE (m.in. `modset\`, `ui_probe\`, `sync_stage_a\`, `Sonda*.sav`). **Tych plików nie ma w repo**; fakty z nich są streszczone w `docs/`. Wyniki spike'a: `docs/spike_40444.md`.
 - Ghidra 12.2 + JDK 25 (analiza zawsze na KOPII exe, tylko odczyt).
-- W grze zainstalowane: stary artefakt PR 14 (`version.dll` + `mf3_bridge.dll`) i mod `mf3_ui_probe` (jego kodu nie ma w repo ani w plikach projektu; prawdopodobnie leży w `C:\Users\Daniel\mf3_re\ui_probe`, nie sprawdzono). Mod `mf3_spike` (sonda Lua) jest w `docs/testing/mods/mf3_spike`: na czas testów `sync` wyłączaj go w grze.
+- W grze (stan 2026-12-04): bez `version.dll` i `mf3_bridge.dll`; w folderze modów mod `mf3_ui_probe` (jego kodu nie ma w repo ani w plikach projektu; prawdopodobnie leży w `C:\Users\Daniel\mf3_re\ui_probe`, nie sprawdzono). Mod `mf3_spike` (sonda Lua) jest w `docs/testing/mods/mf3_spike`: na czas testów `sync` wyłączaj go w grze.
 - Dane o platformie testowej: 1 PC AMD, 32 GB RAM; dwie instancje gry zmieściły się w pamięci (`docs/re_notes/sync_spike_40444.md` §4).
 
 ## 8. Mapa dokumentów
@@ -151,6 +153,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
 | Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (opis mechanizmów; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3/SwiftFever nie) |
 | MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
+| Cykl życia sesji `sync` a wczytywanie świata, wyniki testów PR 37, otwarte przerwanie resyncu (D-76) | `docs/re_notes/session_lifecycle_40444.md` |
 | Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md` |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |

@@ -1,6 +1,6 @@
 # Automatyczne testy w grze: `tools/mf3_auto.ps1`
 
-Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonuje kroki scenariusza, wychodzi bez zapisu, zbiera logi i wypisuje PASS/FAIL dla każdego punktu. Zastępuje ręczne: otwieranie gry, odliczanie czasu, klikanie prędkości, wczytywanie zapisów, kopiowanie logów. **Stan: napisane i przetestowane tylko na sztucznym środowisku (Lua 5.2 z atrapami gry, Pester na atrapie folderu gry). W prawdziwej grze nic jeszcze nie uruchomiono**; pierwsze uruchomienie to scenariusze `discover` i `smoke` (§3).
+Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonuje kroki scenariusza, wychodzi bez zapisu, zbiera logi i wypisuje PASS/FAIL dla każdego punktu. Zastępuje ręczne: otwieranie gry, odliczanie czasu, klikanie prędkości, wczytywanie zapisów, kopiowanie logów. **Stan: uruchomione w grze 2026-12-04** (`discover`, `smoke`, A1, A2, A3, B); poza grą testowane na atrapach (Lua 5.2, Pester). Wyniki i fałszywe FAIL: §3 i `../re_notes/session_lifecycle_40444.md`.
 
 ## 1. Jak to działa
 
@@ -39,6 +39,14 @@ Mody są częścią zapisu (lista aktywnych modów w zapisie), więc skrypt nie 
 
 Rzeczy, których nie sprawdzono w grze (**[HIPOTEZA]**), a od których zależą kroki sterownika. Scenariusz `discover` je rozstrzyga, `smoke` sprawdza mechanizm; sterownik nic z tego nie zakłada (krok, któremu czegoś brakuje, zgłasza `unsupported` i idzie dalej, bez wyjątku):
 
+**Rozstrzygnięte w grze 2026-12-04 [GRA]:** zmiana prędkości i odczyt licznika w stanie `--script`, wczytanie po nazwie, ponowne wczytanie w tym samym procesie (sterownik przeżył) i `ipc` (ręczny resync przyjęty) działają. Wyjście do menu głównego: krok `{"op":"call","path":"app.stopGame"}` działa. Tabela niżej opisuje stan sprzed tego testu.
+
+**Znane fałszywe wyniki [GRA]:**
+
+- `G.crashdump` w scenariuszach z dwiema instancjami: druga bierze plik blokady pierwszej (albo wcześniej ubitej) za awarię. Gra sama wysyła wtedy log tamtej sesji producentowi.
+- `L.bridge_alive` u samotnego hosta (A3): linię `lua bridge status` pisze tylko sesja w stanie `Running`.
+- Przy dwóch instancjach punkty ze sterownika bywają WARN przez wspólny `stdout.txt`.
+
 | Co | Skutek, gdy nie działa |
 | :--- | :--- |
 | `api.cmd.makeGameSetSpeedCmd` i `sendCommand` w stanie `--script` (krok `set_speed`) | `S1.speed`/`A2.speed` na WARN; scenariusze A2 i B mierzą wtedy tylko tempo domyślne |
@@ -75,7 +83,7 @@ Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) 
 Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy scenariusz wypisuje swoją listę w sekcji "Zostaje do ręcznego sprawdzenia" raportu):
 
 - **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie. Dwa przebiegi: domyślny i z `stage_match=latest` dopisanym do `config` obu slotów (D-82); co czytać w logu: `docs/testing/README.md`, wiersz B3.
-- **Wyjście do menu głównego przyciskiem**: do czasu znalezienia funkcji w `discover.txt` zastępuje je `reload_save` (zmiana świata, ta sama ścieżka w mostku). Gdy `discover` pokaże funkcję wyjścia, dopisać krok `call` w scenariuszach A3 i B_exit.
+- **Wyjście do menu głównego**: scenariusze A3 i B_exit nadal używają `reload_save`; krok `call` z `app.stopGame` (sprawdzony w grze) można do nich dopisać.
 - **UI sesji (część C)**: panel `ModEntryPointExtension`, klik w `Ping`, zrzuty ekranu.
 - **Interpretacja liczb** sond (rozkłady z A2): skrypt zbiera linie i liczy trafienia, wnioski wg tabel w `probes_alloc_gametime.md`.
 - **Porównanie ticków obu instancji**: `tools/mf3_logdiff` na `logs\` z folderu wyniku (`docs/LOGDIFF.md`); wynik `OK` jeszcze nic nie dowodzi (`STATUS.md` §5).
