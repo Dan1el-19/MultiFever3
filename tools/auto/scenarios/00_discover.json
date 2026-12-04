@@ -1,0 +1,114 @@
+{
+  "id": "discover",
+  "group": "S",
+  "instances": 1,
+  "title": "Odkrywanie API stanu --script (menu i świat), bez mostka",
+  "description": "Wypisuje nazwy pól app/api/os w menu i po wczytaniu zapisu (discover.txt). Z tego wiadomo, które kroki sterownika (set_speed, save_game, wyjście do menu) zadziałają.",
+  "needs": [
+    "zapis testowy (kopia) podany w -Save"
+  ],
+  "timeoutSec": 420,
+  "stallSec": 180,
+  "slots": [
+    {
+      "config": [],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "discover",
+          "label": "menu",
+          "targets": [
+            "app",
+            "api",
+            "api.cmd",
+            "api.engine",
+            "api.gui",
+            "api.util",
+            "api.type",
+            "os",
+            "package.loaded"
+          ]
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "discover",
+          "label": "swiat",
+          "targets": [
+            "app",
+            "api",
+            "api.cmd",
+            "api.engine",
+            "api.gui",
+            "api.util"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "label": "swiat"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "S0.menu",
+      "type": "driver",
+      "ev": "EVENT",
+      "match": "name=mainMenuReady",
+      "title": "gra zgłosiła mainMenuReady"
+    },
+    {
+      "id": "S0.load",
+      "type": "driver",
+      "ev": "LOAD",
+      "match": "ok=true",
+      "title": "app.loadGame wywołane bez błędu"
+    },
+    {
+      "id": "S0.ready",
+      "type": "driver",
+      "ev": "EVENT",
+      "match": "name=ready",
+      "title": "gra zgłosiła ready po wczytaniu"
+    },
+    {
+      "id": "S0.env",
+      "type": "driver",
+      "ev": "ENV",
+      "level": "info",
+      "title": "co widzi sterownik (api, app, os.clock, licznik GameTime)"
+    },
+    {
+      "id": "S0.snap",
+      "type": "driver",
+      "ev": "SNAP",
+      "level": "info",
+      "title": "licznik GameTime w świecie"
+    },
+    {
+      "id": "S0.discover",
+      "type": "driver",
+      "ev": "DISCOVER_KEYS",
+      "level": "info",
+      "min": 1,
+      "title": "lista pól (discover.txt)"
+    }
+  ],
+  "manual": [
+    "Przeczytaj discover.txt: szukaj funkcji wyjścia do menu głównego (app.*), api.cmd.sendCommand, api.cmd.makeGameSetSpeedCmd, app.saveGame."
+  ]
+}
