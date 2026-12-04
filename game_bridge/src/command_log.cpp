@@ -1062,7 +1062,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
         static_cast<void>(activate_lua_bridge(image, log));
       }
       if (config.resync_provider) {
-        static_cast<void>(activate_resync_bridge(image, log));
+        static_cast<void>(activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
       }
       return;
     } else {
@@ -1073,7 +1073,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     static_cast<void>(activate_lua_bridge(image, log));
   }
   if (config.resync_provider) {
-    static_cast<void>(activate_resync_bridge(image, log));
+    static_cast<void>(activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }

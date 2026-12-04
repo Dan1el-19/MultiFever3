@@ -38,6 +38,44 @@ struct WorldStateProof {
   friend bool operator==(const WorldStateProof&, const WorldStateProof&) = default;
 };
 
+// Result of opening a file for reading, with the OS error code when it fails (Win32
+// GetLastError() on Windows, errno elsewhere). std::ifstream hides the code; 32 = sharing
+// violation (the game still holds the file), 2 = file not found.
+struct FileOpenProbe {
+  bool ok = false;
+  std::uint32_t os_error = 0;
+};
+[[nodiscard]] FileOpenProbe probe_open_for_read(const std::filesystem::path& path) noexcept;
+
+// "exists=1 size=<bytes>" or "exists=0" (log helper; never throws).
+[[nodiscard]] std::string describe_file(const std::filesystem::path& path) noexcept;
+
+// Makes free text safe for one log line: control characters and spaces become '_', capped at
+// `max_chars` (default 200).
+[[nodiscard]] std::string sanitize_log_detail(std::string_view text,
+                                              std::size_t max_chars = 200) noexcept;
+
+// Extra fields of a "resync provider: <op> FAILED" log line (all optional).
+struct ResyncFailNote {
+  std::string detail;
+  std::string path;  // file name only, no directory
+  std::optional<std::uint32_t> os_error;
+  bool has_size = false;
+  std::uint64_t declared = 0;
+  std::uint64_t read = 0;
+
+  ResyncFailNote() = default;
+  ResyncFailNote(std::string detail_text, std::string file_name = {},  // NOLINT: implicit by design
+                 std::optional<std::uint32_t> os_code = std::nullopt)
+      : detail(std::move(detail_text)), path(std::move(file_name)), os_error(os_code) {}
+  ResyncFailNote& with_size(std::uint64_t declared_bytes, std::uint64_t read_bytes) {
+    has_size = true;
+    declared = declared_bytes;
+    read = read_bytes;
+    return *this;
+  }
+};
+
 struct ResyncControlHandlers {
   std::function<std::string(std::string_view reason)> on_trigger;
   std::function<std::string()> on_status;
@@ -96,6 +134,10 @@ class IGameSaveDriver {
       std::uint64_t /*transfer_id*/) const noexcept {
     return std::nullopt;
   }
+
+  // Detail text of the last failed save/load reported by the game side ("" if none). Diagnostics
+  // only.
+  [[nodiscard]] virtual std::string last_error_detail() const { return {}; }
 };
 
 struct SaveProviderConfig {
@@ -110,6 +152,9 @@ struct SaveProviderConfig {
   // Optional tick resolver for SaveMetadata::start_tick; defaults to suggested_tick.
   std::function<mf3::core::Tick(mf3::core::Tick)> resolve_start_tick;
   std::function<void(std::string_view)> log;
+  // resync_debug=1: a snapshot whose capture failed or never finished is NOT deleted on
+  // release_snapshot (evidence for diagnosis). Default: deleted.
+  bool keep_snapshot_on_failure = false;
 };
 
 class GameSaveProvider final : public mf3::core::ISaveProvider {
@@ -175,10 +220,15 @@ class GameSaveProvider final : public mf3::core::ISaveProvider {
     std::shared_ptr<HashJob> hash_job;
     std::shared_ptr<HashJob> host_verify_job;
     mf3::core::Errc failure = mf3::core::Errc::BadValue;
+    bool failed = false;
+    bool verify_logged = false;
   };
 
+  [[nodiscard]] static const char* stage_name(CaptureStage stage) noexcept;
   [[nodiscard]] bool has_active_game_op_locked() const noexcept;
   void say(std::string_view line) const noexcept;
+  void log_failure(std::string_view op, std::uint64_t transfer_id, std::string_view stage,
+                   mf3::core::Errc err, const ResyncFailNote& note = {}) const noexcept;
 
   const mf3::core::ISha256& sha256_;
   IGameSaveDriver& driver_;
@@ -255,7 +305,7 @@ class SaveBridgeChannel final : public IGameSaveDriver {
  public:
   [[nodiscard]] SaveBridgeStats stats() const noexcept;
   [[nodiscard]] std::uint64_t lua_generation() const noexcept;
-  [[nodiscard]] std::string last_error_detail() const;
+  [[nodiscard]] std::string last_error_detail() const override;
 
  private:
   struct PendingSave {

@@ -71,3 +71,60 @@ LockstepClient client(std::move(transport), client_cfg, &save_provider, &bcrypt_
 - **Strona gry (`mod/mf3_resync/`):** skrypt GUI (`guiUpdateScript`) łączy `SaveBridgeChannel` z `app.saveGame`, `app.findAllSavegames` / `app.loadGame` oraz `api.engine.util.getWorld()` / `GameTime` (nie potwierdza wczytania w menu głównym).
 - **Integracja z `sync/`:** `HostPort` / `ClientPort` (z `resync_enabled = true`) i `SyncDriver` (`SyncState::Resyncing`) utrzymują wywołania `poll()` podczas resyncu i blokują `advance_tick()` do czasu, aż wołający odbierze `HostResyncCompleted`, ustawi `set_reseed_world_nonce` i przekaże zdarzenie do `SyncDriver::observe()`.
 - **[DO WERYFIKACJI W GRZE, build 40444 GOG]:** współdziałanie `resync_provider=1` + `lua_bridge=1` + `reseed=1` na jednym hooku `os.getenv`, dokładna sygnatura `app.saveGame(name, cb, false, true)` i pól `SaveGameId` z `app.findAllSavegames`, odczyt `api.engine.util.getWorld()` + `GameTime` w pierwszym `guiUpdate` po `app.loadGame`.
+
+## 5. Diagnostyka przerwanego resyncu (logi `bridge.log`, stdout gry)
+
+Dodane po teście w grze 2026-12-04 (resync przerwany 2/2 na etapie przechwytywania zapisu, przyczyna nieustalona). Tylko logi: zachowanie resyncu bez zmian. Jedna linia na zdarzenie lub porażkę, nigdy co klatkę; logowanie nie rzuca wyjątków przez granicę hooków.
+
+### 5.1. Formaty linii (C++, `bridge.log`)
+
+Porażka dowolnej operacji providera (`begin_capture`, `poll_capture`, `begin_host_load`, `poll_host_load`, `open_reader`):
+
+```
+resync provider: <op> FAILED tid=<tid> stage=<etap> err=<Errc> [detail=<tekst>] [path=<plik.sav>] [size=<deklarowany>/<odczytany>] [win32=<kod>]
+```
+
+- `stage`: `none` (jeszcze bez wpisu), `saving`, `hashing`, `ready`, `host_loading`, `host_verifying`.
+- `err`: `Errc` jako tekst z `_` zamiast spacji (`not_found`, `bad_value`, `out_of_order`, `too_large`, ...).
+- `detail`: tekst oczyszczony (znaki sterujące i spacje na `_`, max 200 znaków). Wartości własne: `bad_args`, `bad_stem`, `duplicate_tid`, `busy`, `create_dir_failed`, `unknown_tid`, `bad_stage`, `meta_mismatch`, `no_hash_job`, `size_mismatch`, `lua_reported_failure`; `start_save[:<tekst z Lua>]`, `poll_save[:...]`, `start_load[:...]`, `poll_load[:...]`; dla etapu `saving`/`host_loading` po zgłoszeniu błędu przez Lua: dokładnie tekst z `resync.done:<tid>:<save|load>:err:<detail>`; dla hashowania: `file_missing`, `not_a_regular_file`, `file_size_unreadable`, `too_large_max=<N>`, `open_failed`, `grew_past_limit_max=<N>`, `read_error`, `size_changed_during_read`, `sha256_stream_unavailable`, `exception`; dla `open_reader`: `open_failed`.
+- `path`: sama nazwa pliku (bez katalogu). `size=<deklarowany>/<odczytany>`: rozmiar pliku na początku hashowania i liczba bajtów odczytanych do porażki (`size_changed_during_read`: plik rósł albo malał w trakcie).
+- `win32`: kod `GetLastError()` (Windows) lub `errno` po nieudanym otwarciu pliku; 2 = brak pliku, 32 = naruszenie współdzielenia (gra wciąż trzyma plik), 5 = brak dostępu.
+
+Linie postępu (raz na próbę):
+
+```
+resync provider: save requested tid=<tid> name=<nazwa> start_tick=<tick>
+resync provider: save reported ok by Lua tid=<tid> exists=<0|1> [size=<bajty>]
+resync provider: hash started tid=<tid> exists=<0|1> [size=<bajty>]
+resync provider: hash done tid=<tid> size=<bajty> ms=<czas>
+resync provider: host load reported ok by Lua tid=<tid> exists=<0|1> [size=<bajty>]
+resync provider: host verify hash started tid=<tid> exists=<0|1> [size=<bajty>]
+resync provider: host verify hash done tid=<tid> size=<bajty> ms=<czas>
+resync provider: kept snapshot tid=<tid> stage=<etap> path=<plik.sav> (resync_debug)
+```
+
+Zdarzenia sesji (`sync_runtime`):
+
+```
+sync: host resync ABORTED tid=<tid> attempt=<n> retry=<0|1> reason=<Nazwa>(<kod>)
+sync: host resync client failed tid=<tid> client=<id> reason=<Nazwa>(<kod>)
+sync: client <id> disconnected reason=<kod> name=<Nazwa>
+sync: client resync FAILED tid=<tid> reason=<Nazwa>(<kod>)
+```
+
+`<Nazwa>` to `DisconnectReason` (`Normal`, `ProtoError`, `Timeout`, `ResyncFailed`, `HostShutdown`, `Kicked`, `FailClosedLocal`, `ResyncTimeout`, `ResyncHashMismatch`, `ResyncTooLarge`).
+
+### 5.2. Formaty linii (Lua, stdout gry, prefiks `MF3RESYNC`)
+
+```
+MF3RESYNC save start tid=<tid> name=<nazwa>
+MF3RESYNC save cb tid=<tid> args=<n> [types=<typ1,typ2,...>]
+MF3RESYNC save pcall failed tid=<tid> err=<tekst>
+MF3RESYNC save reported tid=<tid> ok=<1|0> reply=<odpowiedź mostka> [detail=<tekst>]
+```
+
+`save cb` pokazuje, czy gra przekazuje callbackowi `app.saveGame` jakiekolwiek argumenty (tealdef: `function()`; **[STAT]**). Uwaga: argument inny niż `nil`/`false`/`""` jest dziś traktowany jako błąd zapisu (`detail=` w `save reported`), więc `save cb ... args=1 types=boolean` z `ok=0` byłby tropem.
+
+### 5.3. `resync_debug=1`
+
+Przy `resync_debug=1` (klucz `config.txt`, poza `resync.force_desync` z D-75) snapshot, którego przechwycenie zawiodło lub się nie skończyło (etap `saving`/`hashing` przy zwolnieniu), NIE jest usuwany: plik `mf3_resync_<pid>_<tid>.sav` zostaje w folderze zapisów jako dowód, a log ma linię `kept snapshot`. Bez klucza zachowanie bez zmian (plik usuwany przy `release_snapshot`).

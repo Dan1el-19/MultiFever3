@@ -17,6 +17,34 @@ constexpr std::uint32_t kConnectTimeoutMs = 500;
 
 std::string number(std::uint64_t value) { return std::to_string(value); }
 
+// Name of a DisconnectReason for logs ("ResyncFailed"); unknown values give "Unknown".
+const char* disconnect_reason_name(mf3::core::DisconnectReason reason) noexcept {
+  using R = mf3::core::DisconnectReason;
+  switch (reason) {
+    case R::Normal:
+      return "Normal";
+    case R::ProtoError:
+      return "ProtoError";
+    case R::Timeout:
+      return "Timeout";
+    case R::ResyncFailed:
+      return "ResyncFailed";
+    case R::HostShutdown:
+      return "HostShutdown";
+    case R::Kicked:
+      return "Kicked";
+    case R::FailClosedLocal:
+      return "FailClosedLocal";
+    case R::ResyncTimeout:
+      return "ResyncTimeout";
+    case R::ResyncHashMismatch:
+      return "ResyncHashMismatch";
+    case R::ResyncTooLarge:
+      return "ResyncTooLarge";
+  }
+  return "Unknown";
+}
+
 const char* drop_name(mf3::sync::DropReason reason) noexcept {
   switch (reason) {
     case mf3::sync::DropReason::EncodeFailed:
@@ -449,7 +477,9 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           ++resync_failed_count_;
         }
         say("sync: host resync ABORTED tid=" + number(aborted->transfer_id) +
-            " attempt=" + number(aborted->attempt) + " retry=" + (aborted->will_retry ? "1" : "0"));
+            " attempt=" + number(aborted->attempt) + " retry=" + (aborted->will_retry ? "1" : "0") +
+            " reason=" + disconnect_reason_name(aborted->reason) + "(" +
+            number(static_cast<std::uint16_t>(aborted->reason)) + ")");
       } else {
         driver_->observe(ev);
         if (const auto* d = std::get_if<mf3::net::HostDesyncDetected>(&ev)) {
@@ -458,7 +488,12 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
               ((opt_.save_provider != nullptr && opt_.auto_resync_on_desync) ? "1" : "0"));
         } else if (const auto* dc = std::get_if<mf3::net::HostClientDisconnected>(&ev)) {
           say("sync: client " + number(dc->client_id) +
-              " disconnected reason=" + number(static_cast<std::uint16_t>(dc->reason)));
+              " disconnected reason=" + number(static_cast<std::uint16_t>(dc->reason)) +
+              " name=" + disconnect_reason_name(dc->reason));
+        } else if (const auto* cf = std::get_if<mf3::net::HostResyncClientFailed>(&ev)) {
+          say("sync: host resync client failed tid=" + number(cf->transfer_id) +
+              " client=" + number(cf->client_id) + " reason=" + disconnect_reason_name(cf->reason) +
+              "(" + number(static_cast<std::uint16_t>(cf->reason)) + ")");
         }
       }
     }
@@ -497,7 +532,9 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           const std::lock_guard lock(control_mutex_);
           ++resync_failed_count_;
         }
-        say("sync: client resync FAILED tid=" + number(failed->transfer_id));
+        say("sync: client resync FAILED tid=" + number(failed->transfer_id) +
+            " reason=" + disconnect_reason_name(failed->reason) + "(" +
+            number(static_cast<std::uint16_t>(failed->reason)) + ")");
       } else {
         driver_->observe(ev);
         if (std::holds_alternative<mf3::net::ClientDisconnected>(ev)) {
