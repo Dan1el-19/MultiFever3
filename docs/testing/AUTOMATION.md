@@ -47,9 +47,9 @@ Wyjście do menu głównego [GRA, 2026-12-04, wieczór]: krok `{"op":"call","pat
 
 **Znane fałszywe wyniki [GRA]:**
 
-- `G.crashdump` w scenariuszach z dwiema instancjami: druga bierze plik blokady pierwszej (albo wcześniej ubitej) za awarię. Gra sama wysyła wtedy log tamtej sesji producentowi.
-- `L.bridge_alive` u samotnego hosta (A3): linię `lua bridge status` pisze tylko sesja w stanie `Running`.
-- Przy dwóch instancjach punkty ze sterownika bywają WARN przez wspólny `stdout.txt`.
+- `G.crashdump` w scenariuszach z dwiema instancjami: druga bierze plik blokady pierwszej (albo wcześniej ubitej) za awarię. Gra sama wysyła wtedy log tamtej sesji producentowi. **Poprawione**: filtr `Test-AutoCrashFileName` pomija `stdout.txt` i `<uuid>_<nr>.txt` (w rundzie 2026-12-04 widziane `_1000`, `_2002`, `_3004`, `_4006`, `_5008`; to był stary skrypt bez filtra). Prawdziwa awaria nadal daje FAIL: liczą się `<uuid>.dmp`, `<uuid>_<nr>.json` i `error.json`.
+- `L.bridge_alive` u samotnego hosta (A3): w logu A3 nie było linii `lua bridge status` (okres 30 s, światy żyły 14-26 s). **Poprawione**: w A3 punkt szuka `lua bridge ACTIVE:` (linia z inicjalizacji DLL, zawsze jest); działanie strony Lua sprawdza `L.bridge` (`MF3BRIDGE connected`). W B zostaje `gui_hb=[1-9]` w `lua bridge status` u obu instancji.
+- Przy dwóch instancjach punkty ze sterownika bywają WARN przez wspólny `stdout.txt` (instancje nadpisują sobie bajty pliku i przerywają sobie linie). Łagodzenie: skrypt co 0,5 s czyta `stdout.txt` i zbiera zdarzenia `MF3AUTO` w trakcie gry (`Add-AutoMarkerCapture`), a parser dzieli wiersz na segmenty od każdego `MF3AUTO ` (`slot=` przypisuje segment do instancji, urwane segmenty mają `Truncated`). Czy to odzyska linie zgubione w rundzie 2026-12-04 (`SPEED`, `SAVE_CB` slotu 1): **nie sprawdzone w grze**; statyczny parser na starych logach odzyskuje tylko 0-3 zdarzenia na scenariusz, bo reszta była nadpisana.
 
 Poniższe rzeczy były **[HIPOTEZA]**. Kolumna "2026-12-04" mówi, co rozstrzygnęła pierwsza runda. Sterownik nadal nic z tego nie zakłada (krok, któremu czegoś brakuje, zgłasza `unsupported` i idzie dalej, bez wyjątku).
 
@@ -108,8 +108,12 @@ Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy sce
 
 - `mods`: lista modów do zainstalowania razem ze sterownikiem. Wpis to ścieżka względem korzenia repo albo obiekt `{ "path": "mod/mf3_bridge", "include": [ { "from": "mod/mf3_codec", "to": "content/mf3_codec" } ] }` (`include` kopiuje folder do moda przed instalacją; tak `mf3_bridge` dostaje kodek). Gdy w drzewie repo brakuje moda lub folderu z `include`, scenariusz kończy się SKIP z nazwą brakującego elementu (mody mostka są na gałęzi PR 24, sonda `mf3_allocprobe` na gałęzi PR 32: uruchom skrypt z drzewa, które je zawiera).
 - Kroki (`op`): `mark`, `wait_event {name, timeout}`, `wait_sec {sec}`, `wait_updates {n}`, `wait_game_updates {n}` (kroki symulacji; w pauzie nie rośnie), `load_save {name?, timeout}` i `reload_save` (czekają na `ready`; `-Save` wstawiane, gdy brak `name`), `set_speed {speed|cycle, times, interval_sec}` (0/1/2/4), `call {path, args}`, `native {fn, args}` (`require("mf3_native")`), `ipc {body, expect}` (ramka mostka przez `os.getenv`, np. `resync.trigger:auto`), `save_game {name}`, `snapshot`, `discover {targets}`, `quit`. Krok może mieć `required: true` (porażka przerywa scenariusz) i `times`/`interval_sec` (powtórzenia).
-- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
+- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`), `type: abort` (przyczyna przerwania resyncu z `bridge.log`: linie `host resync ABORTED ... reason=`, `host resync client failed`, `client resync FAILED` i `resync provider: <op> FAILED ... err= detail=`; WARN, gdy są, INFO, gdy ich nie ma; w B_resync i B_desync jako `R.abort_reason`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
 - Każdy scenariusz dostaje punkty wspólne: `G.start` (sterownik wystartował), `G.finish` (dobiegł końca), `G.process` (bez awarii, zawieszenia, limitu czasu), `G.restart`, `G.crashdump`.
+
+### Dowody w raporcie
+
+`report.md` ma sekcję "Dowody (FAIL i WARN)": do 3 linii na punkt w postaci `plik:numer: tekst` (numer to pozycja w wczytanym zestawie; dla `bridge.log` najpierw rotowany `.1`, potem bieżący plik), a gdy nic nie pasuje: co i ile linii przeszukano. `R.abort_reason` pokazuje wszystkie linie przerwania (do 8). Te same linie są w `result.json` (`checks[].evidenceLines`).
 
 ## 7. Testy
 
@@ -125,4 +129,4 @@ Poprawione w kodzie, **nie sprawdzone jeszcze w grze** (CI sprawdza tylko testy 
 4. `run A` z `main`: scenariusz bez swojego moda to SKIP z komunikatem, a nie przerwanie całego uruchomienia (mod `mf3_allocprobe` jest tylko na gałęzi PR 32).
 5. `A1.done`: wystarcza jedna linia `DONE` (liczniki sondy są osobne w każdym stanie Lua); `A1.done_update` (WARN) sprawdza osobno `gs_update`.
 
-Nadal znane ograniczenie: dwie instancje dzielą `crash_dump\stdout.txt`, więc część linii sterownika ginie (punkty `driver` mają przez to WARN zamiast FAIL w B). Obejścia w skrypcie nie ma (sterownik nie ma `io`; ocena opiera się na `bridge.log` z `pid=`).
+Nadal znane ograniczenie (łagodzone bieżącym zbieraniem zdarzeń, patrz wyżej): dwie instancje dzielą `crash_dump\stdout.txt`, więc część linii sterownika ginie (punkty `driver` mają przez to WARN zamiast FAIL w B). Obejścia w skrypcie nie ma (sterownik nie ma `io`; ocena opiera się na `bridge.log` z `pid=`).

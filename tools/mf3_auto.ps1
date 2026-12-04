@@ -159,7 +159,7 @@ function Assert-AutoScenario {
         if ($seen.ContainsKey($checkId)) { throw "Scenariusz '$id': powtórzony check '$checkId'." }
         $seen[$checkId] = $true
         $type = Get-AutoProp -Object $check -Name 'type' -Default 'log'
-        if ($type -notin 'log', 'driver', 'exit') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
+        if ($type -notin 'log', 'driver', 'exit', 'abort') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
         $pattern = Get-AutoProp -Object $check -Name 'pattern' -Default $null
         if ($type -eq 'log' -and -not $pattern) { throw "Scenariusz '$id', check '$checkId': brak 'pattern'." }
         if ($type -eq 'driver' -and -not (Get-AutoProp -Object $check -Name 'ev' -Default '')) {
@@ -377,27 +377,89 @@ function New-AutoStagingMod {
 # Logi i zdarzenia sterownika
 # ----------------------------------------------------------------------------------------------
 
+# Dwie instancje piszą do jednego stdout.txt, więc linie przeplatają się w środku ("...spaMF3AUTO run=...",
+# "t=MF3AUTO run=... slot=1 ..."). Dlatego każdy wiersz jest dzielony na segmenty od KAŻDEGO wystąpienia
+# "MF3AUTO " do następnego; segment bez pełnego "run= slot= t= ev=" jest odrzucany, a segment urwany przez
+# następny znacznik dostaje Truncated = $true (jego Rest może być niepełny).
 function Get-AutoMarkerEvent {
     param([string[]]$Line)
     $events = New-Object System.Collections.Generic.List[object]
     foreach ($text in @($Line)) {
         if ($null -eq $text) { continue }
-        $index = $text.IndexOf('MF3AUTO ', [System.StringComparison]::Ordinal)
-        if ($index -lt 0) { continue }
-        $body = $text.Substring($index + 8)
-        if ($body -notmatch '^run=(\S+) slot=(\d+) t=(\S+) ev=(\S+)(.*)$') { continue }
-        $runId = $Matches[1]
-        $slotNumber = [int]$Matches[2]
-        $seconds = 0.0
-        [void][double]::TryParse($Matches[3], [System.Globalization.NumberStyles]::Float,
-            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$seconds)
-        $name = $Matches[4]
-        $rest = $Matches[5].Trim()
-        $fields = @{}
-        foreach ($m in [regex]::Matches($rest, '(\S+?)=(\S*)')) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value }
-        $events.Add([pscustomobject]@{ Run = $runId; Slot = $slotNumber; T = $seconds; Ev = $name; Rest = $rest; Fields = $fields; Raw = $text })
+        $starts = New-Object System.Collections.Generic.List[int]
+        $from = 0
+        while ($true) {
+            $at = $text.IndexOf('MF3AUTO', $from, [System.StringComparison]::Ordinal)
+            if ($at -lt 0) { break }
+            $starts.Add($at)
+            $from = $at + 7
+        }
+        for ($i = 0; $i -lt $starts.Count; $i++) {
+            $begin = $starts[$i] + 7
+            $cut = $false
+            $end = $text.Length
+            if ($i + 1 -lt $starts.Count) { $end = $starts[$i + 1]; $cut = $true }
+            if ($begin -ge $end -or $text[$begin] -ne ' ') { continue }
+            $body = $text.Substring($begin + 1, $end - $begin - 1)
+            if ($body -notmatch '^run=(\S+) slot=(\d+) t=(\S+) ev=(\S+)(.*)$') { continue }
+            $runId = $Matches[1]
+            $slotNumber = [int]$Matches[2]
+            $seconds = 0.0
+            [void][double]::TryParse($Matches[3], [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$seconds)
+            $name = $Matches[4]
+            $rest = $Matches[5].Trim()
+            $fields = @{}
+            foreach ($m in [regex]::Matches($rest, '(\S+?)=(\S*)')) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value }
+            $events.Add([pscustomobject]@{ Run = $runId; Slot = $slotNumber; T = $seconds; Ev = $name; Rest = $rest
+                Fields = $fields; Raw = ('MF3AUTO ' + $body.TrimEnd()); Truncated = $cut })
+        }
     }
     return $events.ToArray()
+}
+
+# Scala zdarzenia z kilku odczytów stdout.txt (także tych zebranych w trakcie gry): bez duplikatów, kompletny
+# segment wygrywa z urwanym, wynik posortowany po czasie sterownika.
+function Merge-AutoMarkerEvent {
+    param([object[]]$Event)
+    $complete = @{}
+    $order = New-Object System.Collections.Generic.List[object]
+    foreach ($e in @($Event)) {
+        if ($null -eq $e -or $e.Truncated) { continue }
+        $key = "$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)"
+        if (-not $complete.ContainsKey($key)) { $complete[$key] = $e; $order.Add($e) }
+    }
+    $partial = @{}
+    foreach ($e in @($Event)) {
+        if ($null -eq $e -or -not $e.Truncated) { continue }
+        $prefix = "$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|"
+        $covered = $false
+        foreach ($c in $order) {
+            if ("$($c.Run)|$($c.Slot)|$($c.T)|$($c.Ev)|" -eq $prefix -and $c.Rest.StartsWith($e.Rest, [System.StringComparison]::Ordinal)) {
+                $covered = $true
+                break
+            }
+        }
+        if ($covered) { continue }
+        $key = $prefix + $e.Rest
+        if (-not $partial.ContainsKey($key)) { $partial[$key] = $e; $order.Add($e) }
+    }
+    $index = 0
+    $ranked = foreach ($e in $order) { [pscustomobject]@{ Event = $e; Position = $index++ } }
+    return @($ranked | Sort-Object -Property @{ Expression = { $_.Event.T } }, @{ Expression = { $_.Position } } |
+        ForEach-Object { $_.Event })
+}
+
+# Dopisuje zdarzenia z bieżącej zawartości stdout.txt do tabeli (klucz = pełny segment). Wołane co ułamek
+# sekundy w trakcie gry: dwie instancje nadpisują sobie bajty tego pliku, więc linia widoczna teraz może
+# zniknąć przy następnym zapisie drugiej instancji.
+function Add-AutoMarkerCapture {
+    param([hashtable]$Table, [string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    try { $lines = @(Read-LogLine -Path $Path) } catch { return }
+    foreach ($e in @(Get-AutoMarkerEvent -Line $lines)) {
+        $Table["$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)|$($e.Truncated)"] = $e
+    }
 }
 
 function Read-AutoTailLine {
@@ -454,8 +516,73 @@ function Get-AutoSlotLine {
 # Sprawdzanie punktów
 # ----------------------------------------------------------------------------------------------
 
+# Do raportu: "plik:numer: tekst" dla pierwszych $Max trafień. Numer to pozycja w wczytanym zestawie
+# (dla bridge.log i commands.log: najpierw rotowany .1, potem bieżący). Brak linii w zestawie = "plik:?:".
+function Get-AutoEvidenceLine {
+    param([string]$File, [string[]]$Source, [string[]]$Hit, [int]$Max = 3, [int]$Width = 200)
+    $out = @()
+    $used = @{}
+    $all = @($Source)
+    foreach ($text in @($Hit | Select-Object -First $Max)) {
+        $start = 0
+        if ($used.ContainsKey($text)) { $start = $used[$text] + 1 }
+        $found = -1
+        for ($i = $start; $i -lt $all.Count; $i++) { if ($all[$i] -ceq $text) { $found = $i; break } }
+        if ($found -lt 0) {
+            for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i].Contains($text)) { $found = $i; break } }
+        }
+        $shown = [string]$text
+        if ($shown.Length -gt $Width) { $shown = $shown.Substring(0, $Width) + '...' }
+        if ($found -ge 0) { $used[$text] = $found; $out += "${File}:$($found + 1): $shown" }
+        else { $out += "${File}:?: $shown" }
+    }
+    return $out
+}
+
+# Punkt type=abort: przyczyna przerwania resyncu z logów mostka (formaty: zadanie 2, docs/testing/AUTOMATION.md).
+function Test-AutoAbortReason {
+    param($Check, [hashtable]$Logs)
+    $file = 'bridge.log'
+    $lines = @()
+    if ($Logs.ContainsKey($file)) { $lines = @($Logs[$file]) }
+    $pattern = 'resync provider: \S+ FAILED|host resync ABORTED|host resync client failed|client resync FAILED'
+    $hits = @($lines | Where-Object { $_ -match $pattern })
+    $parts = @()
+    foreach ($text in $hits) {
+        if ($text -match 'host resync ABORTED tid=(\d+) attempt=(\d+) retry=(\d+) reason=(\S+)') {
+            $parts += "host ABORTED tid=$($Matches[1]) próba $($Matches[2]) reason=$($Matches[4])"
+        } elseif ($text -match 'host resync client failed tid=(\d+) client=(\d+) reason=(\S+)') {
+            $parts += "klient $($Matches[2]) nie dokończył reason=$($Matches[3])"
+        } elseif ($text -match 'client resync FAILED tid=(\d+) reason=(\S+)') {
+            $parts += "join FAILED reason=$($Matches[2])"
+        } elseif ($text -match 'resync provider: (\S+) FAILED(.*)$') {
+            $op = $Matches[1]
+            $tail = $Matches[2]
+            $info = @()
+            foreach ($key in @('stage', 'err', 'detail', 'path', 'size', 'win32')) {
+                if ($tail -match "\s$key=(\S+)") { $info += "$key=$($Matches[1])" }
+            }
+            $parts += "provider $op FAILED " + ($info -join ' ')
+        }
+    }
+    $status = 'INFO'
+    $evidence = "brak linii ABORTED/FAILED w $file ($($lines.Count) linii)"
+    $evLines = @("${file}: brak trafień (przeszukano $($lines.Count) linii)")
+    if ($hits.Count -gt 0) {
+        $status = 'WARN'
+        $evidence = ($parts -join '; ')
+        $evLines = @(Get-AutoEvidenceLine -File $file -Source $lines -Hit $hits -Max 8 -Width 300)
+    }
+    $title = [string](Get-AutoProp -Object $Check -Name 'title' -Default $Check.id)
+    return [pscustomobject]@{ Id = [string]$Check.id; Title = $title; Status = $status; Count = $hits.Count
+        Evidence = $evidence; EvidenceLines = $evLines; Note = [string](Get-AutoProp -Object $Check -Name 'note' -Default '') }
+}
+
 function Test-AutoCheck {
     param($Check, [hashtable]$Logs, [hashtable]$Pids, $Events, [hashtable]$ExitCodes, [int]$Instances)
+    if ([string](Get-AutoProp -Object $Check -Name 'type' -Default 'log') -eq 'abort') {
+        return (Test-AutoAbortReason -Check $Check -Logs $Logs)
+    }
     $id = [string]$Check.id
     $title = [string](Get-AutoProp -Object $Check -Name 'title' -Default $id)
     $type = [string](Get-AutoProp -Object $Check -Name 'type' -Default 'log')
@@ -468,6 +595,11 @@ function Test-AutoCheck {
     $count = 0
     $evidence = ''
     $reason = ''
+    $evLines = @()
+    $evFile = ''
+    $evSource = @()
+    $evHit = @()
+    $searched = 0
 
     if ($type -eq 'exit') {
         $code = [int](Get-AutoProp -Object $Check -Name 'code' -Default 0)
@@ -481,6 +613,7 @@ function Test-AutoCheck {
             $ok = $false
             $evidence = "slot $key nie zakończył się sam (ubity albo nie wystartował)"
         }
+        $evLines = @($evidence)
     } else {
         $matched = @()
         if ($type -eq 'driver') {
@@ -497,9 +630,14 @@ function Test-AutoCheck {
                 if ($pattern -and $entry.Rest -notmatch $pattern) { continue }
                 $matched += $entry.Raw
             }
+            $evFile = 'stdout.txt'
+            if ($Logs.ContainsKey($evFile)) { $evSource = @($Logs[$evFile]) }
+            $searched = @($Events).Count
         } else {
             $file = [string](Get-AutoProp -Object $Check -Name 'file' -Default 'bridge.log')
             $regex = [string]$Check.pattern
+            $evFile = $file
+            if ($Logs.ContainsKey($file)) { $evSource = @($Logs[$file]); $searched = $evSource.Count }
             if ("$slotSpec" -eq 'all') {
                 $slots = @(1)
                 if ($Instances -gt 1) { $slots = @(1, 2) }
@@ -525,6 +663,14 @@ function Test-AutoCheck {
         $ok = ($count -ge [int]$min)
         if ($null -ne $max -and $count -gt [int]$max) { $ok = $false }
         if ($reason -and -not $evidence) { $evidence = $reason }
+        if ($count -gt 0) {
+            $evLines = @(Get-AutoEvidenceLine -File $evFile -Source $evSource -Hit @($matched))
+        } else {
+            $what = "${evFile}: brak trafień (przeszukano $searched linii"
+            if ($type -eq 'driver') { $what = "${evFile}: brak zdarzeń ev=$($Check.ev) (przeszukano $searched zdarzeń sterownika" }
+            if ($reason) { $what += "; $reason" }
+            $evLines = @($what + ')')
+        }
     }
     if ($evidence.Length -gt 220) { $evidence = $evidence.Substring(0, 220) + '...' }
 
@@ -534,7 +680,8 @@ function Test-AutoCheck {
     } elseif (-not $ok) {
         if ($level -eq 'warn') { $status = 'WARN' } else { $status = 'FAIL' }
     }
-    return [pscustomobject]@{ Id = $id; Title = $title; Status = $status; Count = $count; Evidence = $evidence; Note = $note }
+    return [pscustomobject]@{ Id = $id; Title = $title; Status = $status; Count = $count; Evidence = $evidence
+        EvidenceLines = $evLines; Note = $note }
 }
 
 # Punkty wspólne dla każdego scenariusza: sterownik wystartował, scenariusz się skończył, gra nie padła.
@@ -648,6 +795,18 @@ function Format-AutoReport {
         if ($item.Note) { $desc = $desc + ' (' + (ConvertTo-AutoTableCell -Text $item.Note) + ')' }
         $lines += "| $($item.Id) | $($item.Status) | $desc | $(ConvertTo-AutoTableCell -Text $item.Evidence) |"
     }
+    $evidenceItems = @($Result | Where-Object { $_.Status -in 'FAIL', 'WARN' })
+    if ($evidenceItems.Count -gt 0) {
+        $lines += ''
+        $lines += '## Dowody (FAIL i WARN)'
+        $lines += ''
+        foreach ($item in $evidenceItems) {
+            $lines += "- **$($item.Id)** ($($item.Status)): $(ConvertTo-AutoTableCell -Text $item.Title)"
+            $evLines = @(Get-AutoProp -Object $item -Name 'EvidenceLines' -Default @())
+            if ($evLines.Count -eq 0 -and $item.Evidence) { $evLines = @([string]$item.Evidence) }
+            foreach ($ev in $evLines) { $lines += '  - ' + (ConvertTo-AutoTableCell -Text $ev) }
+        }
+    }
     $manualList = @($Manual | Where-Object { $_ })
     if ($manualList.Count -gt 0) {
         $lines += ''
@@ -729,7 +888,7 @@ function Get-AutoNewCrashFile {
 # Czeka, aż wszystkie instancje wyjdą. Zwraca @{ Reason; ElapsedSec; ExitCodes; Dumps }.
 # Reason: exited | timeout | stall | hang.
 function Wait-AutoRun {
-    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollSeconds = 2)
+    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollMs = 500)
     $started = Get-Date
     $lastSize = -1
     $lastActivity = Get-Date
@@ -737,7 +896,10 @@ function Wait-AutoRun {
     $reason = 'exited'
     $dumps = @()
     $files = @($Ctx.Layout.StdoutPath, (Join-Path $Ctx.Layout.Mf3Dir 'bridge.log'), (Join-Path $Ctx.Layout.Mf3Dir 'commands.log'))
+    $captured = @{}
     while ($true) {
+        # wspólny stdout.txt: zbieraj zdarzenia sterownika na bieżąco, zanim druga instancja nadpisze bajty
+        Add-AutoMarkerCapture -Table $captured -Path $Ctx.Layout.StdoutPath
         $alive = @($Instances | Where-Object { -not $_.Process.HasExited })
         if ($alive.Count -eq 0) { break }
         $now = Get-Date
@@ -779,7 +941,7 @@ function Wait-AutoRun {
             if ($tail.Count -gt 0) { $lastEvent = ($tail[$tail.Count - 1].Raw -replace '^.*MF3AUTO ', '') }
             Write-Info ("  [{0,4:N0} s] działa: {1}; ostatnie zdarzenie: {2}" -f $elapsed, $alive.Count, $lastEvent)
         }
-        Start-Sleep -Seconds $PollSeconds
+        Start-Sleep -Milliseconds $PollMs
     }
     $codes = @{}
     foreach ($instance in $Instances) {
@@ -790,6 +952,7 @@ function Wait-AutoRun {
         ElapsedSec = [int]((Get-Date) - $started).TotalSeconds
         ExitCodes = $codes
         Dumps = $dumps
+        MarkerEvents = @($captured.Values)
     }
 }
 
@@ -890,7 +1053,9 @@ function Invoke-AutoScenario {
     # po zamknięciu gry: logi do folderu wyników i ocena
     $copied = Copy-AutoLogTo -Ctx $Ctx -Dir (Join-Path $dir 'logs')
     $logs = Read-AutoLogSet -Ctx $Ctx
-    $events = @(Get-AutoMarkerEvent -Line $logs['stdout.txt'])
+    # zdarzenia z końcowego pliku + zebrane w trakcie gry (wspólny stdout.txt gubi linie)
+    $events = @(Merge-AutoMarkerEvent -Event (@(Get-AutoMarkerEvent -Line $logs['stdout.txt']) +
+        @(Get-AutoProp -Object $wait -Name 'MarkerEvents' -Default @())))
     $driverText = @($events | ForEach-Object { $_.Raw })
     Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'driver.txt') -Text (($driverText -join "`r`n") + "`r`n")
     $discover = @($events | Where-Object { $_.Ev -like 'DISCOVER*' } | ForEach-Object { $_.Raw })
@@ -916,7 +1081,7 @@ function Invoke-AutoScenario {
         exitCodes = $wait.ExitCodes
         dumps = @($wait.Dumps)
         logs = $copied
-        checks = @($result | ForEach-Object { [ordered]@{ id = $_.Id; status = $_.Status; count = $_.Count; evidence = $_.Evidence } })
+        checks = @($result | ForEach-Object { [ordered]@{ id = $_.Id; status = $_.Status; count = $_.Count; evidence = $_.Evidence; evidenceLines = @(Get-AutoProp -Object $_ -Name 'EvidenceLines' -Default @()) } })
     }
     Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'result.json') -Text (($json | ConvertTo-Json -Depth 6) + "`r`n")
 

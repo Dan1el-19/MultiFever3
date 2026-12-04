@@ -122,6 +122,12 @@
   ],
   "checks": [
     {
+      "id": "R.abort_reason",
+      "type": "abort",
+      "title": "przyczyna przerwania resyncu (reason=, szczegół providera)",
+      "note": "WARN = w bridge.log jest linia ABORTED albo resync provider ... FAILED; INFO = brak"
+    },
+    {
       "id": "L.bridge",
       "type": "log",
       "file": "stdout.txt",

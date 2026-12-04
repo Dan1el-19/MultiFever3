@@ -127,9 +127,10 @@
       "id": "L.bridge_alive",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "pattern": "lua bridge ACTIVE:",
       "slot": "all",
-      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+      "title": "most Lua-C++ aktywny (hook os.getenv IPC założony)",
+      "note": "samotny host nie loguje 'lua bridge status' (gui_hb) w ciągu kilkunastu sekund świata; że strona Lua żyje, dowodzi L.bridge"
     }
   ],
   "manual": [
