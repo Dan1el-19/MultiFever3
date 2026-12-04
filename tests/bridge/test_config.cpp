@@ -121,3 +121,16 @@ TEST_CASE("bad sync options keep the defaults", "[config][sync]") {
     CHECK(parse_config(text).sync_address == "127.0.0.1");
   }
 }
+
+TEST_CASE("lua_bridge switch is off by default and enabled only by 1", "[config][lua_bridge]") {
+  CHECK_FALSE(parse_config("").lua_bridge);
+  const BridgeConfig on = parse_config("lua_bridge=1");
+  CHECK(on.lua_bridge);
+  CHECK(on.any());
+  CHECK_FALSE(on.reseed);
+  CHECK(on.sync == mf3::bridge::SyncMode::Off);
+  for (const char* text : {"lua_bridge=0", "lua_bridge=true", "lua_bridge=2", "lua_bridge"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).lua_bridge);
+  }
+}

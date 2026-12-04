@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Command Bridge",
+    "summary": "C++ <-> Lua command bridge for MultiFever3 (encodes outbound api.cmd and replays remote commands via mf3_codec).",
+    "description": "Clean-room command bridge for MultiFever3. Its scripts only do anything when mf3_bridge.dll is loaded with lua_bridge=1 (the React UI replacement config is disabled until its format is verified in the game).",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

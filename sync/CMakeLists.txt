@@ -3,6 +3,7 @@
 add_library(mf3_sync STATIC
   src/command_gate.cpp
   src/flight_recorder.cpp
+  src/lua_replay.cpp
   src/peer_ports.cpp
   src/sync_driver.cpp
   src/tick_pacing.cpp)

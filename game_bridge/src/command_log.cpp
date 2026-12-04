@@ -16,6 +16,7 @@
 
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/event_queue.hpp"
+#include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/reseed.hpp"
 #include "mf3/bridge/sync_hook.hpp"
 
@@ -166,11 +167,53 @@ void on_add(safetyhook::Context& context) noexcept {
 void on_script_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;  // no callback of this thread can still be running
+  os_time_leave_callback();
   // 5th and 6th arguments: the script entity and the resource name of the script.
   post(state, {.kind = EventKind::ScriptRun,
                .thread = GetCurrentThreadId(),
                .value = stack_value<std::uint32_t>(context, 0x28),
                .a = stack_value<std::uint64_t>(context, 0x30)});
+}
+
+// The getter of the game, guarded: with the engine pointer of a world that is gone it reads
+// unmapped memory (in-game test of PR 19, 2026-12-02: the second load of a world in one
+// process crashed with 0xc0000005 inside it). 0 = no component.
+// SEH is available in MSVC and in clang for the MinGW target (CMake adds -fms-extensions there).
+// In-game test of PR 19, 2026-12-03: the local llvm-mingw build without the guard crashed again
+// on the second load of a world.
+#if defined(_MSC_VER) || (defined(__clang__) && defined(__MINGW32__))
+#if defined(_MSC_VER)
+#define MF3_EXCEPTION_CODE() GetExceptionCode()
+#else
+#define MF3_EXCEPTION_CODE() __exception_code()
+#endif
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
+  __try {
+    return state.component_getter(engine, entity);
+  } __except (MF3_EXCEPTION_CODE() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                                 : EXCEPTION_CONTINUE_SEARCH) {
+    return 0;
+  }
+}
+#else
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
+  return state.component_getter(engine, entity);
+}
+#endif
+
+// A C++ exception from the getter (in-game test of PR 24, 2026-12-04: exit code 0xE06D7363 and
+// __clang_call_terminate in the first seconds of a world, 2 of 6 loads) must not reach the
+// noexcept callers: it would end the process. [HIPOTEZA] the getter throws for an entity that is
+// not in the world yet; the type of the exception is not known.
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  try {
+    return call_component_getter_seh(state, engine, entity);
+  } catch (...) {  // NOLINT: the game goes on, the counter is just unknown
+    return 0;
+  }
 }
 
 // The counters in the world's GameTime component; nothing when the pieces are
@@ -182,7 +225,7 @@ std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
     return std::nullopt;
   }
   const std::uint64_t component =
-      state.component_getter(engine, static_cast<std::uint32_t>(entity));
+      call_component_getter(state, engine, static_cast<std::uint32_t>(entity));
   std::array<std::byte, kGameTimeSize> bytes{};
   if (!read_memory(component, bytes.data(), bytes.size())) return std::nullopt;
   return decode_game_time(bytes);
@@ -192,6 +235,7 @@ std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
 void on_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;
+  os_time_leave_callback();
   const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
   state.engine.store(context.rdx);
@@ -269,17 +313,21 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     if (first.empty() && second.empty()) {
       state.reseed_unnamed.fetch_add(1);
       t_pending = {};
+      os_time_leave_callback();
     } else if (const auto counters = read_game_time(state); !counters) {
       // No counter of the game: seeding by anything else (the number of script
       // updates of this process) would differ between instances.
       state.reseed_no_counter.fetch_add(1);
       t_pending = {};
+      os_time_leave_callback();
     } else {
       const auto counter = static_cast<std::uint64_t>(counters->updates);
       t_pending = {.pending = true,
                    .seed = reseed_value(state.world_nonce.load(), first, second, counter),
                    .frame = context.rsp,
                    .return_address = stack_value<std::uint64_t>(context, 0)};
+      // The os.* functions of the callback see the same counter as the generator.
+      os_time_enter_callback(counter, t_pending.frame, t_pending.return_address);
       if (state.reseed_logged.fetch_add(1) < kMaxReseedLines) {
         post(state, {.kind = EventKind::ReseedCallback,
                      .thread = GetCurrentThreadId(),
@@ -290,6 +338,7 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     }
   } catch (...) {  // NOLINT: a diagnostic must never take the game down
     t_pending = {};
+    os_time_leave_callback();
   }
   SetLastError(last_error);
 }
@@ -480,6 +529,15 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
         static_cast<unsigned long long>(state.reseed_unnamed.load()),
         static_cast<unsigned long long>(state.reseed_stale.load()),
         static_cast<unsigned long long>(state.reseed_no_counter.load())));
+    const OsTimeCounts os = os_time_counts();
+    emit(std::snprintf(
+        line.data(), line.size(),
+        "ostime clock=%llu time=%llu mktime=%llu zone=%llu local=%llu getenv=%llu outside=%llu "
+        "failed=%llu\n",
+        static_cast<unsigned long long>(os.clock), static_cast<unsigned long long>(os.time),
+        static_cast<unsigned long long>(os.mktime), static_cast<unsigned long long>(os.zone),
+        static_cast<unsigned long long>(os.local), static_cast<unsigned long long>(os.getenv),
+        static_cast<unsigned long long>(os.outside), static_cast<unsigned long long>(os.failed)));
   }
   state.dumped_total = counted_total(state, sampler);
 }
@@ -705,14 +763,23 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
       enabled = state.callback_hooks[i].enable().has_value();
     }
     enabled = enabled && state.game_time_hook.enable().has_value();
-    if (!enabled) {
+    const auto rollback = [&state] {
       // All or nothing: no partly reseeded game.
       state.callback_hooks = std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks>{};
       state.random_draw_hook = safetyhook::MidHook{};
       state.random_seed_hook = safetyhook::MidHook{};
       state.game_time_hook = safetyhook::MidHook{};
       state.component_getter = nullptr;
+    };
+    if (!enabled) {
+      rollback();
       return stop(core::Errc::BadValue, "hooks could not be enabled");
+    }
+    // The os.* functions of the scripts (time, clock, date, getenv) are part of the same
+    // deterministic world: a game with a seeded generator but real clocks is not.
+    if (const auto os_time = activate_os_time(image, log, expected_build); !os_time) {
+      rollback();
+      return stop(os_time.error(), "deterministic os functions");
     }
     std::array<char, 400> line{};
     std::snprintf(line.data(), line.size(),
@@ -814,15 +881,26 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   } else if (config.log_commands) {
     log("log_commands ignored: with sync the sync detour owns CommandList::Add");
   }
-  if (!config.log_scripts && !config.reseed && !sync) return;
-  const auto scripts = activate_script_log(image, log, config.log_scripts);
-  if (!scripts) return;
-  if (config.reseed) {
-    // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
-    static_cast<void>(activate_reseed(image, log, *scripts, 0));
-    if (sync) publish_update_count();
-  } else if (sync) {
-    static_cast<void>(activate_game_time_counter(image, log));
+  if (config.log_scripts || config.reseed || sync) {
+    const auto scripts = activate_script_log(image, log, config.log_scripts);
+    if (scripts) {
+      if (config.reseed) {
+        // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
+        static_cast<void>(activate_reseed(image, log, *scripts, 0));
+        if (sync) publish_update_count();
+      } else if (sync) {
+        static_cast<void>(activate_game_time_counter(image, log));
+      }
+    } else if (config.lua_bridge && !sync) {
+      // Standalone lua_bridge=1 does not depend on script_log.
+      static_cast<void>(activate_lua_bridge(image, log));
+      return;
+    } else {
+      return;
+    }
+  }
+  if (config.lua_bridge) {
+    static_cast<void>(activate_lua_bridge(image, log));
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }

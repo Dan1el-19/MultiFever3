@@ -10,8 +10,19 @@
 -- Kodek nie ma stanu globalnego i nie zakłada niczego o api poza tym, co jest wprost
 -- opisane w tealdef (api.type.*, api.cmd.make*Cmd, api.cmd.sendCommand).
 
-local wire = require("mf3_codec.wire")
-local schema = require("mf3_codec.schema")
+-- Sąsiednie moduły: zwykłe `require` (testy, package.path) albo, w grze, nazwa z identyfikatorem
+-- moda i końcówką .lua (wyszukiwarka z base/init.lua przyjmuje tylko nazwy z .lua lub .tl;
+-- test w grze PR 25, 2026-12-02). Kodek jest dostarczany w modzie mf3_bridge_1.
+local function require_sibling(name)
+  local ok, mod = pcall(require, "mf3_codec." .. name)
+  if ok and type(mod) == "table" then return mod end
+  local ok_game, mod_game = pcall(require, "mf3_bridge_1::/mf3_codec/" .. name .. ".lua")
+  if ok_game and type(mod_game) == "table" then return mod_game end
+  error("mf3_codec." .. name .. " not found: " .. tostring(mod) .. " | " .. tostring(mod_game), 0)
+end
+
+local wire = require_sibling("wire")
+local schema = require_sibling("schema")
 
 local M = {}
 

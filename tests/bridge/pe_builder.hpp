@@ -6,16 +6,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
 namespace mf3::test {
 
 constexpr std::uint32_t kText = 0x1000;
-constexpr std::uint32_t kTextSize = 0x1000;
-constexpr std::uint32_t kRdata = 0x2000;
-constexpr std::uint32_t kPdata = 0x3000;
-constexpr std::uint32_t kImageSize = 0x4000;
+constexpr std::uint32_t kTextSize = 0x2000;
+constexpr std::uint32_t kRdata = kText + kTextSize;
+constexpr std::uint32_t kRdataSize = 0x2000;
+constexpr std::uint32_t kPdata = kRdata + kRdataSize;
+constexpr std::uint32_t kImageSize = kPdata + 0x1000;
 // IAT slot of the single imported function.
 constexpr std::uint32_t kIatSlot = kRdata + 0x100;
 
@@ -34,7 +36,7 @@ class PeBuilder {
     put32(kOpt + 112 + 8, kRdata);  // import directory
     put32(kOpt + 112 + 8 + 4, 40);
     section(0, ".text", kText, kTextSize, 0x60000020);
-    section(1, ".rdata", kRdata, 0x1000, 0x40000040);
+    section(1, ".rdata", kRdata, kRdataSize, 0x40000040);
     section(2, ".pdata", kPdata, 0x1000, 0x40000040);
 
     put32(kRdata + 0, kRdata + 0x80);    // OriginalFirstThunk
@@ -44,6 +46,18 @@ class PeBuilder {
     put64(kIatSlot, kRdata + 0x240);
     text(kRdata + 0x200, "api-ms-win-crt-time-l1-1-0.dll");
     text(kRdata + 0x240 + 2, imported);
+  }
+
+  // Imports one more function by name and returns the RVA of its IAT slot. The
+  // constructor's function is the first import; up to 12 imports fit.
+  std::uint32_t import(std::string_view name) {
+    if (imports_ >= kMaxImports) throw std::length_error("too many imports for the builder");
+    const std::uint32_t index = imports_++;
+    const std::uint32_t hint_name = kRdata + 0x240 + 0x20 * index;
+    put64(kRdata + 0x80 + 8 * index, hint_name);
+    put64(kIatSlot + 8 * index, hint_name);
+    text(hint_name + 2, name);
+    return kIatSlot + 8 * index;
   }
 
   // Registers a function in .pdata with plain (unchained) unwind info.
@@ -104,6 +118,7 @@ class PeBuilder {
   [[nodiscard]] std::vector<std::byte>& bytes() { return bytes_; }
 
  private:
+  static constexpr std::uint32_t kMaxImports = 12;
   static constexpr std::uint32_t kPe = 0x80;
   static constexpr std::uint32_t kOpt = kPe + 24;
 
@@ -130,6 +145,7 @@ class PeBuilder {
   }
 
   std::vector<std::byte> bytes_;
+  std::uint32_t imports_ = 1;
   std::uint32_t pdata_size_ = 0;
   std::uint32_t next_unwind_ = kRdata + 0x400;
 };
