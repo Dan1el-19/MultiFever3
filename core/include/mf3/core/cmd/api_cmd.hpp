@@ -19,8 +19,9 @@
 
 namespace mf3::core {
 
-inline constexpr std::uint8_t kApiCmdCodecVersion = 1;
+inline constexpr std::uint8_t kApiCmdCodecVersion = 2;
 inline constexpr std::uint16_t kMaxApiCmdTypeId = 62;
+inline constexpr std::uint16_t kGameSetSpeedCmdTypeId = 17;
 inline constexpr std::size_t kApiCmdHeaderBytes = 3;
 
 struct ApiCmdHeader {
@@ -31,6 +32,10 @@ struct ApiCmdHeader {
 // Validates size bounds (kApiCmdHeaderBytes..kMaxCmdData), codec_version and type_id.
 [[nodiscard]] Result<ApiCmdHeader> parse_api_cmd_header(
     std::span<const std::uint8_t> data) noexcept;
+
+// Encodes a canonical GameSetSpeed (type 17) payload matching mod/mf3_codec (u8 version, u16 17,
+// i64 speedup).
+[[nodiscard]] Bytes encode_game_set_speed_cmd(std::int64_t speedup);
 
 // Encodes raw bytes as lowercase ASCII hex (2 chars per byte).
 [[nodiscard]] std::string hex_encode(std::span<const std::uint8_t> bytes);

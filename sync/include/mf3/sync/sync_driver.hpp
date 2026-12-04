@@ -32,6 +32,8 @@ struct SyncConfig {
   TickMapConfig tick_map;
   // Upper bound of ticks started in one pump (a client catching up must not starve the game).
   std::uint32_t max_ticks_per_pump = 16;
+  // Drops identical repeated speed requests (with local_token == 0) inside this window (0 = off).
+  TimeMs speed_dedupe_ms = 0;
 };
 
 enum class SyncState : std::uint8_t {
@@ -123,8 +125,8 @@ class SyncDriver {
     bool is_speed = false;
   };
 
-  void send_outbound();
-  void send_one(Outbound& item);
+  void send_outbound(TimeMs now);
+  void send_one(Outbound& item, TimeMs now);
   void track(std::uint64_t seq, std::uint64_t token, bool is_speed);
   void reject_local(std::uint64_t token, mf3::core::Errc error);
   void reject_all_pending(mf3::core::Errc error);
@@ -150,6 +152,7 @@ class SyncDriver {
   mf3::core::Tick current_tick_ = 0;
   std::optional<mf3::core::Tick> last_completed_;
   std::optional<std::pair<bool, std::uint8_t>> shown_state_;
+  std::optional<std::pair<SimTarget, TimeMs>> last_speed_req_;
   std::uint64_t exec_digest_ = 14695981039346656037ULL;
   std::optional<DesyncNote> notice_;
   std::optional<Halted> halt_;

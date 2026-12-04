@@ -47,6 +47,16 @@ Result<ApiCmdHeader> parse_api_cmd_header(std::span<const std::uint8_t> data) no
   return ApiCmdHeader{.codec_version = version, .type_id = type_id};
 }
 
+Bytes encode_game_set_speed_cmd(std::int64_t speedup) {
+  Bytes out;
+  out.reserve(kApiCmdHeaderBytes + 8U);
+  ByteWriter writer(out);
+  writer.u8(kApiCmdCodecVersion);
+  writer.u16(kGameSetSpeedCmdTypeId);
+  writer.u64(static_cast<std::uint64_t>(speedup));
+  return out;
+}
+
 std::string hex_encode(std::span<const std::uint8_t> bytes) {
   std::string out;
   out.resize(bytes.size() * 2U);

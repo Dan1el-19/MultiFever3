@@ -90,6 +90,10 @@ class IGameControl {
   [[nodiscard]] virtual bool steps_finished() const = 0;
   // Shows the session's pause and speed in the game UI.
   virtual void show_sim_state(bool paused, std::uint8_t speed) = 0;
+  // Same, tagged with the bundle's lockstep tick so a bridge can schedule replay on that tick.
+  virtual void show_sim_state_at(mf3::core::Tick /*tick*/, bool paused, std::uint8_t speed) {
+    show_sim_state(paused, speed);
+  }
 };
 
 // Sum lanes (sum_id in STATE_SUM). Ids below 0x100 are for the sampler;

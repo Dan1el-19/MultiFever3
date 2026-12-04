@@ -442,3 +442,99 @@ TEST_CASE("replay refuses player input", "[sync][driver][replay]") {
   CHECK(rej->local_token == 4);
   CHECK(r.game.entities == 10);
 }
+
+TEST_CASE("SyncDriver calls show_sim_state_at with bundle tick and coalesces duplicate speeds",
+          "[sync][driver][sim_control]") {
+  // Fake IPeerPort to count exact submit_pause vs submit_speed calls and feed deterministic
+  // bundles.
+  struct SpeedProbePort final : public IPeerPort {
+    std::vector<bool> pauses;
+    std::vector<std::uint8_t> speeds;
+    std::vector<mf3::core::TickBundle> bundles;
+    std::size_t next_idx = 0;
+
+    void poll(TimeMs) override {}
+    [[nodiscard]] bool ready() const override { return true; }
+    [[nodiscard]] std::optional<HaltReason> halted() const override { return std::nullopt; }
+    [[nodiscard]] mf3::core::ClientId self_id() const override { return 0; }
+    [[nodiscard]] mf3::core::CompanyId company() const override { return 1; }
+    mf3::core::Result<std::uint64_t> submit_command(mf3::core::CompanyId,
+                                                    mf3::net::OpaqueCommand) override {
+      return std::uint64_t{0};
+    }
+    mf3::core::Result<std::uint64_t> submit_pause(bool paused) override {
+      pauses.push_back(paused);
+      return std::uint64_t{0};
+    }
+    mf3::core::Result<std::uint64_t> submit_speed(std::uint8_t speed) override {
+      speeds.push_back(speed);
+      return std::uint64_t{0};
+    }
+    [[nodiscard]] bool can_step(TimeMs) override { return next_idx < bundles.size(); }
+    mf3::core::Result<mf3::core::TickBundle> begin_step(TimeMs) override {
+      return bundles[next_idx++];
+    }
+    [[nodiscard]] bool sums_due(mf3::core::Tick) const override { return false; }
+    mf3::core::Result<void> report_sums(mf3::core::Tick,
+                                        std::vector<mf3::core::SumEntry>) override {
+      return {};
+    }
+  };
+
+  auto owned_port = std::make_unique<SpeedProbePort>();
+  SpeedProbePort* port = owned_port.get();
+  port->bundles.push_back(mf3::core::TickBundle{
+      .target_tick = 0, .granted_tick = 0, .paused = false, .sim_speed = 1, .cmds = {}});
+
+  FakeGame game;
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  SyncConfig cfg;
+  cfg.speed_dedupe_ms = 1000;
+  SyncDriver driver(std::move(owned_port), gate, game, game, game, nullptr, cfg);
+  driver.begin();
+
+  // Deliver tick 0 so shown_state_ becomes {false, 1}.
+  driver.pump(100);
+  REQUIRE(game.shown_at.size() == 1);
+  CHECK(game.shown_at[0].tick == 0);
+  CHECK_FALSE(game.shown_at[0].paused);
+  CHECK(game.shown_at[0].speed == 1);
+
+  const auto push_speed = [&](std::uint64_t addr, std::int64_t speedup) {
+    put_command(addr, 17);
+    enc.prepared[addr] = EncodedSpeed{.speedup = speedup, .local_token = 0};
+    REQUIRE(gate.on_add(mf3::bridge::AddCall{.command = addr}, fake_read) == Verdict::Suppress);
+  };
+
+  // While unpaused, requesting speed 2x three times within 1s sends ONLY ONE submit_speed(2)
+  // and zero submit_pause calls!
+  push_speed(0x20001, 2);
+  push_speed(0x20002, 2);
+  driver.pump(200);
+  push_speed(0x20003, 2);
+  driver.pump(900);
+  CHECK(port->pauses.empty());
+  REQUIRE(port->speeds.size() == 1);
+  CHECK(port->speeds[0] == 2);
+
+  // After 1000ms window expires, identical speed is allowed again; and changing to pause(0) works
+  // immediately.
+  port->bundles.push_back(mf3::core::TickBundle{
+      .target_tick = 1, .granted_tick = 1, .paused = false, .sim_speed = 2, .cmds = {}});
+  push_speed(0x20004, 2);
+  driver.pump(1200);
+  REQUIRE(port->speeds.size() == 2);
+
+  port->bundles.push_back(mf3::core::TickBundle{
+      .target_tick = 2, .granted_tick = 2, .paused = true, .sim_speed = 2, .cmds = {}});
+  push_speed(0x20005, 0);
+  driver.pump(1250);
+  REQUIRE(port->pauses.size() == 1);
+  CHECK(port->pauses[0] == true);
+  REQUIRE(game.shown_at.size() == 3);
+  CHECK(game.shown_at[1].tick == 1);
+  CHECK(game.shown_at[1].speed == 2);
+  CHECK(game.shown_at[2].tick == 2);
+  CHECK(game.shown_at[2].paused);
+}

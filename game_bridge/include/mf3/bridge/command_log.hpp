@@ -90,6 +90,18 @@ void publish_update_count() noexcept;
 // the game is paused.
 [[nodiscard]] std::optional<std::int64_t> published_update_count() noexcept;
 
+struct PublishedWorldState {
+  std::optional<std::int64_t> update_count;
+  std::optional<std::int64_t> tick_count;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool available = false;
+};
+
+// Snapshot of the simulation's last published counters and update call count. Safe to call
+// from any thread.
+[[nodiscard]] PublishedWorldState published_world_state() noexcept;
+
 // Sets the world nonce of the reseeding: pass the session's `world_session_nonce`
 // (HELLO_ACCEPT / SESSION_START / RESYNC_START), which is the same on every peer
 // and changes whenever the world is loaded again, so that equal worlds draw equal

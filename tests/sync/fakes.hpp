@@ -85,6 +85,12 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
   bool corrupt = false;   // skews the balance on every command (to provoke a desync)
   std::int64_t skew = 0;  // applied once, at the first command
   std::vector<std::pair<bool, std::uint8_t>> shown;
+  struct ShownAt {
+    mf3::core::Tick tick = 0;
+    bool paused = false;
+    std::uint8_t speed = 1;
+  };
+  std::vector<ShownAt> shown_at;
 
   // stepping
   std::uint64_t requested = 0;
@@ -149,6 +155,11 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
 
   void show_sim_state(bool paused, std::uint8_t speed) override {
     shown.emplace_back(paused, speed);
+  }
+
+  void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override {
+    shown_at.push_back(ShownAt{.tick = tick, .paused = paused, .speed = speed});
+    show_sim_state(paused, speed);
   }
 
   std::vector<mf3::core::SumEntry> sample(mf3::core::Tick) override {

@@ -22,6 +22,27 @@ mod.guiUpdate = function()
   end
 end
 
+mod.triggerResync = function(reason)
+  if driver == nil then return false, "driver_unavailable" end
+  local call_ok, ok, res = pcall(driver.trigger_resync, reason)
+  if not call_ok then return false, tostring(ok) end
+  return ok, res
+end
+
+mod.resyncStatus = function()
+  if driver == nil then return nil, "driver_unavailable" end
+  local call_ok, res, err = pcall(driver.resync_status)
+  if not call_ok then return nil, tostring(res) end
+  return res, err
+end
+
+mod.forceDesync = function()
+  if driver == nil then return false, "driver_unavailable" end
+  local call_ok, ok, res = pcall(driver.force_desync)
+  if not call_ok then return false, tostring(ok) end
+  return ok, res
+end
+
 function data()
   return mod
 end

@@ -8,6 +8,7 @@ local files = {
   "test_wire",
   "test_schema",
   "test_codec",
+  "test_proposal",
   "test_replay",
   "test_fuzz",
   "test_bridge",

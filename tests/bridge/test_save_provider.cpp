@@ -445,6 +445,47 @@ TEST_CASE(
   CHECK(ch.last_error_detail() == "save_not_found");
 }
 
+TEST_CASE("SaveBridgeChannel dispatches resync.trigger, resync.status, and resync.force_desync",
+          "[bridge][save_provider][control_ipc]") {
+  SaveBridgeChannel ch;
+  CHECK(ch.handle_ipc("resync.trigger") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.status") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.force_desync") == "ERR:no_sync_runtime");
+
+  CHECK(ch.handle_ipc("resync.trigger:") == "ERR:bad_reason");
+  CHECK(ch.handle_ipc("resync.trigger:" + std::string(65, 'a')) == "ERR:bad_reason");
+  CHECK(ch.handle_ipc("resync.trigger:bad\nline") == "ERR:bad_reason");
+
+  std::string captured_reason;
+  int force_calls = 0;
+  ch.set_control_handlers(ResyncControlHandlers{
+      .on_trigger =
+          [&](std::string_view reason) {
+            captured_reason = std::string(reason);
+            return std::string("OK:queued");
+          },
+      .on_status = []() { return std::string("state=running role=host resyncing=0"); },
+      .on_force_desync =
+          [&]() {
+            ++force_calls;
+            return std::string("OK:armed");
+          },
+  });
+
+  CHECK(ch.handle_ipc("resync.trigger") == "OK:queued");
+  CHECK(captured_reason == "manual");
+  CHECK(ch.handle_ipc("resync.trigger:manual_console") == "OK:queued");
+  CHECK(captured_reason == "manual_console");
+  CHECK(ch.handle_ipc("resync.status") == "OK:state=running role=host resyncing=0");
+  CHECK(ch.handle_ipc("resync.force_desync") == "OK:armed");
+  CHECK(force_calls == 1);
+
+  ch.clear_control_handlers();
+  CHECK(ch.handle_ipc("resync.trigger") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.status") == "ERR:no_sync_runtime");
+  CHECK(ch.handle_ipc("resync.force_desync") == "ERR:no_sync_runtime");
+}
+
 TEST_CASE("SaveBridgeChannel and GameSaveProvider never overwrite an in-progress save or load",
           "[bridge][save_provider][no_overwrite]") {
   SaveBridgeChannel ch;

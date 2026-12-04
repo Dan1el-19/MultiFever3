@@ -168,3 +168,90 @@ TEST_CASE("the clock reports the session's pause and speed", "[ports][clock]") {
   CHECK(clock.speed() == 4);
   CHECK(env.lines.size() == 2);
 }
+
+TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon;
+  WorldSnapshot s;
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(50, s, 0, 0, true, false) == WorldExitReason::ExplicitExit);
+
+  s.update_count = 99;
+  CHECK(mon.observe(100, s, 0, 0, false, false) == WorldExitReason::UpdateCountRewound);
+
+  mon.reset();
+  s = WorldSnapshot{};
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.tick_count = 149;
+  CHECK(mon.observe(50, s, 0, 0, false, false) == WorldExitReason::TickCountRewound);
+
+  mon.reset();
+  s = WorldSnapshot{};
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.world_entity = 7;
+  CHECK(mon.observe(50, s, 0, 0, false, false) == WorldExitReason::WorldEntityChanged);
+}
+
+TEST_CASE("WorldLifecycleMonitor handles timeouts, hitch clamping, save grace, and resync",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon(WorldLifecycleConfig{
+      .gone_timeout_ms = 500, .max_silent_step_ms = 200, .save_grace_ms = 2000});
+  WorldSnapshot s{.update_count = 100,
+                  .tick_count = 120,
+                  .world_entity = 2,
+                  .update_calls = 10,
+                  .has_update_calls = true};
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+
+  // Single 5s hitch is clamped to max_silent_step_ms (200 < 500), so no false exit.
+  s.update_count = std::nullopt;
+  CHECK_FALSE(mon.observe(5000, s, 0, 0, false, false).has_value());
+
+  // Advancing while paused (update_calls increments) stays alive.
+  s.update_count = 100;
+  ++s.update_calls;
+  CHECK_FALSE(mon.observe(5200, s, 0, 0, false, false).has_value());
+
+  // Counter unreadable across enough steps triggers timeout.
+  s.update_count = std::nullopt;
+  CHECK_FALSE(mon.observe(5400, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(5600, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(5800, s, 0, 0, false, false) == WorldExitReason::CounterUnreadableTimeout);
+
+  // Heartbeat stall when exiting to menu triggers HeartbeatTimeout.
+  mon.reset();
+  s = WorldSnapshot{.update_count = 100,
+                    .tick_count = 120,
+                    .world_entity = 2,
+                    .update_calls = 10,
+                    .has_update_calls = true};
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(200, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(400, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(600, s, 0, 0, false, false) == WorldExitReason::HeartbeatTimeout);
+
+  // Save grace window prevents timeout while autosave stalls engine updates.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(200, s, 0, 1, false, false).has_value());
+  CHECK_FALSE(mon.observe(1000, s, 0, 1, false, false).has_value());
+  CHECK_FALSE(mon.observe(1500, s, 0, 1, false, false).has_value());
+
+  // Resync suppresses exit even when counters rewind / disappear, then re-baselines cleanly.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.update_count = 5;
+  s.world_entity = 9;
+  CHECK_FALSE(mon.observe(200, s, 0, 0, false, /*resyncing=*/true).has_value());
+  CHECK_FALSE(mon.observe(400, s, 0, 0, false, /*resyncing=*/false).has_value());
+}
