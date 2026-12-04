@@ -7,6 +7,7 @@ BeforeAll {
 
     Mock Write-Host {}
     Mock Get-GameProcess { return @() }
+    Mock Test-AutoOtherGameRunning { return $false }
 
     $script:TemplatePath = Join-Path $PSScriptRoot '../../tools/auto/driver/mf3_auto_driver.lua'
 
@@ -542,12 +543,12 @@ Describe 'Test-AutoCrashFileName (nazwy z rundy 2026-12-04)' {
     It 'ignores every startup/lock log the game wrote during the round, never a real crash trace' {
         # nazwy: <uuid>_<nr>.txt z folderu crash_dump (tylko kształt, syntetyczne uuid)
         foreach ($n in @(1000, 2002, 3004, 4006, 5008)) {
-            Test-AutoCrashFileName -Name "ee7ca9ae-e94a-45da-9771-bd91edf11888_$n.txt" | Should -BeFalse
+            Test-AutoCrashFileName -Name "aaaaaaaa-0000-4000-8000-000000000001_$n.txt" | Should -BeFalse
         }
-        Test-AutoCrashFileName -Name '98D6D3AB-AF62-4E8F-89C5-95DCB663493C_1000.txt' | Should -BeFalse
-        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888.dmp' | Should -BeTrue
-        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888_5.json' | Should -BeTrue
-        Test-AutoCrashFileName -Name 'ee7ca9ae-e94a-45da-9771-bd91edf11888_1005.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'BBBBBBBB-0000-4000-8000-000000000002_1000.txt' | Should -BeFalse
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001.dmp' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001_5.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001_1005.json' | Should -BeTrue
         Test-AutoCrashFileName -Name 'error.json' | Should -BeTrue
     }
 }
@@ -711,5 +712,123 @@ Describe 'R.abort_reason' {
         foreach ($id in @('B_resync', 'B_desync')) {
             @((Get-Scenario -Id $id).checks | Where-Object { $_.id -eq 'R.abort_reason' -and $_.type -eq 'abort' }).Count | Should -Be 1
         }
+    }
+}
+
+Describe 'Get-AutoCrashReport (przypisanie plików do instancji testowych)' {
+    BeforeAll {
+        $script:TestUuid = 'aaaaaaaa-0000-4000-8000-0000000000a1'
+        $script:OwnUuid = 'bbbbbbbb-0000-4000-8000-0000000000b2'
+        function New-CrashDir {
+            $dir = Join-Path $TestDrive ('cd' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            return $dir
+        }
+        function Set-CrashJson {
+            param([string]$Dir, [string]$Name, [string]$Type, [int]$Count, [string]$Uid, [string]$Minidump = '')
+            $body = '{ "appInfo": { "language": "xx" }, "errorInfo": { "count": ' + $Count + ', "dumpFile": "", "minidumpId": "' + $Minidump +
+                '", "type": "' + $Type + '" }, "gameInfo": { "inGame": false }, "sessionInfo": { "uid": "' + $Uid + '" } }'
+            [System.IO.File]::WriteAllText((Join-Path $Dir $Name), $body)
+        }
+        function Set-OldFile {
+            param([string]$Dir, [string]$Name)
+            $path = Join-Path $Dir $Name
+            [System.IO.File]::WriteAllText($path, 'x')
+            [System.IO.File]::SetLastWriteTime($path, (Get-Date).AddHours(-5))
+            [System.IO.File]::SetCreationTime($path, (Get-Date).AddHours(-5))
+        }
+        function Get-CrashCtx { param([string]$Dir) return @{ Layout = @{ StdoutPath = (Join-Path $Dir 'stdout.txt') } } }
+        $script:Since = (Get-Date).AddMinutes(-1)
+    }
+
+    It 'classifies error.json by content: ping with count 0 is not a crash' {
+        $dir = New-CrashDir
+        Set-CrashJson -Dir $dir -Name 'error.json' -Type 'ping' -Count 0 -Uid $script:OwnUuid
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($r.Crash).Count | Should -Be 0
+        @($r.Unattributed).Count | Should -Be 0
+    }
+
+    It 'attributes json files to the test session uuid learned from <uuid>_<n>.txt' {
+        $dir = New-CrashDir
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:TestUuid)_1000.txt"), 'start')
+        Set-CrashJson -Dir $dir -Name "$($script:TestUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:TestUuid
+        Set-CrashJson -Dir $dir -Name "$($script:OwnUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:OwnUuid
+        Set-CrashJson -Dir $dir -Name 'error.json' -Type 'crash' -Count 1 -Uid $script:OwnUuid
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r.Crash) | Should -Be @("$($script:TestUuid)_3.json")
+        @($r.Unattributed).Count | Should -Be 0
+        # error.json z awarią testowej sesji liczy się
+        Set-CrashJson -Dir $dir -Name 'error.json' -Type 'crash' -Count 1 -Uid $script:TestUuid
+        $r2 = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r2.Crash) | Should -Contain 'error.json'
+    }
+
+    It 'ignores files older than the start of the run' {
+        $dir = New-CrashDir
+        Set-OldFile -Dir $dir -Name "$($script:TestUuid).dmp"
+        (Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false).Crash.Count | Should -Be 0
+    }
+
+    It 'attributes a dmp through the minidumpId of the session json' {
+        $dir = New-CrashDir
+        $dmp = 'cccccccc-0000-4000-8000-0000000000c3'
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:TestUuid)_1000.txt"), 'start')
+        Set-CrashJson -Dir $dir -Name "$($script:TestUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:TestUuid -Minidump $dmp
+        [System.IO.File]::WriteAllText((Join-Path $dir "$dmp.dmp"), 'dump')
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r.Crash) | Should -Contain "$dmp.dmp"
+        @($r.Unattributed).Count | Should -Be 0
+    }
+
+    It 'an unattributable file is a FAIL without another game and a WARN with one' {
+        $dir = New-CrashDir
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:TestUuid)_1000.txt"), 'start')
+        [System.IO.File]::WriteAllText((Join-Path $dir 'dddddddd-0000-4000-8000-0000000000d4.dmp'), 'dump')
+        $alone = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($alone.Crash).Count | Should -Be 1
+        @($alone.Unattributed).Count | Should -Be 0
+        $shared = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($shared.Crash).Count | Should -Be 0
+        @($shared.Unattributed).Count | Should -Be 1
+    }
+
+    It 'treats an unparseable error.json as unattributable, not as ignorable' {
+        $dir = New-CrashDir
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:TestUuid)_1000.txt"), 'start')
+        [System.IO.File]::WriteAllText((Join-Path $dir 'error.json'), '{ not json')
+        (Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false).Crash | Should -Contain 'error.json'
+    }
+
+    It 'G.crashdump: FAIL for a crash, WARN with an explanation for unattributed files, PASS otherwise' {
+        $events = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=0.0 ev=START steps=1 title=x', 'MF3AUTO run=r slot=1 t=1.0 ev=DONE result=ok failures=0 steps=1 updates=1'))
+        $ok = @{ Reason = 'exited'; ElapsedSec = 9; ExitCodes = @{ '1' = 0 }; Dumps = @() }
+        $warn = @(Get-AutoImplicitResult -Events $events -Wait $ok -Instances 1 -NewCrashFile @() -UnattributedCrashFile @('x.dmp')) | Where-Object { $_.Id -eq 'G.crashdump' }
+        $warn.Status | Should -Be 'WARN'
+        $warn.Evidence | Should -BeLike '*x.dmp*'
+        $warn.Evidence | Should -BeLike '*inna gra*'
+        $fail = @(Get-AutoImplicitResult -Events $events -Wait $ok -Instances 1 -NewCrashFile @('y.dmp') -UnattributedCrashFile @('x.dmp')) | Where-Object { $_.Id -eq 'G.crashdump' }
+        $fail.Status | Should -Be 'FAIL'
+    }
+}
+
+Describe 'Add-AutoMarkerCapture (przyrostowo)' {
+    It 'reads only appended complete lines, keeps a partial line until it is finished and survives truncation' {
+        $path = Join-Path $TestDrive 'inc.txt'
+        $state = @{}
+        $table = @{}
+        [System.IO.File]::WriteAllText($path, "MF3AUTO run=r slot=1 t=1.0 ev=HB step=1`nMF3AUTO run=r slot=1 t=2.0 ev=HB ste")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        @($table.Values).Count | Should -Be 1
+        $state.Offset | Should -BeGreaterThan 0
+        [System.IO.File]::AppendAllText($path, "p=2`nMF3AUTO run=r slot=2 t=3.0 ev=HB step=3`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        $m = @(Merge-AutoMarkerEvent -Event @($table.Values))
+        $m.Count | Should -Be 3
+        $m[1].Rest | Should -Be 'step=2'
+        # plik skrócony i zapisany od nowa
+        [System.IO.File]::WriteAllText($path, "MF3AUTO run=r slot=1 t=9.0 ev=QUIT reason=x`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        @($table.Values | Where-Object { $_.Ev -eq 'QUIT' }).Count | Should -Be 1
     }
 }
