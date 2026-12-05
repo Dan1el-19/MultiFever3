@@ -64,6 +64,7 @@ W grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginał
 
 **Potwierdzone w grze do tej pory [GRA]:** `mf3_auto` (`discover`, `smoke`: start do zapisu, wczytanie, licznik, prędkość, zapis, ponowne wczytanie, IPC); sesja 2 instancji z PR 24 bez `DESYNC`; most komend (`EntitySetName`); brak crasha drugiego wczytania na buildach 19/26; `GameTimeChanged` woła się 2x częściej niż `Update`, na tym samym wątku, w pauzie milczy, na przemian dla dwóch obiektów `CGameTime`; odpowiedzi IPC 17-znakowe wracały tysiące razy bez awarii.
 **Nie działa / nieznane [GRA]:** pauza i prędkość z `sync_intercept=1` nie wykonują się (poprawka PR 30, nietestowana); `sync: command rejected ... by host` 34 razy przy zmianach prędkości, przyczyna nieustalona (log nie podaje `host_reason`); koniec sesji po wyjściu do menu (host nie zauważył; PR 29); czasy gier rozjeżdżają się (13 mar vs 3 mar 1900 po ok. 40 s): brak krokowania.
+**Diagnostyka na następną rundę (D-76, PR 40, nietestowane w grze):** `sync: command rejected` ma `host_reason=`/`error=` (rozstrzyga 34 odrzucenia z `B_session`), linie sterownika `mf3_auto` są też w `bridge.log` jako `auto tid=N: MF3AUTO ...` (obie instancje), `mf3_logdiff` pomija `gs_guiUpdate` i wypisuje "powody odrzucenia".
 
 ### 4.2. Brakuje do v1 (kolejność)
 Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`); autozapis: `docs/AUTOSAVE_DESIGN.md` (D-58). Stan po stosie PR 24:

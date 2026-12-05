@@ -539,11 +539,19 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     // It will not run anywhere. The callback of the tool that waits gets a failure
     // instead of hanging (DeferredStore::release_failed).
     const bool told = rejected->local_token != 0 && store_.release_failed(rejected->local_token);
+    // tools/mf3_logdiff matches the prefix "command rejected".
+    const std::string why =
+        rejected->by_host
+            ? " host_reason=" + std::string(mf3::core::to_string(rejected->host_reason))
+            : " error=" + std::string(mf3::core::to_string(rejected->local_error));
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
-        (rejected->by_host ? " by host" : " locally") + (told ? ", tool told" : ""));
+        (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
     say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
-        " type=" + number(dropped->drop.type));
+        " type=" + number(dropped->drop.type) +
+        (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed
+             ? " error=" + std::string(mf3::core::to_string(dropped->drop.error))
+             : std::string()));
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));

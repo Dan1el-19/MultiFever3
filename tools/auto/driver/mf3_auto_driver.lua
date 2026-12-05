@@ -79,6 +79,18 @@ local function build(env, sc)
     return s
   end
 
+  --- Ta sama linia do bridge.log tej instancji (ramka "auto.log:" na kanale os.getenv; w bridge.log
+  --- wiersz ma pid, wiec dwie instancje sie nie mieszaja, w odroznieniu od wspolnego stdout.txt).
+  --- Najlepsza proba: bez mostka (os.getenv zwraca nil albo blad) raportowanie sie wylacza,
+  --- a stdout zostaje. Wylacznik: scenariusz "report_ipc": false.
+  local report_on = sc.report_ipc ~= false
+  function D.report_ipc(line)
+    if not report_on or type(os_.getenv) ~= "function" then return end
+    local body = "auto.log:" .. line
+    local ok, reply = pcall(os_.getenv, "__MF3_IPC_v1__:" .. #body .. ":" .. body)
+    if not ok or reply ~= "OK" then report_on = false end
+  end
+
   --- emit("EV", "k1", v1, "k2", v2, ...)
   local function emit(ev, ...)
     local parts = { "MF3AUTO", "run=" .. run_id, "slot=" .. slot, string.format("t=%.1f", now()), "ev=" .. ev }
@@ -87,7 +99,9 @@ local function build(env, sc)
       local k, v = select(i, ...)
       parts[#parts + 1] = clean(k) .. "=" .. clean(v)
     end
-    pcall(print_, table.concat(parts, " "))
+    local line = table.concat(parts, " ")
+    pcall(print_, line)
+    D.report_ipc(line)
   end
 
   -- ---------------------------------------------------------------------------------------------
