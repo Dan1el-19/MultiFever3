@@ -17,6 +17,7 @@
 #include "mf3/bridge/alloc_probe.hpp"
 #include "mf3/bridge/command_capture.hpp"
 #include "mf3/bridge/event_queue.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/probe_report.hpp"
 #include "mf3/bridge/reseed.hpp"
@@ -1027,12 +1028,17 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   if (config.log_scripts || config.reseed || sync || config.probe_gametime) {
     const auto scripts = activate_script_log(image, log, config.log_scripts);
     if (scripts) {
+      // The hook ids of the handshake (hook_set_sha256): only hooks that change the game.
+      note_active_hook("script_update");
       if (config.reseed) {
         // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
-        static_cast<void>(activate_reseed(image, log, *scripts, 0));
+        if (activate_reseed(image, log, *scripts, 0)) {
+          note_active_hook("reseed");
+          note_active_hook("os_time");
+        }
         if (sync) publish_update_count();
       } else if (sync || config.probe_gametime) {
-        static_cast<void>(activate_game_time_counter(image, log));
+        if (activate_game_time_counter(image, log)) note_active_hook("game_time_counter");
       }
       if (config.probe_gametime) static_cast<void>(activate_gametime_probe(log));
     } else if ((config.lua_bridge || config.resync_provider) && !sync) {
@@ -1049,11 +1055,12 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
       return;
     }
   }
-  if (config.lua_bridge) {
-    static_cast<void>(activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config)));
+  if (config.lua_bridge &&
+      activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config))) {
+    note_active_hook("lua_bridge");
   }
-  if (config.resync_provider) {
-    static_cast<void>(activate_resync_bridge(image, log));
+  if (config.resync_provider && activate_resync_bridge(image, log)) {
+    note_active_hook("resync_bridge");
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }

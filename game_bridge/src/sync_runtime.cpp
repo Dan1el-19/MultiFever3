@@ -42,6 +42,31 @@ const char* drop_name(mf3::sync::DropReason reason) noexcept {
   return "?";
 }
 
+const char* reject_name(mf3::core::RejectReason reason) noexcept {
+  using mf3::core::RejectReason;
+  switch (reason) {
+    case RejectReason::ProtoMismatch:
+      return "protocol version";
+    case RejectReason::BuildMismatch:
+      return "game build";
+    case RejectReason::HookHashMismatch:
+      return "hook set differs";
+    case RejectReason::ModMismatch:
+      return "mod set differs";
+    case RejectReason::ServerFull:
+      return "server full";
+    case RejectReason::FailClosed:
+      return "host fail-closed";
+    case RejectReason::BadHandshake:
+      return "bad handshake";
+    case RejectReason::SaveMismatch:
+      return "save differs";
+    case RejectReason::SessionInProgress:
+      return "session in progress";
+  }
+  return "?";
+}
+
 }  // namespace
 
 SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& original, ReadFn read,
@@ -184,9 +209,39 @@ void SyncRuntime::pump(mf3::sync::TimeMs now) noexcept {
   in_pump_ = false;
 }
 
+bool SyncRuntime::poll_handshake_hashes() {
+  if (hashes_ready_) return true;
+  if (opt_.hash_source == nullptr || opt_.mode == SyncMode::Loopback) {
+    hashes_ready_ = true;  // nothing to verify: zeros on both sides
+    return true;
+  }
+  const HashPoll poll = opt_.hash_source->poll();
+  switch (poll.state) {
+    case HashPollState::Pending:
+      if (!hashes_wait_logged_) {
+        hashes_wait_logged_ = true;
+        say("sync: waiting for the handshake digests (mods, save)");
+      }
+      return false;
+    case HashPollState::Failed:
+      stop("handshake digests: " + poll.error);  // fail-closed: no session without them
+      return false;
+    case HashPollState::Ready:
+      break;
+  }
+  hashes_ = poll.hashes;
+  hashes_ready_ = true;
+  say("sync: handshake digests hook=" + short_hex(hashes_.hook_set) +
+      " mods=" + short_hex(hashes_.mod_set) + " (" + number(hashes_.mod_count) + " mods, " +
+      number(hashes_.dlc_count) + " dlc, " + number(hashes_.mod_file_count) + " files) save=" +
+      (hashes_.save_verified ? short_hex(hashes_.save) : std::string("NOT VERIFIED (sync_save)")));
+  return true;
+}
+
 void SyncRuntime::pump_world() {
   // The world is there when its simulation counter can be read.
   if (!env_.update_count()) return;
+  if (!poll_handshake_hashes()) return;
   say("sync: world found, starting " + std::string(opt_.mode == SyncMode::Loopback ? "loopback"
                                                    : opt_.mode == SyncMode::Host   ? "host"
                                                                                    : "join"));
@@ -208,12 +263,14 @@ void SyncRuntime::pump_world() {
 
 namespace {
 
-mf3::net::HostConfig host_config(const SyncOptions& opt) {
+mf3::net::HostConfig host_config(const SyncOptions& opt, const HandshakeHashes& hashes) {
   mf3::net::HostConfig c;
   c.game_build = opt.game_build;
   c.mf3_version = opt.mf3_version;
-  // The hashes are not computed yet (no SHA-256 in the bridge): both sides use zeros, so
-  // the handshake does not check the save, the hooks or the mods. Test sessions only.
+  // Without a hash source (tests) all three stay zero on both sides: nothing is verified.
+  c.hook_set_sha256 = hashes.hook_set;
+  c.mod_set_sha256 = hashes.mod_set;
+  c.save_sha256 = hashes.save;
   c.world_session_nonce = 1;
   c.input_delay_ticks = opt.input_delay_ticks;
   c.max_lead_ticks = 8;
@@ -235,7 +292,7 @@ mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
 }  // namespace
 
 void SyncRuntime::start_loopback() {
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
+  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
       gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
@@ -245,7 +302,7 @@ void SyncRuntime::start_loopback() {
 
 void SyncRuntime::start_host() {
   const bool resync_enabled = opt_.save_provider != nullptr;
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_), opt_.save_provider,
+  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_), opt_.save_provider,
                                                    opt_.resync_sha256);
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
@@ -284,6 +341,9 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   cc.game_build = opt_.game_build;
   cc.mf3_version = opt_.mf3_version;
   cc.player_name = "mf3";
+  cc.hook_set_sha256 = hashes_.hook_set;
+  cc.mod_set_sha256 = hashes_.mod_set;
+  cc.save_sha256 = hashes_.save;
   const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
   if (resync_enabled) {
     client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc, opt_.save_provider,
@@ -335,7 +395,11 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
     bool ready = false;
     for (const auto& ev : host_->take_events()) {
       if (std::holds_alternative<mf3::net::HostClientReady>(ev)) ready = true;
-      if (std::holds_alternative<mf3::net::HostClientRejected>(ev)) say("sync: client rejected");
+      if (const auto* rejected = std::get_if<mf3::net::HostClientRejected>(&ev)) {
+        say("sync: client rejected, reason=" +
+            number(static_cast<std::uint16_t>(rejected->reason)) + " (" +
+            reject_name(rejected->reason) + ")");
+      }
     }
     if (ready) {
       begin_driver();
@@ -355,8 +419,10 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
     }
   }
   if (client_->state() == mf3::net::ClientState::LoadingSave && !client_loaded_) {
-    client_loaded_ = true;  // the save is whatever is loaded; the hash is not checked yet
-    if (!client_->notify_save_loaded(mf3::core::Hash256{}, true)) stop("join: save notice failed");
+    // The save is whatever the player loaded. The host accepted our digest, which equals its
+    // own (all zero when the save is not verified), and JoinReady must repeat it.
+    client_loaded_ = true;
+    if (!client_->notify_save_loaded(hashes_.save, true)) stop("join: save notice failed");
   }
   if (client_->state() == mf3::net::ClientState::Running) {
     begin_driver();

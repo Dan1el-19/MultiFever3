@@ -245,9 +245,9 @@ Znane ograniczenia v1: host kompresuje zapis osobno dla każdego klienta (M11); 
 
 SHA-256 liczony przez BCrypt (Windows, `game_bridge/`); `core/` zna tylko typ `Hash256` i interfejs hashowania.
 
-- `hook_set_sha256`: skrót kanonicznej listy aktywnych hooków posortowanej po identyfikatorze hooka (ASCII). Minimalna treść v1: identyfikatory hooków, `game_build`, `mf3_version`. Czy do skrótu wchodzą odciski celów rozwiązanych w runtime (bez offsetów): **[DO WERYFIKACJI po spike'u]**. Host odrzuca `HOOK_HASH_MISMATCH`. Hosta w stanie fail-closed nie ma co weryfikować: odrzuca `FAIL_CLOSED`.
-- `mod_set_sha256`: skrót posortowanej bajtowo listy `{ścieżka względna (UTF-8, `/`), rozmiar, SHA-256 zawartości}` wszystkich aktywnych modów oraz ich parametrów. v1 wymaga identycznego zestawu modów i parametrów u wszystkich. Format serializacji parametrów: **[DO WERYFIKACJI]**.
-- `save_sha256`: SHA-256 pliku wspólnego zapisu startowego. v1 nie wspiera hot-join ani przesyłania zapisu przy dołączaniu; niezgodny skrót kończy handshake kodem `SAVE_MISMATCH`.
+- `hook_set_sha256`: skrót kanonicznej listy aktywnych hooków posortowanej po identyfikatorze hooka (ASCII). Minimalna treść v1: identyfikatory hooków, `game_build`, `mf3_version`. Czy do skrótu wchodzą odciski celów rozwiązanych w runtime (bez offsetów): **[DO WERYFIKACJI po spike'u]**. Host odrzuca `HOOK_HASH_MISMATCH`. **Podpięte w `game_bridge/` (D-83)**: lista = id hooków faktycznie założonych i zmieniających grę (`handshake_hashes.*`). Hosta w stanie fail-closed nie ma co weryfikować: odrzuca `FAIL_CLOSED`.
+- `mod_set_sha256`: skrót posortowanej bajtowo listy `{ścieżka względna (UTF-8, `/`), rozmiar, SHA-256 zawartości}` wszystkich aktywnych modów oraz ich parametrów. v1 wymaga identycznego zestawu modów i parametrów u wszystkich. Format serializacji parametrów: **[DO WERYFIKACJI]**. **Podpięte (D-83)**: kolektor `mod_set_sha256` v2 (`docs/MOD_SET.md`); lista aktywnych modów = wszystkie zainstalowane (domyślnie) albo `sync_mods=`, parametry puste (N1/N2 otwarte).
+- `save_sha256`: SHA-256 pliku wspólnego zapisu startowego. v1 nie wspiera hot-join ani przesyłania zapisu przy dołączaniu; niezgodny skrót kończy handshake kodem `SAVE_MISMATCH`. **Podpięte (D-83)**: plik z `sync_save=` w `config.txt`; bez niego hash to zera (zapis niezweryfikowany) i zgadza się tylko z drugim zerem. Klient w `JOIN_READY` odsyła ten sam hash.
 
 ## 8. Reconnect
 

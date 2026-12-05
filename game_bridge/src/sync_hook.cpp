@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cwchar>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <safetyhook.hpp>
@@ -19,9 +20,11 @@
 #include <string_view>
 #include <utility>
 
+#include "mf3/bridge/bcrypt_sha256.hpp"
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_ipc.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/resync_bridge.hpp"
@@ -262,6 +265,34 @@ DWORD WINAPI ticker(LPVOID) {
   }
 }
 
+std::filesystem::path path_from_utf8(const std::string& text) {
+  if (text.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                       static_cast<int>(text.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring wide(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+                      wide.data(), size);
+  return std::filesystem::path(wide);
+}
+
+// <game>\ (the folder of TransportFever3.exe) and %APPDATA%\Transport Fever 3.
+ModRoots mod_roots() {
+  ModRoots roots;
+  std::array<wchar_t, 1024> exe{};
+  const DWORD length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+  if (length != 0 && length < exe.size()) {
+    roots.game_dir = std::filesystem::path(exe.data()).parent_path();
+  }
+  std::array<wchar_t, 512> appdata{};
+  const DWORD n =
+      GetEnvironmentVariableW(L"APPDATA", appdata.data(), static_cast<DWORD>(appdata.size()));
+  if (n != 0 && n < appdata.size()) {
+    roots.user_dir = std::filesystem::path(appdata.data()) / L"Transport Fever 3";
+  }
+  return roots;
+}
+
 core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcept {
   const auto reason = core::to_string(error);
   std::array<char, 256> line{};
@@ -358,6 +389,31 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
       options.save_bridge_channel = active_save_bridge_channel();
       options.manual_resync_cooldown_ms = 5000;
       options.allow_force_desync = config.resync_debug;
+    }
+    // Digests of the handshake (hooks, mods, save), on a worker thread: reading the mod
+    // folders must not stall the UI thread. Needs BCrypt SHA-256; without it no session
+    // (fail-closed). sync_verify=0 skips all of it (zeros on both sides, tests only).
+    if (config.sync != SyncMode::Loopback && config.sync_verify) {
+      static BcryptSha256 hash_sha;  // never destroyed: the worker may outlive everything
+      if (!hash_sha.available()) {
+        return refuse(log, core::Errc::NotFound, "BCrypt SHA-256 unavailable for the handshake");
+      }
+      note_active_hook("sync_add");
+      if (config.sync_intercept) note_active_hook("sync_intercept");
+      HandshakeInputs inputs;
+      inputs.game_build = options.game_build;
+      inputs.mf3_version = options.mf3_version;
+      inputs.hook_ids = active_hook_ids();
+      inputs.roots = mod_roots();
+      inputs.mods = parse_mod_selection(config.sync_mods);
+      inputs.save_path = path_from_utf8(config.sync_save);
+      static AsyncHandshakeHashes* source = nullptr;
+      if (source == nullptr) {
+        source = new AsyncHandshakeHashes(std::move(inputs), hash_sha, hash_sha);  // NOLINT
+      }
+      options.hash_source = source;
+    } else if (config.sync != SyncMode::Loopback) {
+      log("sync WARNING: sync_verify=0, the handshake does not check hooks, mods or save");
     }
     // The black box goes to disk when the session ends and when the game closes
     // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.

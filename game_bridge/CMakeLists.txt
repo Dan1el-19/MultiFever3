@@ -1,8 +1,10 @@
 # Portable part of the bridge: tested on every platform.
+find_package(Threads REQUIRED)
 add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/handshake_hashes.cpp
   src/lua_ipc.cpp
   src/mod_collect.cpp
   src/mod_json.cpp
@@ -13,7 +15,7 @@ add_library(mf3_resolver STATIC
   src/symbol_resolver.cpp)
 add_library(mf3::resolver ALIAS mf3_resolver)
 target_include_directories(mf3_resolver PUBLIC include)
-target_link_libraries(mf3_resolver PUBLIC mf3::core PRIVATE mf3_warnings)
+target_link_libraries(mf3_resolver PUBLIC mf3::core Threads::Threads PRIVATE mf3_warnings)
 mf3_enable_tidy(mf3_resolver)
 
 # Game side of the lockstep stitch (deferral of Add, ports, runtime): portable, tested

@@ -64,6 +64,20 @@ struct BridgeConfig {
   bool sync_intercept = false;
   std::uint32_t sync_steps_per_tick = 1;  // game updates per tick at 1x (to calibrate)
   std::uint32_t sync_input_delay = 2;     // ticks between a command and its execution
+  // Handshake digests (host and join; docs/MOD_SET.md, docs/PROTOCOL.md section 6).
+  // sync_verify=0 switches the check off (all three digests zero on both sides; for tests
+  // only). Anything else, the key missing included, keeps it ON: a session starts only when
+  // hooks, mods and save agree.
+  bool sync_verify = true;
+  // sync_save=<full path of the .sav both players loaded>: hashed (SHA-256, streamed) for
+  // save_sha256. The running game does not tell which file it loaded (not established), so
+  // without it the save is NOT verified (digest zero on both sides).
+  std::string sync_save;
+  // sync_mods=installed|none|<id>,<id>,...: what the mod set covers. The ACTIVE list of the
+  // loaded save cannot be read from the running game yet (N1). Default (installed): every
+  // installed mod sorted by id; a list: exactly those ids, in this load order. Auto-activate
+  // DLC always count.
+  std::string sync_mods;
   // lua_bridge=1: EXPERIMENTAL. Enables the C++ <-> Lua command bridge over os.getenv IPC
   // (staging outbound ApiCmd from mod/mf3_bridge and replaying remote ApiCmd via mod/mf3_codec).
   bool lua_bridge = false;
