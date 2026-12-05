@@ -1,5 +1,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <set>
+#include <string_view>
 
 #include "mf3/core/net/protocol.hpp"
 
@@ -291,4 +293,17 @@ TEST_CASE("encode_message produces a decodable frame", "[protocol]") {
   const auto back = TickDone::decode((*r)->payload);
   REQUIRE(back.has_value());
   REQUIRE(*back == done);
+}
+
+TEST_CASE("CmdRejectReason has a distinct log name for every value", "[protocol]") {
+  std::set<std::string_view> names;
+  for (std::uint16_t v = 0; v <= static_cast<std::uint16_t>(CmdRejectReason::PayloadTooLarge);
+       ++v) {
+    const auto name = to_string(static_cast<CmdRejectReason>(v));
+    CHECK(name != "?");
+    names.insert(name);
+  }
+  CHECK(names.size() == 12);
+  CHECK(to_string(CmdRejectReason::PermissionDenied) == "permission_denied");
+  CHECK(to_string(CmdRejectReason::OutOfOrderSeq) == "out_of_order_seq");
 }

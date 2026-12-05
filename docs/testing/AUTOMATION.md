@@ -7,7 +7,7 @@ Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonu
 | Element | Co robi |
 | :--- | :--- |
 | `tools/mf3_auto.ps1` | orkiestrator: generuje mod-sterownik, instaluje go i mody-sondy przez `mf3_dev`, zapisuje config każdej instancji (`MF3_CONFIG`), czyści logi, startuje grę, pilnuje czasu, ocenia logi, pisze raport |
-| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` |
+| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` **i** (gdy działa kanał IPC mostka) w `bridge.log` tej instancji jako `auto tid=N: MF3AUTO ...` (ramka `auto.log:` na `os.getenv`; wiersz ma `pid`, więc dwie instancje się nie mieszają). Bez mostka (`os.getenv` zwraca `nil`) raportowanie wyłącza się po pierwszej próbie; wyłącznik w scenariuszu: `"report_ipc": false` |
 | `tools/auto/mod/` | stałe pliki moda `mf3_auto_1` (generowany sterownik trafia do `content/mf3_auto_sN.lua`) |
 | `tools/auto/scenarios/*.json` | scenariusze: kroki dla każdej instancji, konfig mostka, mody-sondy, punkty do sprawdzenia, lista rzeczy ręcznych |
 

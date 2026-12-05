@@ -93,6 +93,38 @@ TEST_CASE("LuaIpcDispatcher passes normal getenv through and validates framed bo
   CHECK(bad->starts_with("ERR:frame:"));
 }
 
+namespace {
+std::vector<std::string>& auto_log_lines() {
+  static std::vector<std::string> lines;
+  return lines;
+}
+void collect_auto_log(const char* line) noexcept {
+  try {
+    auto_log_lines().emplace_back(line);
+  } catch (...) {  // NOLINT: test sink
+  }
+}
+}  // namespace
+
+TEST_CASE("auto.log goes to the sink with the thread id, sanitised and cut", "[bridge][lua_ipc]") {
+  LuaIpcDispatcher disp;
+  auto_log_lines().clear();
+
+  CHECK(disp.dispatch(wrap_lua_ipc_request("auto.log:hello"), 5) == "ERR:no_sink");
+  CHECK(disp.route_count() == 0);
+
+  disp.set_auto_log_sink(&collect_auto_log);
+  CHECK(disp.dispatch(wrap_lua_ipc_request("auto.log:MF3AUTO run=x slot=2 ev=START"), 5) == "OK");
+  CHECK(disp.dispatch(wrap_lua_ipc_request(std::string("auto.log:a\nb\xC3\xA9")), 6) == "OK");
+  CHECK(disp.dispatch(wrap_lua_ipc_request("auto.log:" + std::string(1000, 'x')), 7) == "OK");
+  CHECK(disp.route_count() == 0);  // not a registered route: it must not keep the hooks alive
+
+  REQUIRE(auto_log_lines().size() == 3);
+  CHECK(auto_log_lines()[0] == "auto tid=5: MF3AUTO run=x slot=2 ev=START");
+  CHECK(auto_log_lines()[1] == "auto tid=6: a?b??");
+  CHECK(auto_log_lines()[2] == "auto tid=7: " + std::string(kMaxAutoLogBytes, 'x'));
+}
+
 TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and ReplayScope",
           "[bridge][lua_bridge]") {
   LuaBridge bridge;

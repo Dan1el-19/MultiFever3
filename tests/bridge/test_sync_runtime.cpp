@@ -220,6 +220,7 @@ TEST_CASE("a command the host refuses reaches the callback as a failure", "[runt
   CHECK(FakeCall::get(game.original.calls[0].function.data()) == 0x77);
   CHECK(game.runtime->status().deferred.released_failed == 1);
   CHECK(game.env.logged("command rejected"));
+  CHECK(game.env.logged("locally error=too large"));
 }
 
 TEST_CASE("stop releases pending commands and ends interception", "[runtime]") {

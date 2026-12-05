@@ -346,6 +346,28 @@ function Get-AutoMarkerEvent {
     return $events.ToArray()
 }
 
+# Zdarzenia sterownika z dwóch źródeł: stdout.txt (wspólny dla obu instancji, linie mogą ginąć) i
+# bridge.log (wiersze "auto tid=N: MF3AUTO ...", wysyłane przez IPC "auto.log:", osobne dla każdej
+# instancji dzięki pid). Ta sama linia z obu źródeł liczy się raz; wynik posortowany po slocie i czasie.
+function Get-AutoDriverEvent {
+    param([hashtable]$Logs)
+    $all = New-Object System.Collections.Generic.List[object]
+    $all.AddRange([object[]]@(Get-AutoMarkerEvent -Line @($Logs['stdout.txt'])))
+    $fromBridge = @(@($Logs['bridge.log']) | Where-Object { $_ -like '*MF3AUTO *' })
+    $all.AddRange([object[]]@(Get-AutoMarkerEvent -Line $fromBridge))
+    $seen = @{}
+    $keyed = New-Object System.Collections.Generic.List[object]
+    $index = 0
+    foreach ($entry in $all) {
+        $key = "$($entry.Run)|$($entry.Slot)|$($entry.T)|$($entry.Ev)|$($entry.Rest)"
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $keyed.Add([pscustomobject]@{ Slot = $entry.Slot; T = $entry.T; Index = $index; Entry = $entry })
+        $index++
+    }
+    return @($keyed | Sort-Object -Property Slot, T, Index | ForEach-Object { $_.Entry })
+}
+
 function Read-AutoTailLine {
     param([string]$Path, [int]$Bytes = 65536)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
@@ -822,7 +844,7 @@ function Invoke-AutoScenario {
     # po zamknięciu gry: logi do folderu wyników i ocena
     $copied = Copy-AutoLogTo -Ctx $Ctx -Dir (Join-Path $dir 'logs')
     $logs = Read-AutoLogSet -Ctx $Ctx
-    $events = @(Get-AutoMarkerEvent -Line $logs['stdout.txt'])
+    $events = @(Get-AutoDriverEvent -Logs $logs)
     $driverText = @($events | ForEach-Object { $_.Raw })
     Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'driver.txt') -Text (($driverText -join "`r`n") + "`r`n")
     $discover = @($events | Where-Object { $_.Ev -like 'DISCOVER*' } | ForEach-Object { $_.Raw })
