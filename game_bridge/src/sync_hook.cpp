@@ -274,7 +274,8 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
 }  // namespace
 
 core::Result<void> activate_lua_bridge(std::span<std::byte> image, LogFn log,
-                                       const BuildFingerprint& expected_build) noexcept {
+                                       const BuildFingerprint& expected_build,
+                                       const LuaBridgeConfig& bridge_config) noexcept {
   try {
     if (g_lua_bridge.load(std::memory_order_acquire) != nullptr) {
       return {};
@@ -283,15 +284,18 @@ core::Result<void> activate_lua_bridge(std::span<std::byte> image, LogFn log,
     if (!sites) {
       return core::fail(sites.error());
     }
-    auto bridge = std::make_unique<LuaBridge>();
+    auto bridge = std::make_unique<LuaBridge>(bridge_config);
     LuaBridge* raw = bridge.get();
     register_os_getenv_ipc_route("cmd.", [raw](std::string_view body, std::uint32_t thread_id) {
       return raw->handle_ipc(body, thread_id);
     });
     g_lua_bridge.store(bridge.release(), std::memory_order_release);
     std::array<char, 160> line{};
-    std::snprintf(line.data(), line.size(), "lua bridge ACTIVE: os.getenv IPC sites=%u",
-                  sites->count);
+    std::snprintf(line.data(), line.size(),
+                  "lua bridge ACTIVE: os.getenv IPC sites=%u stage_match=%s ttl_ms=%llu",
+                  sites->count,
+                  bridge_config.stage_match == StageMatch::Latest ? "latest" : "thread",
+                  static_cast<unsigned long long>(bridge_config.stage_ttl_ms));
     log(line.data());
     return {};
   } catch (...) {

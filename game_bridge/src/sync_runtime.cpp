@@ -17,6 +17,15 @@ constexpr std::uint32_t kConnectTimeoutMs = 500;
 
 std::string number(std::uint64_t value) { return std::to_string(value); }
 
+std::string hex64(std::uint64_t value) {
+  constexpr std::string_view kDigits = "0123456789abcdef";
+  std::string out(16, '0');
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    out[out.size() - 1 - i] = kDigits[(value >> (4U * i)) & 0xFU];
+  }
+  return out;
+}
+
 const char* drop_name(mf3::sync::DropReason reason) noexcept {
   switch (reason) {
     case mf3::sync::DropReason::EncodeFailed:
@@ -585,6 +594,17 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
         " timeout=" + number(ls.replayed_timeout) + " late_ack=" + number(ls.late_acks) +
         " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight) +
         " gui_hb=" + number(opt_.lua_bridge->gui_heartbeats()));
+    // Only when something was staged or missed: shows whether the staging thread and the Add
+    // thread agree (docs/SYNC_DESIGN.md §11, config stage_match).
+    if (ls.staged != 0 || ls.stage_misses != 0) {
+      say("lua bridge stage: mismatch=" + number(ls.stage_mismatches) +
+          " miss=" + number(ls.stage_misses) + " cross_thread=" + number(ls.stage_cross_thread) +
+          " expired=" + number(ls.stage_expired) + " last_staged tid=" +
+          number(ls.last_staged_thread) + " fp=" + hex64(ls.last_staged_fingerprint) +
+          " last_taken tid=" + number(ls.last_taken_thread) + " from_tid=" +
+          number(ls.last_taken_from_thread) + " fp=" + hex64(ls.last_taken_fingerprint) +
+          " last_miss tid=" + number(ls.last_miss_thread));
+    }
   }
   if (opt_.save_bridge_channel != nullptr) {
     const auto rs = opt_.save_bridge_channel->stats();

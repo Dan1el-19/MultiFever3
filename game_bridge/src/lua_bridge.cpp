@@ -2,6 +2,8 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstdint>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -49,6 +51,17 @@ std::uint64_t steady_now_ms() noexcept {
   const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
   return ms > 0 ? static_cast<std::uint64_t>(ms) : 0U;
+}
+
+// FNV-1a 64: a cheap fingerprint of a staged payload, only to show in the log that the payload
+// taken by Add is the one that was staged. Not a hash for any security purpose.
+std::uint64_t fingerprint_of(const core::Bytes& bytes) noexcept {
+  std::uint64_t h = 0xcbf29ce484222325ULL;
+  for (const auto b : bytes) {
+    h ^= static_cast<std::uint64_t>(b);
+    h *= 0x100000001b3ULL;
+  }
+  return h;
 }
 
 std::string ack_reply_for(AckStatus status) {
@@ -134,30 +147,90 @@ core::Result<void> LuaBridge::stage_cmd(std::uint32_t thread_id, std::uint16_t t
   if (header->type_id != type_id) {
     return core::fail(core::Errc::BadValue);
   }
+  const std::uint64_t now = now_ms();
   const std::lock_guard lock(mutex_);
+  if (cfg_.stage_match == StageMatch::Latest) {
+    // Threads that stopped calling would otherwise fill the table for good.
+    purge_expired_stages_locked(now, thread_id);
+  }
   if (!staged_.contains(thread_id) && staged_.size() >= cfg_.max_staged_threads) {
     return core::fail(core::Errc::TooLarge);
   }
-  staged_[thread_id] = StagedCommand{.type_id = type_id, .payload = std::move(payload)};
+  const std::uint64_t fp = fingerprint_of(payload);
+  staged_[thread_id] = StagedCommand{.type_id = type_id,
+                                     .payload = std::move(payload),
+                                     .seq = ++stage_seq_,
+                                     .staged_at_ms = now,
+                                     .fingerprint = fp};
   ++staged_count_;
+  last_staged_thread_ = thread_id;
+  last_staged_fingerprint_ = fp;
   return {};
+}
+
+void LuaBridge::purge_expired_stages_locked(std::uint64_t now, std::uint32_t keep_thread) {
+  for (auto it = staged_.begin(); it != staged_.end();) {
+    const StagedCommand& e = it->second;
+    if (it->first != keep_thread && now >= e.staged_at_ms &&
+        (now - e.staged_at_ms) > cfg_.stage_ttl_ms) {
+      it = staged_.erase(it);
+      ++stage_expired_;
+    } else {
+      ++it;
+    }
+  }
 }
 
 std::optional<core::Bytes> LuaBridge::take_staged_cmd(std::uint32_t thread_id,
                                                       std::uint16_t expected_type_id) {
+  const std::uint64_t now = cfg_.stage_match == StageMatch::Latest ? now_ms() : 0U;
   const std::lock_guard lock(mutex_);
   const auto it = staged_.find(thread_id);
-  if (it == staged_.end()) {
-    return std::nullopt;
-  }
-  StagedCommand entry = std::move(it->second);
-  staged_.erase(it);
-  if (entry.type_id != expected_type_id) {
+  if (it != staged_.end()) {
+    StagedCommand entry = std::move(it->second);
+    staged_.erase(it);
+    if (entry.type_id == expected_type_id) {
+      ++stage_consumed_;
+      last_taken_thread_ = thread_id;
+      last_taken_from_thread_ = thread_id;
+      last_taken_fingerprint_ = entry.fingerprint;
+      return std::move(entry.payload);
+    }
     ++stage_mismatches_;
-    return std::nullopt;
   }
-  ++stage_consumed_;
-  return entry.payload;
+  if (cfg_.stage_match == StageMatch::Latest) {
+    purge_expired_stages_locked(now, thread_id);
+    auto best = staged_.end();
+    for (auto cand = staged_.begin(); cand != staged_.end(); ++cand) {
+      if (cand->second.type_id != expected_type_id) {
+        continue;
+      }
+      if (best == staged_.end() || cand->second.seq > best->second.seq) {
+        best = cand;
+      }
+    }
+    if (best != staged_.end()) {
+      const std::uint32_t from = best->first;
+      StagedCommand entry = std::move(best->second);
+      staged_.erase(best);
+      // Older stages of the same type (other threads) are previews that this one replaced;
+      // left alone they would be taken by the next, unrelated Add of that type.
+      for (auto old = staged_.begin(); old != staged_.end();) {
+        old = (old->second.type_id == expected_type_id && old->second.seq < entry.seq)
+                  ? staged_.erase(old)
+                  : std::next(old);
+      }
+      ++stage_consumed_;
+      ++stage_cross_thread_;
+      last_taken_thread_ = thread_id;
+      last_taken_from_thread_ = from;
+      last_taken_fingerprint_ = entry.fingerprint;
+      return std::move(entry.payload);
+    }
+  }
+  ++stage_misses_;
+  last_miss_thread_ = thread_id;
+  return std::nullopt;
 }
 
 void LuaBridge::clear_stage(std::uint32_t thread_id) {
@@ -456,6 +529,15 @@ LuaBridgeStats LuaBridge::stats() const {
       .staged = staged_count_,
       .stage_consumed = stage_consumed_,
       .stage_mismatches = stage_mismatches_,
+      .stage_cross_thread = stage_cross_thread_,
+      .stage_misses = stage_misses_,
+      .stage_expired = stage_expired_,
+      .last_staged_thread = last_staged_thread_,
+      .last_staged_fingerprint = last_staged_fingerprint_,
+      .last_taken_thread = last_taken_thread_,
+      .last_taken_from_thread = last_taken_from_thread_,
+      .last_taken_fingerprint = last_taken_fingerprint_,
+      .last_miss_thread = last_miss_thread_,
       .enqueued = enqueued_,
       .dispatched = dispatched_,
       .replayed_ok = replayed_ok_,

@@ -28,6 +28,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mf3/bridge/config.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/sync/lua_replay.hpp"
 
@@ -38,6 +39,10 @@ struct LuaBridgeConfig {
   std::size_t max_in_flight = 64;
   std::size_t max_outcomes = 256;
   std::size_t max_staged_threads = 32;
+  // How take_staged_cmd matches a stage with the Add call (config.hpp, `stage_match`).
+  StageMatch stage_match = StageMatch::Thread;
+  // Latest mode: stages of OTHER threads older than this are not used and are dropped.
+  std::uint64_t stage_ttl_ms = 30'000;
   // Dispatched jobs that receive no cmd.ack within this window are evicted from in_flight_
   // so a lost ack never stalls the queue after max_in_flight jobs. Set to 0 to disable.
   std::uint64_t in_flight_timeout_ms = 10'000;
@@ -45,10 +50,28 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
 };
 
+// The bridge settings that mf3\config.txt carries (stage_match, stage_ttl_ms).
+[[nodiscard]] inline LuaBridgeConfig lua_bridge_config_from(const BridgeConfig& config) noexcept {
+  LuaBridgeConfig out;
+  out.stage_match = config.stage_match;
+  out.stage_ttl_ms = config.stage_ttl_ms;
+  return out;
+}
+
 struct LuaBridgeStats {
   std::uint64_t staged = 0;
   std::uint64_t stage_consumed = 0;
   std::uint64_t stage_mismatches = 0;
+  // Diagnostics of the stage <-> Add matching (to read off a test with two threads in the log).
+  std::uint64_t stage_cross_thread = 0;  // taken from a thread other than the Add caller (Latest)
+  std::uint64_t stage_misses = 0;        // take_staged_cmd found nothing usable
+  std::uint64_t stage_expired = 0;       // other-thread stages dropped for age (Latest)
+  std::uint32_t last_staged_thread = 0;
+  std::uint64_t last_staged_fingerprint = 0;  // FNV-1a 64 of the last staged payload
+  std::uint32_t last_taken_thread = 0;        // the Add caller of the last successful take
+  std::uint32_t last_taken_from_thread = 0;   // the thread that had staged it
+  std::uint64_t last_taken_fingerprint = 0;
+  std::uint32_t last_miss_thread = 0;  // the Add caller of the last miss
   std::uint64_t enqueued = 0;
   std::uint64_t dispatched = 0;
   std::uint64_t replayed_ok = 0;
@@ -79,7 +102,9 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
                                              core::Bytes payload);
 
   // Consumes the staged payload for `thread_id` if its type_id matches `expected_type_id`.
-  // Clears any mismatched stale stage and returns std::nullopt.
+  // Clears any mismatched stale stage and returns std::nullopt. In StageMatch::Latest mode a
+  // thread without a usable stage takes the newest stage of the expected type that another
+  // thread made (younger than stage_ttl_ms). A payload is single-use in both modes.
   [[nodiscard]] std::optional<core::Bytes> take_staged_cmd(std::uint32_t thread_id,
                                                            std::uint16_t expected_type_id);
 
@@ -144,6 +169,9 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   struct StagedCommand {
     std::uint16_t type_id = 0;
     core::Bytes payload;
+    std::uint64_t seq = 0;  // order of staging, across threads
+    std::uint64_t staged_at_ms = 0;
+    std::uint64_t fingerprint = 0;
   };
 
   struct PendingJob {
@@ -159,6 +187,8 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   [[nodiscard]] std::uint64_t now_ms() const noexcept;
   std::size_t reap_timed_out_locked(std::uint64_t now);
   void record_timed_out_id_locked(std::uint64_t job_id);
+  // Latest mode: drops the stages of threads other than `keep_thread` that exceeded the TTL.
+  void purge_expired_stages_locked(std::uint64_t now, std::uint32_t keep_thread);
 
   LuaBridgeConfig cfg_;
   ClockFn clock_;
@@ -179,6 +209,16 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   std::uint64_t staged_count_ = 0;
   std::uint64_t stage_consumed_ = 0;
   std::uint64_t stage_mismatches_ = 0;
+  std::uint64_t stage_seq_ = 0;
+  std::uint64_t stage_cross_thread_ = 0;
+  std::uint64_t stage_misses_ = 0;
+  std::uint64_t stage_expired_ = 0;
+  std::uint32_t last_staged_thread_ = 0;
+  std::uint64_t last_staged_fingerprint_ = 0;
+  std::uint32_t last_taken_thread_ = 0;
+  std::uint32_t last_taken_from_thread_ = 0;
+  std::uint64_t last_taken_fingerprint_ = 0;
+  std::uint32_t last_miss_thread_ = 0;
   std::uint64_t enqueued_ = 0;
   std::uint64_t dispatched_ = 0;
   std::uint64_t replayed_ok_ = 0;

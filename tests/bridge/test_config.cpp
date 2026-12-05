@@ -186,3 +186,33 @@ TEST_CASE("probe switches are off by default and enabled only by 1", "[config][p
     CHECK_FALSE(config.any());
   }
 }
+
+TEST_CASE("stage_match is thread by default and latest only for exactly `latest`",
+          "[config][lua_bridge][stage]") {
+  const BridgeConfig defaults = parse_config("");
+  CHECK(defaults.stage_match == mf3::bridge::StageMatch::Thread);
+  CHECK(defaults.stage_ttl_ms == 30'000);
+  CHECK(parse_config("stage_match=latest").stage_match == mf3::bridge::StageMatch::Latest);
+  CHECK(parse_config(" stage_match = latest \n").stage_match == mf3::bridge::StageMatch::Latest);
+  // The key alone switches nothing on (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("stage_match=latest").any());
+  for (const char* text : {"stage_match=thread", "stage_match=1", "stage_match=Latest",
+                           "stage_match=", "stage_match=latest2", "stage_match"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_match == mf3::bridge::StageMatch::Thread);
+  }
+  // The last line counts.
+  CHECK(parse_config("stage_match=latest\nstage_match=thread").stage_match ==
+        mf3::bridge::StageMatch::Thread);
+}
+
+TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
+          "[config][lua_bridge][stage]") {
+  CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);
+  CHECK(parse_config("stage_ttl_ms=600000").stage_ttl_ms == 600'000);
+  for (const char* text : {"stage_ttl_ms=0", "stage_ttl_ms=600001", "stage_ttl_ms=-1",
+                           "stage_ttl_ms=1.5", "stage_ttl_ms=", "stage_ttl_ms=abc"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_ttl_ms == 30'000);
+  }
+}

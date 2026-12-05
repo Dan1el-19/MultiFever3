@@ -54,7 +54,7 @@ Limity i ochrona dekodera (każda naruszona = błąd, nigdy wyjątek ani duża a
 | `plausible` | akcje UI gracza wg semantyki, **hipoteza, niezaobserwowane** | 14, 20, 25, 41, 43, 44, 46, 48, 50, 51 |
 | `script` | wołane przez skrypty gry i edytor map; skrypty silnika **nie** przechodzą przez `CommandList::Add` (zaobserwowane w grze, `command_layer_40444.md` §1), więc nie trafiają do synchronizacji tą ścieżką; kodek je obsługuje tylko dla pełności | 0-9, 11, 12, 15, 16, 18, 19, 21-23, 28-40, 49, 53-55 (nieobsługiwane z nich: 1, 5-7, 21, 23, 33, 35, 54) |
 | `debug` | `api.cmd.debug.*` (fabryki w osobnej tabeli) | 56-62 |
-| `native` | poza kodekiem | 13 GameSave |
+| `native` | poza kodekiem | 13 GameSave (`local_only`: każdy peer wykonuje zapis u siebie, bramka `LocalPassThrough`; `schema.disposition(13) == "local"`, komunikat kodeka mówi „wykonywana lokalnie, nie przesyłana”, D-82) |
 
 W protokole `GameSetSpeed` (17) jest mapowane na `SIM_CONTROL_REQ`, nie na `CMD_SUBMIT`; kodek obsługuje je dla pełności.
 
@@ -79,7 +79,7 @@ Komendy `plausible` i `script` są zakodowane na podstawie tealdef i rejestru Lu
 | 10 | EntitySetName | W grze | tak | entity:entity, name:str, forceSameEntity:bool |
 | 11 | EntitySetPlayer | skrypt/edytor | tak | entity:entity, playerEntity:entity |
 | 12 | GameAddPlayer | skrypt/edytor | tak | name:str, color:struct(Vec3f) |
-| 13 | GameSave | natywny | nie | brak fabryki make*Cmd; zapis robi host (resync), nie synchronizujemy komendą |
+| 13 | GameSave | natywny | nie (lokalny) | brak fabryki make*Cmd; zapis robi host (resync), nie synchronizujemy komendą; `local_only`, nie wchodzi do odcisku schematu |
 | 14 | GameSetCalendarSpeed | hipoteza UI | tak | millisPerDay:int |
 | 15 | GameSetDate | skrypt/edytor | tak | date:struct(Date) |
 | 16 | GameSetCloudCoverage | skrypt/edytor | tak | cloudCoverage:num |

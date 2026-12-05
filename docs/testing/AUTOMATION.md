@@ -74,7 +74,7 @@ Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) 
 
 Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy scenariusz wypisuje swoją listę w sekcji "Zostaje do ręcznego sprawdzenia" raportu):
 
-- **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie.
+- **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie. Dwa przebiegi: domyślny i z `stage_match=latest` dopisanym do `config` obu slotów (D-82); co czytać w logu: `docs/testing/README.md`, wiersz B3.
 - **Wyjście do menu głównego przyciskiem**: do czasu znalezienia funkcji w `discover.txt` zastępuje je `reload_save` (zmiana świata, ta sama ścieżka w mostku). Gdy `discover` pokaże funkcję wyjścia, dopisać krok `call` w scenariuszach A3 i B_exit.
 - **UI sesji (część C)**: panel `ModEntryPointExtension`, klik w `Ping`, zrzuty ekranu.
 - **Interpretacja liczb** sond (rozkłady z A2): skrypt zbiera linie i liczy trafienia, wnioski wg tabel w `probes_alloc_gametime.md`.

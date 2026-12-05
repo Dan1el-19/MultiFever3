@@ -1038,7 +1038,8 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     } else if ((config.lua_bridge || config.resync_provider) && !sync) {
       // Standalone lua_bridge=1 / resync_provider=1 do not depend on script_log.
       if (config.lua_bridge) {
-        static_cast<void>(activate_lua_bridge(image, log));
+        static_cast<void>(
+            activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config)));
       }
       if (config.resync_provider) {
         static_cast<void>(activate_resync_bridge(image, log));
@@ -1049,7 +1050,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     }
   }
   if (config.lua_bridge) {
-    static_cast<void>(activate_lua_bridge(image, log));
+    static_cast<void>(activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config)));
   }
   if (config.resync_provider) {
     static_cast<void>(activate_resync_bridge(image, log));
