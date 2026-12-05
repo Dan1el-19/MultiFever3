@@ -6,6 +6,7 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 - **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
 - Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
 - Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).
+- **B3 (budowa drogi u drugiego gracza), test ręczny: [`manual_B3_road.md`](manual_B3_road.md).**
 - Sondy alokatora IPC i licznika `GameTimeChanged` (osobne uruchomienia gry, `probe_alloc=1` / `probe_gametime=1`): [`probes_alloc_gametime.md`](probes_alloc_gametime.md).
 
 ## 1. Zasady (dla każdego testu)
@@ -55,11 +56,12 @@ Szczegóły i zastrzeżenia: [`../re_notes/session_lifecycle_40444.md`](../re_no
 | Test | Wynik | Zostaje |
 | :--- | :--- | :--- |
 | S (`discover`, `smoke`), V.A (A1), V.B (A2) | PASS | `[HIPOTEZA]` w `os_hooks.cpp` do zmiany; rozrzut w pierwszym świecie niewyjaśniony |
-| A3 (PR 29) | sesja w każdym z 3 światów; FAIL tylko `L.bridge_alive` (fałszywy u samotnego hosta) | punkt w scenariuszu do poprawki |
+| A3 (PR 29) | sesja w każdym z 3 światów; FAIL tylko `L.bridge_alive` (fałszywy u samotnego hosta) | punkt poprawiony w 5f518cb, w grze niesprawdzony (przebieg 2026-12-05 ubity przez strażnik czasu po 2 s) |
 | B1, B2, B7, B8 (`B_session`) | start na 1x, 45/45 zmian prędkości, pauza 25 s i zapis bez zerwania | `mf3_logdiff` nie robiony |
-| B3 (budowa, PR 33) | **niesprawdzone** | ręczne kliknięcie |
-| B4, B5 (resync) | **FAIL**: przerwany 2/2, przyczyna nieustalona | dopisać `reason` do logu, powtórzyć |
-| B6 (`B_exit`) i wyjście do menu | sesje zamykają się; host po wyjściu joina zostaje `Running` | hot-join (v2) |
+| B3 (budowa, PR 33) | **niesprawdzone** (2026-12-05 też nie) | ręczne kliknięcie: [`manual_B3_road.md`](manual_B3_road.md) |
+| B4, B5 (resync) | 2026-12-04 **FAIL** (przerwany 2/2); **2026-12-05 PASS** po D-82 i D-83: B_resync 00:21 (`188c150`), B_desync 08:38 (`8537757`, `DESYNC tick=500` -> resync `COMPLETED` u obu) **[GRA]** | build z CI (MSVC) zamiast lokalnego llvm-mingw |
+| B6 (`B_exit`) i wyjście do menu | sesje zamykają się; host po wyjściu joina zostaje `Running`. 2026-12-05: punkty E.* PASS, FAIL tylko `G.process` (strażnik czasu ubił join po 330 s, wcześniej przebiegi 468-483 s) | hot-join (v2); powtórzyć `B_exit` do końca |
+| `B_session` 2026-12-05 | **PASS** (19 PASS, 1 INFO); `commands.log` pisały obie instancje (D-85) | `mf3_logdiff` nie robiony |
 
 ## 4. Gdzie zapisać wyniki
 
