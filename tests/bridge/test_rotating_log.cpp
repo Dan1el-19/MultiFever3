@@ -85,6 +85,22 @@ TEST_CASE("an existing file is continued", "[rotating_log]") {
   fs::remove_all(directory);
 }
 
+TEST_CASE("two logs in one folder (one file per process) both keep their lines", "[rotating_log]") {
+  const fs::path directory = fresh_directory();
+  mf3::bridge::RotatingLog first;
+  mf3::bridge::RotatingLog second;
+  first.configure((directory / "commands_1.log").c_str(), 1024);
+  second.configure((directory / "commands_2.log").c_str(), 1024);
+
+  first.append("A ", "one\n");
+  second.append("B ", "two\n");
+  first.append("A ", "three\n");
+
+  CHECK(read_all(directory / "commands_1.log") == "A one\nA three\n");
+  CHECK(read_all(directory / "commands_2.log") == "B two\n");
+  fs::remove_all(directory);
+}
+
 TEST_CASE("without a usable path nothing is written", "[rotating_log]") {
   mf3::bridge::RotatingLog log;
   log.append("", "lost\n");

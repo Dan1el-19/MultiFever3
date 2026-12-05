@@ -63,6 +63,20 @@ std::string wrap_lua_ipc_request(std::string_view body) {
   return out;
 }
 
+std::string sanitize_auto_log_text(std::string_view text) {
+  if (text.size() > kMaxAutoLogBytes) text = text.substr(0, kMaxAutoLogBytes);
+  std::string out(text);
+  for (char& c : out) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u > 0x7E) c = '?';
+  }
+  return out;
+}
+
+void LuaIpcDispatcher::set_auto_log_sink(LineSink sink) noexcept {
+  auto_log_sink_.store(sink, std::memory_order_release);
+}
+
 void LuaIpcDispatcher::register_handler(std::string prefix, Handler handler) {
   const std::lock_guard lock(mutex_);
   handlers_[std::move(prefix)] = std::move(handler);
@@ -93,6 +107,14 @@ std::optional<std::string> LuaIpcDispatcher::dispatch(std::string_view raw,
   }
   if (*body == "ping") {
     return "OK:ipc_v1";
+  }
+  if (body->starts_with(kAutoLogPrefix)) {
+    const LineSink sink = auto_log_sink_.load(std::memory_order_acquire);
+    if (sink == nullptr) return "ERR:no_sink";
+    const std::string line = "auto tid=" + std::to_string(thread_id) + ": " +
+                             sanitize_auto_log_text(body->substr(kAutoLogPrefix.size()));
+    sink(line.c_str());
+    return "OK";
   }
   Handler handler;
   {

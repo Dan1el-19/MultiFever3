@@ -23,9 +23,11 @@
 #include <string>
 #include <vector>
 
+#include "mf3/bridge/autosave_writer.hpp"
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_ports.hpp"
@@ -33,6 +35,7 @@
 #include "mf3/core/sync/save_provider.hpp"
 #include "mf3/net/session.hpp"
 #include "mf3/net/tcp_transport.hpp"
+#include "mf3/sync/autosave.hpp"
 #include "mf3/sync/command_gate.hpp"
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/lua_replay.hpp"
@@ -70,7 +73,20 @@ struct SyncOptions {
   const mf3::core::ISha256* resync_sha256 = nullptr;
   SaveBridgeChannel* save_bridge_channel = nullptr;
   bool auto_resync_on_desync = true;
+  // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
+  bool allow_force_desync = false;
   mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
+  // Digests of the handshake (host / join). Null: all three are zero on both sides, i.e.
+  // nothing is verified (tests). With a source the session starts only when it is Ready, and
+  // a Failed source stops the session (fail-closed). Non-owning; must outlive SyncRuntime.
+  IHandshakeHashSource* hash_source = nullptr;
+  // Synchronised autosave (docs/AUTOSAVE_DESIGN.md P1). Needs host / join with intercept and
+  // `save_bridge_channel` (it saves through it); otherwise it stays off and says so in the log.
+  bool autosave = false;
+  mf3::sync::AutosaveConfig autosave_config;
+  // Network idle timeout while autosave is on: the UI thread is blocked during a save (12-16 s on
+  // a big world), so the default 10 s would drop the peer. 0 keeps the net default.
+  mf3::sync::TimeMs autosave_idle_timeout_ms = 60'000;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -149,6 +165,9 @@ class SyncRuntime {
   void start_host();
   void start_join(mf3::sync::TimeMs now);
   void begin_driver();
+  [[nodiscard]] bool poll_handshake_hashes();
+  void attach_autosave();
+  [[nodiscard]] bool autosave_possible() const noexcept;
   void handle(const mf3::sync::SyncEvent& event);
   void log_status(mf3::sync::TimeMs now);
   void dump_flight_periodically();
@@ -166,6 +185,8 @@ class SyncRuntime {
   WorldLifecycleMonitor world_monitor_;
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
+  std::unique_ptr<SaveChannelAutosaveWriter> autosave_writer_;
+  std::unique_ptr<mf3::sync::AutosaveController> autosave_;
   FlightDumper* dumper_ = nullptr;
   std::optional<mf3::core::Tick> next_flight_dump_;
   std::optional<mf3::core::Tick> last_tick_;
@@ -192,6 +213,9 @@ class SyncRuntime {
   std::unique_ptr<mf3::net::LockstepHost> host_;
   std::unique_ptr<mf3::net::LockstepClient> client_;
   bool client_loaded_ = false;
+  HandshakeHashes hashes_;
+  bool hashes_ready_ = false;
+  bool hashes_wait_logged_ = false;
   std::unique_ptr<mf3::sync::SyncDriver> driver_;
 };
 

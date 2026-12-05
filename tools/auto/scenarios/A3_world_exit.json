@@ -6,7 +6,11 @@
   "description": "Plan A3 z przeglądu PR 29/30/31/33. Zmiana świata wywołana ponownym wczytaniem zapisu (reload_save) zamiast wyjścia do menu.",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "zapis testowy (kopia) w -Save"
+    "zapis testowy (kopia) w -Save",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge"
   ],
   "timeoutSec": 600,
   "stallSec": 180,
@@ -94,6 +98,14 @@
       "max": 0,
       "title": "port wolny po zamknięciu (brak błędu 'adres zajęty')",
       "note": "tekst błędu to [HIPOTEZA]: brak trafień nie jest dowodem, gdy host nie startuje wcale; patrz A3.listening"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
     }
   ],
   "manual": [

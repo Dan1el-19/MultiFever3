@@ -18,7 +18,7 @@ Kod wyjścia: `0` OK, `1` DESYNC, `2` błąd wejścia (zły/obcięty plik, niezn
 | :--- | :--- | :--- |
 | **MF3L v1** (binarny) | `FlightRecorder::serialize()` (`sync/src/flight_recorder.cpp`) | pełne bundle: tick, `granted_tick`, pauza, prędkość, komendy z danymi, sumy per lane, notatka DESYNC, nonce |
 | **zrzut tekstowy** | `FlightRecorder::format_text()` | to samo bez danych komend (długość + FNV-1a) i bez `granted_tick` |
-| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands.log` (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
+| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands_<pid>.log` (od D-52 jeden na proces; wcześniej `commands.log`) (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
 
 Dwie instancje dzielą `%APPDATA%`, więc jeden `bridge.log` zawiera oba `pid`: tryb automatyczny przypisuje je do A i B wg czasu pierwszego wpisu; przy innej liczbie procesów trzeba wskazać `--pid-a`/`--pid-b`.
 
@@ -33,8 +33,8 @@ To są dziś realne formaty z kodu (`main` + PR 14). Parser czyta pary `klucz=wa
 | `sync: session running` | | start sesji (dowód, że sesja ruszyła) |
 | `sync: DESYNC` | `tick lane` | DESYNC |
 | `sync: STOPPED:` | tekst; `session halted at tick N lane L` | halted = DESYNC, inne powody = ostrzeżenie |
-| `sync: command rejected` / `command suppressed` / `exec failed` | | liczniki zdarzeń odrzuconych |
-| `reseed pending` | `counter seed ref` | sekwencja seedów, porównanie A vs B po indeksie |
+| `sync: command rejected` / `command suppressed` / `exec failed` | `host_reason=<powód>` (odrzucone przez hosta, nazwy z `CmdRejectReason`, np. `out_of_order_seq`, `not_ready`, `permission_denied`) albo `error=<Errc>` (lokalnie); przy `suppressed` z `encode_failed` także `error=` | liczniki zdarzeń odrzuconych i rozbicie powodów odrzucenia w statystykach |
+| `reseed pending` | `counter seed ref` | sekwencja seedów, porównanie A vs B po indeksie; **zdarzenia z `ref` zawierającym `gs_guiUpdate` są pominięte** (licznik czytany na wątku GUI w dowolnej fazie względem kroków: ±1 to wyścig, nie rozjazd; losowania GUI nie wpływają na symulację, `re_notes/mpfever_blockers_40444.md` §4), liczba pominiętych jest w statystykach |
 | `reseed nonce=` / `reseed callbacks=` | `applied refused explicit unnamed stale nocounter` | statystyki reseedu |
 | `gametime sample` | `n known tickCount updateCount` | rozjazd `updateCount` względem pierwszej próbki przy równym `n` |
 | `counts total=` + `count caller= type= n=` | `events_dropped` | liczniki typów komend (tylko `sync=off` z `log_commands=1`); `events_dropped>0` = ostrzeżenie |

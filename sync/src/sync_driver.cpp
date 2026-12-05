@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <utility>
 
 namespace mf3::sync {
@@ -78,6 +79,11 @@ void SyncDriver::observe(const mf3::net::HostEvent& event) {
 
 std::vector<SyncEvent> SyncDriver::take_events() {
   auto out = std::exchange(events_, {});
+  if (autosave_ != nullptr) {
+    for (const AutosaveEvent& e : autosave_->take_events()) {
+      out.emplace_back(e);
+    }
+  }
   if (halt_ && !halt_reported_) {
     // Reported here, not in halt(): the desync notice that names the lane reaches the
     // driver through observe(), after the pump that detected the halt.
@@ -106,6 +112,7 @@ void SyncDriver::enter_resync() {
   }
   state_ = SyncState::Resyncing;
   stepping_ = false;
+  cancel_autosave();
   reject_all_pending(Errc::OutOfOrder);
   events_.emplace_back(ResyncStarted{});
 }
@@ -116,6 +123,7 @@ void SyncDriver::finish_resync_epoch(mf3::core::WorldNonce new_nonce,
     return;
   }
   stepping_ = false;
+  cancel_autosave();
   current_tick_ = new_start_tick;
   last_completed_.reset();
   shown_state_.reset();
@@ -136,6 +144,7 @@ void SyncDriver::halt(HaltReason reason) {
   }
   state_ = SyncState::Halted;
   stepping_ = false;
+  cancel_autosave();
   halt_ = Halted{.reason = reason, .tick = last_completed_.value_or(0), .lane = 0};
   if (const auto info = port_->desync_info()) {
     notice_ = info;
@@ -182,6 +191,19 @@ void SyncDriver::pump(TimeMs now) {
   }
 
   for (std::uint32_t i = 0; i < cfg_.max_ticks_per_pump; ++i) {
+    if (saving_hold_) {
+      // The tick's commands ran; the save of this peer is part of the tick. No steps and no
+      // TICK_DONE until it is over, so the barrier holds the others, not the connection.
+      autosave_->poll(now);
+      if (autosave_->holds_tick()) {
+        break;
+      }
+      saving_hold_ = false;
+      run_steps(std::exchange(held_steps_, 0));
+      if (state_ != SyncState::Running) {
+        return;
+      }
+    }
     if (stepping_) {
       if (!game_.steps_finished()) {
         break;
@@ -214,9 +236,14 @@ void SyncDriver::send_outbound(TimeMs now) {
       send_one(item, now);
       continue;
     }
-    const std::uint64_t token = std::holds_alternative<OutboundCommand>(item)
-                                    ? std::get<OutboundCommand>(item).command.local_token
-                                    : std::get<OutboundSpeed>(item).local_token;
+    std::uint64_t token = 0;
+    if (const auto* cmd = std::get_if<OutboundCommand>(&item)) {
+      token = cmd->command.local_token;
+    } else if (const auto* speed = std::get_if<OutboundSpeed>(&item)) {
+      token = speed->local_token;
+    } else {
+      token = std::get<OutboundSave>(item).local_token;
+    }
     reject_local(token, Errc::OutOfOrder);  // lobby, loading or halted
   }
 }
@@ -233,6 +260,10 @@ void SyncDriver::send_one(Outbound& item, TimeMs now) {
     } else {
       track(*seq, token, false);
     }
+    return;
+  }
+  if (const auto* save = std::get_if<OutboundSave>(&item)) {
+    send_save(*save, now);
     return;
   }
   const auto& speed = std::get<OutboundSpeed>(item);
@@ -301,6 +332,9 @@ void SyncDriver::execute_bundle(const mf3::core::TickBundle& bundle) {
     }
     const mf3::core::Result<void> result = [&] {
       const ReplayScope scope;
+      if (cmd.cmd_kind == mf3::core::CmdKind::SaveNow) {
+        return handle_save_now(cmd, ctx);
+      }
       return executor_.execute(cmd, ctx);
     }();
     if (!result) {
@@ -326,11 +360,23 @@ void SyncDriver::start_tick(const mf3::core::TickBundle& bundle) {
     shown_state_ = std::pair(bundle.paused, bundle.sim_speed);
     game_.show_sim_state_at(bundle.target_tick, bundle.paused, bundle.sim_speed);
   }
+  if (autosave_ != nullptr) {
+    autosave_->note_bundle(bundle);
+  }
   execute_bundle(bundle);
   fold(exec_digest_, bundle.target_tick);
   fold(exec_digest_, (bundle.paused ? 0x100U : 0U) | bundle.sim_speed);
 
   const std::uint64_t steps = steps_for_tick(cfg_.tick_map, bundle.paused, bundle.sim_speed);
+  if (autosave_ != nullptr && autosave_->holds_tick()) {
+    held_steps_ = steps;
+    saving_hold_ = true;  // pump() steps the tick once the save is over
+    return;
+  }
+  run_steps(steps);
+}
+
+void SyncDriver::run_steps(std::uint64_t steps) {
   if (steps == 0) {
     stepping_ = true;  // finish_tick() below runs without waiting
     finish_tick();
@@ -341,6 +387,59 @@ void SyncDriver::start_tick(const mf3::core::TickBundle& bundle) {
     return;
   }
   stepping_ = true;
+}
+
+void SyncDriver::cancel_autosave() {
+  saving_hold_ = false;
+  held_steps_ = 0;
+  if (autosave_ != nullptr) {
+    autosave_->cancel();
+  }
+}
+
+mf3::core::Result<void> SyncDriver::handle_save_now(const mf3::core::BundleCmd& cmd,
+                                                    const ExecContext& ctx) {
+  if (autosave_ != nullptr) {
+    return autosave_->on_save_now(ctx.tick, cmd, ctx.local, ctx.local_token);
+  }
+  // No autosave on this peer: same verdict as everywhere else, nothing is saved.
+  const auto payload = mf3::core::parse_save_now(cmd.cmd_data);
+  if (!payload) {
+    return mf3::core::fail(payload.error());
+  }
+  if (cmd.client_id != mf3::core::kHostClientId) {
+    return mf3::core::fail(Errc::BadValue);
+  }
+  return {};
+}
+
+void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
+  // Only the host orders saves; a client's own autosave ends without a file (its game saves
+  // when the host's order arrives).
+  if (autosave_ == nullptr || port_->self_id() != mf3::core::kHostClientId) {
+    if (autosave_ != nullptr) {
+      autosave_->note_client_request();
+    }
+    reject_local(save.local_token, Errc::OutOfOrder);
+    return;
+  }
+  const SaveDecision decision = autosave_->plan_order(now, save.is_auto);
+  if (!decision.submit) {
+    reject_local(save.local_token, Errc::OutOfOrder);  // the event says why
+    return;
+  }
+  auto seq = port_->submit_command(
+      port_->company(),
+      mf3::net::OpaqueCommand{.cmd_kind = mf3::core::CmdKind::SaveNow,
+                              .payload = mf3::core::encode_save_now(decision.payload),
+                              .bbox = std::nullopt});
+  if (!seq) {
+    autosave_->order_failed();
+    reject_local(save.local_token, seq.error());
+    return;
+  }
+  autosave_->order_submitted(now, decision.payload);
+  track(*seq, save.local_token, false);
 }
 
 void SyncDriver::finish_tick() {

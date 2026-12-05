@@ -266,7 +266,10 @@ return function(t)
   test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()
     local env = make_env()
     local seen_raw
-    env.os.getenv = function(raw) seen_raw = seen_raw or raw; return "ERR:not_host" end
+    env.os.getenv = function(raw)
+      if not raw:find("auto.log:", 1, true) then seen_raw = seen_raw or raw end
+      return "ERR:not_host"
+    end
     local drv = module.build(env, { hb_sec = 1000, steps = {
       { op = "ipc", body = "resync.trigger:auto", expect = "^ERR:not_host" },
       { op = "ipc", body = "resync.status", expect = "^OK" } } })
@@ -280,6 +283,36 @@ return function(t)
     local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "ipc", body = "resync.status" } } })
     pump(env2, drv2, 3)
     truthy(find(env2, "bridge_absent_or_ipc_off"))
+  end)
+
+  test("auto: linie MF3AUTO trafiaja tez do mostka (auto.log), a brak mostka wylacza raportowanie", function()
+    local env = make_env()
+    local sent = {}
+    env.os.getenv = function(raw) sent[#sent + 1] = raw; return "OK" end
+    local drv = module.build(env, { run_id = "r9", slot = 2, hb_sec = 1000, steps = { { op = "mark", label = "x" } } })
+    pump(env, drv, 3)
+    truthy(#sent >= 2, "START i MARK")
+    local frame = sent[1]
+    local len, body = frame:match("^__MF3_IPC_v1__:(%d+):(.*)$")
+    eq(tonumber(len), #body, "dlugosc ramki zgadza sie z trescia")
+    truthy(body:find("^auto%.log:MF3AUTO run=r9 slot=2 t=[%d.]+ ev=START"), body)
+    -- ta sama tresc na stdout
+    truthy(find(env, "run=r9 slot=2"))
+
+    local env2 = make_env()
+    local calls = 0
+    env2.os.getenv = function() calls = calls + 1; return nil end
+    local drv2 = module.build(env2, { hb_sec = 1, steps = { { op = "wait_sec", sec = 30 } } })
+    pump(env2, drv2, 20)
+    eq(calls, 1, "po pierwszej odpowiedzi innej niz OK raportowanie sie wylacza")
+    truthy(find(env2, "ev=HB"), "stdout dziala dalej")
+
+    local env3 = make_env()
+    local calls3 = 0
+    env3.os.getenv = function() calls3 = calls3 + 1; return "OK" end
+    local drv3 = module.build(env3, { report_ipc = false, steps = { { op = "mark", label = "y" } } })
+    pump(env3, drv3, 3)
+    eq(calls3, 0, "report_ipc=false")
   end)
 
   test("auto: ponowne uruchomienie sterownika (znacznik albo duzy os.clock) konczy sie RESTART_DETECTED", function()

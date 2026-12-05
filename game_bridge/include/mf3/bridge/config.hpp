@@ -34,6 +34,19 @@ enum class SyncMode : std::uint8_t {
   Join = 3,
 };
 
+// How an outbound staged ApiCmd (mod/mf3_bridge, `cmd.stage`) is matched with the
+// CommandList::Add call that consumes it (docs/SYNC_DESIGN.md §11).
+enum class StageMatch : std::uint8_t {
+  // The stage and the Add call must come from the same thread (the default, the behaviour
+  // of PR 24..33). A stage made on another thread is never found.
+  Thread = 0,
+  // Thread first; when the calling thread has no stage of the expected type, the newest
+  // stage of that type from ANY thread that is younger than `stage_ttl_ms` is used (the
+  // payload is single-use either way). For the case that the GUI event that stages
+  // WorldBuildProposal (type 52) and the Add call are on different threads [HIPOTEZA].
+  Latest = 1,
+};
+
 struct BridgeConfig {
   bool log_commands = false;  // log_commands=1: hook CommandList::Add, write commands.log
   bool log_scripts = false;   // log_scripts=1: hook the script update, log threads and scripts
@@ -51,12 +64,46 @@ struct BridgeConfig {
   bool sync_intercept = false;
   std::uint32_t sync_steps_per_tick = 1;  // game updates per tick at 1x (to calibrate)
   std::uint32_t sync_input_delay = 2;     // ticks between a command and its execution
+  // Handshake digests (host and join; docs/MOD_SET.md, docs/PROTOCOL.md section 6).
+  // sync_verify=0 switches the check off (all three digests zero on both sides; for tests
+  // only). Anything else, the key missing included, keeps it ON: a session starts only when
+  // hooks, mods and save agree.
+  bool sync_verify = true;
+  // sync_save=<full path of the .sav both players loaded>: hashed (SHA-256, streamed) for
+  // save_sha256. The running game does not tell which file it loaded (not established), so
+  // without it the save is NOT verified (digest zero on both sides).
+  std::string sync_save;
+  // sync_mods=installed|none|<id>,<id>,...: what the mod set covers. The ACTIVE list of the
+  // loaded save cannot be read from the running game yet (N1). Default (installed): every
+  // installed mod sorted by id; a list: exactly those ids, in this load order. Auto-activate
+  // DLC always count.
+  std::string sync_mods;
   // lua_bridge=1: EXPERIMENTAL. Enables the C++ <-> Lua command bridge over os.getenv IPC
   // (staging outbound ApiCmd from mod/mf3_bridge and replaying remote ApiCmd via mod/mf3_codec).
   bool lua_bridge = false;
+  // stage_match=thread|latest (anything else: thread). See StageMatch. Only matters with
+  // lua_bridge=1. stage_ttl_ms=<1..600000>: age limit of a stage that is taken from another
+  // thread in `latest` mode (default 30000; a stage made on the calling thread never expires,
+  // because a preview can be held under the cursor for a long time).
+  StageMatch stage_match = StageMatch::Thread;
+  std::uint32_t stage_ttl_ms = 30'000;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
+  // autosave=1: EXPERIMENTAL (docs/AUTOSAVE_DESIGN.md P1). With sync=host|join, sync_intercept=1
+  // and resync_provider=1 (it saves through the same GUI driver): the game's autosave is held back
+  // and replaced by a save that every peer writes at the same tick (files mf3_autosave_1/2).
+  // Switch it on for BOTH peers. Off: autosave (and every other save) runs locally, as before.
+  bool autosave = false;
+  // autosave_interval_min=N (1..240): the interval of the game's autosave timer as the player
+  // set it (the setting is not read); orders closer than half of it to the previous one are
+  // skipped.
+  std::uint32_t autosave_interval_min = 10;
+  // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
+  // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
+  // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
+  // resync_provider=1 to be of any use; it switches nothing on by itself.
+  bool resync_debug = false;
   // probe_alloc=1: PROBE, observes only (docs/testing/probes_alloc_gametime.md). Registers an
   // IPC route "probe." on os.getenv that answers with long strings, and runs the game's own
   // getenv wrapper on long variables, to find out whether the game's std::string blocks are
@@ -68,7 +115,7 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || probe_alloc || probe_gametime;
+           resync_provider || autosave || probe_alloc || probe_gametime;
   }
 };
 

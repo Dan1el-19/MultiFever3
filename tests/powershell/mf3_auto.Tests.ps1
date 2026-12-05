@@ -104,6 +104,56 @@ Describe 'Get-AutoMarkerEvent' {
     }
 }
 
+Describe 'Get-AutoLogPath' {
+    It 'bridge.log: rotated generation first, missing files skipped' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log') -Value 'a'
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log.1') -Value 'b'
+        $paths = @(Get-AutoLogPath -Dir $dir -Name 'bridge.log')
+        $paths.Count | Should -Be 2
+        Split-Path -Leaf $paths[0] | Should -Be 'bridge.log.1'
+        Split-Path -Leaf $paths[1] | Should -Be 'bridge.log'
+    }
+
+    It 'commands.log: one file per pid (and the old name), each with .1 before the current file' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        foreach ($name in @('commands.log', 'commands_100.log', 'commands_100.log.1', 'commands_200.log', 'commands_x.log', 'bridge.log')) {
+            Set-Content -LiteralPath (Join-Path $dir $name) -Value 'x'
+        }
+        $names = @(Get-AutoLogPath -Dir $dir -Name 'commands.log' | ForEach-Object { Split-Path -Leaf $_ })
+        $names | Should -Be @('commands.log', 'commands_100.log.1', 'commands_100.log', 'commands_200.log')
+    }
+
+    It 'returns nothing for a missing folder' {
+        @(Get-AutoLogPath -Dir (Join-Path $TestDrive 'nie_ma') -Name 'commands.log').Count | Should -Be 0
+    }
+}
+
+Describe 'Get-AutoDriverEvent' {
+    It 'merges stdout.txt and bridge.log driver lines, counts a line present in both once, sorts by slot and time' {
+        $logs = @{
+            'stdout.txt' = @('MF3AUTO run=r slot=1 t=1.0 ev=START steps=2', 'MF3AUTO run=r slot=2 t=1.0 ev=START steps=2')
+            'bridge.log' = @(
+                '2026-12-05T08:00:00Z pid=100 auto tid=5: MF3AUTO run=r slot=1 t=1.0 ev=START steps=2',
+                '2026-12-05T08:00:09Z pid=100 auto tid=5: MF3AUTO run=r slot=1 t=9.0 ev=DONE',
+                '2026-12-05T08:00:04Z pid=200 auto tid=5: MF3AUTO run=r slot=2 t=4.0 ev=MARK label=x',
+                '2026-12-05T08:00:05Z pid=200 sync: session running'
+            )
+            'commands.log' = @()
+        }
+        $events = @(Get-AutoDriverEvent -Logs $logs)
+        $events.Count | Should -Be 4
+        ($events | ForEach-Object { "$($_.Slot):$($_.Ev)" }) -join ',' | Should -Be '1:START,1:DONE,2:START,2:MARK'
+        $events[0].Raw | Should -Be 'MF3AUTO run=r slot=1 t=1.0 ev=START steps=2'
+    }
+    It 'works with empty logs' {
+        $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
+        @(Get-AutoDriverEvent -Logs $logs).Count | Should -Be 0
+    }
+}
+
 Describe 'Test-AutoCheck' {
     BeforeAll {
         $script:Logs = @{

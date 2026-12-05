@@ -6,7 +6,12 @@
   "description": "B4. Po resyncu świat jest przeładowany w obu grach; jeśli stan --script powstaje wtedy od nowa, sterownik zgłosi RESTART_DETECTED i wyjdzie z gry (to też jest wynik).",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+    "ta sama kopia zapisu w obu instancjach (-Save)",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
   ],
   "timeoutSec": 1200,
   "stallSec": 300,
@@ -187,6 +192,22 @@
       "match": "reply=ERR:not_host",
       "slot": 2,
       "title": "join: resync.trigger zwraca ERR:not_host"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
     }
   ],
   "manual": [

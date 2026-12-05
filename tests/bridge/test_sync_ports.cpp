@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 
 #include "fake_add.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 
 using namespace mf3::bridge;
@@ -169,6 +171,35 @@ TEST_CASE("the clock reports the session's pause and speed", "[ports][clock]") {
   CHECK(env.lines.size() == 2);
 }
 
+TEST_CASE("the clock says once that the session start overwrites the game's pause and speed",
+          "[ports][clock][sim_control]") {
+  Env env;
+  LuaBridge bridge;
+  GameClock clock(env, &bridge);
+  const auto overwrites = [&] {
+    return std::count_if(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+      return l.find("session start overwrites") != std::string::npos;
+    });
+  };
+
+  // Not applied to the game (loopback, no intercept): nothing is overwritten, nothing is said.
+  clock.show_sim_state_at(0, false, 1);
+  CHECK(overwrites() == 0);
+
+  clock.set_apply_sim_state(true);
+  clock.show_sim_state_at(1, false, 1);
+  CHECK(overwrites() == 1);
+  CHECK(std::any_of(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+    return l.find("paused=0 speed=1") != std::string::npos &&
+           l.find("session start overwrites") != std::string::npos;
+  }));
+  // Later changes are the players' own: queued for the game, no repeated notice.
+  clock.show_sim_state_at(2, true, 1);
+  clock.show_sim_state_at(3, false, 4);
+  CHECK(overwrites() == 1);
+  CHECK(bridge.poll_replay("sim").has_value());
+}
+
 TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",
           "[ports][lifecycle]") {
   WorldLifecycleMonitor mon;
@@ -254,4 +285,42 @@ TEST_CASE("WorldLifecycleMonitor handles timeouts, hitch clamping, save grace, a
   s.world_entity = 9;
   CHECK_FALSE(mon.observe(200, s, 0, 0, false, /*resyncing=*/true).has_value());
   CHECK_FALSE(mon.observe(400, s, 0, 0, false, /*resyncing=*/false).has_value());
+}
+
+TEST_CASE("strict encoder with stage_match: thread refuses a cross-thread stage, latest takes it",
+          "[ports][encoder][stage]") {
+  const mf3::core::Bytes build_payload{0x02, 0x34, 0x00, 0x01};  // codec v2, type 52
+  for (const auto mode : {StageMatch::Thread, StageMatch::Latest}) {
+    CAPTURE(static_cast<int>(mode));
+    FakeOriginal original;
+    DeferredStore store(original, real_read, real_write);
+    LuaBridgeConfig cfg;
+    cfg.stage_match = mode;
+    LuaBridge bridge(cfg);
+    NativeCommandEncoder encoder(store, real_read, EncoderMode::Strict, &bridge, current_thread);
+
+    // The GUI event that stages the proposal runs on thread 5, Add is called on thread 9.
+    REQUIRE(bridge.stage_cmd(5, 52, build_payload).has_value());
+    g_thread = 9;
+    FakeCall build(52);
+    const auto encoded = encoder.encode(build.call(), 52);
+    if (mode == StageMatch::Thread) {
+      REQUIRE_FALSE(encoded.has_value());  // fail-closed: the gate reports encode_failed type=52
+      CHECK(store.pending() == 0);
+      CHECK(bridge.stats().stage_misses == 1);
+      continue;
+    }
+    REQUIRE(encoded.has_value());
+    const auto* command = std::get_if<mf3::sync::EncodedCommand>(&*encoded);
+    REQUIRE(command != nullptr);
+    CHECK(command->kind == mf3::core::CmdKind::ApiCmd);
+    CHECK(command->data == build_payload);
+    CHECK(store.pending() == 1);  // the native command is deferred for the local execution
+    CHECK(bridge.stats().stage_cross_thread == 1);
+
+    // Used up: a second type-52 Add finds nothing and is refused without taking the command.
+    FakeCall again(52);
+    CHECK_FALSE(encoder.encode(again.call(), 52).has_value());
+    CHECK(store.pending() == 1);
+  }
 }

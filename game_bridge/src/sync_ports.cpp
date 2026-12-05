@@ -27,6 +27,13 @@ mf3::sync::Origin UiThreadClassifier::classify(mf3::sync::EntryPoint /*entry*/,
 mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall& call,
                                                                    std::uint8_t type) {
   using mf3::core::Errc;
+  if (type == kGameSaveType) {
+    // Only reached for the game's timer autosave in SaveHandling::Synced: defer the command
+    // (the autosave controller decides what becomes of it, docs/AUTOSAVE_DESIGN.md P1).
+    const auto token = store_.take(call);
+    if (!token) return mf3::core::fail(token.error());
+    return mf3::sync::Encoded{mf3::sync::EncodedSave{.local_token = *token}};
+  }
   if (mode_ == EncoderMode::Strict) {
     if (type == kGameSetSpeedType) {
       // The command data is behind the first pointer of the Command; speedup is its first int.
@@ -136,8 +143,22 @@ void GameClock::show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_
   if (bridge_ == nullptr) {
     return;
   }
-  if (apply_sim_state_ && !bridge_->enqueue_sim_control(tick, paused, speed)) {
-    env_.log("sync WARNING: could not enqueue lockstep pause/speed to Lua replay queue");
+  if (apply_sim_state_) {
+    if (!sim_state_started_) {
+      // The session's first state is a convention (running, 1x), not a reading of the game: it
+      // overwrites whatever pause/speed each game had when the session began, so both peers
+      // start identically. Said once so the B1 test (docs/testing/README.md) can read it.
+      sim_state_started_ = true;
+      std::array<char, 144> line{};
+      const int size = std::snprintf(
+          line.data(), line.size(),
+          "sync: session start overwrites the game's pause/speed with paused=%d speed=%u",
+          paused ? 1 : 0, static_cast<unsigned>(speed));
+      if (size > 0) env_.log(std::string_view(line.data(), static_cast<std::size_t>(size)));
+    }
+    if (!bridge_->enqueue_sim_control(tick, paused, speed)) {
+      env_.log("sync WARNING: could not enqueue lockstep pause/speed to Lua replay queue");
+    }
   }
   bridge_->set_paused(paused);
 }

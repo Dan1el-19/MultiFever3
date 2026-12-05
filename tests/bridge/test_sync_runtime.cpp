@@ -8,12 +8,13 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <random>
 #include <string>
 #include <thread>
 
 #include "../support/sha256_portable.hpp"
+#include "../support/temp_token.hpp"
 #include "fake_add.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
@@ -220,6 +221,7 @@ TEST_CASE("a command the host refuses reaches the callback as a failure", "[runt
   CHECK(FakeCall::get(game.original.calls[0].function.data()) == 0x77);
   CHECK(game.runtime->status().deferred.released_failed == 1);
   CHECK(game.env.logged("command rejected"));
+  CHECK(game.env.logged("locally error=too large"));
 }
 
 TEST_CASE("stop releases pending commands and ends interception", "[runtime]") {
@@ -259,13 +261,14 @@ struct Pair {
   std::unique_ptr<Instance> host;
   std::unique_ptr<Instance> join;
 
-  explicit Pair(bool intercept, bool opaque = false) {
+  explicit Pair(bool intercept, bool allow_force_desync = false, bool opaque = false) {
     auto [client_stream, host_stream] =
         net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
     SyncOptions h;
     h.mode = mf3::bridge::SyncMode::Host;
     h.intercept = intercept;
     h.opaque_commands = opaque;
+    h.allow_force_desync = allow_force_desync;
     h.sum_interval_ticks = 5;
     h.prepared_stream = std::move(host_stream);
     SyncOptions j;
@@ -350,7 +353,7 @@ TEST_CASE("two instances: any other command is refused while the codec is missin
 
 TEST_CASE("two instances: a command only one side can run ends as a detected desync",
           "[runtime][pair]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.run(60);
   FakeCall& build = pair.host->add(52);
   REQUIRE(pair.host->runtime->on_add(build.call()) == Verdict::Suppress);
@@ -370,10 +373,9 @@ struct ResyncTempDir {
   explicit ResyncTempDir(const char* tag) {
     static std::atomic<std::uint64_t> seq{0};
     // Another test process (ctest -j) must not use the same directory.
-    static const std::uint64_t process_token = std::random_device{}();
     path = std::filesystem::temp_directory_path() /
-           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + std::to_string(process_token) +
-            "_" + std::to_string(++seq));
+           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + mf3::test::process_token() + "_" +
+            std::to_string(++seq));
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path);
@@ -449,7 +451,8 @@ struct ResyncPair {
   std::unique_ptr<LuaSaveLoop> host_lua;
   std::unique_ptr<LuaSaveLoop> join_lua;
 
-  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true) {
+  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
+                      bool autosave = false) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
@@ -470,7 +473,10 @@ struct ResyncPair {
     h.resync_sha256 = &sha;
     h.save_bridge_channel = &host_ch;
     h.auto_resync_on_desync = auto_resync;
+    h.allow_force_desync = true;
     h.manual_resync_cooldown_ms = cooldown_ms;
+    h.autosave = autosave;
+    h.autosave_config.min_gap_ms = 1000;
     h.prepared_stream = std::move(hs);
 
     SyncOptions j;
@@ -480,6 +486,8 @@ struct ResyncPair {
     j.save_provider = join_provider.get();
     j.resync_sha256 = &sha;
     j.save_bridge_channel = &join_ch;
+    j.autosave = autosave;
+    j.autosave_config.min_gap_ms = 1000;
     j.prepared_stream = std::move(cs);
 
     host = std::make_unique<Instance>(std::move(h));
@@ -547,6 +555,61 @@ TEST_CASE("two instances: manual resync.trigger completes full-save reload acros
   CHECK(pair.host_ch.handle_ipc("resync.trigger:after_cooldown") == "OK:queued");
 }
 
+TEST_CASE("two instances: the game's autosave becomes one save per peer at the same tick",
+          "[runtime][pair][autosave]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.logged("synchronised autosave ON"));
+  CHECK(pair.join->env.logged("synchronised autosave ON"));
+
+  // The game's timer autosave on both machines (isAutosave = 1); manual saves are not held back.
+  FakeCall& host_save = pair.host->add(13, 0);
+  host_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  FakeCall& join_save = pair.join->add(13, 0);
+  join_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  FakeCall& manual = pair.host->add(13, 0);
+  CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
+  CHECK(pair.join->runtime->on_add(join_save.call()) == Verdict::Suppress);
+  CHECK(pair.host->runtime->on_add(manual.call()) == Verdict::PassToGame);
+  CHECK(pair.host->original.calls.empty());
+
+  pair.run(150);
+
+  // Both peers wrote slot 1 and said so; nobody ran the game's own save command.
+  CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_1.sav"));
+  CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_1.sav"));
+  CHECK_FALSE(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_2.sav"));
+  CHECK(pair.host->env.logged("autosave saved"));
+  CHECK(pair.join->env.logged("autosave saved"));
+  CHECK(pair.join->env.logged("autosave skipped reason=client_request"));
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.join->original.calls.empty());
+  CHECK(pair.host->runtime->status().pending == 0);
+  CHECK(pair.join->runtime->status().pending == 0);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(pair.host->env.logged("DESYNC"));
+  CHECK_FALSE(pair.host->env.logged("world changed"));
+  CHECK_FALSE(pair.join->env.logged("world changed"));
+}
+
+TEST_CASE("autosave=1 without the pieces it needs stays off and says so", "[runtime][autosave]") {
+  SyncOptions o;
+  o.mode = mf3::bridge::SyncMode::Host;
+  o.intercept = true;
+  o.autosave = true;  // no save_bridge_channel
+  Instance game(std::move(o));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  CHECK(game.env.logged("autosave=1 needs"));
+  FakeCall& save = game.add(13, 0);
+  save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  // Local, as before: no gate in front of a save that the game must be able to run.
+  CHECK(game.runtime->on_add(save.call()) == Verdict::PassToGame);
+}
+
 TEST_CASE("two instances: resync.force_desync triggers automatic resync and resumes running",
           "[runtime][pair][resync]") {
   ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true);
@@ -574,6 +637,18 @@ TEST_CASE("resync controls stay disabled when save_provider is absent (off-flag 
 
   CHECK(pair.host->runtime->request_manual_resync("test") == "ERR:no_save_provider");
   CHECK(pair.host->runtime->resync_status().find("provider=0") != std::string::npos);
+
+  // Debug gate: off by default, the test hook is refused.
+  CHECK(pair.host->runtime->request_force_desync() == "ERR:debug_disabled");
+  pair.run(10);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("force_desync without save_provider halts cleanly when debug is allowed",
+          "[runtime][resync]") {
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
 
   // Without save_provider, forcing a desync halts cleanly instead of resyncing.
   CHECK(pair.host->runtime->request_force_desync() == "OK:armed");
@@ -746,7 +821,7 @@ TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[
 
 TEST_CASE("menu exit during Running on 2-peer session discards deferred cmds without UAF",
           "[runtime][pair][exit]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.host->env.has_update_calls = true;
   pair.host->env.update_calls = 1;
 
@@ -843,7 +918,7 @@ TEST_CASE("paused game with advancing update_calls does not false-trigger world 
 
 TEST_CASE("frozen counter with stalled update_calls (menu without unloading memory) triggers exit",
           "[runtime][pair][exit]") {
-  Pair pair(/*intercept=*/true, /*opaque=*/true);
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
   pair.host->env.has_update_calls = true;
   pair.host->env.update_calls = 1;
   for (int s = 0; s < 60; ++s) {
@@ -952,4 +1027,133 @@ TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via L
   CHECK(join->runtime->hybrid_executor().remote_enqueued() == 1);
   CHECK(join->runtime->hybrid_executor().remote_refused() == 0);
   CHECK(join_bridge.stats().replayed_ok == static_cast<std::uint64_t>(1 + other_acked));
+}
+
+// ---- handshake digests -------------------------------------------------------------------
+
+namespace {
+
+HashPoll ready_hashes(std::uint8_t hook, std::uint8_t mods, std::uint8_t save) {
+  HashPoll p;
+  p.state = HashPollState::Ready;
+  p.hashes.hook_set[0] = hook;
+  p.hashes.mod_set[0] = mods;
+  p.hashes.save[0] = save;
+  p.hashes.save_verified = save != 0;
+  return p;
+}
+
+// A digest source the test can change while the session waits.
+struct SwitchSource final : IHandshakeHashSource {
+  HashPoll value;
+  explicit SwitchSource(HashPoll v) : value(std::move(v)) {}
+  HashPoll poll() override { return value; }
+};
+
+// A host and a client with their own digest sources on an in-memory link.
+struct DigestPair {
+  mf3::net::InMemoryNetwork net;
+  SwitchSource host_source;
+  SwitchSource join_source;
+  std::unique_ptr<Instance> host;
+  std::unique_ptr<Instance> join;
+
+  DigestPair(HashPoll host_poll, HashPoll join_poll)
+      : host_source(std::move(host_poll)), join_source(std::move(join_poll)) {
+    auto [client_stream, host_stream] =
+        net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+    SyncOptions h;
+    h.mode = mf3::bridge::SyncMode::Host;
+    h.sum_interval_ticks = 5;
+    h.prepared_stream = std::move(host_stream);
+    h.hash_source = &host_source;
+    SyncOptions j;
+    j.mode = mf3::bridge::SyncMode::Join;
+    j.sum_interval_ticks = 5;
+    j.prepared_stream = std::move(client_stream);
+    j.hash_source = &join_source;
+    host = std::make_unique<Instance>(std::move(h));
+    join = std::make_unique<Instance>(std::move(j));
+  }
+
+  void run(int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      ++*host->env.counter;
+      ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("handshake digests: equal digests start the session and are logged",
+          "[runtime][digest]") {
+  DigestPair pair(ready_hashes(1, 2, 3), ready_hashes(1, 2, 3));
+  pair.run(100);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.logged("handshake digests"));
+  CHECK_FALSE(pair.host->env.logged("NOT VERIFIED"));
+}
+
+TEST_CASE("handshake digests: a differing mod set, hook set or save is rejected",
+          "[runtime][digest]") {
+  struct Case {
+    HashPoll join;
+    const char* reason;
+  };
+  const std::vector<Case> cases = {
+      {ready_hashes(9, 2, 3), "hook set differs"},
+      {ready_hashes(1, 9, 3), "mod set differs"},
+      {ready_hashes(1, 2, 9), "save differs"},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.reason);
+    DigestPair pair(ready_hashes(1, 2, 3), c.join);
+    pair.run(100);
+    CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+    CHECK(pair.join->env.logged("handshake rejected"));
+    CHECK(pair.host->runtime->status().state != RuntimeState::Running);
+    CHECK(pair.host->env.logged(c.reason));
+  }
+}
+
+TEST_CASE("handshake digests: an unverified save (zero) matches only another zero",
+          "[runtime][digest]") {
+  DigestPair both_zero(ready_hashes(1, 2, 0), ready_hashes(1, 2, 0));
+  both_zero.run(100);
+  CHECK(both_zero.host->runtime->status().state == RuntimeState::Running);
+  CHECK(both_zero.host->env.logged("NOT VERIFIED"));
+
+  DigestPair one_zero(ready_hashes(1, 2, 3), ready_hashes(1, 2, 0));
+  one_zero.run(100);
+  CHECK(one_zero.join->runtime->status().state == RuntimeState::Stopped);
+}
+
+TEST_CASE("handshake digests: pending digests hold the session back, then it starts",
+          "[runtime][digest]") {
+  HashPoll pending;
+  DigestPair pair(ready_hashes(1, 2, 3), pending);
+  pair.run(60);
+  CHECK(pair.join->runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK(pair.join->env.logged("waiting for the handshake digests"));
+  pair.join_source.value = ready_hashes(1, 2, 3);
+  pair.run(100);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("handshake digests: failed digests stop the session before any connection",
+          "[runtime][digest]") {
+  HashPoll failed;
+  failed.state = HashPollState::Failed;
+  failed.error = "mod set: not installed: x";
+  DigestPair pair(ready_hashes(1, 2, 3), failed);
+  pair.run(20);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("handshake digests: mod set: not installed: x"));
 }

@@ -1,5 +1,6 @@
 #include "mf3/bridge/sync_runtime.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <variant>
@@ -17,6 +18,15 @@ constexpr std::uint32_t kConnectTimeoutMs = 500;
 
 std::string number(std::uint64_t value) { return std::to_string(value); }
 
+std::string hex64(std::uint64_t value) {
+  constexpr std::string_view kDigits = "0123456789abcdef";
+  std::string out(16, '0');
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    out[out.size() - 1 - i] = kDigits[(value >> (4U * i)) & 0xFU];
+  }
+  return out;
+}
+
 const char* drop_name(mf3::sync::DropReason reason) noexcept {
   switch (reason) {
     case mf3::sync::DropReason::EncodeFailed:
@@ -29,6 +39,31 @@ const char* drop_name(mf3::sync::DropReason reason) noexcept {
       return "queue_full";
     case mf3::sync::DropReason::Exception:
       return "exception";
+  }
+  return "?";
+}
+
+const char* reject_name(mf3::core::RejectReason reason) noexcept {
+  using mf3::core::RejectReason;
+  switch (reason) {
+    case RejectReason::ProtoMismatch:
+      return "protocol version";
+    case RejectReason::BuildMismatch:
+      return "game build";
+    case RejectReason::HookHashMismatch:
+      return "hook set differs";
+    case RejectReason::ModMismatch:
+      return "mod set differs";
+    case RejectReason::ServerFull:
+      return "server full";
+    case RejectReason::FailClosed:
+      return "host fail-closed";
+    case RejectReason::BadHandshake:
+      return "bad handshake";
+    case RejectReason::SaveMismatch:
+      return "save differs";
+    case RejectReason::SessionInProgress:
+      return "session in progress";
   }
   return "?";
 }
@@ -117,6 +152,7 @@ std::string SyncRuntime::request_manual_resync(std::string_view reason) noexcept
 
 std::string SyncRuntime::request_force_desync() noexcept {
   try {
+    if (!opt_.allow_force_desync) return "ERR:debug_disabled";
     if (atomic_state_.load(std::memory_order_acquire) != RuntimeState::Running) {
       return "ERR:not_running";
     }
@@ -174,9 +210,39 @@ void SyncRuntime::pump(mf3::sync::TimeMs now) noexcept {
   in_pump_ = false;
 }
 
+bool SyncRuntime::poll_handshake_hashes() {
+  if (hashes_ready_) return true;
+  if (opt_.hash_source == nullptr || opt_.mode == SyncMode::Loopback) {
+    hashes_ready_ = true;  // nothing to verify: zeros on both sides
+    return true;
+  }
+  const HashPoll poll = opt_.hash_source->poll();
+  switch (poll.state) {
+    case HashPollState::Pending:
+      if (!hashes_wait_logged_) {
+        hashes_wait_logged_ = true;
+        say("sync: waiting for the handshake digests (mods, save)");
+      }
+      return false;
+    case HashPollState::Failed:
+      stop("handshake digests: " + poll.error);  // fail-closed: no session without them
+      return false;
+    case HashPollState::Ready:
+      break;
+  }
+  hashes_ = poll.hashes;
+  hashes_ready_ = true;
+  say("sync: handshake digests hook=" + short_hex(hashes_.hook_set) +
+      " mods=" + short_hex(hashes_.mod_set) + " (" + number(hashes_.mod_count) + " mods, " +
+      number(hashes_.dlc_count) + " dlc, " + number(hashes_.mod_file_count) + " files) save=" +
+      (hashes_.save_verified ? short_hex(hashes_.save) : std::string("NOT VERIFIED (sync_save)")));
+  return true;
+}
+
 void SyncRuntime::pump_world() {
   // The world is there when its simulation counter can be read.
   if (!env_.update_count()) return;
+  if (!poll_handshake_hashes()) return;
   say("sync: world found, starting " + std::string(opt_.mode == SyncMode::Loopback ? "loopback"
                                                    : opt_.mode == SyncMode::Host   ? "host"
                                                                                    : "join"));
@@ -198,12 +264,17 @@ void SyncRuntime::pump_world() {
 
 namespace {
 
-mf3::net::HostConfig host_config(const SyncOptions& opt) {
+mf3::net::HostConfig host_config(const SyncOptions& opt, const HandshakeHashes& hashes) {
   mf3::net::HostConfig c;
+  if (opt.autosave && opt.autosave_idle_timeout_ms != 0) {
+    c.idle_timeout_ms = std::max(c.idle_timeout_ms, opt.autosave_idle_timeout_ms);
+  }
   c.game_build = opt.game_build;
   c.mf3_version = opt.mf3_version;
-  // The hashes are not computed yet (no SHA-256 in the bridge): both sides use zeros, so
-  // the handshake does not check the save, the hooks or the mods. Test sessions only.
+  // Without a hash source (tests) all three stay zero on both sides: nothing is verified.
+  c.hook_set_sha256 = hashes.hook_set;
+  c.mod_set_sha256 = hashes.mod_set;
+  c.save_sha256 = hashes.save;
   c.world_session_nonce = 1;
   c.input_delay_ticks = opt.input_delay_ticks;
   c.max_lead_ticks = 8;
@@ -225,7 +296,7 @@ mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
 }  // namespace
 
 void SyncRuntime::start_loopback() {
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_));
+  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
       gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
@@ -235,12 +306,13 @@ void SyncRuntime::start_loopback() {
 
 void SyncRuntime::start_host() {
   const bool resync_enabled = opt_.save_provider != nullptr;
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_), opt_.save_provider,
+  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_), opt_.save_provider,
                                                    opt_.resync_sha256);
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
                                             resync_enabled),
       gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+  attach_autosave();
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
       stop("host: could not take the connection");
@@ -274,6 +346,12 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   cc.game_build = opt_.game_build;
   cc.mf3_version = opt_.mf3_version;
   cc.player_name = "mf3";
+  cc.hook_set_sha256 = hashes_.hook_set;
+  cc.mod_set_sha256 = hashes_.mod_set;
+  cc.save_sha256 = hashes_.save;
+  if (opt_.autosave && opt_.autosave_idle_timeout_ms != 0) {
+    cc.idle_timeout_ms = std::max(cc.idle_timeout_ms, opt_.autosave_idle_timeout_ms);
+  }
   const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
   if (resync_enabled) {
     client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc, opt_.save_provider,
@@ -288,7 +366,35 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
       clock_, clock_, &recorder_, make_sync_config(opt_));
+  attach_autosave();
   set_state(RuntimeState::Connecting);
+}
+
+bool SyncRuntime::autosave_possible() const noexcept {
+  return opt_.autosave && opt_.intercept &&
+         (opt_.mode == SyncMode::Host || opt_.mode == SyncMode::Join) &&
+         opt_.save_bridge_channel != nullptr;
+}
+
+void SyncRuntime::attach_autosave() {
+  if (!opt_.autosave) return;
+  if (!autosave_possible()) {
+    say("sync WARNING: autosave=1 needs sync=host|join, sync_intercept=1 and resync_provider=1; "
+        "autosave stays local");
+    return;
+  }
+  autosave_writer_ =
+      std::make_unique<SaveChannelAutosaveWriter>(*opt_.save_bridge_channel, store_, [this] {
+        if (opt_.lua_bridge == nullptr) return true;
+        const auto s = opt_.lua_bridge->stats();
+        return s.pending == 0 && s.in_flight == 0;
+      });
+  autosave_ =
+      std::make_unique<mf3::sync::AutosaveController>(*autosave_writer_, opt_.autosave_config);
+  driver_->set_autosave(autosave_.get());
+  say("sync: synchronised autosave ON (the game's autosave is replaced by mf3_autosave_1/2, "
+      "min gap " +
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s)");
 }
 
 void SyncRuntime::begin_driver() {
@@ -299,6 +405,7 @@ void SyncRuntime::begin_driver() {
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
   }
   clock_.set_apply_sim_state(opt_.mode != SyncMode::Loopback && opt_.intercept);
+  if (autosave_) gate_.set_save_handling(mf3::sync::SaveHandling::Synced);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
       (gate_.mode() == mf3::sync::GateMode::Intercept ? "intercept" : "passthrough"));
@@ -325,7 +432,11 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
     bool ready = false;
     for (const auto& ev : host_->take_events()) {
       if (std::holds_alternative<mf3::net::HostClientReady>(ev)) ready = true;
-      if (std::holds_alternative<mf3::net::HostClientRejected>(ev)) say("sync: client rejected");
+      if (const auto* rejected = std::get_if<mf3::net::HostClientRejected>(&ev)) {
+        say("sync: client rejected, reason=" +
+            number(static_cast<std::uint16_t>(rejected->reason)) + " (" +
+            reject_name(rejected->reason) + ")");
+      }
     }
     if (ready) {
       begin_driver();
@@ -345,8 +456,10 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
     }
   }
   if (client_->state() == mf3::net::ClientState::LoadingSave && !client_loaded_) {
-    client_loaded_ = true;  // the save is whatever is loaded; the hash is not checked yet
-    if (!client_->notify_save_loaded(mf3::core::Hash256{}, true)) stop("join: save notice failed");
+    // The save is whatever the player loaded. The host accepted our digest, which equals its
+    // own (all zero when the save is not verified), and JoinReady must repeat it.
+    client_loaded_ = true;
+    if (!client_->notify_save_loaded(hashes_.save, true)) stop("join: save notice failed");
   }
   if (client_->state() == mf3::net::ClientState::Running) {
     begin_driver();
@@ -538,14 +651,31 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     // It will not run anywhere. The callback of the tool that waits gets a failure
     // instead of hanging (DeferredStore::release_failed).
     const bool told = rejected->local_token != 0 && store_.release_failed(rejected->local_token);
+    // tools/mf3_logdiff matches the prefix "command rejected".
+    const std::string why =
+        rejected->by_host
+            ? " host_reason=" + std::string(mf3::core::to_string(rejected->host_reason))
+            : " error=" + std::string(mf3::core::to_string(rejected->local_error));
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
-        (rejected->by_host ? " by host" : " locally") + (told ? ", tool told" : ""));
+        (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
     say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
-        " type=" + number(dropped->drop.type));
+        " type=" + number(dropped->drop.type) +
+        (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed
+             ? " error=" + std::string(mf3::core::to_string(dropped->drop.error))
+             : std::string()));
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
+  } else if (const auto* save = std::get_if<mf3::sync::AutosaveEvent>(&event)) {
+    const char* outcome = save->outcome == mf3::sync::AutosaveOutcome::Saved      ? "saved"
+                          : save->outcome == mf3::sync::AutosaveOutcome::Failed   ? "FAILED"
+                          : save->outcome == mf3::sync::AutosaveOutcome::TimedOut ? "TIMED OUT"
+                                                                                  : "skipped";
+    say(std::string("sync: autosave ") + outcome +
+        " reason=" + mf3::sync::skip_reason_name(save->reason) + " slot=" + number(save->slot) +
+        " seq=" + number(save->save_seq) + " tick=" + number(save->tick) +
+        " took_ms=" + number(save->elapsed_ms));
   } else if (const auto* halted = std::get_if<mf3::sync::Halted>(&event)) {
     stop("session halted at tick " + number(halted->tick) + " lane " +
          mf3::sync::lane_name(halted->lane));
@@ -574,7 +704,23 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
         " consumed=" + number(ls.stage_consumed) + " enqueued=" + number(ls.enqueued) +
         " ok=" + number(ls.replayed_ok) + " fail=" + number(ls.replayed_fail) +
         " timeout=" + number(ls.replayed_timeout) + " late_ack=" + number(ls.late_acks) +
-        " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight));
+        " pending=" + number(ls.pending) + " inflight=" + number(ls.in_flight) +
+        " gui_hb=" + number(opt_.lua_bridge->gui_heartbeats()));
+    // Only when something was staged or missed: shows whether the staging thread and the Add
+    // thread agree (docs/SYNC_DESIGN.md §11, config stage_match).
+    if (ls.staged != 0 || ls.stage_misses != 0) {
+      say("lua bridge stage: mismatch=" + number(ls.stage_mismatches) +
+          " miss=" + number(ls.stage_misses) + " cross_thread=" + number(ls.stage_cross_thread) +
+          " expired=" + number(ls.stage_expired) + " last_staged tid=" +
+          number(ls.last_staged_thread) + " fp=" + hex64(ls.last_staged_fingerprint) +
+          " last_taken tid=" + number(ls.last_taken_thread) + " from_tid=" +
+          number(ls.last_taken_from_thread) + " fp=" + hex64(ls.last_taken_fingerprint) +
+          " last_miss tid=" + number(ls.last_miss_thread));
+    }
+  }
+  if (opt_.save_bridge_channel != nullptr) {
+    const auto rs = opt_.save_bridge_channel->stats();
+    say("resync lua status: hellos=" + number(rs.lua_hellos) + " polls=" + number(rs.lua_polls));
   }
 }
 
@@ -583,7 +729,9 @@ bool SyncRuntime::check_world_lifecycle(mf3::sync::TimeMs now) {
   const std::uint64_t gui_hb = opt_.lua_bridge != nullptr ? opt_.lua_bridge->gui_heartbeats() : 0U;
   const bool explicit_exit =
       opt_.lua_bridge != nullptr && opt_.lua_bridge->consume_world_exit_request();
-  const std::uint64_t local_saves = gate_.stats().passed_local;
+  // A save blocks the UI thread: a local one and a synchronised one alike get the grace period.
+  const std::uint64_t local_saves =
+      gate_.stats().passed_local + (autosave_ ? autosave_->saves_started() : 0U);
   const bool resyncing = in_resync_.load(std::memory_order_acquire) ||
                          (host_ && host_->resync_in_progress()) ||
                          (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
@@ -610,6 +758,8 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
       opt_.save_bridge_channel->clear_control_handlers();
     }
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
+    gate_.set_save_handling(mf3::sync::SaveHandling::Local);
+    if (autosave_) autosave_->cancel();
     static_cast<void>(gate_.drain());
     static_cast<void>(gate_.take_drops());
     if (opt_.lua_bridge != nullptr) opt_.lua_bridge->clear_pending();

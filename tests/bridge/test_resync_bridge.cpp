@@ -20,6 +20,7 @@
 #include "mf3/bridge/sync_hook.hpp"
 #include "os_image.hpp"
 #include "pe_builder.hpp"
+#include "temp_token.hpp"
 
 using namespace mf3::bridge;
 using namespace mf3::test;
@@ -186,7 +187,8 @@ TEST_CASE("resync_bridge shares single os.getenv hook cleanly with reseed and lu
   REQUIRE(build.has_value());
 
   const std::filesystem::path save_dir =
-      std::filesystem::temp_directory_path() / "mf3_resync_bridge_coexist_test";
+      std::filesystem::temp_directory_path() /
+      ("mf3_resync_bridge_coexist_test_" + mf3::test::process_token());
   std::error_code ec;
   std::filesystem::remove_all(save_dir, ec);
 

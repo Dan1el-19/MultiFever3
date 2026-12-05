@@ -51,7 +51,13 @@ struct EncodedSpeed {
   std::uint64_t local_token = 0;
 };
 
-using Encoded = std::variant<EncodedCommand, EncodedSpeed>;
+// The game's own autosave (GameSave, isAutosave=1), deferred in the store under `local_token`.
+// Goes to the autosave controller, not to CMD_SUBMIT (docs/AUTOSAVE_DESIGN.md P1).
+struct EncodedSave {
+  std::uint64_t local_token = 0;
+};
+
+using Encoded = std::variant<EncodedCommand, EncodedSpeed, EncodedSave>;
 
 // Serialises a captured command. Runs on the game thread inside the hook, because
 // the `Command&` is valid only for the duration of the call. Lua codec

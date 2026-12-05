@@ -150,6 +150,18 @@ TEST_CASE("resync_provider switch is off by default and enabled only by 1",
   }
 }
 
+TEST_CASE("resync_debug switch is off by default and enabled only by 1", "[config][resync_debug]") {
+  CHECK_FALSE(parse_config("").resync_debug);
+  const BridgeConfig on = parse_config("resync_debug=1");
+  CHECK(on.resync_debug);
+  CHECK_FALSE(on.any());  // does not enable anything on its own
+  for (const char* text :
+       {"resync_debug=0", "resync_debug=true", "resync_debug=2", "resync_debug"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_debug);
+  }
+}
+
 TEST_CASE("probe switches are off by default and enabled only by 1", "[config][probe]") {
   const BridgeConfig none = parse_config("");
   CHECK_FALSE(none.probe_alloc);
@@ -172,5 +184,74 @@ TEST_CASE("probe switches are off by default and enabled only by 1", "[config][p
     CHECK_FALSE(config.probe_alloc);
     CHECK_FALSE(config.probe_gametime);
     CHECK_FALSE(config.any());
+  }
+}
+
+TEST_CASE("stage_match is thread by default and latest only for exactly `latest`",
+          "[config][lua_bridge][stage]") {
+  const BridgeConfig defaults = parse_config("");
+  CHECK(defaults.stage_match == mf3::bridge::StageMatch::Thread);
+  CHECK(defaults.stage_ttl_ms == 30'000);
+  CHECK(parse_config("stage_match=latest").stage_match == mf3::bridge::StageMatch::Latest);
+  CHECK(parse_config(" stage_match = latest \n").stage_match == mf3::bridge::StageMatch::Latest);
+  // The key alone switches nothing on (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("stage_match=latest").any());
+  for (const char* text : {"stage_match=thread", "stage_match=1", "stage_match=Latest",
+                           "stage_match=", "stage_match=latest2", "stage_match"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_match == mf3::bridge::StageMatch::Thread);
+  }
+  // The last line counts.
+  CHECK(parse_config("stage_match=latest\nstage_match=thread").stage_match ==
+        mf3::bridge::StageMatch::Thread);
+}
+
+TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
+          "[config][lua_bridge][stage]") {
+  CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);
+  CHECK(parse_config("stage_ttl_ms=600000").stage_ttl_ms == 600'000);
+  for (const char* text : {"stage_ttl_ms=0", "stage_ttl_ms=600001", "stage_ttl_ms=-1",
+                           "stage_ttl_ms=1.5", "stage_ttl_ms=", "stage_ttl_ms=abc"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_ttl_ms == 30'000);
+  }
+}
+
+TEST_CASE("handshake digest options", "[config][sync]") {
+  const BridgeConfig defaults;
+  CHECK(defaults.sync_verify);
+  CHECK(defaults.sync_save.empty());
+  CHECK(defaults.sync_mods.empty());
+
+  const BridgeConfig c = parse_config(
+      "sync_verify=0\nsync_save=C:\\Users\\x\\save\\my game.sav\nsync_mods=a_1, b.2\n");
+  CHECK_FALSE(c.sync_verify);
+  CHECK(c.sync_save == "C:\\Users\\x\\save\\my game.sav");
+  CHECK(c.sync_mods == "a_1, b.2");
+  // Anything but 0 keeps the check on.
+  CHECK(parse_config("sync_verify=1").sync_verify);
+  CHECK(parse_config("sync_verify=").sync_verify);
+  // Bad values keep the defaults.
+  CHECK(parse_config("sync_save=").sync_save.empty());
+  CHECK(parse_config("sync_mods=a;b").sync_mods.empty());
+  CHECK(parse_config("sync_mods=a/b").sync_mods.empty());
+}
+
+TEST_CASE("autosave is off by default; the interval is a plain number in range",
+          "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave);
+  CHECK(parse_config("").autosave_interval_min == 10);
+  CHECK_FALSE(parse_config("autosave=0").autosave);
+  CHECK_FALSE(parse_config("autosave=yes").autosave);
+
+  const BridgeConfig on = parse_config("autosave=1\nautosave_interval_min=20\n");
+  CHECK(on.autosave);
+  CHECK(on.any());
+  CHECK(on.autosave_interval_min == 20);
+
+  for (const char* text : {"autosave_interval_min=0", "autosave_interval_min=241",
+                           "autosave_interval_min=ten", "autosave_interval_min=-5"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).autosave_interval_min == 10);
   }
 }

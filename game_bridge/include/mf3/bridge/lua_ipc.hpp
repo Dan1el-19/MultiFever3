@@ -48,6 +48,17 @@ struct LuaIpcHeader {
 // Wraps `body` in the canonical "__MF3_IPC_v1__:<len>:<body>" frame.
 [[nodiscard]] std::string wrap_lua_ipc_request(std::string_view body);
 
+// The route "auto.log:<text>" (test driver tools/mf3_auto.ps1): the text goes to the bridge log
+// with the thread id, so that each instance reports into its own log (bridge.log lines carry the
+// pid) instead of the shared stdout.txt. Not a registered route: it does not count in
+// route_count() and needs no registration. Text is cut at kMaxAutoLogBytes and non-printable
+// bytes become '?'.
+inline constexpr std::string_view kAutoLogPrefix = "auto.log:";
+inline constexpr std::size_t kMaxAutoLogBytes = 400;
+using LineSink = void (*)(const char* line) noexcept;
+
+[[nodiscard]] std::string sanitize_auto_log_text(std::string_view text);
+
 // Thread-safe prefix router for framed Lua IPC messages.
 // Uses std::map (ordered by prefix, deterministic).
 class LuaIpcDispatcher {
@@ -57,6 +68,8 @@ class LuaIpcDispatcher {
   void register_handler(std::string prefix, Handler handler);
   void unregister_handler(std::string_view prefix);
   [[nodiscard]] std::size_t route_count() const noexcept;
+  // Where "auto.log:" lines go (nullptr = "ERR:no_sink"). Set by the activation code with its log.
+  void set_auto_log_sink(LineSink sink) noexcept;
 
   // Returns std::nullopt when `raw` does not start with kLuaIpcPrefix (pass through to CRT).
   // Otherwise returns the reply string (or "ERR:..." on malformed frame / unknown route).
@@ -67,6 +80,7 @@ class LuaIpcDispatcher {
   mutable std::mutex mutex_;
   std::map<std::string, Handler, std::less<>> handlers_;
   std::atomic<std::size_t> count_{0};
+  std::atomic<LineSink> auto_log_sink_{nullptr};
 };
 
 }  // namespace mf3::bridge

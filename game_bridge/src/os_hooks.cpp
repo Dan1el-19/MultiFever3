@@ -623,6 +623,7 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
         return stop(core::Errc::BadValue, "os.getenv already hooked on another image");
       }
       shared.ipc_hook_requested.store(true, std::memory_order_release);
+      shared.ipc_dispatcher.set_auto_log_sink(log);
       return shared.getenv_sites;
     }
     const char* step = "image";
@@ -653,6 +654,7 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
     shared.cached_targets = *targets;
     shared.getenv_hooks = std::move(hooks);
     shared.ipc_hook_requested.store(true, std::memory_order_release);
+    shared.ipc_dispatcher.set_auto_log_sink(log);
     shared.getenv_hooked.store(true, std::memory_order_release);
     bool enabled = true;
     for (safetyhook::MidHook& hook : shared.getenv_hooks) {

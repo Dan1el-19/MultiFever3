@@ -336,6 +336,14 @@ local function field_raw(c, f, data)
   return v
 end
 
+local function unsupported_reason(c)
+  local where = c.local_only and " (wykonywana lokalnie, nie przesyłana)" or ""
+  return c.name .. " nieobsługiwana" .. where .. ": " .. c.unsupported
+end
+
+--- Rozstrzygnięcie sesji dla typu: "encode" | "local" | "debug" | "unsupported" (nil: nieznany).
+M.disposition = schema.disposition
+
 --- Koduje komendę typu `id` z danych `data` (userdata z getterami albo zwykła tabela).
 --- ctx (opcjonalny): api, list_len(l), list_get(l,i), max_len.
 --- Zwraca bajty albo nil, opis_błędu.
@@ -343,7 +351,7 @@ function M.encode(id, data, ctx)
   ctx = default_ctx(ctx)
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. tostring(id) end
-  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  if c.unsupported then return nil, unsupported_reason(c) end
   if c.custom_proposal then
     local norm, nerr = proposal.normalize_command(data, ctx)
     if not norm then return nil, c.name .. ": " .. tostring(nerr) end
@@ -456,7 +464,7 @@ function M.decode(bytes, ctx)
   if id == nil then return nil, r.err end
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. id end
-  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  if c.unsupported then return nil, unsupported_reason(c) end
   local values = {}
   for _, f in ipairs(c.fields) do
     local ok, v = dec(r, f.type, ctx)

@@ -17,6 +17,9 @@
 -- `args` komendy = kolejność pól przekazywanych do fabryki api.cmd.make*Cmd.
 --
 -- `unsupported` = typ jest w tabeli (stabilne id), ale kodek go nie koduje; powód w tekście.
+-- `local_only` = (tylko z `unsupported`) typ NIE idzie siecią z założenia: każdy peer wykonuje
+-- go lokalnie u siebie (natywna bramka daje mu LocalPassThrough, `game_bridge`, typ 13).
+-- Nie wchodzi do odcisku schematu (nie zmienia formatu bajtów).
 
 local M = {}
 
@@ -231,6 +234,7 @@ local function cmd(id, name, maker, kind, fields, o)
     c.args = o.args
     c.debug = o.debug
     c.unsupported = o.unsupported
+    c.local_only = o.local_only
     c.custom_proposal = o.custom_proposal
     c.note = o.note
   end
@@ -273,6 +277,7 @@ cmd(11, "EntitySetPlayer", "makeEntitySetPlayerCmd", "script", { F("entity", E),
 cmd(12, "GameAddPlayer", "makeGameAddPlayerCmd", "script", { F("name", "str"), F("color", S("Vec3f")) })
 cmd(13, "GameSave", nil, "native", nil, {
   unsupported = "brak fabryki make*Cmd; zapis robi host (resync), nie synchronizujemy komendą",
+  local_only = true,
 })
 cmd(14, "GameSetCalendarSpeed", "makeGameSetCalendarSpeedCmd", "plausible", { F("millisPerDay", "int") })
 cmd(15, "GameSetDate", "makeGameSetDateCmd", "script", { F("date", S("Date")) })
@@ -426,6 +431,20 @@ for i = 1, #C do
   M.by_name[c.name] = c
 end
 M.MAX_ID = 62
+
+--- Co sesja robi z typem komendy `id`:
+---   "encode"      kodek koduje, komenda idzie siecią i jest odtwarzana u pozostałych,
+---   "local"       typ bez kodera z założenia, wykonywany lokalnie u każdego peera (13),
+---   "debug"       komendy debug (kodek je obsługuje, ale sesja ich nie wspiera),
+---   "unsupported" kodek go nie koduje (reszta typów, `unsupported` podaje powód),
+--- albo nil dla nieznanego id.
+function M.disposition(id)
+  local c = M.by_id[id]
+  if not c then return nil end
+  if c.unsupported then return c.local_only and "local" or "unsupported" end
+  if c.debug then return "debug" end
+  return "encode"
+end
 
 -- ------------------------------------------------------- odcisk schematu
 

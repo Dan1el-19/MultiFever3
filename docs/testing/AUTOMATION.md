@@ -7,7 +7,7 @@ Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonu
 | Element | Co robi |
 | :--- | :--- |
 | `tools/mf3_auto.ps1` | orkiestrator: generuje mod-sterownik, instaluje go i mody-sondy przez `mf3_dev`, zapisuje config każdej instancji (`MF3_CONFIG`), czyści logi, startuje grę, pilnuje czasu, ocenia logi, pisze raport |
-| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` |
+| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` **i** (gdy działa kanał IPC mostka) w `bridge.log` tej instancji jako `auto tid=N: MF3AUTO ...` (ramka `auto.log:` na `os.getenv`; wiersz ma `pid`, więc dwie instancje się nie mieszają). Bez mostka (`os.getenv` zwraca `nil`) raportowanie wyłącza się po pierwszej próbie; wyłącznik w scenariuszu: `"report_ipc": false` |
 | `tools/auto/mod/` | stałe pliki moda `mf3_auto_1` (generowany sterownik trafia do `content/mf3_auto_sN.lua`) |
 | `tools/auto/scenarios/*.json` | scenariusze: kroki dla każdej instancji, konfig mostka, mody-sondy, punkty do sprawdzenia, lista rzeczy ręcznych |
 
@@ -60,11 +60,13 @@ Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STO
 | `smoke` | S | 1 | sam mechanizm: start do zapisu, licznik, prędkość, wyjście | zapis |
 | `A1` | A | 1 | PR 32, sonda A (alokator IPC): `probe_alloc=1`, 150 s | build z PR 32, zapis z modem sondy |
 | `A2` | A | 1 | PR 32, sonda B (licznik w `GameTimeChanged`): 60 s 1x, 20 s 2x, 20 s 4x, pauza 30 s, ponowne wczytanie, 60 s | build z PR 32 |
-| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29 |
+| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29, zapis z włączonym modem `mf3_bridge` |
 | `B_session` | B | 2 | B1 (stan po starcie sesji), B2 (pauza i prędkość z obu stron, szybkie klikanie), B7 (pauza 25 s), B8 (zapis w sesji): PR 30, 29 | build po scaleniu 29, 30, 31, 33 w PR 24 |
 | `B_resync` | B | 2 | B4: ręczny resync z hosta, `ERR:not_host` z joina, monitor świata nie zamyka sesji (PR 31, pkt 3.3) | j.w. |
-| `B_desync` | B | 2 | B5: `force_desync`, DESYNC, automatyczny resync (PR 31) | j.w. |
+| `B_desync` | B | 2 | B5: `force_desync` (wymaga `resync_debug=1`, ustawiane w scenariuszu, D-75), DESYNC, automatyczny resync (PR 31) | j.w. |
 | `B_exit` | B | 2 | B6: zmiana świata na joinie, potem na hoście, czyste zamknięcie (PR 29) | j.w. |
+
+Scenariusze `A3` i `B_*` same instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`), ale instalacja nie włącza ich w zapisie: zapis testowy musi mieć oba mody włączone (np. kopia `MF3_TEST_B`). Punkty `L.bridge_alive` (`gui_hb>0` w linii `lua bridge status:`) i `L.resync_alive` (`hellos>0` w `resync lua status:`) zgłaszają FAIL, gdy strona Lua nie działa.
 
 Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) i `probes_alloc_gametime.md` (PR 32). Scenariusze `A1`/`A2` korzystają z moda `docs/testing/mods/mf3_allocprobe` i configu `probe_*` z PR 32: bez tego PR skrypt zgłosi brak moda.
 
@@ -72,7 +74,7 @@ Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) 
 
 Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy scenariusz wypisuje swoją listę w sekcji "Zostaje do ręcznego sprawdzenia" raportu):
 
-- **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie.
+- **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie. Dwa przebiegi: domyślny i z `stage_match=latest` dopisanym do `config` obu slotów (D-82); co czytać w logu: `docs/testing/README.md`, wiersz B3.
 - **Wyjście do menu głównego przyciskiem**: do czasu znalezienia funkcji w `discover.txt` zastępuje je `reload_save` (zmiana świata, ta sama ścieżka w mostku). Gdy `discover` pokaże funkcję wyjścia, dopisać krok `call` w scenariuszach A3 i B_exit.
 - **UI sesji (część C)**: panel `ModEntryPointExtension`, klik w `Ping`, zrzuty ekranu.
 - **Interpretacja liczb** sond (rozkłady z A2): skrypt zbiera linie i liczy trafienia, wnioski wg tabel w `probes_alloc_gametime.md`.
@@ -91,7 +93,7 @@ Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy sce
 ```
 
 - Kroki (`op`): `mark`, `wait_event {name, timeout}`, `wait_sec {sec}`, `wait_updates {n}`, `wait_game_updates {n}` (kroki symulacji; w pauzie nie rośnie), `load_save {name?, timeout}` i `reload_save` (czekają na `ready`; `-Save` wstawiane, gdy brak `name`), `set_speed {speed|cycle, times, interval_sec}` (0/1/2/4), `call {path, args}`, `native {fn, args}` (`require("mf3_native")`), `ipc {body, expect}` (ramka mostka przez `os.getenv`, np. `resync.trigger:auto`), `save_game {name}`, `snapshot`, `discover {targets}`, `quit`. Krok może mieć `required: true` (porażka przerywa scenariusz) i `times`/`interval_sec` (powtórzenia).
-- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
+- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` (nazwa logiczna: czyta `commands_<pid>.log` wszystkich procesów i stary `commands.log`) | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
 - Każdy scenariusz dostaje punkty wspólne: `G.start` (sterownik wystartował), `G.finish` (dobiegł końca), `G.process` (bez awarii, zawieszenia, limitu czasu), `G.restart`, `G.crashdump`.
 
 ## 7. Testy

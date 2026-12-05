@@ -148,6 +148,19 @@ return function(t)
     end
   end)
 
+  test("encode/decode: typ 13 (zapis) jest lokalny, nie przesyłany; komunikat to mówi", function()
+    local b, err = codec.encode(13, { fileName = "x", isAutosave = true })
+    t.is_nil_err(b, err, "GameSave")
+    t.is_nil_err(b, err, "lokalnie")
+    -- typ 54 (nie lokalny) zachowuje dotychczasowy komunikat
+    local b2, err2 = codec.encode(54, {})
+    t.is_nil_err(b2, err2, "nieobsługiwana")
+    eq(codec.disposition(13), "local")
+    -- dekoder odrzuca ramkę typu 13 (wersja 2, id 13, bez pól) z tym samym powodem
+    local d, derr = codec.decode("\2\13\0")
+    t.is_nil_err(d, derr, "lokalnie")
+  end)
+
   test("limit ładunku: ctx.max_len i MAX_CMD_DATA", function()
     local big = string.rep("x", 100)
     local b, err = codec.encode(10, { entity = 1, name = big, forceSameEntity = false }, { max_len = 50 })

@@ -11,6 +11,7 @@ add_executable(mf3_core_tests
   core/test_lockstep.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
+  core/test_save_now.cpp
   core/test_save_provider.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
@@ -35,6 +36,7 @@ add_executable(mf3_bridge_tests
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
   bridge/test_event_queue.cpp
+  bridge/test_handshake_hashes.cpp
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
@@ -47,6 +49,7 @@ target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2
 catch_discover_tests(mf3_bridge_tests)
 
 add_executable(mf3_sync_tests
+  sync/test_autosave.cpp
   sync/test_command_gate.cpp
   sync/test_flight_recorder.cpp
   sync/test_lua_replay.cpp
@@ -96,6 +99,7 @@ if(WIN32)
 
   add_executable(mf3_activate_tests bridge/test_activate.cpp bridge/test_command_log.cpp
     bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp bridge/test_rotating_log.cpp)
+  target_include_directories(mf3_activate_tests PRIVATE support)
   target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_activate_tests PRIVATE -static)
@@ -103,6 +107,7 @@ if(WIN32)
   catch_discover_tests(mf3_activate_tests)
 
   add_executable(mf3_bcrypt_tests bridge/test_bcrypt_sha256.cpp)
+  target_include_directories(mf3_bcrypt_tests PRIVATE support)
   target_link_libraries(mf3_bcrypt_tests PRIVATE mf3::bcrypt mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_bcrypt_tests PRIVATE -static)
@@ -111,6 +116,7 @@ if(WIN32)
 endif()
 
 add_executable(mf3_syncbridge_tests
+  bridge/test_autosave_writer.cpp
   bridge/test_deferred_add.cpp
   bridge/test_flight_dump.cpp
   bridge/test_lua_bridge.cpp

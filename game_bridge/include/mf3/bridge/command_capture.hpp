@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +38,10 @@ constexpr std::uint8_t kUnknownType = 0xFF;
 // (docs/re_notes/missing_cmd_types_40444.md; PR 14 in-game test: holding it back hangs
 // the autosave).
 constexpr std::uint8_t kGameSaveType = 13;
+// GameSave fields in the variant data [STAT, docs/re_notes/command_layer_40444.md §3]: two
+// bools. A byte other than 0 or 1 means the layout is not what we think: the flags are unknown.
+constexpr std::size_t kGameSaveIsAutosaveOffset = 0x2d0;
+constexpr std::size_t kGameSaveIsMapsaveOffset = 0x2d1;
 constexpr std::uint32_t kOutsideImage = 0xFFFFFFFF;
 
 // Copies `size` bytes at `address`; false when any of them cannot be read.
@@ -98,6 +103,16 @@ struct CommandSample {
 
 // Index of the active variant alternative, kUnknownType if unreadable.
 [[nodiscard]] std::uint8_t read_command_type(std::uint64_t command, ReadFn read) noexcept;
+
+struct GameSaveFlags {
+  bool autosave = false;
+  bool mapsave = false;
+};
+
+// Reads isAutosave / isMapsave of a GameSave command (type 13). nullopt when the data is
+// unreadable or a flag is not 0 / 1.
+[[nodiscard]] std::optional<GameSaveFlags> read_game_save_flags(std::uint64_t command,
+                                                                ReadFn read) noexcept;
 
 // Fills the memory snapshot of `sample` from `sample.call`. `image_base` and
 // `image_size` delimit the game module.
