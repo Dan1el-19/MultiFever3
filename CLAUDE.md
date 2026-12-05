@@ -2,6 +2,7 @@
 
 Najpierw przeczytaj stan projektu, potem zasady (oba pliki są importowane poniżej):
 
+@PROGRESS.md
 @docs/STATUS.md
 @AGENTS.md
 

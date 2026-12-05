@@ -1,14 +1,10 @@
 # STATUS: punkt wejścia dla nowej sesji
 
-Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **Stos testowy PR 24/29-33/37 nie jest w `main`**: baza nowej pracy to gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`), D-15. Kolejność i konflikty scalenia stosu do `main`: `docs/MERGE_PLAN.md`. Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9. Pełniejszy opis stanu bez gry (z 2026-12-05): `/mnt/project-files/status/stan_projektu_2026-12-05.md` (plik projektu, nie repo).
+Stan na **2026-12-05**. **Aktualny stan, mapa gałęzi i PR oraz kolejka zadań są w `PROGRESS.md` (korzeń repo): tam uzupełniaj przy każdej zmianie stanu.** Ten plik trzyma szczegóły techniczne: co zawiera stos, znane pułapki, zasady pracy, mapę dokumentów. `main` nie zawiera stosu testowego; baza pracy to gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`, D-15). Starsze dokumenty mogą być nieaktualne: patrz sekcja 9.
 
-**Gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`) po integracji 2026-12-05:** zawiera PR 38 (`commands_<pid>.log`, D-52), 39 (STATUS/DECISIONS, licencje, prompt Ghidry), 40 (diagnostyka odrzuceń, `auto.log`, test `modId`; D-78, D-79), 41 (start sesji, D-76), 42 (UI minimalne, D-81), 43 (`stage_match`, D-82), 44 (hashe handshake'u, D-83), 45 (autozapis P1, D-84); CI 8/8 zielone. Numery D-xx wyrównane przy scalaniu (D-76 = start sesji, D-78/D-79 = diagnostyka i folder moda, D-83 = hashe, D-84 = autozapis). Nic nie trafiło do `main`; w grze nie sprawdzono żadnej z tych zmian.
+**Poprawki z testów w grze, przeniesione na gałąź PR 37 (PR 53, 2026-12-05):** start sesji po wczytaniu świata i nowa sesja po zmianie świata (`WorldStartGate`, D-85; scenariusze `X_menu_*`), diagnostyka przerwania resyncu i `resync_debug=1` zachowujące `.sav` (D-90), czarna skrzynka per sesja `flight_<pid>_s<N>` (D-90), callback `app.saveGame` z 3 argumentami (D-87), dowód stanu zapisu `updateCount` sprzed zapisu i szczegóły `world_mismatch` (D-89), `mf3_auto` (segmenty `MF3AUTO`/`MF3RESYNC`/`MF3BRIDGE` zbierane w trakcie gry, klasyfikacja awarii, dowody `plik:linia`, punkty `L.*`, SKIP przy braku moda, mody mostka z `mf3_codec` przez `include`, D-86 i D-91), `Invoke-Gh` w `mf3_dev.ps1`, scenariusze ręcznego B3 (`X_B3_*`). **Nie przeniesiono:** linii z PR 26 (`world_entity=-1`, najpewniej psuje pauzę; `command_log.cpp` bez zmian), wspólnego `commands.log` (sprzeczny z D-52: zostają `commands_<pid>.log`) i `X_autosave.json` (kasuje autozapisy gracza; zastąpi go poprawione `B_autosave` z PR 49). Łączenie z istniejącym kodem PR 37: `mf3_auto` bierze zdarzenia sterownika ze `stdout.txt`, z przechwytu w trakcie gry i z `bridge.log` (`auto.log:`, D-78); próg `local_saves` monitora świata liczy też zapisy autozapisu P1 (`local_saves_total`). Weryfikacja: ctest 450/450 (clang, Linux), `check_docs.py`; Pester i kompilacja MSVC/mingw tylko w CI; **w grze nie sprawdzono**. Numeracja decyzji: D-85, D-86, D-87, D-89, D-90, D-91 (mapowanie: sekcja 6 pliku PROGRESS.md z PR 52).
 
-**Testy w grze 2026-12-05 (`docs/testing/wyniki_2026-12-05.md`; zastępuje zdania „w grze nie sprawdzono” i „nieuruchomione” poniżej, tam gdzie ich dotyczy):** na czystym `d064b6d` sesja pada w trakcie wczytywania świata, więc testy sesji nie przechodzą. Z poprawkami z gałęzi `fix/pr37-stack-2026-12-04`, scalonymi do `fix/pr37-port-2026-12-05` (PR 50, draft, nie scalać w tej postaci): resync, wymuszony desync, wyjście do menu, A3 i handshake PASS; **pauza dłuższa niż ok. 3 s zamyka sesję** ([HIPOTEZA] regresja z PR 26) i **autozapis na dwóch instancjach jednego PC kończy się awarią obu gier**. Budowa (typ 52) i droga u drugiego gracza niesprawdzone.
-
-**Port poprawek z PR 50 na gałąź PR 37 (PR `claude/port-pr50-to-pr37`, 2026-12-05):** start sesji po wczytaniu świata i nowa sesja po zmianie świata (`WorldStartGate`, D-85; scenariusze `X_menu_*`), diagnostyka przerwania resyncu i `resync_debug=1` zachowujące `.sav` (D-90), czarna skrzynka per sesja `flight_<pid>_s<N>` (D-90), callback `app.saveGame` z 3 argumentami (D-87), dowód stanu zapisu `updateCount` sprzed zapisu i szczegóły `world_mismatch` (D-89), `mf3_auto` (segmenty `MF3AUTO`/`MF3RESYNC`/`MF3BRIDGE` zbierane w trakcie gry, klasyfikacja awarii, dowody `plik:linia`, punkty `L.*`, SKIP przy braku moda, mody mostka z `mf3_codec` przez `include`, D-86 i D-91), `Invoke-Gh` w `mf3_dev.ps1`, scenariusze ręcznego B3 (`X_B3_*`). **Nie przeniesiono:** linii z PR 26 (`world_entity=-1`, najpewniej psuje pauzę; `command_log.cpp` bez zmian), wspólnego `commands.log` (sprzeczny z D-52: zostają `commands_<pid>.log`) i `X_autosave.json` (kasuje autozapisy gracza; zastąpi go poprawione `B_autosave` z PR 49). Łączenie z istniejącym kodem PR 37: `mf3_auto` bierze zdarzenia sterownika ze `stdout.txt`, z przechwytu w trakcie gry i z `bridge.log` (`auto.log:`, D-78); próg `local_saves` monitora świata liczy też zapisy autozapisu P1 (`local_saves_total`). Weryfikacja: ctest 450/450 (clang, Linux), `check_docs.py`; Pester i kompilacja MSVC/mingw tylko w CI; **w grze nie sprawdzono**. Numeracja decyzji: D-85, D-86, D-87, D-89, D-90, D-91 (mapowanie: sekcja 6 pliku PROGRESS.md z PR 52).
-
-Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 3 (stos PR), 4 (co robić), 6 (zasady pracy).
+Szybka ścieżka: `PROGRESS.md`, potem sekcje 4 (co robić), 6 (zasady pracy).
 
 ## 1. Cel i postęp
 
@@ -41,31 +37,23 @@ Cel: niezależny mod multiplayer do *Transport Fever 3* (build gry **40444**, we
 
 Szczegóły techniczne: `ENTRY.md` (mapa modułów) i dokumenty z sekcji 8.
 
-## 3. Otwarte PR (stan 2026-12-05, CI zielone, nic nie zmergowano)
+## 3. Zawartość stosu (gałąź PR 37)
 
-| PR | Baza <- gałąź | Co | Stan w grze |
-| :--- | :--- | :--- | :--- |
-| **19** | `main` <- `claude/project-thread-rnqozp` | deterministyczne `os.clock/time/date/getenv` za `reseed=1` (D-50) | crash `getenv` naprawiony; bez crasha na `f13ef25` i PR 26 (3 przeładowania). Z modami Lua nieprzetestowane |
-| **26** | `main` <- `fix/reseed-second-world` | crash przy drugim wczytaniu świata z `reseed=1` (getter `GameTime` tylko w `Update`) | 3 przeładowania 2026-12-04: bez crasha |
-| **25** | `main` <- `feat/lua-cmd-bridge` (zawiera 19) | most C++-Lua: odtwarzanie `ApiCmd` przez `mf3_codec`, IPC `os.getenv` | `EntitySetName` w obie strony PASS (2026-12-03); droga z UI nieklikana |
-| **24** | `feat/lua-cmd-bridge` <- `feat/save-provider-bridge` | `ISaveProvider`, resync podpięty do gry; **zawiera 28, 29, 30, 31, 32, 33** (zmergowane do tej gałęzi, nie do `main`; w GitHubie wyglądają na "merged") | sesja 2 instancji 5,5 min bez `DESYNC`, 8 startów bez crasha; **Lua `mf3_bridge`/`mf3_resync` nigdy nie załadowane w teście dwuinstancyjnym**; resync w grze nietestowany |
-| **35** | `main` <- `docs/testy-w-grze-2026-12-04` | wyniki testów 2026-12-04 (dokumenty); będzie się gryźć z tym plikiem | n/d |
-| **36** | PR 35 <- `claude/auto-fixes-...` | poprawki `mf3_auto` po pierwszym uruchomieniu (crashdump, `Invoke-Gh`, mody w B i A3, SKIP) | n/d |
-| **37** | `feat/save-provider-bridge` <- `claude/auto-mods-resync-debug-...` | `resync_debug=1` bramkuje `resync.force_desync` (D-75), mody Lua w scenariuszach, punkty żywotności | nieuruchomione |
+Stan PR, gałęzi i testów w grze: `PROGRESS.md`. Poniżej tylko to, co kod stosu robi.
 
-Zawartość stosu PR 24 (kod, nic z tego nie sprawdzono w grze):
+Z PR 24 (resync, PR 29-33; stan testów w grze: `PROGRESS.md` §2):
 - **29** czyste zamknięcie sesji po wyjściu do menu/zmianie świata (`in_resync_` z 31 uwzględnione w monitorze świata);
 - **30** pauza i prędkość przez lockstep (okno 1 s na powtórzenia). Podejrzenie: start sesji przestawia obie gry na 1x ([HIPOTEZA], test B1);
 - **31** ręczny i automatyczny resync (`resync.trigger/status/force_desync`), uchwyty pod blokadą;
 - **33** budowa (typ 52): rekord w Lua, kodek wersji 2. Zakłada ten sam wątek dla zdarzeń GUI i `CommandList::Add` ([HIPOTEZA], `stage_cmd` jest per wątek);
 - **32** sondy `probe_alloc=1` i `probe_gametime=1` (instrukcja `docs/testing/probes_alloc_gametime.md`).
 
-Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr29_30_31_33_i_plan_testu.md` (3.2 start sesji przestawia prędkość: D-76; 3.7 `ResyncTempDir` bez pid: poprawione). Konflikty sprawdzone 2026-12-05 (`docs/MERGE_PLAN.md` §3): **PR 26 koliduje z PR 19 i z całym stosem 25/24/37** (`command_log.cpp`, `ENTRY.md`, w obu kolejnościach); 25, 24 i 37 po kolei na `main` z 19: czysto; PR 35 i 36 kolidują ze stosem w `STATUS.md`, `DECISIONS.md` i scenariuszach `mf3_auto`. Merge'e robi Daniel albo na jego wyraźne polecenie; CI musi być zielone. Kolejność: D-15, `docs/MERGE_PLAN.md`.
+Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr29_30_31_33_i_plan_testu.md` (3.2 start sesji przestawia prędkość: D-76; 3.7 `ResyncTempDir` bez pid: poprawione). Merge'e do `main` robi Daniel albo na jego wyraźne polecenie; CI musi być zielone.
 
 ## 4. Co robić dalej
 
 ### 4.1. Najbliższy krok: poprawki po testach 2026-12-05, potem powtórka
-Kolejność (szczegóły: `docs/testing/wyniki_2026-12-05.md` §5): (1) przeniesienie poprawek startu i cyklu sesji z PR 50 na PR 37 bez linii z PR 26 w obecnej postaci; (2) licznik w pauzie; (3) pakowanie `mf3_codec` do moda; (4) autozapis; (5) powtórka B_session i autozapisu, potem B3 ręcznie. Poniższy opis sesji testowej sprzed testów:
+Kolejność zadań i ich stan: `PROGRESS.md` §4 (wyniki: `docs/testing/wyniki_2026-12-05.md`). Opis sesji testowej sprzed testów 2026-12-05:
 
 Build z gałęzi PR 37, kopia zapisu z włączonymi `mf3_bridge` i `mf3_resync`. Automatyzacja: `tools/mf3_auto.ps1` (`docs/testing/AUTOMATION.md`): scenariusze `B_*` i `A3` (PR 29-31, 33, resync, `force_desync` za `resync_debug=1`) z kontrolą żywotności Lua (`L.bridge_alive`, `L.resync_alive`), powtórka sond A1/A2 po poprawkach (A1: poprawiony odczyt bajtu `call`; A2: statystyki per obiekt `CGameTime`). Ręcznie: budowa drogi i toru (typ 52, test wątków stage/`Add`), UI (część C), autozapis w sesji, klikane pauza/prędkość. Pełny plan i prompt: `docs/testing/README.md`, `docs/testing/session_prompt.md`. Po testach `tools/mf3_dev.ps1 restore`. Dopiero po wynikach decyzja o merge stosu do `main`.
 W grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`).
@@ -84,11 +72,6 @@ Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`); autoza
 6. **Drobne punkty wejścia**: przechwyt `sendScriptEvent` (okna modów), `api.util.getLocalTime` (nie objęte hookami PR 19) (prompt: `docs/testing/prompts/ghidra_getlocaltime.md`), 12 typów komend spoza kodeka (`docs/re_notes/missing_cmd_types_40444.md`). Typ 13 lokalnie: zrobione w PR 24, test w grze czeka.
 7. **Podpięcie hashy handshake'u** (**zrobione w PR 44, D-83, nietestowane w grze**): `hook_set_sha256` z rejestru faktycznie założonych hooków, `mod_set_sha256` z kolektora v2 (wszystkie zainstalowane mody po id albo `sync_mods=`), `save_sha256` z pliku `sync_save=` (bez ścieżki: zapis niezweryfikowany, zera). `sync_verify=0` wyłącza. **Otwarte**: skąd w grze wziąć ścieżkę wczytanego zapisu (automat `mf3_auto.ps1` mógłby ustawiać `sync_save`) i listę aktywnych modów (N1); czas liczenia dużych DLC (N5); test w grze (N6).
 8. **Pierwsza pełna gra na 2 kopiach (localhost)**, potem **test na drugim komputerze przez VPN** (jedyna platforma testowa to 1 PC AMD: v1 tylko AMD, mieszane CPU = "nieprzetestowane").
-
-### 4.2a. Zadania bez gry
-Każde zadanie w osobnym wątku (D-14), na nowej gałęzi od gałęzi PR 37; zmiany `net/` tylko jako prompt dla agenta zewnętrznego.
-- **Runda 1: zrobione** (PR 38-45 w gałęzi PR 37, nic nie uruchomione w grze): diagnostyka odrzuceń, `commands_<pid>.log`, `stage_match`, hashe handshake'u, autozapis P1, UI minimalne, uwagi 3.2 i 3.7 z przeglądu stosu.
-- **Runda 2 (2026-12-05, w toku)**; plan i zarezerwowane numery D-xx: `/mnt/project-files/status/zadania_bez_gry_runda2_2026-12-05.md` (plik projektu): (1) próbnik stanu gry z Lua (sumy `finance/entities/vehicles/lines`); (2) scenariusze `mf3_auto` dla nowych funkcji; (3) intenty UI Host/Join/Start/Leave i snapshot; (4) prompty Ghidry (getLocalTime, `EntityExists`, pętla symulacji, kolejka ID, wątki zwierząt, `TerrainTileBrush`); (5) sanitizery i fuzzing parserów w CI; (6) lista aktywnych modów i ścieżka zapisu (N1); (7) symulator dwóch peerów z krokowaniem; (8) odmowa budowy niezakodowalnej w podglądzie; (9) spójność dokumentów i plan scalenia (`tools/check_docs.py`, `docs/MERGE_PLAN.md`). Po wejściu zadania do gałęzi PR 37 odnotuj je tutaj i w §4.2.
 
 ### 4.3. Decyzje czekające na właściciela
 Patrz `docs/DECISIONS.md` §7 (licencja, `mod_set_hash` v1 i `kProtoVersion`, budowa niezakodowalna; hashe handshake'u rozstrzygnięte w D-83, `commands.log` w D-52: oba czekają na grę). Przy pełnej autonomii (D-14) agenci wybierają rekomendowaną opcję i zapisują wybór w DECISIONS; **merge do `main` zostaje na słowo Daniela**.
@@ -157,7 +140,6 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
 | Cykl życia sesji `sync` a wczytywanie świata, wyniki testów PR 37, otwarte przerwanie resyncu (D-85) | `docs/re_notes/session_lifecycle_40444.md` |
 | Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md`, test: `docs/testing/autosave_p1.md` |
-| Plan scalenia stosu PR do `main` (kolejność, konflikty, zmiana baz, testy przed merge) | `docs/MERGE_PLAN.md` |
 | Kontrola spójności dokumentów (odnośniki, `ENTRY.md`, D-xx; job CI `docs`) | `tools/check_docs.py`, wyjątki: `tools/check_docs_allow.txt` |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |
