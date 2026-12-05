@@ -22,6 +22,7 @@
 #include "mf3/sync/peer_ports.hpp"
 #include "mf3/sync/sync_driver.hpp"
 #include "sha256_portable.hpp"
+#include "temp_token.hpp"
 
 using namespace mf3::sync;
 using namespace mf3::sync::test;
@@ -50,7 +51,8 @@ struct TempDir {
   explicit TempDir(const char* name) {
     static std::atomic<std::uint64_t> seq{0};
     path = std::filesystem::temp_directory_path() /
-           ("mf3_sync_resync_test_" + std::string(name) + "_" + std::to_string(++seq));
+           ("mf3_sync_resync_test_" + std::string(name) + "_" + mf3::test::process_token() + "_" +
+            std::to_string(++seq));
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path);
