@@ -1,15 +1,82 @@
 #include "mf3/bridge/save_provider.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace mf3::bridge {
+
+FileOpenProbe probe_open_for_read(const std::filesystem::path& path) noexcept {
+#ifdef _WIN32
+  // Same sharing the C runtime uses for std::ifstream: a failure here is what the stream saw.
+  const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return FileOpenProbe{.ok = false, .os_error = static_cast<std::uint32_t>(GetLastError())};
+  }
+  CloseHandle(h);
+  return FileOpenProbe{.ok = true, .os_error = 0};
+#else
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (f == nullptr) {
+    return FileOpenProbe{.ok = false, .os_error = static_cast<std::uint32_t>(errno)};
+  }
+  static_cast<void>(std::fclose(f));
+  return FileOpenProbe{.ok = true, .os_error = 0};
+#endif
+}
+
+std::string describe_file(const std::filesystem::path& path) noexcept {
+  try {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+      return "exists=0";
+    }
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    if (ec) {
+      return "exists=1 size=?";
+    }
+    return "exists=1 size=" + std::to_string(static_cast<std::uint64_t>(size));
+  } catch (...) {
+    return "exists=?";
+  }
+}
+
+std::string sanitize_log_detail(std::string_view text, std::size_t max_chars) noexcept {
+  try {
+    std::string out;
+    out.reserve(std::min(text.size(), max_chars));
+    for (const char ch : text) {
+      if (out.size() >= max_chars) {
+        break;
+      }
+      const auto u = static_cast<unsigned char>(ch);
+      out.push_back((u <= 0x20 || u >= 0x7F) ? '_' : ch);
+    }
+    return out;
+  } catch (...) {
+    return {};
+  }
+}
+
 namespace {
 
 using mf3::core::Errc;
@@ -105,26 +172,50 @@ bool replace_file(const std::filesystem::path& src, const std::filesystem::path&
   return !ec;
 }
 
+// Why a hash job failed, for the log (docs/SAVE_PROVIDER.md "Diagnostyka").
+struct HashDiag {
+  std::string what;  // "file missing", "open failed", "size changed during read", ...
+  std::uint32_t os_error = 0;
+  bool has_sizes = false;
+  std::uint64_t declared = 0;  // file size when hashing started
+  std::uint64_t read = 0;      // bytes read before the failure
+};
+
 Result<HashedFile> hash_file_streaming(const ISha256& sha256, const std::filesystem::path& path,
-                                       std::uint64_t max_bytes,
-                                       const std::atomic<bool>& cancelled) {
+                                       std::uint64_t max_bytes, const std::atomic<bool>& cancelled,
+                                       HashDiag& diag) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec) || ec) {
+  const bool regular = std::filesystem::is_regular_file(path, ec);
+  if (ec) {
+    diag.what = "file missing";
+    diag.os_error = static_cast<std::uint32_t>(ec.value());
+    return fail(Errc::NotFound);
+  }
+  if (!regular) {
+    diag.what = "not a regular file";
     return fail(Errc::NotFound);
   }
   const std::uintmax_t declared = std::filesystem::file_size(path, ec);
   if (ec) {
+    diag.what = "file size unreadable";
+    diag.os_error = static_cast<std::uint32_t>(ec.value());
     return fail(Errc::NotFound);
   }
+  diag.has_sizes = true;
+  diag.declared = static_cast<std::uint64_t>(declared);
   if (declared > max_bytes) {
+    diag.what = "too large max=" + std::to_string(max_bytes);
     return fail(Errc::TooLarge);
   }
   std::ifstream in(path, std::ios::binary);
   if (!in) {
+    diag.what = "open failed";
+    diag.os_error = probe_open_for_read(path).os_error;
     return fail(Errc::NotFound);
   }
   auto stream = sha256.create_stream();
   if (stream == nullptr) {
+    diag.what = "sha256 stream unavailable";
     return fail(Errc::BadValue);
   }
   std::vector<std::uint8_t> buf(GameSaveProvider::kHashChunkBytes);
@@ -139,15 +230,23 @@ Result<HashedFile> hash_file_streaming(const ISha256& sha256, const std::filesys
       break;
     }
     if (got > max_bytes - total) {
+      diag.what = "grew past limit max=" + std::to_string(max_bytes);
+      diag.read = total;
       return fail(Errc::TooLarge);
     }
     stream->update(std::span<const std::uint8_t>(buf.data(), got));
     total += got;
   }
+  diag.read = total;
   if (cancelled.load(std::memory_order_acquire)) {
     return fail(Errc::Closed);
   }
-  if (in.bad() || total != declared) {
+  if (in.bad()) {
+    diag.what = "read error";
+    return fail(Errc::BadValue);
+  }
+  if (total != declared) {
+    diag.what = "size changed during read";
     return fail(Errc::BadValue);
   }
   return HashedFile{.size = total, .sha256 = stream->finalize()};
@@ -184,6 +283,8 @@ struct GameSaveProvider::HashJob {
   std::atomic<bool> done{false};
   std::mutex result_mutex;
   Result<HashedFile> result = fail(Errc::NotFound);
+  HashDiag diag;                // guarded by result_mutex, valid once `done`
+  std::int64_t elapsed_ms = 0;  // guarded by result_mutex, valid once `done`
 };
 
 class GameSaveProvider::HashWorker {
@@ -252,14 +353,22 @@ class GameSaveProvider::HashWorker {
         current_ = job;
       }
       Result<HashedFile> res = fail(Errc::BadValue);
+      HashDiag diag;
+      const auto started = std::chrono::steady_clock::now();
       try {
-        res = hash_file_streaming(sha256_, job->path, job->max_bytes, job->cancelled);
+        res = hash_file_streaming(sha256_, job->path, job->max_bytes, job->cancelled, diag);
       } catch (...) {
         res = fail(Errc::BadValue);
+        diag.what = "exception";
       }
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - started)
+                               .count();
       {
         const std::lock_guard rlock(job->result_mutex);
         job->result = res;
+        job->diag = std::move(diag);
+        job->elapsed_ms = static_cast<std::int64_t>(elapsed);
       }
       job->done.store(true, std::memory_order_release);
       {
@@ -530,6 +639,71 @@ void GameSaveProvider::say(std::string_view line) const noexcept {
   }
 }
 
+const char* GameSaveProvider::stage_name(CaptureStage stage) noexcept {
+  switch (stage) {
+    case CaptureStage::Saving:
+      return "saving";
+    case CaptureStage::Hashing:
+      return "hashing";
+    case CaptureStage::Ready:
+      return "ready";
+    case CaptureStage::HostLoading:
+      return "host_loading";
+    case CaptureStage::HostVerifying:
+      return "host_verifying";
+    case CaptureStage::Failed:
+      return "failed";
+  }
+  return "unknown";
+}
+
+namespace {
+
+std::string file_name_of(const std::filesystem::path& path) noexcept {
+  try {
+    return path.filename().string();
+  } catch (...) {
+    return "?";
+  }
+}
+
+std::string errc_token(Errc err) {
+  std::string text(mf3::core::to_string(err));
+  std::replace(text.begin(), text.end(), ' ', '_');
+  return text;
+}
+
+}  // namespace
+
+// One line per failure: "resync provider: <op> FAILED tid=<tid> stage=<stage> err=<errc>
+// [detail=..] [path=<file name>] [size=<declared>/<read>] [win32=<code>]". Never throws.
+void GameSaveProvider::log_failure(std::string_view op, std::uint64_t transfer_id,
+                                   std::string_view stage, Errc err,
+                                   const ResyncFailNote& note) const noexcept {
+  try {
+    std::string line = "resync provider: ";
+    line.append(op);
+    line += " FAILED tid=" + std::to_string(transfer_id);
+    line += " stage=";
+    line.append(stage);
+    line += " err=" + errc_token(err);
+    if (!note.detail.empty()) {
+      line += " detail=" + sanitize_log_detail(note.detail);
+    }
+    if (!note.path.empty()) {
+      line += " path=" + sanitize_log_detail(note.path);
+    }
+    if (note.has_size) {
+      line += " size=" + std::to_string(note.declared) + "/" + std::to_string(note.read);
+    }
+    if (note.os_error) {
+      line += " win32=" + std::to_string(*note.os_error);
+    }
+    say(line);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): logging never fails a resync
+  }
+}
+
 bool GameSaveProvider::has_active_game_op_locked() const noexcept {
   for (const auto& [tid, entry] : captures_) {
     static_cast<void>(tid);
@@ -540,13 +714,28 @@ bool GameSaveProvider::has_active_game_op_locked() const noexcept {
   return false;
 }
 
+namespace {
+
+// "<what>" or "<what>:<driver detail>" (the game side's text, e.g. Lua's `err`).
+std::string with_driver_detail(std::string_view what, const std::string& driver_detail) {
+  std::string out(what);
+  if (!driver_detail.empty()) {
+    out += ":" + driver_detail;
+  }
+  return out;
+}
+
+}  // namespace
+
 Result<void> GameSaveProvider::begin_capture(std::uint64_t transfer_id, Tick suggested_tick,
                                              WorldNonce new_nonce) {
   if (transfer_id == 0 || cfg_.save_dir.empty()) {
+    log_failure("begin_capture", transfer_id, "none", Errc::BadValue, {"bad_args"});
     return fail(Errc::BadValue);
   }
   const std::string stem = mf3::core::format_resync_save_stem(cfg_.process_id, transfer_id);
   if (!mf3::core::is_valid_save_stem(stem)) {
+    log_failure("begin_capture", transfer_id, "none", Errc::BadValue, {"bad_stem"});
     return fail(Errc::BadValue);
   }
 
@@ -556,12 +745,19 @@ Result<void> GameSaveProvider::begin_capture(std::uint64_t transfer_id, Tick sug
 
   {
     const std::lock_guard lock(mutex_);
-    if (captures_.contains(transfer_id) || has_active_game_op_locked()) {
+    if (captures_.contains(transfer_id)) {
+      log_failure("begin_capture", transfer_id, "none", Errc::OutOfOrder, {"duplicate_tid"});
+      return fail(Errc::OutOfOrder);
+    }
+    if (has_active_game_op_locked()) {
+      log_failure("begin_capture", transfer_id, "none", Errc::OutOfOrder, {"busy"});
       return fail(Errc::OutOfOrder);
     }
     std::error_code ec;
     std::filesystem::create_directories(cfg_.save_dir, ec);
     if (ec) {
+      log_failure("begin_capture", transfer_id, "none", Errc::BadValue,
+                  {"create_dir_failed", "", static_cast<std::uint32_t>(ec.value())});
       return fail(Errc::BadValue);
     }
     remove_quietly(save_path);
@@ -584,9 +780,14 @@ Result<void> GameSaveProvider::begin_capture(std::uint64_t transfer_id, Tick sug
       .new_nonce = new_nonce,
   };
   if (const auto res = driver_.start_save(req); !res) {
+    log_failure("begin_capture", transfer_id, "saving", res.error(),
+                {with_driver_detail("start_save", driver_.last_error_detail(transfer_id)),
+                 file_name_of(save_path)});
     release_snapshot(transfer_id);
     return fail(res.error());
   }
+  say("resync provider: save requested tid=" + std::to_string(transfer_id) + " name=" + stem +
+      " start_tick=" + std::to_string(start_tick));
   return {};
 }
 
@@ -601,6 +802,7 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
+      log_failure("poll_capture", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
     stage = it->second.stage;
@@ -614,32 +816,46 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
     return std::optional<SaveMetadata>{ready_meta};
   }
   if (stage == CaptureStage::Failed) {
-    return fail(failed_err);
+    return fail(failed_err);  // already logged when the capture failed
   }
+
+  const auto mark_failed = [&](Errc err) {
+    const std::lock_guard lock(mutex_);
+    if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
+      it->second.stage = CaptureStage::Failed;
+      it->second.failure = err;
+      it->second.failed = true;
+    }
+  };
 
   if (stage == CaptureStage::Saving) {
     const auto op = driver_.poll_save(transfer_id);
     if (!op) {
-      const std::lock_guard lock(mutex_);
-      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
-        it->second.stage = CaptureStage::Failed;
-        it->second.failure = op.error();
-      }
+      log_failure("poll_capture", transfer_id, "saving", op.error(),
+                  {with_driver_detail("poll_save", driver_.last_error_detail(transfer_id)),
+                   file_name_of(snapshot->path)});
+      mark_failed(op.error());
       return fail(op.error());
     }
     if (*op == GameOpState::Pending) {
       return std::optional<SaveMetadata>{std::nullopt};
     }
     if (*op == GameOpState::Failed) {
-      const std::lock_guard lock(mutex_);
-      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
-        it->second.stage = CaptureStage::Failed;
-        it->second.failure = Errc::BadValue;
+      std::string detail = driver_.last_error_detail(transfer_id);
+      if (detail.empty()) {
+        detail = "lua_reported_failure";
       }
+      log_failure("poll_capture", transfer_id, "saving", Errc::BadValue,
+                  {std::move(detail), file_name_of(snapshot->path)});
+      mark_failed(Errc::BadValue);
       return fail(Errc::BadValue);
     }
 
+    const std::string file_state = describe_file(snapshot->path);
+    say("resync provider: save reported ok by Lua tid=" + std::to_string(transfer_id) + " " +
+        file_state);
     auto job = worker_->submit(snapshot->path, cfg_.max_save_bytes, snapshot);
+    say("resync provider: hash started tid=" + std::to_string(transfer_id) + " " + file_state);
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
@@ -653,15 +869,21 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
 
   if (stage == CaptureStage::Hashing) {
     if (hash_job == nullptr) {
+      log_failure("poll_capture", transfer_id, "hashing", Errc::BadValue, {"no_hash_job"});
+      mark_failed(Errc::BadValue);
       return fail(Errc::BadValue);
     }
     if (!hash_job->done.load(std::memory_order_acquire)) {
       return std::optional<SaveMetadata>{std::nullopt};
     }
     Result<HashedFile> hashed = fail(Errc::BadValue);
+    HashDiag diag;
+    std::int64_t elapsed_ms = 0;
     {
       const std::lock_guard rlock(hash_job->result_mutex);
       hashed = hash_job->result;
+      diag = hash_job->diag;
+      elapsed_ms = hash_job->elapsed_ms;
     }
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
@@ -669,8 +891,17 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
       return fail(Errc::NotFound);
     }
     if (!hashed) {
+      ResyncFailNote note(diag.what, file_name_of(snapshot->path));
+      if (diag.has_sizes) {
+        note.with_size(diag.declared, diag.read);
+      }
+      if (diag.os_error != 0) {
+        note.os_error = diag.os_error;
+      }
+      log_failure("poll_capture", transfer_id, "hashing", hashed.error(), note);
       it->second.stage = CaptureStage::Failed;
       it->second.failure = hashed.error();
+      it->second.failed = true;
       return fail(hashed.error());
     }
     it->second.meta = SaveMetadata{
@@ -679,9 +910,12 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
         .save_sha256 = hashed->sha256,
     };
     it->second.stage = CaptureStage::Ready;
+    say("resync provider: hash done tid=" + std::to_string(transfer_id) +
+        " size=" + std::to_string(hashed->size) + " ms=" + std::to_string(elapsed_ms));
     return std::optional<SaveMetadata>{it->second.meta};
   }
 
+  log_failure("poll_capture", transfer_id, stage_name(stage), Errc::OutOfOrder, {"bad_stage"});
   return fail(Errc::OutOfOrder);
 }
 
@@ -693,15 +927,26 @@ Result<void> GameSaveProvider::begin_host_load(std::uint64_t transfer_id, const 
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
+      log_failure("begin_host_load", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
-    if (it->second.stage != CaptureStage::Ready || it->second.meta != meta ||
-        has_active_game_op_locked()) {
+    const CaptureStage stage = it->second.stage;
+    const char* why = nullptr;
+    if (stage != CaptureStage::Ready) {
+      why = "bad_stage";
+    } else if (it->second.meta != meta) {
+      why = "meta_mismatch";
+    } else if (has_active_game_op_locked()) {
+      why = "busy";
+    }
+    if (why != nullptr) {
+      log_failure("begin_host_load", transfer_id, stage_name(stage), Errc::OutOfOrder, {why});
       return fail(Errc::OutOfOrder);
     }
     it->second.stage = CaptureStage::HostLoading;
     it->second.load_meta = meta;
     it->second.host_verify_job.reset();
+    it->second.verify_logged = false;
     req = LoadRequest{
         .transfer_id = transfer_id,
         .save_name = it->second.save_name,
@@ -719,6 +964,9 @@ Result<void> GameSaveProvider::begin_host_load(std::uint64_t transfer_id, const 
     cfg_.on_world_nonce(new_nonce);
   }
   if (const auto res = driver_.start_load(req); !res) {
+    log_failure("begin_host_load", transfer_id, "host_loading", res.error(),
+                {with_driver_detail("start_load", driver_.last_error_detail(transfer_id)),
+                 file_name_of(req.save_path)});
     const std::lock_guard lock(mutex_);
     if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
       if (res.error() == Errc::OutOfOrder) {
@@ -726,6 +974,7 @@ Result<void> GameSaveProvider::begin_host_load(std::uint64_t transfer_id, const 
       } else {
         it->second.stage = CaptureStage::Failed;
         it->second.failure = res.error();
+        it->second.failed = true;
       }
     }
     return fail(res.error());
@@ -745,9 +994,12 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
+      log_failure("poll_host_load", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
     if (it->second.load_meta != meta) {
+      log_failure("poll_host_load", transfer_id, stage_name(it->second.stage), Errc::BadValue,
+                  {"meta_mismatch"});
       return fail(Errc::BadValue);
     }
     stage = it->second.stage;
@@ -757,32 +1009,47 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
   }
 
   if (stage == CaptureStage::Failed) {
-    return fail(failed_err);
+    return fail(failed_err);  // already logged when the load failed
   }
+
+  const auto mark_failed = [&](Errc err) {
+    const std::lock_guard lock(mutex_);
+    if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
+      it->second.stage = CaptureStage::Failed;
+      it->second.failure = err;
+      it->second.failed = true;
+    }
+  };
 
   if (stage == CaptureStage::HostLoading) {
     const auto op = driver_.poll_load(transfer_id);
     if (!op) {
-      const std::lock_guard lock(mutex_);
-      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
-        it->second.stage = CaptureStage::Failed;
-        it->second.failure = op.error();
-      }
+      log_failure("poll_host_load", transfer_id, "host_loading", op.error(),
+                  {with_driver_detail("poll_load", driver_.last_error_detail(transfer_id)),
+                   file_name_of(snapshot->path)});
+      mark_failed(op.error());
       return fail(op.error());
     }
     if (*op == GameOpState::Pending) {
       return std::optional<Hash256>{std::nullopt};
     }
     if (*op == GameOpState::Failed) {
-      const std::lock_guard lock(mutex_);
-      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
-        it->second.stage = CaptureStage::Failed;
-        it->second.failure = Errc::BadValue;
+      std::string detail = driver_.last_error_detail(transfer_id);
+      if (detail.empty()) {
+        detail = "lua_reported_failure";
       }
+      log_failure("poll_host_load", transfer_id, "host_loading", Errc::BadValue,
+                  {std::move(detail), file_name_of(snapshot->path)});
+      mark_failed(Errc::BadValue);
       return fail(Errc::BadValue);
     }
 
+    const std::string file_state = describe_file(snapshot->path);
+    say("resync provider: host load reported ok by Lua tid=" + std::to_string(transfer_id) + " " +
+        file_state);
     auto job = worker_->submit(snapshot->path, cfg_.max_save_bytes, snapshot);
+    say("resync provider: host verify hash started tid=" + std::to_string(transfer_id) + " " +
+        file_state);
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
@@ -796,30 +1063,56 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
 
   if (stage == CaptureStage::HostVerifying) {
     if (verify_job == nullptr) {
+      log_failure("poll_host_load", transfer_id, "host_verifying", Errc::BadValue, {"no_hash_job"});
+      mark_failed(Errc::BadValue);
       return fail(Errc::BadValue);
     }
     if (!verify_job->done.load(std::memory_order_acquire)) {
       return std::optional<Hash256>{std::nullopt};
     }
     Result<HashedFile> hashed = fail(Errc::BadValue);
+    HashDiag diag;
+    std::int64_t elapsed_ms = 0;
     {
       const std::lock_guard rlock(verify_job->result_mutex);
       hashed = verify_job->result;
+      diag = verify_job->diag;
+      elapsed_ms = verify_job->elapsed_ms;
     }
     if (!hashed) {
-      const std::lock_guard lock(mutex_);
-      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
-        it->second.stage = CaptureStage::Failed;
-        it->second.failure = hashed.error();
+      ResyncFailNote note(diag.what, file_name_of(snapshot->path));
+      if (diag.has_sizes) {
+        note.with_size(diag.declared, diag.read);
       }
+      if (diag.os_error != 0) {
+        note.os_error = diag.os_error;
+      }
+      log_failure("poll_host_load", transfer_id, "host_verifying", hashed.error(), note);
+      mark_failed(hashed.error());
       return fail(hashed.error());
     }
     if (hashed->size != meta.uncompressed_bytes) {
+      log_failure("poll_host_load", transfer_id, "host_verifying", Errc::BadValue,
+                  ResyncFailNote("size_mismatch", file_name_of(snapshot->path))
+                      .with_size(meta.uncompressed_bytes, hashed->size));
       return fail(Errc::BadValue);
+    }
+    bool first_time = false;
+    {
+      const std::lock_guard lock(mutex_);
+      if (const auto it = captures_.find(transfer_id); it != captures_.end()) {
+        first_time = !it->second.verify_logged;
+        it->second.verify_logged = true;
+      }
+    }
+    if (first_time) {
+      say("resync provider: host verify hash done tid=" + std::to_string(transfer_id) +
+          " size=" + std::to_string(hashed->size) + " ms=" + std::to_string(elapsed_ms));
     }
     return std::optional<Hash256>{hashed->sha256};
   }
 
+  log_failure("poll_host_load", transfer_id, stage_name(stage), Errc::OutOfOrder, {"bad_stage"});
   return fail(Errc::OutOfOrder);
 }
 
@@ -830,17 +1123,23 @@ Result<std::unique_ptr<ISaveReader>> GameSaveProvider::open_reader(std::uint64_t
     const std::lock_guard lock(mutex_);
     const auto it = captures_.find(transfer_id);
     if (it == captures_.end()) {
+      log_failure("open_reader", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
     if (it->second.stage != CaptureStage::Ready) {
+      log_failure("open_reader", transfer_id, stage_name(it->second.stage), Errc::OutOfOrder,
+                  {"bad_stage"});
       return fail(Errc::OutOfOrder);
     }
     snapshot = it->second.snapshot;
     expected_bytes = it->second.meta.uncompressed_bytes;
   }
 
+  const std::filesystem::path path = snapshot->path;
   auto reader = std::make_unique<FileSaveReader>(std::move(snapshot), expected_bytes);
   if (!reader->open_ok()) {
+    log_failure("open_reader", transfer_id, "ready", Errc::NotFound,
+                {"open_failed", file_name_of(path), probe_open_for_read(path).os_error});
     return fail(Errc::NotFound);
   }
   return std::unique_ptr<ISaveReader>(std::move(reader));
@@ -866,7 +1165,15 @@ void GameSaveProvider::release_snapshot(std::uint64_t transfer_id) noexcept {
     removed->host_verify_job->cancelled.store(true, std::memory_order_release);
   }
   if (removed->snapshot != nullptr) {
-    removed->snapshot->delete_on_release.store(true, std::memory_order_release);
+    // resync_debug: keep the file unless the attempt finished successfully (host load verified).
+    const bool completed = removed->stage == CaptureStage::HostVerifying && removed->verify_logged;
+    if (cfg_.keep_snapshot_on_failure && !completed) {
+      say("resync provider: kept snapshot tid=" + std::to_string(transfer_id) +
+          " stage=" + stage_name(removed->stage) + " path=" +
+          sanitize_log_detail(file_name_of(removed->snapshot->path)) + " (resync_debug)");
+    } else {
+      removed->snapshot->delete_on_release.store(true, std::memory_order_release);
+    }
   }
 }
 
@@ -939,6 +1246,8 @@ Result<void> SaveBridgeChannel::start_save(const SaveRequest& req) {
       .state = GameOpState::Pending,
   };
   ++stats_.saves_started;
+  last_error_detail_.clear();
+  last_error_tid_ = 0;
   return {};
 }
 
@@ -983,6 +1292,8 @@ Result<void> SaveBridgeChannel::start_load(const LoadRequest& req) {
       .state = GameOpState::Pending,
   };
   ++stats_.loads_started;
+  last_error_detail_.clear();
+  last_error_tid_ = 0;
   return {};
 }
 
@@ -1208,7 +1519,11 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
             proof->update_count - expected > active_load_->max_update_count_ahead) {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
-          last_error_detail_ = "world_mismatch";
+          // No spaces: mf3_auto.ps1 reads detail= as one token.
+          last_error_detail_ = "world_mismatch:expected=" + std::to_string(expected) +
+                               ":got=" + std::to_string(proof->update_count) +
+                               ":max=" + std::to_string(active_load_->max_update_count_ahead);
+          last_error_tid_ = active_load_->transfer_id;
           return "ERR:world_mismatch";
         }
       }
@@ -1219,7 +1534,11 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
         if (diff > active_load_->max_update_count_ahead) {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
-          last_error_detail_ = "engine_world_mismatch";
+          last_error_detail_ =
+              "engine_world_mismatch:engine=" + std::to_string(*engine_update_count) +
+              ":got=" + std::to_string(proof->update_count) +
+              ":max=" + std::to_string(active_load_->max_update_count_ahead);
+          last_error_tid_ = active_load_->transfer_id;
           return "ERR:engine_world_mismatch";
         }
       }
@@ -1281,6 +1600,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
             active_save_->state = GameOpState::Failed;
             ++stats_.saves_failed;
             last_error_detail_.assign(detail);
+            last_error_tid_ = *tid;
           }
         }
         return "OK";
@@ -1297,6 +1617,7 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
           active_load_->state = GameOpState::Failed;
           ++stats_.loads_failed;
           last_error_detail_.assign(detail);
+          last_error_tid_ = *tid;
         }
         return "OK";
       }
@@ -1317,6 +1638,11 @@ SaveBridgeStats SaveBridgeChannel::stats() const noexcept {
 std::uint64_t SaveBridgeChannel::lua_generation() const noexcept {
   const std::lock_guard lock(mutex_);
   return lua_generation_;
+}
+
+std::string SaveBridgeChannel::last_error_detail(std::uint64_t transfer_id) const {
+  const std::lock_guard lock(mutex_);
+  return last_error_tid_ == transfer_id ? last_error_detail_ : std::string();
 }
 
 std::string SaveBridgeChannel::last_error_detail() const {

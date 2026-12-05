@@ -421,16 +421,21 @@ function Invoke-Gh {
     if (-not (Get-Command -Name 'gh' -ErrorAction SilentlyContinue)) {
         throw 'Brak GitHub CLI (gh) w PATH. Zainstaluj gh i wykonaj "gh auth login", albo użyj -From <folder|zip>.'
     }
+    # stdout i stderr osobno: gh potrafi pisać podpowiedzi ("hint:") na stderr, a wynik jest JSON-em
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    $errorFile = [System.IO.Path]::GetTempFileName()
     try {
-        $output = & gh @Arguments 2>&1
+        $output = & gh @Arguments 2>$errorFile
         $code = $LASTEXITCODE
+        $errorText = ''
+        if (Test-Path -LiteralPath $errorFile) { $errorText = [System.IO.File]::ReadAllText($errorFile) }
     } finally {
         $ErrorActionPreference = $previous
+        Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
     }
     $text = ($output | Out-String)
-    if ($code -ne 0) { throw "gh $($Arguments -join ' ') zakończone kodem ${code}: $text" }
+    if ($code -ne 0) { throw "gh $($Arguments -join ' ') zakończone kodem ${code}: $text$errorText" }
     return $text
 }
 

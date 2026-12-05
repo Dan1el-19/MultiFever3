@@ -1,6 +1,6 @@
 #pragma once
 
-// Synchronised autosave (docs/AUTOSAVE_DESIGN.md P1, D-76).
+// Synchronised autosave (docs/AUTOSAVE_DESIGN.md P1, D-84).
 //
 // Idea: every peer saves the SAME world at the SAME lockstep tick, in parallel, each to its
 // own file. The host decides (it owns the game's autosave timer that triggers the request);

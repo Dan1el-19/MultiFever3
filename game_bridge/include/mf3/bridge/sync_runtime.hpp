@@ -10,10 +10,13 @@
 // driver included, runs inside `pump` on ONE thread: the UI thread, the one Add must be
 // called from, because executing a command releases the original Add.
 //
-// Lifecycle: WaitingForWorld (until the GameTime counter is readable) -> Connecting (host:
-// waits for the client, join: connects) -> Running -> Stopped. Stopped is final: the gate
-// goes back to pass-through and every pending command is released into the game, so the
-// game goes on as single player.
+// Lifecycle: WaitingForWorld (until the GameTime counter is readable and, where there is an
+// update heartbeat, the world runs) -> Connecting (host: waits for the client, join:
+// connects) -> Running -> Stopped. In Stopped the gate is back in pass-through and every
+// pending command is released into the game (discarded when the world is gone), so the game
+// goes on as single player. One loaded world gets at most one session: Stopped lasts until
+// that world is gone and another one runs, then the lifecycle starts again. Without an
+// update heartbeat worlds cannot be told apart and Stopped is final.
 
 #include <atomic>
 #include <cstdint>
@@ -156,9 +159,17 @@ class SyncRuntime {
 
  private:
   [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
+  // Saves of this process that block the UI thread: local ones plus synchronised autosaves.
+  [[nodiscard]] std::uint64_t local_saves_total();
   [[nodiscard]] bool check_world_lifecycle(mf3::sync::TimeMs now);
+  [[nodiscard]] std::optional<WorldExitReason> observe_world(mf3::sync::TimeMs now,
+                                                             const WorldSnapshot& snap,
+                                                             bool resyncing);
+  void watch_for_next_world(mf3::sync::TimeMs now);
+  void rearm();
+  void install_control_handlers() noexcept;
   void set_state(RuntimeState next) noexcept;
-  void pump_world();
+  void pump_world(mf3::sync::TimeMs now);
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
   // Tells the Lua bridge whether builds go through (cmd.refuse, build_preview_refuse).
@@ -185,11 +196,14 @@ class SyncRuntime {
   mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
   WorldLifecycleMonitor world_monitor_;
+  WorldStartGate start_gate_;
+  std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
   std::unique_ptr<SaveChannelAutosaveWriter> autosave_writer_;
   std::unique_ptr<mf3::sync::AutosaveController> autosave_;
   FlightDumper* dumper_ = nullptr;
+  std::uint32_t session_number_ = 1;  // session in this process, 1-based; rearm() increments
   std::optional<mf3::core::Tick> next_flight_dump_;
   std::optional<mf3::core::Tick> last_tick_;
 
@@ -197,6 +211,7 @@ class SyncRuntime {
   std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};
   std::atomic<bool> in_resync_{false};
   bool in_pump_ = false;
+  bool world_gone_ = false;  // Stopped: the world of that session has been unloaded
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
   bool begun_ = false;

@@ -1,10 +1,13 @@
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,8 +49,13 @@ class ScriptedSaveDriver final : public IGameSaveDriver {
   int cancel_save_calls = 0;
   int cancel_load_calls = 0;
   std::vector<LoadRequest> loads;
+  std::string detail;
+  std::optional<Errc> start_save_error;
+
+  [[nodiscard]] std::string last_error_detail(std::uint64_t) const override { return detail; }
 
   Result<void> start_save(const SaveRequest& req) override {
+    if (start_save_error) return fail(*start_save_error);
     if (write_save_on_start) {
       std::ofstream out(req.save_path, std::ios::binary | std::ios::trunc);
       if (!save_bytes.empty()) {
@@ -415,7 +423,7 @@ TEST_CASE(
   CHECK(ch.handle_ipc("resync.hello") == "OK:2:CONFIRM:10:" + n10 + ":mf3_resync_1_10");
   CHECK(ch.handle_ipc("resync.loaded:10:" + n10 + ":2:0:100:100") == "ERR:world_mismatch");
   CHECK(*ch.poll_load(10) == GameOpState::Failed);
-  CHECK(ch.last_error_detail() == "world_mismatch");
+  CHECK(ch.last_error_detail() == "world_mismatch:expected=5000:got=100:max=10");
 
   // Case 2: Lua claims update_count=5000 but C++ engine counter says 9999 -> engine_world_mismatch.
   engine_counter = 9999;
@@ -432,7 +440,7 @@ TEST_CASE(
   CHECK(ch.handle_ipc("resync.hello") == "OK:3:CONFIRM:11:" + n11 + ":mf3_resync_1_11");
   CHECK(ch.handle_ipc("resync.loaded:11:" + n11 + ":3:0:5000:5000") == "ERR:engine_world_mismatch");
   CHECK(*ch.poll_load(11) == GameOpState::Failed);
-  CHECK(ch.last_error_detail() == "engine_world_mismatch");
+  CHECK(ch.last_error_detail() == "engine_world_mismatch:engine=9999:got=5000:max=50");
 
   // Case 3: Lua-side load failure (e.g. save_not_found) still reports cleanly via resync.done.
   REQUIRE(ch.start_load(LoadRequest{.transfer_id = 12,
@@ -569,4 +577,359 @@ TEST_CASE("SaveBridgeChannel and GameSaveProvider never overwrite an in-progress
   CHECK(drv.handle_ipc("resync.loaded:10:" + n10 + ":2:0:8800:8805") == "OK");
   CHECK(wait_host_load(provider, 10, meta10) == meta10.save_sha256);
   provider.release_snapshot(10);
+}
+
+// ---- Diagnostics: one log line per failure (docs/SAVE_PROVIDER.md, "Diagnostyka") --------------
+
+namespace {
+
+struct LogSink {
+  std::vector<std::string> lines;
+  [[nodiscard]] std::function<void(std::string_view)> fn() {
+    return [this](std::string_view l) { lines.emplace_back(l); };
+  }
+  [[nodiscard]] std::string find(std::string_view part) const {
+    for (const auto& l : lines) {
+      if (l.find(part) != std::string::npos) return l;
+    }
+    return {};
+  }
+  [[nodiscard]] bool has_all(std::initializer_list<std::string_view> parts) const {
+    for (const auto& l : lines) {
+      bool all = true;
+      for (const auto p : parts) all = all && l.find(p) != std::string::npos;
+      if (all) return true;
+    }
+    return false;
+  }
+  [[nodiscard]] std::string dump() const {
+    std::string out;
+    for (const auto& l : lines) out += l + "\n";
+    return out;
+  }
+};
+
+Result<std::optional<SaveMetadata>> poll_capture_until_done(GameSaveProvider& provider,
+                                                            std::uint64_t tid) {
+  for (int i = 0; i < 400; ++i) {
+    auto res = provider.poll_capture(tid);
+    if (!res || res->has_value()) return res;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return fail(Errc::Closed);
+}
+
+}  // namespace
+
+TEST_CASE("provider logs a failed save with the detail Lua reported",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_save");
+  PortableSha256 sha;
+  SaveBridgeChannel ch;
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 77;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, ch, cfg);
+
+  REQUIRE(provider.begin_capture(3, 10, 5).has_value());
+  CHECK(sink.has_all({"resync provider: save requested", "tid=3", "name=mf3_resync_77_3"}));
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:3:mf3_resync_77_3");
+  CHECK(ch.handle_ipc("resync.done:3:save:err:disk_full") == "OK");
+
+  const auto res = provider.poll_capture(3);
+  REQUIRE_FALSE(res.has_value());
+  const std::string line = sink.find("poll_capture FAILED");
+  INFO(sink.dump());
+  CHECK(line ==
+        "resync provider: poll_capture FAILED tid=3 stage=saving err=bad_value "
+        "detail=disk_full path=mf3_resync_77_3.sav");
+  // Polling a failed capture again does not repeat the line.
+  static_cast<void>(provider.poll_capture(3));
+  CHECK(std::count_if(sink.lines.begin(), sink.lines.end(), [](const std::string& l) {
+          return l.find("FAILED") != std::string::npos;
+        }) == 1);
+}
+
+TEST_CASE("provider logs progress lines once per capture", "[bridge][save_provider][diag]") {
+  TempDir dir("diag_progress");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.assign(3000, 0x42);
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  const SaveMetadata meta = wait_capture(provider, 1);
+  CHECK(meta.uncompressed_bytes == 3000);
+  INFO(sink.dump());
+  CHECK(sink.has_all({"resync provider: save requested", "tid=1"}));
+  CHECK(
+      sink.has_all({"resync provider: save reported ok by Lua", "tid=1", "exists=1", "size=3000"}));
+  CHECK(sink.has_all({"resync provider: hash started", "tid=1", "exists=1", "size=3000"}));
+  CHECK(sink.has_all({"resync provider: hash done", "tid=1", "size=3000", "ms="}));
+  for (const char* what : {"save requested", "save reported ok", "hash started", "hash done"}) {
+    CHECK(std::count_if(sink.lines.begin(), sink.lines.end(), [what](const std::string& l) {
+            return l.find(what) != std::string::npos;
+          }) == 1);
+  }
+}
+
+TEST_CASE("provider logs a save file that is missing when hashing starts",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_missing");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.write_save_on_start = false;
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  const auto res = poll_capture_until_done(provider, 1);
+  REQUIRE_FALSE(res.has_value());
+  CHECK(res.error() == Errc::NotFound);
+  INFO(sink.dump());
+  CHECK(sink.has_all({"resync provider: save reported ok by Lua", "exists=0"}));
+  CHECK(sink.has_all({"resync provider: poll_capture FAILED tid=1 stage=hashing err=not_found",
+                      "detail=file_missing", "path=mf3_resync_9_1.sav"}));
+}
+
+TEST_CASE("provider logs declared and read sizes when the save is too large",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_large");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.assign(5000, 1);
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.max_save_bytes = 1000;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  const auto res = poll_capture_until_done(provider, 1);
+  REQUIRE_FALSE(res.has_value());
+  INFO(sink.dump());
+  CHECK(sink.has_all({"poll_capture FAILED tid=1 stage=hashing err=too_large", "detail=too_large",
+                      "path=mf3_resync_9_1.sav", "size=5000/0"}));
+}
+
+TEST_CASE("provider logs begin_capture failures", "[bridge][save_provider][diag]") {
+  TempDir dir("diag_begin");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  drv.start_save_error = Errc::OutOfOrder;
+  REQUIRE_FALSE(provider.begin_capture(1, 5, 5).has_value());
+  CHECK(sink.has_all({"resync provider: begin_capture FAILED tid=1 stage=saving err=out_of_order",
+                      "detail=start_save"}));
+  drv.start_save_error.reset();
+
+  REQUIRE_FALSE(provider.begin_capture(0, 5, 5).has_value());
+  CHECK(sink.has_all({"begin_capture FAILED tid=0 stage=none err=bad_value", "detail=bad_args"}));
+
+  REQUIRE(provider.begin_capture(2, 5, 5).has_value());
+  REQUIRE_FALSE(provider.begin_capture(3, 5, 5).has_value());
+  CHECK(sink.has_all({"begin_capture FAILED tid=3 stage=none err=out_of_order", "detail=busy"}));
+}
+
+TEST_CASE("provider logs host load failures", "[bridge][save_provider][diag]") {
+  TempDir dir("diag_host");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.assign(100, 3);
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  const SaveMetadata meta = wait_capture(provider, 1);
+
+  SaveMetadata wrong = meta;
+  wrong.uncompressed_bytes += 1;
+  REQUIRE_FALSE(provider.begin_host_load(1, wrong, 5).has_value());
+  CHECK(sink.has_all(
+      {"begin_host_load FAILED tid=1 stage=ready err=out_of_order", "detail=meta_mismatch"}));
+  REQUIRE_FALSE(provider.begin_host_load(77, meta, 5).has_value());
+  CHECK(sink.has_all({"begin_host_load FAILED tid=77 stage=none err=not_found"}));
+
+  drv.load_state = GameOpState::Failed;
+  drv.detail = "world_mismatch";
+  REQUIRE(provider.begin_host_load(1, meta, 5).has_value());
+  const auto res = provider.poll_host_load(1, meta);
+  REQUIRE_FALSE(res.has_value());
+  CHECK(sink.has_all(
+      {"poll_host_load FAILED tid=1 stage=host_loading err=bad_value", "detail=world_mismatch"}));
+}
+
+TEST_CASE("provider logs open_reader failures with the OS error", "[bridge][save_provider][diag]") {
+  TempDir dir("diag_reader");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.assign(100, 3);
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, drv, cfg);
+
+  REQUIRE_FALSE(provider.open_reader(5).has_value());
+  CHECK(sink.has_all({"open_reader FAILED tid=5 stage=none err=not_found"}));
+
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  static_cast<void>(wait_capture(provider, 1));
+  std::filesystem::remove(dir.path / "mf3_resync_9_1.sav");
+  REQUIRE_FALSE(provider.open_reader(1).has_value());
+  INFO(sink.dump());
+  CHECK(sink.has_all({"open_reader FAILED tid=1 stage=ready err=not_found", "detail=open_failed",
+                      "path=mf3_resync_9_1.sav", "win32=2"}));
+}
+
+TEST_CASE("probe_open_for_read reports the OS error code", "[bridge][save_provider][diag]") {
+  TempDir dir("diag_probe");
+  const auto missing = probe_open_for_read(dir.path / "nope.sav");
+  CHECK_FALSE(missing.ok);
+  CHECK(missing.os_error == 2);
+  {
+    std::ofstream out(dir.path / "yes.sav", std::ios::binary);
+    out << "x";
+  }
+  const auto present = probe_open_for_read(dir.path / "yes.sav");
+  CHECK(present.ok);
+  CHECK(present.os_error == 0);
+  CHECK(describe_file(dir.path / "yes.sav") == "exists=1 size=1");
+  CHECK(describe_file(dir.path / "nope.sav") == "exists=0");
+}
+
+TEST_CASE("sanitize_log_detail strips control characters and caps the length",
+          "[bridge][save_provider][diag]") {
+  CHECK(sanitize_log_detail("a b\r\nc\x01:d") == "a_b__c_:d");
+  CHECK(sanitize_log_detail(std::string(500, 'x')).size() == 200);
+  CHECK(sanitize_log_detail("").empty());
+}
+
+TEST_CASE("resync_debug keeps the failed save on disk, the default removes it",
+          "[bridge][save_provider][diag]") {
+  for (const bool keep : {false, true}) {
+    TempDir dir("diag_keep");
+    PortableSha256 sha;
+    ScriptedSaveDriver drv;
+    drv.save_bytes.assign(100, 3);
+    drv.save_state = GameOpState::Failed;
+    drv.detail = "boom";
+    LogSink sink;
+    SaveProviderConfig cfg;
+    cfg.save_dir = dir.path;
+    cfg.process_id = 9;
+    cfg.keep_snapshot_on_failure = keep;
+    cfg.log = sink.fn();
+    GameSaveProvider provider(sha, drv, cfg);
+
+    REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+    REQUIRE_FALSE(provider.poll_capture(1).has_value());
+    const auto path = dir.path / "mf3_resync_9_1.sav";
+    REQUIRE(std::filesystem::exists(path));
+    provider.release_snapshot(1);
+    CHECK(std::filesystem::exists(path) == keep);
+    CHECK(sink.has_all({"resync provider: kept snapshot"}) == keep);
+  }
+}
+
+TEST_CASE("resync_debug keeps a Ready snapshot released without a finished host load",
+          "[bridge][save_provider][diag]") {
+  for (const bool keep : {false, true}) {
+    TempDir dir("diag_keep_ready");
+    PortableSha256 sha;
+    ScriptedSaveDriver drv;
+    drv.save_bytes.assign(100, 3);
+    LogSink sink;
+    SaveProviderConfig cfg;
+    cfg.save_dir = dir.path;
+    cfg.process_id = 9;
+    cfg.keep_snapshot_on_failure = keep;
+    cfg.log = sink.fn();
+    GameSaveProvider provider(sha, drv, cfg);
+    REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+    static_cast<void>(wait_capture(provider, 1));
+    // Transfer loop failed (e.g. open_reader / compressor) -> net releases the snapshot.
+    provider.release_snapshot(1);
+    CHECK(std::filesystem::exists(dir.path / "mf3_resync_9_1.sav") == keep);
+    CHECK(sink.has_all({"resync provider: kept snapshot", "stage=ready"}) == keep);
+  }
+}
+
+TEST_CASE("resync_debug still removes a snapshot that was used successfully",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_keep_ok");
+  PortableSha256 sha;
+  ScriptedSaveDriver drv;
+  drv.save_bytes.assign(100, 3);
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.keep_snapshot_on_failure = true;
+  GameSaveProvider provider(sha, drv, cfg);
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  const SaveMetadata meta = wait_capture(provider, 1);
+  REQUIRE(provider.begin_host_load(1, meta, 5).has_value());
+  static_cast<void>(wait_host_load(provider, 1, meta));
+  provider.release_snapshot(1);
+  CHECK_FALSE(std::filesystem::exists(dir.path / "mf3_resync_9_1.sav"));
+}
+
+TEST_CASE("a failure line only carries the detail of its own transfer",
+          "[bridge][save_provider][diag]") {
+  TempDir dir("diag_stale");
+  PortableSha256 sha;
+  SaveBridgeChannel ch;
+  LogSink sink;
+  SaveProviderConfig cfg;
+  cfg.save_dir = dir.path;
+  cfg.process_id = 9;
+  cfg.log = sink.fn();
+  GameSaveProvider provider(sha, ch, cfg);
+
+  // Transfer 1 fails with a Lua detail.
+  REQUIRE(provider.begin_capture(1, 5, 5).has_value());
+  CHECK(ch.handle_ipc("resync.hello") == "OK:1");
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:1:mf3_resync_9_1");
+  CHECK(ch.handle_ipc("resync.done:1:save:err:old_problem") == "OK");
+  REQUIRE_FALSE(provider.poll_capture(1).has_value());
+  provider.release_snapshot(1);
+
+  // Transfer 2 fails without any Lua detail (the file never appears): no stale detail.
+  REQUIRE(provider.begin_capture(2, 5, 5).has_value());
+  CHECK(ch.handle_ipc("resync.poll:1") == "SAVE:2:mf3_resync_9_2");
+  CHECK(ch.handle_ipc("resync.done:2:save:err") == "OK");
+  REQUIRE_FALSE(provider.poll_capture(2).has_value());
+  CHECK(sink.has_all({"poll_capture FAILED tid=2", "detail=lua_reported_failure"}));
+  CHECK(ch.last_error_detail(2).empty());
+  CHECK(ch.last_error_detail(99).empty());
+  for (const auto& l : sink.lines) {
+    if (l.find("tid=2") != std::string::npos) {
+      CHECK(l.find("old_problem") == std::string::npos);
+    }
+  }
 }

@@ -6,6 +6,8 @@ Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **St
 
 **Testy w grze 2026-12-05 (`docs/testing/wyniki_2026-12-05.md`; zastępuje zdania „w grze nie sprawdzono” i „nieuruchomione” poniżej, tam gdzie ich dotyczy):** na czystym `d064b6d` sesja pada w trakcie wczytywania świata, więc testy sesji nie przechodzą. Z poprawkami z gałęzi `fix/pr37-stack-2026-12-04`, scalonymi do `fix/pr37-port-2026-12-05` (PR 50, draft, nie scalać w tej postaci): resync, wymuszony desync, wyjście do menu, A3 i handshake PASS; **pauza dłuższa niż ok. 3 s zamyka sesję** ([HIPOTEZA] regresja z PR 26) i **autozapis na dwóch instancjach jednego PC kończy się awarią obu gier**. Budowa (typ 52) i droga u drugiego gracza niesprawdzone.
 
+**Port poprawek z PR 50 na gałąź PR 37 (PR `claude/port-pr50-to-pr37`, 2026-12-05):** start sesji po wczytaniu świata i nowa sesja po zmianie świata (`WorldStartGate`, D-85; scenariusze `X_menu_*`), diagnostyka przerwania resyncu i `resync_debug=1` zachowujące `.sav` (D-90), czarna skrzynka per sesja `flight_<pid>_s<N>` (D-90), callback `app.saveGame` z 3 argumentami (D-87), dowód stanu zapisu `updateCount` sprzed zapisu i szczegóły `world_mismatch` (D-89), `mf3_auto` (segmenty `MF3AUTO`/`MF3RESYNC`/`MF3BRIDGE` zbierane w trakcie gry, klasyfikacja awarii, dowody `plik:linia`, punkty `L.*`, SKIP przy braku moda, mody mostka z `mf3_codec` przez `include`, D-86 i D-91), `Invoke-Gh` w `mf3_dev.ps1`, scenariusze ręcznego B3 (`X_B3_*`). **Nie przeniesiono:** linii z PR 26 (`world_entity=-1`, najpewniej psuje pauzę; `command_log.cpp` bez zmian), wspólnego `commands.log` (sprzeczny z D-52: zostają `commands_<pid>.log`) i `X_autosave.json` (kasuje autozapisy gracza; zastąpi go poprawione `B_autosave` z PR 49). Łączenie z istniejącym kodem PR 37: `mf3_auto` bierze zdarzenia sterownika ze `stdout.txt`, z przechwytu w trakcie gry i z `bridge.log` (`auto.log:`, D-78); próg `local_saves` monitora świata liczy też zapisy autozapisu P1 (`local_saves_total`). Weryfikacja: ctest 450/450 (clang, Linux), `check_docs.py`; Pester i kompilacja MSVC/mingw tylko w CI; **w grze nie sprawdzono**. Numeracja decyzji: D-85, D-86, D-87, D-89, D-90, D-91 (mapowanie: sekcja 6 pliku PROGRESS.md z PR 52).
+
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 3 (stos PR), 4 (co robić), 6 (zasady pracy).
 
 ## 1. Cel i postęp
@@ -96,7 +98,9 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 
 ## 5. Znane pułapki i fakty, które łatwo przeoczyć
 
-- **[GRA 2026-12-05] Pauza zamyka sesję** (`counter_unreadable_timeout`), join zostaje w pauzie bez sesji. [HIPOTEZA] przyczyna: z linią PR 26 (`other_engine && same_game_time` → `world_entity=-1`) licznik znika w pauzie i monitor świata zamyka sesję.
+- **Przy wczytywaniu świata gra woła `Update` raz i milknie** (11 s przy pierwszym wczytaniu), a licznik świata jest czytelny także w trakcie ładowania i w menu **[GRA]**. Gotowości świata nie wolno wnioskować z samego licznika (D-85).
+- **Gra sama wysyła producentowi log „nienormalnego zakończenia”**, gdy druga instancja zobaczy plik blokady pierwszej **[GRA]**; stąd też fałszywy `G.crashdump` w testach B.
+- **[GRA 2026-12-05] Pauza zamyka sesję** (`counter_unreadable_timeout`), join zostaje w pauzie bez sesji (build z PR 50, czyli z PR 26). [HIPOTEZA] przyczyna: linia PR 26 (`other_engine && same_game_time` → `world_entity=-1`) sprawia, że licznik znika w pauzie, a monitor świata zamyka sesję. **Ta linia nie jest na tej gałęzi** (przeniesiono poprawki z PR 50 bez PR 26); czy pauza działa bez niej, rozstrzygnie test w grze (kolejka zadań, punkt 2).
 - **[GRA 2026-12-05] Autozapis gry co 1 min** przy limicie 10 usuwa rotacją starsze autozapisy gracza; przed testem przenieść je do kopii. Dwie instancje na jednym PC piszą te same pliki `mf3_autosave_*`, co kończy się awarią gry.
 - **[GRA 2026-12-05] `mod/mf3_bridge` nie zawiera `mf3_codec`**; bez kopii do `content/mf3_codec` strona Lua nie ładuje się.
 
@@ -127,7 +131,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 
 - `C:\Users\Daniel\mf3_re\`: surowe logi, sondy, wyniki RE (m.in. `modset\`, `ui_probe\`, `sync_stage_a\`, `Sonda*.sav`). **Tych plików nie ma w repo**; fakty z nich są streszczone w `docs/`. Wyniki spike'a: `docs/spike_40444.md`.
 - Ghidra 12.2 + JDK 25 (analiza zawsze na KOPII exe, tylko odczyt).
-- W grze zainstalowane: stary artefakt PR 14 (`version.dll` + `mf3_bridge.dll`) i mod `mf3_ui_probe` (jego kodu nie ma w repo ani w plikach projektu; prawdopodobnie leży w `C:\Users\Daniel\mf3_re\ui_probe`, nie sprawdzono). Mod `mf3_spike` (sonda Lua) jest w `docs/testing/mods/mf3_spike`: na czas testów `sync` wyłączaj go w grze.
+- W grze (stan 2026-12-04): bez `version.dll` i `mf3_bridge.dll`; w folderze modów mod `mf3_ui_probe` (jego kodu nie ma w repo ani w plikach projektu; prawdopodobnie leży w `C:\Users\Daniel\mf3_re\ui_probe`, nie sprawdzono). Mod `mf3_spike` (sonda Lua) jest w `docs/testing/mods/mf3_spike`: na czas testów `sync` wyłączaj go w grze.
 - Dane o platformie testowej: 1 PC AMD, 32 GB RAM; dwie instancje gry zmieściły się w pamięci (`docs/re_notes/sync_spike_40444.md` §4).
 
 ## 8. Mapa dokumentów
@@ -151,6 +155,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
 | Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (opis mechanizmów; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3/SwiftFever nie) |
 | MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
+| Cykl życia sesji `sync` a wczytywanie świata, wyniki testów PR 37, otwarte przerwanie resyncu (D-85) | `docs/re_notes/session_lifecycle_40444.md` |
 | Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md`, test: `docs/testing/autosave_p1.md` |
 | Plan scalenia stosu PR do `main` (kolejność, konflikty, zmiana baz, testy przed merge) | `docs/MERGE_PLAN.md` |
 | Kontrola spójności dokumentów (odnośniki, `ENTRY.md`, D-xx; job CI `docs`) | `tools/check_docs.py`, wyjątki: `tools/check_docs_allow.txt` |

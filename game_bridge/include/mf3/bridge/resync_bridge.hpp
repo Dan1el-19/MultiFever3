@@ -31,9 +31,11 @@ namespace mf3::bridge {
 // Activates (or reuses) the shared os.getenv IPC MidHook via os_hooks, registers the "resync."
 // route, and constructs the production GameSaveProvider backed by BcryptSha256. If
 // `save_dir_override` is empty, defaults to %APPDATA%\Transport Fever 3\save.
+// `keep_snapshot_on_failure` (config `resync_debug=1`): a failed capture leaves its .sav on disk.
 [[nodiscard]] core::Result<CallSites> activate_resync_bridge(
     std::span<std::byte> image, LogFn log, const BuildFingerprint& expected_build = kBuild40444,
-    const std::filesystem::path& save_dir_override = {}) noexcept;
+    const std::filesystem::path& save_dir_override = {},
+    bool keep_snapshot_on_failure = false) noexcept;
 
 // Unregisters the "resync." route, releases the shared os.getenv IPC hook if no other routes
 // remain, and resets active pointers (for tests; the game never calls it).
