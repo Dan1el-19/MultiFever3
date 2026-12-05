@@ -28,7 +28,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | Pause 10 s and 30 s on PR 37 head `bc88253` (no PR 26 line) | works | [GRA] 2026-12-05 evening (comment on PR 37) |
 | Second world load in the same process: host hangs (`loadGame` never `ready`, then `0xc0000005`); first load on the join: `GetComponentDataIndex` assertion in 2 of 5 launches | **broken** on `bc88253`; fix in D-92 (getter only at the entry of the script update), **not yet run in the game** | [GRA] 2026-12-05 evening; cause [HYPOTHESIS], see `docs/re_notes/command_layer_40444.md` section 6 |
 | Autosave P1 on two instances of one PC: both games crash ~3.5 min after the save; `saved` is logged despite the write error | **broken** | [GRA] 2026-12-05 |
-| `mod/mf3_bridge` without `mf3_codec` (mod fails to load after a plain install) | **bug** | [GRA] 2026-12-05 |
+| `mod/mf3_bridge` without `mf3_codec` (mod fails to load after a plain install) | **bug**; fixed in the installer (`mf3_include.json`, task 3), not yet run in the game | [GRA] 2026-12-05 |
 | `mf3_dev.ps1 install -Pr N` (JSON parsing of `gh` output) | **bug** (fixed by `Invoke-Gh` in PR 53) | [GRA] 2026-12-05 |
 | Build (type 52) and a road built by the other player | **broken**: `encode_failed type=52` in both directions, nothing staged (`staged=0`); cause not yet identified; capture entry point and diagnostics reworked (D-95), not yet re-run in the game | [GRA] 2026-12-05 evening (comment 7446911120 on PR 37, head `bc88253`) |
 | Session UI (`mod/mf3_ui_1`): the log says the window opens, appearance not inspected | unverified | stdout, 2026-12-05 |
@@ -74,7 +74,7 @@ Each development task is a separate thread and a separate branch from the curren
 | 0 | Merge PRs 47, 51, 48 into the PR 37 branch | | done |
 | 1 | Port the PR 50 fixes (session start after world load, session cycle on world change, `app.saveGame` callback, `Invoke-Gh`, resync diagnostics, per-session flight record, `mf3_auto` capture) without the PR 26 line, renumber decisions | 0 | done (PR 53); not yet run in the game |
 | 2 | Getter only at the entry of the script update, safe on a second world load, no pause regression (D-92), with a unit test (`tests/bridge/test_command_log.cpp`, CI Windows); in-game plan: `docs/testing/second_world_load.md` | 1 | done (PR 56, CI green); not run in the game |
-| 3 | Ship `mf3_codec` inside the mod on every install (`mf3_dev.ps1 install`), with a Pester test | 1 | next |
+| 3 | Ship `mf3_codec` inside the mod on every install (`mf3_dev.ps1 install`), with a Pester test (`mod/mf3_bridge/mf3_include.json`, `New-Mf3StagedMod` in `mf3_dev.ps1`) | 1 | done (PR open against the PR 37 branch; in-game check pending) |
 | 4 | Autosave: instance-specific file name for single-PC tests, no `saved` on write error, check whether the game requests further autosaves after a dropped command | 1 | next |
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | queued |
 | 6 | Re-test in the game: `B_session`, autosave, manual B3 (both `stage_match` modes); then Lua time (`mf3_ostime`, `reseed=1`), N1 (active mod list and save path), UI part C | 1-5 | owner, one local session |
