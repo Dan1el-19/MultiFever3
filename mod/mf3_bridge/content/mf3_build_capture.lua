@@ -33,6 +33,81 @@ local function list_nonempty(v)
   return ok and type(n) == "number" and n > 0
 end
 
+-- Bounded description of a proposal's shape for the diagnostic log (which members exist, their
+-- types and list lengths). Reads only named members through pcall, never indexes maps (indexing a
+-- native map inserts the key). Never throws.
+local function kind_of(v)
+  local t = type(v)
+  if t == "table" or t == "userdata" then
+    local ok, n = pcall(function() return #v end)
+    if ok and type(n) == "number" then return t .. "#" .. tostring(n) end
+  end
+  return t
+end
+
+local function members_of(obj, names)
+  local parts = {}
+  for i = 1, #names do
+    local v = safe_get(obj, names[i])
+    if v ~= nil then parts[#parts + 1] = names[i] .. "=" .. kind_of(v) end
+  end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local PROPOSAL_MEMBERS = { "toAdd", "toRemove", "constructionsToAdd", "constructionsToRemove",
+  "proposal", "streetProposal", "terrain", "old2new" }
+local STREET_MEMBERS = { "addedNodes", "addedSegments", "removedNodes", "removedSegments",
+  "nodesToAdd", "edgesToAdd", "nodesToRemove", "edgesToRemove", "edgeObjectsToAdd",
+  "edgeObjectsToRemove", "nodeConfigsToAdd", "nodeConfigsToRemove", "frozenNodes" }
+local NODE_MEMBERS = { "entity", "comp", "position" }
+local SEGMENT_MEMBERS = { "entity", "comp", "streetEdge", "trackEdge", "playerOwned",
+  "node0", "node1", "tangent0", "tangent1", "type", "typeIndex", "streetType", "trackType",
+  "objects" }
+
+local function first_item(list)
+  if list == nil then return nil end
+  local ok, v = pcall(function() return list[1] end)
+  if ok then return v end
+  return nil
+end
+
+local function describe_proposal(p)
+  local ok, out = pcall(function()
+    local parts = { "p=" .. kind_of(p) .. members_of(p, PROPOSAL_MEMBERS) }
+    local st = safe_get(p, "streetProposal") or safe_get(p, "proposal")
+    if st ~= nil then
+      parts[#parts + 1] = "street=" .. members_of(st, STREET_MEMBERS)
+      local n1 = first_item(safe_get(st, "addedNodes") or safe_get(st, "nodesToAdd"))
+      if n1 ~= nil then
+        local c = safe_get(n1, "comp")
+        parts[#parts + 1] = "node1=" .. members_of(n1, NODE_MEMBERS) ..
+          (c ~= nil and ("comp" .. members_of(c, NODE_MEMBERS)) or "")
+      end
+      local s1 = first_item(safe_get(st, "addedSegments") or safe_get(st, "edgesToAdd"))
+      if s1 ~= nil then
+        local c = safe_get(s1, "comp")
+        parts[#parts + 1] = "seg1=" .. members_of(s1, SEGMENT_MEMBERS) ..
+          (c ~= nil and ("comp" .. members_of(c, SEGMENT_MEMBERS)) or "")
+      end
+    end
+    return table.concat(parts, " ")
+  end)
+  if ok then return out end
+  return "describe_failed:" .. tostring(out)
+end
+
+local function describe_param(param)
+  local ok, out = pcall(function()
+    if type(param) ~= "table" then return "param=" .. kind_of(param) end
+    return "param=" .. kind_of(param) .. " [1]=" .. kind_of(param[1]) .. " [2]=" .. kind_of(param[2]) ..
+      " .proposal=" .. kind_of(param.proposal)
+  end)
+  if ok then return out end
+  return "param=describe_failed"
+end
+
+M.describe_proposal = describe_proposal
+
 local function has_proposal_content(p)
   if type(p) ~= "table" and type(p) ~= "userdata" then return false end
   if list_nonempty(safe_get(p, "constructionsToAdd")) or
@@ -85,6 +160,19 @@ function M.new(deps)
   local codec = assert(deps.codec, "brak deps.codec")
   local native = assert(deps.native, "brak deps.native")
   local log_fn = deps.log or function(_) end
+  -- Diagnostic sink (stdout and the bridge log of this process). Each distinct event / result is
+  -- written once, at most MAX_DIAG lines per process: the log must show what the tools send without
+  -- being flooded by the mouse-move previews.
+  local diag_fn = deps.diag or log_fn
+  local diag_seen = {}
+  local diag_count = 0
+  local MAX_DIAG = 40
+  local function diag_once(key, text)
+    if diag_seen[key] or diag_count >= MAX_DIAG then return end
+    diag_seen[key] = true
+    diag_count = diag_count + 1
+    pcall(diag_fn, "MF3BRIDGE build capture: " .. text)
+  end
   local clock = deps.clock or os_clock
   local slow_threshold_s = deps.slow_threshold_s or 0.008
   local slow_cooldown_s = deps.slow_cooldown_s or 1.0
@@ -107,6 +195,8 @@ function M.new(deps)
       encode_errors = 0,
       refused_unsupported = 0,
       refused_resync = 0,
+      events = 0,
+      builder_events = 0,
     },
     last_staged = nil,
   }
@@ -189,10 +279,35 @@ function M.new(deps)
     return nil
   end
 
+  local handle_event_inner
+
   function self.handle_event(id, name, param)
     if type(name) ~= "string" then
       return false, "ignored"
     end
+    self.stats.events = self.stats.events + 1
+    local is_builder = name:find("^builder%.") ~= nil
+    if is_builder then
+      self.stats.builder_events = self.stats.builder_events + 1
+      diag_once("ev:" .. tostring(id) .. "/" .. name,
+        "first event id=" .. tostring(id) .. " name=" .. name .. " " .. describe_param(param))
+    end
+    local ok, err, veto = handle_event_inner(id, name, param)
+    if is_builder and name ~= "builder.proposalApply" then
+      local reason = ok and "staged" or tostring(err)
+      -- the shape is dumped with the first occurrence of each outcome, so a skipped proposal
+      -- (empty, encode error, ...) shows what the game actually handed over
+      local key = "res:" .. name .. "/" .. reason
+      if not diag_seen[key] and diag_count < MAX_DIAG then
+        local prop = type(param) == "table" and (param[1] or param.proposal) or nil
+        diag_once(key, "result id=" .. tostring(id) .. " name=" .. name .. " -> " .. reason ..
+          (prop ~= nil and (" " .. describe_proposal(prop)) or ""))
+      end
+    end
+    return ok, err, veto
+  end
+
+  handle_event_inner = function(id, name, param)
     local tool_id = tostring(id or "default")
 
     if name == "builder.proposalPrepareForApply" then
