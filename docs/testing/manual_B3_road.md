@@ -22,7 +22,7 @@ Budowy (typ 52, `WorldBuildProposal`, PR 33) nie da się oskryptować: wymaga kl
 Logi: `%APPDATA%\Transport Fever 3\mf3\` (`bridge.log`, `commands.log`; wiersze rozróżnia `pid=`; od D-85 piszą obie instancje) i `mf3_dev.ps1 collect` (rozdziela po `pid-<PID>\`).
 
 - `bridge.log` hosta, **pomyślny** przebieg: brak linii `sync: command suppressed and not sent: ... type=52` oraz brak `MF3BRIDGE build capture encode error (...)`.
-- `bridge.log` hosta, **porażka kodera**: `sync: command suppressed and not sent: encode_failed type=52` (budowa nie jest wysłana; narzędzie budowy powinno dać się odblokować Esc).
+- `bridge.log` hosta, **porażka kodera**: `sync: command suppressed and not sent: encode_failed type=52` (budowa nie jest wysłana; czy narzędzie budowy da się odblokować Esc: [HIPOTEZA], nie sprawdzone).
 - `bridge.log` joina, odtworzenie: brak `sync: lua replay FAILED job=... type=52` i brak `MF3BRIDGE replay failed job=...`; w podsumowaniu `lua bridge status: ... ok=<n> fail=0 timeout=0` wartość `ok` rośnie po budowie, `fail` i `timeout` zostają 0 (dla joina; staged/enqueued u hosta). Brak osobnej linii "odtworzono" przy sukcesie: sukces widać w `ok=` i w świecie.
 - `commands.log` (oba pidy): po wyjściu z gry linia `counts ...` i `count caller=0x... type=52 n=<n>` potwierdza, że `Add` widział typ 52 (u hosta przy budowie lokalnej; u joina także przy odtworzeniu, jeśli odtworzenie przechodzi przez `Add`: **[HIPOTEZA]**, nie sprawdzone).
 - `stdout.txt` (lub `logs/stdout_captured.txt` z `mf3_auto`): `MF3BRIDGE build preview for <narzędzie> took ...` oznacza, że przechwyt podglądu budowy działa; `MF3BRIDGE build capture encode error (...)` to błąd kodera po stronie Lua.
