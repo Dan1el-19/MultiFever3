@@ -414,6 +414,9 @@ mf3::core::Result<void> SyncDriver::handle_save_now(const mf3::core::BundleCmd& 
 }
 
 void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
+  if (autosave_ != nullptr) {
+    autosave_->note_request(now);
+  }
   // Only the host orders saves; a client's own autosave ends without a file (its game saves
   // when the host's order arrives).
   if (autosave_ == nullptr || port_->self_id() != mf3::core::kHostClientId) {

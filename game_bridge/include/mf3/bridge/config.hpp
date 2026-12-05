@@ -105,6 +105,11 @@ struct BridgeConfig {
   // set it (the setting is not read); orders closer than half of it to the previous one are
   // skipped.
   std::uint32_t autosave_interval_min = 10;
+  // autosave_tag=NAME (D-93): files mf3_autosave_NAME_1/2 instead of mf3_autosave_1/2. Needed
+  // only when two instances share one save folder (two games on one PC): without it they write
+  // the same files and the game fails the save. ASCII letters, digits, '_' or '-', at most 16;
+  // anything else is ignored (no tag). tools/mf3_dev.ps1 and mf3_auto set it per instance.
+  std::string autosave_tag;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
@@ -124,6 +129,10 @@ struct BridgeConfig {
            resync_provider || autosave || probe_alloc || probe_gametime;
   }
 };
+
+// True for an `autosave_tag` value: ASCII letters, digits, '_' or '-', 1 to 16 characters (it
+// becomes a part of a save file name).
+[[nodiscard]] bool is_valid_autosave_tag(std::string_view tag) noexcept;
 
 // All switches off for a text longer than kMaxConfigBytes.
 [[nodiscard]] BridgeConfig parse_config(std::string_view text) noexcept;

@@ -86,6 +86,25 @@ Describe 'New-AutoDriverSource' {
     }
 }
 
+Describe 'Add-AutoAutosaveTag' {
+    It 'gives each slot its own tag when two instances autosave' {
+        $one = @(Add-AutoAutosaveTag -Entry @('sync=host', 'autosave=1') -SlotNumber 1 -SlotCount 2)
+        $two = @(Add-AutoAutosaveTag -Entry @('sync=join', 'autosave=1') -SlotNumber 2 -SlotCount 2)
+        $one | Should -Contain 'autosave_tag=slot1'
+        $two | Should -Contain 'autosave_tag=slot2'
+    }
+    It 'keeps a tag that the scenario sets' {
+        $out = @(Add-AutoAutosaveTag -Entry @('autosave=1', 'autosave_tag=mine') -SlotNumber 1 -SlotCount 2)
+        $out | Should -Contain 'autosave_tag=mine'
+        @($out | Where-Object { $_ -like 'autosave_tag=*' }).Count | Should -Be 1
+    }
+    It 'adds nothing without autosave or with a single instance' {
+        @(Add-AutoAutosaveTag -Entry @('sync=host') -SlotNumber 1 -SlotCount 2).Count | Should -Be 1
+        @(Add-AutoAutosaveTag -Entry @('autosave=1') -SlotNumber 1 -SlotCount 1).Count | Should -Be 1
+        @(Add-AutoAutosaveTag -Entry @('autosave=0') -SlotNumber 1 -SlotCount 2).Count | Should -Be 1
+    }
+}
+
 Describe 'Get-AutoMarkerEvent' {
     It 'parses MF3AUTO lines and ignores the rest' {
         $lines = @(

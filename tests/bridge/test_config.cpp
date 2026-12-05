@@ -260,10 +260,23 @@ TEST_CASE("autosave is off by default; the interval is a plain number in range",
   CHECK(on.autosave);
   CHECK(on.any());
   CHECK(on.autosave_interval_min == 20);
+  CHECK(on.autosave_tag.empty());
 
   for (const char* text : {"autosave_interval_min=0", "autosave_interval_min=241",
                            "autosave_interval_min=ten", "autosave_interval_min=-5"}) {
     CAPTURE(text);
     CHECK(parse_config(text).autosave_interval_min == 10);
   }
+}
+
+TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autosave]") {
+  CHECK(parse_config("autosave_tag=host_a").autosave_tag == "host_a");
+  CHECK(parse_config("autosave_tag = pc-2 \n").autosave_tag == "pc-2");
+  for (const char* text : {"autosave_tag=", "autosave_tag=a b", "autosave_tag=../x",
+                           "autosave_tag=12345678901234567", "autosave_tag=zażółć"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).autosave_tag.empty());
+  }
+  // The tag alone switches nothing on.
+  CHECK_FALSE(parse_config("autosave_tag=x").any());
 }

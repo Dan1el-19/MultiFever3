@@ -99,6 +99,19 @@ function Get-AutoProp {
     return $prop.Value
 }
 
+# Dwie instancje na jednym PC dzielą folder zapisów: bez znacznika oba autozapisy piszą te same
+# pliki mf3_autosave_1/2 i gra zawodzi przy zapisie (wynik 2026-12-05, D-93). Gdy slot ma
+# autosave=1 i nie ma autosave_tag, dopisuje autosave_tag=slotN (tylko przy 2 lub więcej slotach).
+function Add-AutoAutosaveTag {
+    param([string[]]$Entry, [int]$SlotNumber, [int]$SlotCount)
+    $entries = @($Entry | ForEach-Object { [string]$_ })
+    if ($SlotCount -lt 2) { return $entries }
+    $hasAutosave = @($entries | Where-Object { $_ -match '^\s*autosave\s*=\s*1\s*$' }).Count -gt 0
+    $hasTag = @($entries | Where-Object { $_ -match '^\s*autosave_tag\s*=' }).Count -gt 0
+    if ($hasAutosave -and -not $hasTag) { $entries += "autosave_tag=slot$SlotNumber" }
+    return $entries
+}
+
 function Show-AutoUsage {
     Write-Host @'
 mf3_auto.ps1 <polecenie> [opcje]
@@ -1217,7 +1230,8 @@ function Invoke-AutoScenario {
     $configPaths = @()
     for ($n = 1; $n -le $instanceCount; $n++) {
         $entries = @(Get-AutoProp -Object @($Scenario.slots)[$n - 1] -Name 'config' -Default @())
-        $text = ConvertTo-ConfigText -Entry @($entries | ForEach-Object { [string]$_ })
+        $entries = @(Add-AutoAutosaveTag -Entry $entries -SlotNumber $n -SlotCount $instanceCount)
+        $text = ConvertTo-ConfigText -Entry $entries
         $path = Join-Path $Ctx.Layout.DevDir "auto_slot$n.txt"
         Write-Mf3Text -Ctx $Ctx -Path $path -Text $text
         $configPaths += $path

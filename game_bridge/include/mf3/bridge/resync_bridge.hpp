@@ -46,5 +46,7 @@ void deactivate_resync_bridge() noexcept;
 [[nodiscard]] core::ISaveProvider* active_save_provider() noexcept;
 [[nodiscard]] const core::ISha256* active_resync_sha256() noexcept;
 [[nodiscard]] SaveBridgeChannel* active_save_bridge_channel() noexcept;
+// The folder the game's saves (and the resync snapshots) live in; empty while inactive.
+[[nodiscard]] std::filesystem::path active_save_dir() noexcept;
 
 }  // namespace mf3::bridge

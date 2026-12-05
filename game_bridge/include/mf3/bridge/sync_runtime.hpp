@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -87,6 +88,12 @@ struct SyncOptions {
   // `save_bridge_channel` (it saves through it); otherwise it stays off and says so in the log.
   bool autosave = false;
   mf3::sync::AutosaveConfig autosave_config;
+  // File stem tag and save folder of the autosave writer (SaveChannelAutosaveWriter options). An
+  // empty folder switches the check of the written file off (tests with a fake driver).
+  std::string autosave_tag;
+  std::filesystem::path autosave_save_dir;
+  // How long the written file may lag behind the game's "saved" callback (see the writer).
+  std::uint32_t autosave_verify_timeout_ms = 3000;
   // Network idle timeout while autosave is on: the UI thread is blocked during a save (12-16 s on
   // a big world), so the default 10 s would drop the peer. 0 keeps the net default.
   mf3::sync::TimeMs autosave_idle_timeout_ms = 60'000;
@@ -180,6 +187,7 @@ class SyncRuntime {
   void begin_driver();
   [[nodiscard]] bool poll_handshake_hashes();
   void attach_autosave();
+  void log_autosave_status(mf3::sync::TimeMs now);
   [[nodiscard]] bool autosave_possible() const noexcept;
   void handle(const mf3::sync::SyncEvent& event);
   void log_status(mf3::sync::TimeMs now);
@@ -214,6 +222,7 @@ class SyncRuntime {
   bool world_gone_ = false;  // Stopped: the world of that session has been unloaded
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
+  bool autosave_silence_warned_ = false;
   bool begun_ = false;
   std::uint32_t connect_attempts_ = 0;
 

@@ -143,6 +143,10 @@ class AutosaveController {
   void order_failed();
   // Client: the game asked, the host decides. Reports Skipped(ClientRequest).
   void note_client_request();
+  // Every autosave request of this peer's game (host and client), before it is decided on.
+  // Counts only; the log shows whether the game keeps ordering after its command was dropped
+  // (D-93): `requests()` / `last_request()`.
+  void note_request(TimeMs now);
 
   // ---- every peer ------------------------------------------------------------------------
   // Called once per bundle, before its commands run: feeds the "anything changed" rule.
@@ -163,6 +167,8 @@ class AutosaveController {
   [[nodiscard]] bool order_in_flight() const noexcept { return awaiting_; }
   [[nodiscard]] std::uint64_t activity() const noexcept { return activity_; }
   [[nodiscard]] std::uint64_t saves_started() const noexcept { return saves_started_; }
+  [[nodiscard]] std::uint64_t requests() const noexcept { return requests_; }
+  [[nodiscard]] std::optional<TimeMs> last_request() const noexcept { return last_request_; }
 
  private:
   enum class Phase : std::uint8_t { Idle, Draining, Running };
@@ -186,6 +192,8 @@ class AutosaveController {
   AutosaveJob job_;
   std::optional<TimeMs> phase_since_;
   std::uint64_t saves_started_ = 0;
+  std::uint64_t requests_ = 0;
+  std::optional<TimeMs> last_request_;
   std::vector<AutosaveEvent> events_;
 };
 

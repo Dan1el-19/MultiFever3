@@ -433,6 +433,7 @@ struct LuaSaveLoop {
   std::int64_t& saved_u;
   std::uint64_t gen = 0;
   std::string fail_save_detail;  // when set, the save is reported as failed with this detail
+  bool write_file = true;        // false: the game reports the save done but wrote no file
 
   void poll() {
     if (gen == 0) {
@@ -451,7 +452,7 @@ struct LuaSaveLoop {
         CHECK(ch.handle_ipc("resync.done:" + tid + ":save:err:" + fail_save_detail) == "OK");
         return;
       }
-      {
+      if (write_file) {
         std::ofstream out(save_dir / (name + ".sav"), std::ios::binary | std::ios::trunc);
         const std::string payload(4096, 'R');
         out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
@@ -498,7 +499,7 @@ struct ResyncPair {
   std::vector<std::string> provider_lines;
 
   explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
-                      bool autosave = false) {
+                      bool autosave = false, std::uint32_t autosave_verify_ms = 100) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
@@ -524,6 +525,9 @@ struct ResyncPair {
     h.manual_resync_cooldown_ms = cooldown_ms;
     h.autosave = autosave;
     h.autosave_config.min_gap_ms = 1000;
+    h.autosave_tag = "hostpc";
+    h.autosave_save_dir = host_dir.path;
+    h.autosave_verify_timeout_ms = autosave_verify_ms;
     h.prepared_stream = std::move(hs);
 
     SyncOptions j;
@@ -535,6 +539,9 @@ struct ResyncPair {
     j.save_bridge_channel = &join_ch;
     j.autosave = autosave;
     j.autosave_config.min_gap_ms = 1000;
+    j.autosave_tag = "joinpc";
+    j.autosave_save_dir = join_dir.path;
+    j.autosave_verify_timeout_ms = autosave_verify_ms;
     j.prepared_stream = std::move(cs);
 
     host = std::make_unique<Instance>(std::move(h));
@@ -625,9 +632,12 @@ TEST_CASE("two instances: the game's autosave becomes one save per peer at the s
   pair.run(150);
 
   // Both peers wrote slot 1 and said so; nobody ran the game's own save command.
-  CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_1.sav"));
-  CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_1.sav"));
-  CHECK_FALSE(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_2.sav"));
+  // Each instance writes under its own tag (D-93), so two games on one PC do not share files.
+  CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_hostpc_1.sav"));
+  CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_joinpc_1.sav"));
+  CHECK_FALSE(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_hostpc_2.sav"));
+  CHECK(pair.host->env.logged("mf3_autosave_hostpc_1/mf3_autosave_hostpc_2"));
+  CHECK(pair.host->env.logged("file check on"));
   CHECK(pair.host->env.logged("autosave saved"));
   CHECK(pair.join->env.logged("autosave saved"));
   CHECK(pair.join->env.logged("autosave skipped reason=client_request"));
@@ -640,6 +650,51 @@ TEST_CASE("two instances: the game's autosave becomes one save per peer at the s
   CHECK_FALSE(pair.host->env.logged("DESYNC"));
   CHECK_FALSE(pair.host->env.logged("world changed"));
   CHECK_FALSE(pair.join->env.logged("world changed"));
+}
+
+TEST_CASE("two instances: a save the game reports done without a file is FAILED, not saved",
+          "[runtime][pair][autosave]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true,
+                  /*autosave_verify_ms=*/0);
+  pair.join_lua->write_file = false;  // [GRA] 2026-12-05: the callback said ok, the rename failed
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+
+  FakeCall& host_save = pair.host->add(13, 0);
+  host_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
+
+  pair.run(150);
+
+  CHECK(pair.host->env.logged("autosave saved"));
+  CHECK_FALSE(pair.join->env.logged("autosave saved"));
+  CHECK(pair.join->env.logged("autosave FAILED"));
+  CHECK(pair.join->env.logged("the game reported the save done but the file is missing"));
+  // A failed local save is not a desync, and the session goes on.
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(pair.host->env.logged("DESYNC"));
+  CHECK_FALSE(pair.join->env.logged("DESYNC"));
+}
+
+TEST_CASE("two instances: the log says when the game stops ordering autosaves after a save",
+          "[runtime][pair][autosave]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true);
+  pair.run(60);
+  FakeCall& host_save = pair.host->add(13, 0);
+  host_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
+  pair.run(150);
+  CHECK(pair.host->env.logged("autosave saved"));
+  CHECK_FALSE(pair.host->env.logged("autosave WARNING"));
+
+  // The game never asks again (the interval of this test is 2 s). 70 s of silence later the
+  // periodic status line has counted the request and warned, once.
+  pair.run(3500);
+  CHECK(pair.host->env.logged("autosave status: game_requests=1 saves_started=1"));
+  CHECK(pair.host->env.logged("autosave WARNING: the game has not requested an autosave"));
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
 }
 
 TEST_CASE("autosave=1 without the pieces it needs stays off and says so", "[runtime][autosave]") {
