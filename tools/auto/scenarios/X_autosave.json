@@ -1,0 +1,189 @@
+{
+  "id": "autosave",
+  "group": "X",
+  "instances": 2,
+  "title": "Autozapis P1 (D-84): autosave=1 co 1 min, potem zapis reczny",
+  "description": "UWAGA, NIE URUCHAMIAC przed poprawka: 2026-12-05 wysypal obie gry (kolizja plikow autozapisu), a autozapis co 1 min kasuje starsze autozapisy gracza. Lokalny scenariusz rundy 2026-12-05.",
+  "needs": [
+    "MF3_TEST_B"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 600,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "autosave=1",
+        "autosave_interval_min=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 330
+        },
+        {
+          "op": "snapshot",
+          "label": "przed_recznym"
+        },
+        {
+          "op": "save_game",
+          "name": "mf3_auto_manual",
+          "timeout": 90
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "snapshot",
+          "label": "koniec"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "autosave=1",
+        "autosave_interval_min=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 400
+        },
+        {
+          "op": "snapshot",
+          "label": "koniec"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "title": "mf3_bridge (Lua) dziala",
+      "slot": "all"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "title": "mf3_resync (Lua) dziala",
+      "slot": "all"
+    },
+    {
+      "id": "X.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "title": "sesja uruchomiona",
+      "slot": "all"
+    },
+    {
+      "id": "AS.on",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "synchronised autosave ON",
+      "title": "autozapis zsynchronizowany wlaczony",
+      "slot": "all"
+    },
+    {
+      "id": "AS.needs",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave=1 needs",
+      "title": "brak brakujacych wymagan",
+      "max": 0
+    },
+    {
+      "id": "AS.saved",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved",
+      "title": "zapis zakonczony u obu",
+      "slot": "all"
+    },
+    {
+      "id": "AS.fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave (FAILED|TIMED OUT)",
+      "title": "brak nieudanych",
+      "max": 0
+    },
+    {
+      "id": "AS.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "title": "brak desyncu",
+      "max": 0
+    },
+    {
+      "id": "AS.lines",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave ",
+      "title": "wszystkie linie autozapisu",
+      "level": "info"
+    }
+  ],
+  "manual": []
+}
