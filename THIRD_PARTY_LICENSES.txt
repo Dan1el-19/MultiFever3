@@ -12,9 +12,17 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
   Licencja: GPL-3.0-or-later dla wersji po 0.4.5 (LICENSE, README, NOTICE.txt); wersje do 0.4.5 włącznie: MIT.
   Autorzy: arthur (dkdknight) i współtwórcy MPFever (SlikerDev, Steelworm i inni, lista w README MPFever).
   Część kodu MPFever pochodzi z TPF3-MP (Julian Cooper, MIT): https://github.com/Juliansgith/Transport-Fever-3-Multiplayer-Mod
-  Stan (2026-12-04): dosłownie skopiowanego kodu MPFever nie wpisano. PR 29, 30, 31 i 33 opisują, że zaadaptowały tylko
-  pomysły i reguły (poniżej); pliki MF3 nie mają nagłówków z atrybucją plik/commit, więc jeśli któryś fragment jest
-  przepisany dosłownie, trzeba dopisać nagłówek pliku i wiersz tu (D-57). Analiza: docs/re_notes/mpfever_blockers_40444.md.
+  Stan (2026-12-05, gałąź PR 37): jedyna sekcja MPFever w tym pliku (PR 29, 30, 31, 33 dopisywały osobne kopie; scalone).
+  Dosłownie skopiowanego kodu MPFever nie wpisano: opisy PR 29-33 mówią o adaptacji pomysłów i reguł. Pliki MF3 nie
+  mają nagłówków plik/commit; dosłowne przepisanie nie jest ani potwierdzone, ani wykluczone, bo autora PR 29-33 nie
+  zapytano [DO WERYFIKACJI]. Jeśli któryś fragment okaże się dosłowny, dopisać nagłówek pliku i wiersz tu (D-57).
+  Analiza: docs/re_notes/mpfever_blockers_40444.md.
+  Miejsca w kodzie MF3 odwołujące się do MPFever:
+  - mod/mf3_bridge/content/mf3_ui_wrap.res.lua i mf3_bridge.script.lua: forma wpisu react-replacement-config
+    (filePath "<mod>::/plik.script" + doReplaceFn "doReplace") jak w mpfever_ui.res.lua / mpfever_ui.script.lua;
+  - mod/mf3_resync/content/mf3_resync_core.lua: typowany api.type.SavegameId.new() i app.loadGame(id, false) jak w
+    mpfever_menu.lua (loadSave);
+  - mod/mf3_bridge/content/mf3_build_capture.lua: reguły kopii budowy (niżej, PR 33).
   Zaadaptowane pomysły i reguły (MF3 pisze własną implementację):
   - zamknięcie sesji po wyjściu do menu: bez zwalniania odroczonych wywołań CommandList::Add po rozładowaniu świata, brak
     wykrywania zniknięcia świata podczas resyncu, który wczytuje zapis (PR 29);
