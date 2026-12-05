@@ -105,7 +105,7 @@ Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
 | Test w grze (sesja z lokalnym agentem; B3 ręcznie: `docs/testing/manual_B3_road.md`) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
 | Automatyczny test w grze (scenariusz, sterownik, punkty PASS/FAIL) | `docs/testing/AUTOMATION.md` | `tools/mf3_auto.ps1`, `tools/auto/` | `lua5.2 tests/lua/run.lua` (sterownik), `Invoke-Pester tests/powershell` (`mf3_auto`) |
-| Dokumenty, scalanie PR do `main` | `docs/STATUS.md`, `docs/MERGE_PLAN.md`, `docs/DECISIONS.md` | `docs/`, `ENTRY.md`, `tools/check_docs_allow.txt` | `python3 -I tools/check_docs.py` |
+| Dokumenty, scalanie PR do `main` | `PROGRESS.md`, `docs/STATUS.md`, `docs/DECISIONS.md` | `docs/`, `ENTRY.md`, `tools/check_docs_allow.txt` | `python3 -I tools/check_docs.py` |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 
 ## 5. Kontrakty między warstwami
