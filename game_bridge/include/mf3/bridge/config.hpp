@@ -87,6 +87,12 @@ struct BridgeConfig {
   // because a preview can be held under the cursor for a long time).
   StageMatch stage_match = StageMatch::Thread;
   std::uint32_t stage_ttl_ms = 30'000;
+  // build_preview_refuse=1: EXPERIMENTAL (docs/DECISIONS.md D-94). The Lua side (mf3_build_capture)
+  // answers the game's `builder.proposalCreate` event with { errorMessages = ... } while a session
+  // intercepts commands and the build shape cannot be encoded (or a resync is running), so the
+  // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
+  // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
+  bool build_preview_refuse = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;

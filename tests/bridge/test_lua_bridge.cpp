@@ -393,6 +393,31 @@ TEST_CASE("2-peer SyncRuntime delivers staged ApiCmd from Host to Join Lua repla
   CHECK(join.bridge.stats().replayed_ok == 2);
   CHECK(host.runtime->status().state == RuntimeState::Running);
   CHECK(join.runtime->status().state == RuntimeState::Running);
+
+  // The sync session publishes its gate to the Lua side (cmd.refuse); the switch is off by default.
+  CHECK(host.ipc.dispatch(wrap_lua_ipc_request("cmd.refuse"), 1) == "OK:0:intercept");
+  CHECK(join.ipc.dispatch(wrap_lua_ipc_request("cmd.refuse"), 1) == "OK:0:intercept");
+  host.runtime->stop("test");
+  CHECK(host.ipc.dispatch(wrap_lua_ipc_request("cmd.refuse"), 1) == "OK:0:inactive");
+}
+
+TEST_CASE("cmd.refuse reports the config switch and the session gate (build_preview_refuse)",
+          "[bridge][lua_bridge][refuse]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_preview_refuse);
+  cfg.build_preview_refuse = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.session_gate() == SessionGate::Inactive);
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:1:inactive");
+  on.set_session_gate(SessionGate::Intercept);
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:1:intercept");
+  on.set_session_gate(SessionGate::Resync);
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:1:resync");
+  // The status line is unchanged (a parser of it must not meet a new field).
+  CHECK(on.handle_ipc("cmd.status", 1).find("refuse") == std::string::npos);
 }
 
 TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",

@@ -508,6 +508,15 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     return "OK:" + std::to_string(reset_replay_scope_current_thread());
   }
 
+  // cmd.refuse -> OK:<0|1>:<inactive|intercept|resync>
+  if (body == "cmd.refuse") {
+    const SessionGate gate = session_gate();
+    const char* name = gate == SessionGate::Intercept ? "intercept"
+                       : gate == SessionGate::Resync  ? "resync"
+                                                      : "inactive";
+    return std::string("OK:") + (cfg_.build_preview_refuse ? "1" : "0") + ":" + name;
+  }
+
   // cmd.status
   if (body == "cmd.status") {
     static_cast<void>(reap_timed_out_in_flight());

@@ -5,7 +5,10 @@
 -- Reguły przejęte z MPFever (z atrybucją w THIRD_PARTY_LICENSES.txt):
 --   - narzędzia konstrukcyjne przygotowują budowę przez builder.proposalPrepareForApply,
 --   - narzędzia uliczne nie wysyłają Prepare, więc buforują podgląd z builder.proposalCreate,
---   - pomijanie podglądów z errorState.critical == true oraz 1s cooldown gdy kodowanie > 8 ms.
+--   - pomijanie podglądów z errorState.critical == true oraz 1s cooldown gdy kodowanie > 8 ms,
+--   - odmowa w podglądzie: zwrot { errorMessages = { [tekst] = true }, skipRender = false } z
+--     guiHandleEvent (kształt z MPFever, mpfever_bridge.script.lua, G.streetVeto; [HIPOTEZA] że
+--     TF3 40444 go respektuje: do potwierdzenia w grze). Tylko za `build_preview_refuse=1`.
 
 local M = {}
 
@@ -62,6 +65,21 @@ local function is_critical_preview(param)
   return ok and crit == true
 end
 
+-- Domyślne teksty odmowy (angielski; gra nie ujawnia języka UI w znanych nam notatkach).
+M.DEFAULT_MESSAGES = {
+  unsupported = "MultiFever3: this build cannot be sent to the other player (unsupported shape).",
+  resync = "MultiFever3: resynchronization in progress, building is paused.",
+}
+
+-- Czas ważności odpowiedzi `refuse_state` z bridge'a (sekundy). Wyłączony klucz = odpowiedź
+-- ostateczna (konfiguracja nie zmienia się w trakcie procesu).
+M.REFUSE_STATE_TTL_S = 0.5
+M.REFUSE_ABSENT_RETRY_S = 5.0
+
+local function veto_result(text)
+  return { errorMessages = { [text] = true }, skipRender = false }
+end
+
 function M.new(deps)
   assert(type(deps) == "table", "mf3_build_capture.new wymaga tabeli deps")
   local codec = assert(deps.codec, "brak deps.codec")
@@ -71,8 +89,10 @@ function M.new(deps)
   local slow_threshold_s = deps.slow_threshold_s or 0.008
   local slow_cooldown_s = deps.slow_cooldown_s or 1.0
 
+  local messages = deps.refuse_messages or M.DEFAULT_MESSAGES
   local prepares_by_tool = {}
   local slow_until_by_tool = {}
+  local refuse_cache = nil  -- { enabled = bool, session = string, until_s = number }
 
   local self = {
     stats = {
@@ -85,6 +105,8 @@ function M.new(deps)
       skipped_slow_budget = 0,
       skipped_empty = 0,
       encode_errors = 0,
+      refused_unsupported = 0,
+      refused_resync = 0,
     },
     last_staged = nil,
   }
@@ -120,7 +142,7 @@ function M.new(deps)
       self.stats.encode_errors = self.stats.encode_errors + 1
       local why = not ok_enc and tostring(bytes) or tostring(enc_err or "encode_failed")
       log_fn("MF3BRIDGE build capture encode error (" .. source_tag .. "): " .. why)
-      return false, why
+      return false, why, "encode"
     end
     local ok_st, st_ok, st_err = pcall(native.stage_cmd, CMD_WORLD_BUILD_PROPOSAL, bytes)
     if not ok_st or not st_ok then
@@ -144,6 +166,29 @@ function M.new(deps)
     return true, nil
   end
 
+  -- Odpowiedź bridge'a: czy odmowa jest włączona i jaki jest stan sesji. nil = nie odmawiaj.
+  local function refuse_state()
+    if type(native.refuse_state) ~= "function" then return nil end
+    local now = clock()
+    if refuse_cache ~= nil and now < refuse_cache.until_s then
+      return refuse_cache.enabled and refuse_cache or nil
+    end
+    local ok, st = pcall(native.refuse_state)
+    if not ok or type(st) ~= "table" then
+      -- brak bridge'a albo błąd: bez odmowy, ponowna próba nieprędko (podgląd przychodzi przy
+      -- każdym ruchu myszy).
+      refuse_cache = { enabled = false, until_s = now + M.REFUSE_ABSENT_RETRY_S }
+      return nil
+    end
+    if st.enabled then
+      refuse_cache = { enabled = true, session = st.session, until_s = now + M.REFUSE_STATE_TTL_S }
+      return refuse_cache
+    end
+    -- klucz wyłączony: ostateczne dla procesu
+    refuse_cache = { enabled = false, until_s = math.huge }
+    return nil
+  end
+
   function self.handle_event(id, name, param)
     if type(name) ~= "string" then
       return false, "ignored"
@@ -160,7 +205,14 @@ function M.new(deps)
     end
 
     if name == "builder.proposalCreate" then
+      local rs = refuse_state()
       if prepares_by_tool[tool_id] then
+        -- narzędzie z Prepare: kopia powstaje przy kliknięciu, podglądu nie kodujemy; odmowa tylko
+        -- na czas resyncu (sieć nie przyjmie budowy).
+        if rs ~= nil and rs.session == "resync" then
+          self.stats.refused_resync = self.stats.refused_resync + 1
+          return false, "uses_prepare", veto_result(messages.resync)
+        end
         return false, "uses_prepare"
       end
       if is_critical_preview(param) then
@@ -169,6 +221,13 @@ function M.new(deps)
           clear_pending_stage()
         end
         return false, "critical"
+      end
+      if rs ~= nil and rs.session == "resync" then
+        self.stats.refused_resync = self.stats.refused_resync + 1
+        if self.last_staged and self.last_staged.at == "create" then
+          clear_pending_stage()
+        end
+        return false, "refused_resync", veto_result(messages.resync)
       end
       local now = clock()
       if (slow_until_by_tool[tool_id] or 0) > now then
@@ -180,13 +239,22 @@ function M.new(deps)
         return false, "missing_proposal"
       end
       local t0 = clock()
-      local ok, err = encode_and_stage(prop, "create", tool_id)
+      local ok, err, kind = encode_and_stage(prop, "create", tool_id)
       local dt = clock() - t0
       if dt > slow_threshold_s then
         slow_until_by_tool[tool_id] = clock() + slow_cooldown_s
         self.stats.skipped_slow_budget = self.stats.skipped_slow_budget + 1
         log_fn("MF3BRIDGE build preview for " .. tool_id .. " took " ..
           tostring(math.floor(dt * 1000)) .. "ms (>8ms): pausing create capture for 1s")
+      end
+      -- Odmowa tylko gdy kodek odrzucił kształt (nieobsługiwane pole), nigdy przy pustym podglądzie,
+      -- braku bridge'a, błędzie etapu ani w zasięgu odtwarzania cudzych komend.
+      if not ok and kind == "encode" and rs ~= nil and rs.session == "intercept" then
+        self.stats.refused_unsupported = self.stats.refused_unsupported + 1
+        if self.last_staged and self.last_staged.at == "create" then
+          clear_pending_stage()
+        end
+        return false, err, veto_result(messages.unsupported)
       end
       return ok, err
     end

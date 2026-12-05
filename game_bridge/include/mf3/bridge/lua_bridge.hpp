@@ -48,13 +48,17 @@ struct LuaBridgeConfig {
   std::uint64_t in_flight_timeout_ms = 10'000;
   // Bounded memory of recently timed-out job IDs to distinguish late acks from unknown IDs.
   std::size_t max_timed_out_ids = 256;
+  // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
+  bool build_preview_refuse = false;
 };
 
-// The bridge settings that mf3\config.txt carries (stage_match, stage_ttl_ms).
+// The bridge settings that mf3\config.txt carries (stage_match, stage_ttl_ms,
+// build_preview_refuse).
 [[nodiscard]] inline LuaBridgeConfig lua_bridge_config_from(const BridgeConfig& config) noexcept {
   LuaBridgeConfig out;
   out.stage_match = config.stage_match;
   out.stage_ttl_ms = config.stage_ttl_ms;
+  out.build_preview_refuse = config.build_preview_refuse;
   return out;
 }
 
@@ -81,6 +85,15 @@ struct LuaBridgeStats {
   std::uint64_t pings = 0;
   std::size_t pending = 0;
   std::size_t in_flight = 0;
+};
+
+// What the sync session tells the Lua side about building (`cmd.refuse`): Inactive = no session
+// that intercepts commands (a build is never refused), Intercept = commands are held and sent,
+// Resync = a world reload is running (a build would be lost).
+enum class SessionGate : std::uint8_t {
+  Inactive,
+  Intercept,
+  Resync,
 };
 
 enum class AckStatus : std::uint8_t {
@@ -145,6 +158,14 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   void set_paused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
   [[nodiscard]] bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
 
+  // Published by SyncRuntime (every pump, begin and stop); read by `cmd.refuse`.
+  void set_session_gate(SessionGate gate) noexcept {
+    session_gate_.store(gate, std::memory_order_release);
+  }
+  [[nodiscard]] SessionGate session_gate() const noexcept {
+    return session_gate_.load(std::memory_order_acquire);
+  }
+
   [[nodiscard]] std::uint64_t gui_heartbeats() const noexcept {
     return gui_heartbeats_.load(std::memory_order_acquire);
   }
@@ -193,6 +214,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   LuaBridgeConfig cfg_;
   ClockFn clock_;
   std::atomic<bool> paused_{false};
+  std::atomic<SessionGate> session_gate_{SessionGate::Inactive};
   std::atomic<std::uint64_t> gui_heartbeats_{0};
   std::atomic<bool> world_exit_requested_{false};
 
