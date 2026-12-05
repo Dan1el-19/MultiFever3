@@ -64,7 +64,17 @@ Przy porażce testów uruchamiaj ponownie tylko to, co padło.
 4. Minimalny zakres zmian. Bez pobocznych refaktorów.
 5. Nowa logika w `core/` = nowy test w `tests/core/` (dla błędu najpierw test reprodukujący).
 6. Nowy plik, typ wiadomości lub funkcja `mf3_native`: zaktualizuj w tym samym commicie `ENTRY.md` oraz `docs/PROTOCOL.md` lub `mod/tealdef/mf3_native.d.tl`.
-7. Komunikacja z właścicielem: po polsku, zwięźle.
+7. Komunikacja z właścicielem w sesjach czatu: po polsku, zwięźle. Artefakty w repozytorium: po angielsku (sekcja 6).
 8. Aktualizuj dokumentację razem ze zmianą: merge PR, wynik testu w grze albo nowa decyzja = zmiana w `docs/STATUS.md` (tabela PR, kolejność kroków) i, dla decyzji, wiersz w `docs/DECISIONS.md` (z datą i uzasadnieniem; identyfikatorów nie przenumerowuj).
 9. Eksperymenty w `game_bridge/` są domyślnie WYŁĄCZONE i włącza je `mf3\config.txt`. Testy w grze robi właściciel w jednej zbiorczej sesji (`docs/testing/README.md`); na KOPII zapisu, wyjście z gry bez zapisu, instalacja i przywracanie przez `tools/mf3_dev.ps1`. Innych instalacji gry (np. `F:\`) nie ruszaj.
 10. Zmiany w `net/` prowadzi osobny zewnętrzny agent właściciela: przygotuj je jako prompt dla niego (wzór: `docs/reviews/pr16_fix_prompt.md`), chyba że właściciel poleci inaczej. Merge'e do `main` robi właściciel lub na jego wyraźne polecenie.
+
+## 6. Repository language and style
+
+The repository is public. From 2026-12-05:
+
+1. All repository text is written in **English** in a neutral, professional tone: documentation, code comments, commit messages, pull request titles and descriptions, and issue/review comments. Do not address individuals ("you", the owner) in documents; describe facts, decisions and state impersonally.
+2. Conversation with the owner in chat sessions stays in **Polish** and short (section 5, item 7).
+3. Pull requests: a clear title in the imperative or conventional form (`area: change`), a description with scope, verification and open points, and the repository's PR template when present. Commit messages: a short subject line, then a body that explains why.
+4. Documents written before this rule are still in Polish. Every new or substantially edited document is written in English. Existing documents are migrated by dedicated translation tasks (one per document group, no mixing with feature changes); until a document is migrated, keep its language consistent within the file.
+5. Keep `PROGRESS.md` current: it is the single source of status, branch/PR map and task queue. Other documents must not duplicate that state.

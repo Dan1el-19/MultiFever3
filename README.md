@@ -1,7 +1,9 @@
 # MultiFever3
 
-Niezależny mod multiplayer do *Transport Fever 3* (projekt w fazie specyfikacji i rdzenia `core/`).
+Independent multiplayer mod for *Transport Fever 3* (lockstep over TCP, Windows x64, no Steamworks or launcher). The project is under active development; v1 targets a two-player session over LAN/VPN.
 
-**Aktualny postęp, mapa gałęzi i PR oraz kolejka zadań: [`PROGRESS.md`](PROGRESS.md).**
+- **Current status, branch/PR map and task queue: [`PROGRESS.md`](PROGRESS.md).**
+- Technical status: `docs/STATUS.md`. Rules (including clean-room policy and language): `AGENTS.md`. Module map: `ENTRY.md`. Decision register: `docs/DECISIONS.md`. In-game tests: `docs/testing/README.md`.
+- `docs/HANDOFF.md` is the historical first hand-over document.
 
-Szczegóły: **`docs/STATUS.md`** (stan, otwarte PR, co dalej), `AGENTS.md` (zasady, w tym clean-room), `ENTRY.md` (mapa projektu) i `docs/DECISIONS.md` (rejestr decyzji). Testy w grze: `docs/testing/README.md`. `docs/HANDOFF.md` to historyczne pierwsze przekazanie.
+Most documents are still in Polish and are being migrated to English (see `PROGRESS.md` section 7).
