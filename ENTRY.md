@@ -21,7 +21,7 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `sync/` | `mf3_sync`: zszycie gra↔sieć (przenośne): `CommandGate` (werdykt hooka `Add`, kolejka), `SyncDriver` (pętla ticków, stan `Resyncing` z barierą `take_events() -> nonce -> observe()` przed `advance_tick()`, sumy per lane), `HybridCommandExecutor` / `IRemoteCommandQueue` (`lua_replay.hpp`: lokalne odroczenie + kolejka zdalnych `ApiCmd` do Lua), porty `HostPort`/`ClientPort` (opcjonalnie `resync_enabled`)/`ReplayPort`, `FlightRecorder` (czarna skrzynka i log do replayu), `AutosaveController` + `IAutosaveWriter` (`autosave.hpp`: zsynchronizowany autozapis P1, tick trzymany na czas zapisu; bramka: `SaveHandling`/`OutboundSave`, D-84). Interfejsy do strony gry w `ports.hpp`. Projekt: `docs/SYNC_DESIGN.md` | `mf3_core`, `mf3_net`, `mf3_resolver` | `mf3_sync_tests` (w `ctest`) |
 | `mod/` | `mod/mf3_codec/` (Lua 5.2: `wire`, `schema` (z `disposition`: encode/local/debug/unsupported; typ 13 = `local`), `codec`, `proposal`; kodek komend `api.cmd` i `WorldBuildProposal`, `docs/CMD_CODEC.md`), `mod/mf3_bridge/` (`mf3_native` w tym `notify_world_exit`, `trigger_resync`/`resync_status`/`force_desync`, `mf3_ui_wrap`, `mf3_build_capture`, `mf3_replay`: przechwytywanie `api.cmd` oraz `builder.proposal*` przez `guiHandleEventScript` i odtwarzanie zdalnych komend przez kodek), `mod/mf3_resync/` (sterownik GUI `app.saveGame`/`app.loadGame` z potwierdzeniem stanu świata dla `GameSaveProvider`), `mod/tealdef/mf3_native.d.tl`. Planowane: UI przez `ModEntryPointExtension` | `base/tealdef`, `api/tealdef` | `lua5.2 tests/lua/run.lua` (kodek, proposal, most, resync), `tl check` + gra |
 | `tests/` | testy Catch2: `core/`, `net/`, `bridge/` (syntetyczne obrazy PE), `proxy/` (Windows); `tests/lua/` (kodek komend, most, resync — własny runner) | `mf3_core`, `mf3_net`, Catch2 | `ctest` |
-| `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry), `mf3_logdiff` (Python: porównanie zapisów MF3L i logów dwóch instancji, wynik OK/DESYNC; `docs/LOGDIFF.md`), `mf3_dev.ps1` (instalacja DLL/modów, config, logi, start 1-2 instancji; `docs/MF3_DEV.md`), `mf3_auto.ps1` + `auto/` (automatyczne testy w grze: orkiestrator, sterownik Lua `auto/driver/mf3_auto_driver.lua`, scenariusze `auto/scenarios/*.json`; `docs/testing/AUTOMATION.md`). Planowane: generator `target_table.gen.hpp` | Win32; Python 3, PowerShell, Ghidra | `python3 -I -m unittest discover -s tests/tools` (`mf3_logdiff`), `Invoke-Pester tests/powershell` (`mf3_dev`, `mf3_auto`, CI job `powershell`), reszta ręcznie na Windows |
+| `tools/` | `resolve_check` (resolver na pliku exe bez uruchamiania gry), `mf3_logdiff` (Python: porównanie zapisów MF3L i logów dwóch instancji, wynik OK/DESYNC; `docs/LOGDIFF.md`), `mf3_dev.ps1` (instalacja DLL/modów, config, logi, start 1-2 instancji; `docs/MF3_DEV.md`), `mf3_auto.ps1` + `auto/` (automatyczne testy w grze: orkiestrator, sterownik Lua `auto/driver/mf3_auto_driver.lua`, scenariusze `auto/scenarios/*.json`; `docs/testing/AUTOMATION.md`). `check_docs.py` (spójność dokumentów: odnośniki do plików, pliki `*.cpp` w tym pliku, unikalność D-xx; wyjątki w `check_docs_allow.txt`; job CI `docs`). Planowane: generator `target_table.gen.hpp` | Win32; Python 3, PowerShell, Ghidra | `python3 -I tools/check_docs.py`, `python3 -I -m unittest discover -s tests/tools` (`mf3_logdiff`, `check_docs`), `Invoke-Pester tests/powershell` (`mf3_dev`, `mf3_auto`, CI job `powershell`), reszta ręcznie na Windows |
 | `docs/` | stan (`docs/STATUS.md`), decyzje (`docs/DECISIONS.md`), architektura, protokół, spike, notatki RE, plan testów w grze (`docs/testing/`, w tym mody-sondy `docs/testing/mods/`), przeglądy PR (`docs/reviews/`) | n/d | źródło prawdy |
 
 ### 2a. Zawartość `core/` (`core/include/mf3/core/`, implementacje w `core/src/`)
@@ -43,6 +43,29 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `sync/save_provider.hpp` | `ISaveProvider`, `ISaveReader`, `ISaveWriter`, `SaveMetadata` (abstrakcja zapisu/wczytania dla resyncu v1; kontrakt: `docs/SAVE_PROVIDER.md`) |
 | `sync/resync_codec.hpp` | `ZstdStreamCompressor` / `ZstdStreamDecompressor` (strumieniowy zstd z sumą kontrolną ramki i ochroną przed zip-bombami) |
 | `sync/interfaces.hpp`, `company/context.hpp` | `IStateHasher`, `IStatePatcher`, `ICompanyContext`: puste interfejsy pod v2 / Fazę 4 |
+
+### 2b. Pliki `*.cpp` bez własnego opisu w tabeli (sprawdza `tools/check_docs.py`)
+
+Każdy `*.cpp` z `game_bridge/src`, `sync/src` i `net/src` musi występować w tym pliku jako token w backtickach. Pliki opisane w sekcji 2 (np. `lua_ipc`, `sync_runtime`) nie są tu powtarzane.
+
+| Plik | Rola |
+| :--- | :--- |
+| `game_bridge/src/dllmain.cpp` | punkt wejścia `mf3_bridge.dll`: odczyt `config.txt`, start `mf3_activate` |
+| `game_bridge/src/activate.cpp` | aktywacja hooków (`makeseed`, `Add`, skrypty), fail-closed, wycofanie częściowo założonego hooka |
+| `game_bridge/src/config.cpp` | parser `mf3\config.txt` (klucze, walidacja liczb, hostów i ścieżek; brak lub błąd = wyłączone) |
+| `game_bridge/src/build_gate.cpp` | odcisk builda gry z nagłówków PE (bramka wersji 40444; to nie jest budowa torów) |
+| `game_bridge/src/command_capture.cpp` | odczyt bajtów i obiektów komendy `Command` (dane do logu komend i bramki) |
+| `game_bridge/src/reseed.cpp` | eksperymentalny reseed `math.random` per skrypt (D-49) |
+| `game_bridge/src/rotating_log.cpp` | log plikowy z rotacją `.1` (podstawa logów mostka) |
+| `sync/src/command_gate.cpp` | `CommandGate`: werdykt dla `Add`, kolejka wstrzymanych komend |
+| `sync/src/sync_driver.cpp` | `SyncDriver`: pętla ticków, bariera, sumy, stan `Resyncing` |
+| `sync/src/peer_ports.cpp` | `HostPort`, `ClientPort`, `ReplayPort` |
+| `sync/src/flight_recorder.cpp` | `FlightRecorder`: czarna skrzynka i log do replayu |
+| `sync/src/tick_pacing.cpp` | `TickTimer`: tempo ticków sieci |
+| `net/src/framed_connection.cpp` | `FramedConnection`: ramki, priorytety `Control > Lockstep > Bulk`, pół-zamknięcie |
+| `net/src/tcp_transport.cpp` | `TcpStream`/`TcpListener` (WinSock2/BSD) |
+| `net/src/memory_transport.cpp` | `InMemoryNetwork`/`InMemoryStream` (testy) |
+| `net/src/session.cpp` | `LockstepHost`/`LockstepClient`, resync v1, nonce świata po resyncu |
 
 Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji (handshake, heartbeat, timeouty, pauza/prędkość, resync v1 przez `ISaveProvider`) i adapter TCP (WinSock2/BSD) żyją w `net/`.
 
@@ -82,6 +105,7 @@ Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
 | Test w grze (sesja z lokalnym agentem) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
 | Automatyczny test w grze (scenariusz, sterownik, punkty PASS/FAIL) | `docs/testing/AUTOMATION.md` | `tools/mf3_auto.ps1`, `tools/auto/` | `lua5.2 tests/lua/run.lua` (sterownik), `Invoke-Pester tests/powershell` (`mf3_auto`) |
+| Dokumenty, scalanie PR do `main` | `docs/STATUS.md`, `docs/MERGE_PLAN.md`, `docs/DECISIONS.md` | `docs/`, `ENTRY.md`, `tools/check_docs_allow.txt` | `python3 -I tools/check_docs.py` |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 
 ## 5. Kontrakty między warstwami

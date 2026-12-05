@@ -1,6 +1,6 @@
 # STATUS: punkt wejścia dla nowej sesji
 
-Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **Stos testowy PR 24/29-33/37 nie jest w `main`**: baza nowej pracy to gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`, `c360187`), D-15. Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9. Pełniejszy opis stanu bez gry (z 2026-12-05): `/mnt/project-files/status/stan_projektu_2026-12-05.md` (plik projektu, nie repo).
+Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **Stos testowy PR 24/29-33/37 nie jest w `main`**: baza nowej pracy to gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`), D-15. Kolejność i konflikty scalenia stosu do `main`: `docs/MERGE_PLAN.md`. Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9. Pełniejszy opis stanu bez gry (z 2026-12-05): `/mnt/project-files/status/stan_projektu_2026-12-05.md` (plik projektu, nie repo).
 
 **Gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`) po integracji 2026-12-05:** zawiera PR 38 (`commands_<pid>.log`, D-52), 39 (STATUS/DECISIONS, licencje, prompt Ghidry), 40 (diagnostyka odrzuceń, `auto.log`, test `modId`; D-78, D-79), 41 (start sesji, D-76), 42 (UI minimalne, D-81), 43 (`stage_match`, D-82), 44 (hashe handshake'u, D-83), 45 (autozapis P1, D-84); CI 8/8 zielone. Numery D-xx wyrównane przy scalaniu (D-76 = start sesji, D-78/D-79 = diagnostyka i folder moda, D-83 = hashe, D-84 = autozapis). Nic nie trafiło do `main`; w grze nie sprawdzono żadnej z tych zmian.
 
@@ -10,7 +10,7 @@ Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 3 (stos PR), 4 (co robić), 6 (z
 
 Cel: niezależny mod multiplayer do *Transport Fever 3* (build gry **40444**, wersja GOG), lockstep przez TCP, Windows x64, bez Steamworks i launchera.
 
-- **v1** (grywalna sesja 2 graczy, wspólna firma, LAN/VPN): fundamenty są (protokół, sieć, resync v1, zszycie, hooki, kodek komend, most C++-Lua dla `api.cmd`, automatyzacja testów). **Nie ma jeszcze krokowania gry pod tick**, budowy (typ 52) sprawdzonej w grze, UI sesji ani hashy handshake'u. Z akcji gracza przez dwie kopie gry przeszedł dotąd tylko `EntitySetName` (test 2026-12-03).
+- **v1** (grywalna sesja 2 graczy, wspólna firma, LAN/VPN): fundamenty są (protokół, sieć, resync v1, zszycie, hooki, kodek komend, most C++-Lua dla `api.cmd`, automatyzacja testów). **Nie ma jeszcze krokowania gry pod tick**; budowa (typ 52), hashe handshake'u, autozapis P1 i minimalne UI są w kodzie (PR 33, 43-45, 42), ale **żadne nie było uruchomione w grze**; Host/Join z UI nie istnieje. Z akcji gracza przez dwie kopie gry przeszedł dotąd tylko `EntitySetName` (test 2026-12-03).
 - **Procentów nie podaję.** Szacunki z 2026-12-02 (v1 ok. 40%, v1+v2 ok. 20%) były oceną koordynatora, nie pomiarem, i są sprzed PR 29-33.
 - **Rozwój trwa bez gry** (od 2026-12-05, Daniel przerwał testy; D-14): wszystko poniżej "czeka na grę" jest odłożone do jednej sesji testowej na buildzie z PR 37.
 
@@ -56,9 +56,7 @@ Zawartość stosu PR 24 (kod, nic z tego nie sprawdzono w grze):
 - **33** budowa (typ 52): rekord w Lua, kodek wersji 2. Zakłada ten sam wątek dla zdarzeń GUI i `CommandList::Add` ([HIPOTEZA], `stage_cmd` jest per wątek);
 - **32** sondy `probe_alloc=1` i `probe_gametime=1` (instrukcja `docs/testing/probes_alloc_gametime.md`).
 
-Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr29_30_31_33_i_plan_testu.md` (3.2 start sesji przestawia prędkość: D-76; 3.7 `ResyncTempDir` bez pid: poprawione). Konflikt przy merge: PR 14 i 19 oba zmieniają `command_log.cpp`, `game_bridge/CMakeLists.txt`, `ENTRY.md` (nie sprawdzono). Merge'e robi Daniel albo na jego wyraźne polecenie; CI musi być zielone. Kolejność: D-15.
-
-**Stos na gałęzi PR 24 (`feat/save-provider-bridge`), 2026-12-04:** zmergowane do niej PR 29 (czyste zamknięcie sesji po wyjściu do menu), 30 (pauza i prędkość przez lockstep), 31 (ręczny i automatyczny resync, `resync.trigger/status/force_desync`), 33 (serializacja budowy, typ 52, kodek wersji 2) i ta gałąź z sondami (PR 32). Po przeglądzie scalenia: monitor świata z 29 uwzględnia `in_resync_` z 31; uchwyty `resync.*` działają pod blokadą (nie wywołają się po zniszczeniu runtime); testy z wersją kodeka 2; test typu 52 uwzględnia zadanie `GameSetSpeed` z początku sesji (30 przestawia obie gry na pauza=0, 1x na starcie sesji: to celowe i zalogowane, D-76; czy razi gracza, rozstrzyga test B1 w grze). Katalogi tymczasowe testów mają losowy człon procesu (`tests/support/temp_token.hpp`), więc `ctest -j` nie koliduje. Niezałatwione: `resync.force_desync` zamknięte kluczem `resync_debug=1` (D-75, osobny PR; do czasu merge dostępne dla każdego moda); w grze nie sprawdzono nic z 29-33; przechwyt budowy (33) zakłada ten sam wątek dla zdarzeń GUI i `CommandList::Add` ([HIPOTEZA]). Do main nic z tego nie trafiło (PR 24 celuje w gałąź PR 25).
+Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr29_30_31_33_i_plan_testu.md` (3.2 start sesji przestawia prędkość: D-76; 3.7 `ResyncTempDir` bez pid: poprawione). Konflikty sprawdzone 2026-12-05 (`docs/MERGE_PLAN.md` §3): **PR 26 koliduje z PR 19 i z całym stosem 25/24/37** (`command_log.cpp`, `ENTRY.md`, w obu kolejnościach); 25, 24 i 37 po kolei na `main` z 19: czysto; PR 35 i 36 kolidują ze stosem w `STATUS.md`, `DECISIONS.md` i scenariuszach `mf3_auto`. Merge'e robi Daniel albo na jego wyraźne polecenie; CI musi być zielone. Kolejność: D-15, `docs/MERGE_PLAN.md`.
 
 ## 4. Co robić dalej
 
@@ -71,29 +69,23 @@ W grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginał
 **Diagnostyka na następną rundę (D-78, PR 40, nietestowane w grze):** `sync: command rejected` ma `host_reason=`/`error=` (rozstrzyga 34 odrzucenia z `B_session`), linie sterownika `mf3_auto` są też w `bridge.log` jako `auto tid=N: MF3AUTO ...` (obie instancje), `mf3_logdiff` pomija `gs_guiUpdate` i wypisuje "powody odrzucenia".
 
 ### 4.2. Brakuje do v1 (kolejność)
-Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`); autozapis: `docs/AUTOSAVE_DESIGN.md` (D-58). **Autozapis P1 zaimplementowany (2026-12-05, D-84, PR na gałęzi PR 37, nieuruchomiony w grze)**: komenda lockstepu `SaveNow`, `AutosaveController` w `sync/`, writer przez `SaveBridgeChannel`, opcje `autosave=1` i `autosave_interval_min`, bez zmian w `net/`; co sprawdzić w grze: `docs/testing/autosave_p1.md`. P1 daje ten sam tick sieci, nie ten sam stan świata, dopóki nie ma krokowania pod tick (pkt 2 poniżej). Stan po stosie PR 24:
+Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`); autozapis: `docs/AUTOSAVE_DESIGN.md` (D-58). **Autozapis P1 zaimplementowany (2026-12-05, D-84, PR 45 w gałęzi PR 37, nieuruchomiony w grze)**: komenda lockstepu `SaveNow`, `AutosaveController` w `sync/`, writer przez `SaveBridgeChannel`, opcje `autosave=1` i `autosave_interval_min`, bez zmian w `net/`; co sprawdzić w grze: `docs/testing/autosave_p1.md`. P1 daje ten sam tick sieci, nie ten sam stan świata, dopóki nie ma krokowania pod tick (pkt 1 poniżej). Stan po stosie PR 24:
 1. **Krokowanie gry pod tick** (`StepsForBatch`/pętla symulacji): dziś gra biega swobodnie, `sync/` tylko mierzy dryf (`GameTime.updateCount` vs tick sieci); do skalibrowania `steps_per_tick_1x`. **Wymaga Ghidry na exe**: prompt dla lokalnej sesji w `docs/testing/prompts/ghidra_steps_for_batch.md`. Bez tego nie ma determinizmu, a `mf3_logdiff OK` nic nie dowodzi.
 2. **Most C++ <-> Lua, reszta**: wykonanie cudzych komend działa dla `api.cmd` (PR 25); komendy spoza kodeka są wstrzymywane i zgłaszane (`sync_intercept`).
 3. **Przesyłanie budowy (typ 52, `WorldBuildProposal`)**: kodek i przechwyt Lua są (PR 33, na gałęzi PR 24), **niesprawdzone w grze**. Niewiadoma: czy zdarzenie GUI (`cmd.stage`) i `CommandList::Add` są na tym samym wątku; od 2026-12-05 `stage_match=latest` (D-82, domyślnie wyłączone) dopasowuje etap niezależnie od wątku, a `bridge.log` pokazuje `tid` i odcisk etapu i pobrania (test B3, `docs/testing/README.md`). Bez dopasowania budowa nie przejdzie przez sieć (`command suppressed ... encode_failed type=52`). Natywny kodek bajtowy odrzucono (`Proposal` to graf C++, D-46); kodowanie idzie z Lua (`mod/mf3_codec/proposal.lua`).
 4. **Resync w grze**: podpięty w PR 24/31, **nietestowany** (czeka na sesję 4.1).
 5. **UI sesji w grze**: okno `ModEntryPointExtension` (Host/Join/lobby/wskaźnik), `docs/UI_NET_API.md`. Wymaga wyniku testu UI część C. **Wersja minimalna jest w repo** (2026-12-05, `mod/mf3_ui_1`, Teal, status połączenia i ręczny resync hosta, `docs/UI_DESIGN.md` §7; **nietestowana w grze**); Host/Join/lobby dalej czekają na intenty w bridge i wynik części C.
 6. **Drobne punkty wejścia**: przechwyt `sendScriptEvent` (okna modów), `api.util.getLocalTime` (nie objęte hookami PR 19), 12 typów komend spoza kodeka (`docs/re_notes/missing_cmd_types_40444.md`). Typ 13 lokalnie: zrobione w PR 24, test w grze czeka.
-7. **Podpięcie hashy handshake'u** (**zrobione w PR tego wątku, D-83, nietestowane w grze**): `hook_set_sha256` z rejestru faktycznie założonych hooków, `mod_set_sha256` z kolektora v2 (wszystkie zainstalowane mody po id albo `sync_mods=`), `save_sha256` z pliku `sync_save=` (bez ścieżki: zapis niezweryfikowany, zera). `sync_verify=0` wyłącza. **Otwarte**: skąd w grze wziąć ścieżkę wczytanego zapisu (automat `mf3_auto.ps1` mógłby ustawiać `sync_save`) i listę aktywnych modów (N1); czas liczenia dużych DLC (N5); test w grze (N6).
+7. **Podpięcie hashy handshake'u** (**zrobione w PR 44, D-83, nietestowane w grze**): `hook_set_sha256` z rejestru faktycznie założonych hooków, `mod_set_sha256` z kolektora v2 (wszystkie zainstalowane mody po id albo `sync_mods=`), `save_sha256` z pliku `sync_save=` (bez ścieżki: zapis niezweryfikowany, zera). `sync_verify=0` wyłącza. **Otwarte**: skąd w grze wziąć ścieżkę wczytanego zapisu (automat `mf3_auto.ps1` mógłby ustawiać `sync_save`) i listę aktywnych modów (N1); czas liczenia dużych DLC (N5); test w grze (N6).
 8. **Pierwsza pełna gra na 2 kopiach (localhost)**, potem **test na drugim komputerze przez VPN** (jedyna platforma testowa to 1 PC AMD: v1 tylko AMD, mieszane CPU = "nieprzetestowane").
 
-### 4.2a. Do zrobienia bez gry (kolejność z planu 2026-12-05)
+### 4.2a. Zadania bez gry
 Każde zadanie w osobnym wątku (D-14), na nowej gałęzi od gałęzi PR 37; zmiany `net/` tylko jako prompt dla agenta zewnętrznego.
-1. Diagnostyka odrzuceń: `host_reason` w `command rejected`/`CommandDropped`; sterownik `mf3_auto` raportujący do `bridge.log` (tagowany `pid`); `mf3_logdiff` pomija `gs_guiUpdate`.
-2. `commands.log` per `pid` albo `FILE_SHARE_WRITE` (D-52).
-3. Przechwyt budowy odporny na wątek (typ 52), za przełącznikiem, z testami jednostkowymi [HIPOTEZA, że się przyda].
-4. Hashe handshake'u (4.2 pkt 7), najpierw wersja z listą modów z folderu/ustawień, oznaczona jako ograniczenie; `net/` jako prompt.
-5. Autozapis P1 po stronie `sync/`/`core/` (logika i testy; wykonanie zależy od krokowania).
-6. Kodek: brakujące typy komend potrzebne do v1 (głównie 13 i 52).
-7. UI sesji w wersji minimalnej (Teal, `tl check`).
-8. Uwagi 3.2 i 3.7 z przeglądu stosu: sprawdzić na gałęzi PR 37, dopisać testy.
+- **Runda 1: zrobione** (PR 38-45 w gałęzi PR 37, nic nie uruchomione w grze): diagnostyka odrzuceń, `commands_<pid>.log`, `stage_match`, hashe handshake'u, autozapis P1, UI minimalne, uwagi 3.2 i 3.7 z przeglądu stosu.
+- **Runda 2 (2026-12-05, w toku)**; plan i zarezerwowane numery D-xx: `/mnt/project-files/status/zadania_bez_gry_runda2_2026-12-05.md` (plik projektu): (1) próbnik stanu gry z Lua (sumy `finance/entities/vehicles/lines`); (2) scenariusze `mf3_auto` dla nowych funkcji; (3) intenty UI Host/Join/Start/Leave i snapshot; (4) prompty Ghidry (getLocalTime, `EntityExists`, pętla symulacji, kolejka ID, wątki zwierząt, `TerrainTileBrush`); (5) sanitizery i fuzzing parserów w CI; (6) lista aktywnych modów i ścieżka zapisu (N1); (7) symulator dwóch peerów z krokowaniem; (8) odmowa budowy niezakodowalnej w podglądzie; (9) spójność dokumentów i plan scalenia (`tools/check_docs.py`, `docs/MERGE_PLAN.md`). Po wejściu zadania do gałęzi PR 37 odnotuj je tutaj i w §4.2.
 
 ### 4.3. Decyzje czekające na właściciela
-Patrz `docs/DECISIONS.md` §7 (licencja, hashe handshake'u, `mod_set_hash` v1, budowa niezakodowalna, `commands.log` dla 2 instancji: zrobione w kodzie, D-52, czeka na grę). Przy pełnej autonomii (D-14) agenci wybierają rekomendowaną opcję i zapisują wybór w DECISIONS; **merge do `main` zostaje na słowo Daniela**.
+Patrz `docs/DECISIONS.md` §7 (licencja, `mod_set_hash` v1 i `kProtoVersion`, budowa niezakodowalna; hashe handshake'u rozstrzygnięte w D-83, `commands.log` w D-52: oba czekają na grę). Przy pełnej autonomii (D-14) agenci wybierają rekomendowaną opcję i zapisują wybór w DECISIONS; **merge do `main` zostaje na słowo Daniela**.
 
 ### 4.4. v2 (po v1)
 Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny `input_delay`, CORE-MATH i przekierowanie importów (dopiero po pomiarze dryfu na 2 CPU), osobne firmy (Separate Companies, Faza 4), dołączanie w trakcie gry (hot-join), NAT traversal, profilowanie modów, szyfrowanie i hasło sesji, reconnect. **Rekomendacja: zaraz po v1 próbka wykonalności szybkiego resyncu**, bo tylko tam MF3 realnie wygrywa z MPFever/FeverLink3 (w v1 różnice w rozgrywce są małe: GOG, brak launchera, docelowo brak przycięć).
@@ -104,7 +96,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 - **Prędkość/pauza = typ 17 `GameSetSpeed`**, `speedup` 0/1/2/4. **Typ 27 (`ScriptingSendEvent`) widać w `Add` tylko dla jawnego `sendScriptEvent`**; zdarzenia GUI buildera nie przechodzą jako typ 27.
 - **Tick sieci ≠ `updateCount`**. W pauzie `tickCount` rośnie, `updateCount` stoi, ticki sieci lecą (5 Hz), komendy w pauzie wykonują się na ticku bez kroków gry.
 - **`ModEntryPointExtension` działa tylko w grze, nie w menu głównym**: UI pojawia się po wczytaniu zapisu. Rozszerzenie jest niewidoczne i otwiera okno przez `addSingletonWindow` **[STAT]**; czy okno da się otworzyć ponownie po zamknięciu i czy istnieje pole tekstowe: nieustalone (część C).
-- **Dwie instancje TF3 da się uruchomić** na jednym PC (osobne logi per `pid`, konfig przez `MF3_CONFIG`). Pułapka z notatki spike'a: `commands.log` otwarty bez `FILE_SHARE_WRITE`, więc **druga instancja po cichu nie pisała `commands.log`**. Poprawka (D-52, 2026-12-05, PR tego wątku, nie sprawdzona w grze): `commands_<pid>.log` osobno dla każdego procesu (+ `.1`), `bridge.log` z `FILE_SHARE_WRITE`. Starsze buildy: nadal jeden `commands.log`.
+- **Dwie instancje TF3 da się uruchomić** na jednym PC (osobne logi per `pid`, konfig przez `MF3_CONFIG`). Pułapka z notatki spike'a: `commands.log` otwarty bez `FILE_SHARE_WRITE`, więc **druga instancja po cichu nie pisała `commands.log`**. Poprawka (D-52, 2026-12-05, PR 38, nie sprawdzona w grze): `commands_<pid>.log` osobno dla każdego procesu (+ `.1`), `bridge.log` z `FILE_SHARE_WRITE`. Starsze buildy: nadal jeden `commands.log`.
 - **`sim_tick` w czarnej skrzynce to dziś liczba zamówionych kroków**, nie prawdziwa suma stanu gry (`docs/LOGDIFF.md` §4): wynik `OK` z `mf3_logdiff` jeszcze nic nie dowodzi o determinizmie.
 - **Ryzyka determinizmu z prior art** (nowe, nasze dokumenty ich dotąd nie wymieniały; **[ICH DOCS/KOD]**, nie sprawdzone na naszym 40444, `docs/re_notes/prior_art_mpfever_feverlink.md` §3.9): (1) silnik seeduje losowania z `GameTime.tickCount` (liczy klatki, rośnie w pauzie), więc dwie gry różnią się samym tym; (2) kolejka wolnych ID encji (`deque`) ma kolejność zależną od historii silnika, bez sortowania nowe ID rozjeżdżają się po kilku budowach; (3) zwierzęta liczone na puli wątków (liczba kawałków zależy od PC), zmieniają ID węzłów octree. Do tego pula wątków skryptów (da się zredukować do jednego workera, trzy projekty to zrobiły). Wchodzą do planu v1 obok krokowania.
 - **Wiele stanów Lua**: skrypty silnika biegną w ok. 14 stanach, osobny `mt19937` na stan; stąd reseed po stronie bridge'a (`docs/re_notes/command_layer_40444.md` §5).
@@ -121,7 +113,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 - Zmiany w `net/` robi osobny zewnętrzny agent Daniela: zmiany w tym katalogu przygotuj jako prompt dla niego (wzór: `docs/reviews/pr16_fix_prompt.md`, `docs/testing/archive/modset_net_agent.md`), chyba że Daniel poleci inaczej.
 - Komunikacja z Danielem: **po polsku, krótko i bezpośrednio**, bez wstępów i emotikon. Wersje, licencje i zachowanie zewnętrznych narzędzi sprawdzaj w aktualnych źródłach; brak potwierdzenia pisz wprost.
 - Praca i buildy w chmurze (Linux), CI na Linux (clang, gcc) i Windows (MSVC). Kod `game_bridge/` kompiluje tylko CI Windows; w grze go uruchamia właściciel. Po teście, który padł, uruchamiaj ponownie tylko to, co padło.
-- Merge'e do `main` robi Daniel (lub na jego polecenie). Każdy PR: zakres, weryfikacja, otwarte punkty.
+- Merge'e do `main` robi Daniel (lub na jego polecenie). Każdy PR: zakres, weryfikacja, otwarte punkty. Przed PR z dokumentami: `python3 -I tools/check_docs.py` (nowy plik w `game_bridge/src`, `sync/src`, `net/src` = wpis w `ENTRY.md`; nowe D-xx tylko w `docs/DECISIONS.md`, bez przenumerowywania).
 
 ## 7. Środowisko lokalne Daniela (poza repo)
 
@@ -142,7 +134,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Architektura v1 (decyzje, fazy, DoD) | `docs/ARCHITECTURE.md` |
 | Protokół, ramki, timeouty | `docs/PROTOCOL.md` |
 | Warstwa sieciowa (`net/`) | `docs/NET_DESIGN.md` |
-| Zszycie gry z siecią (`sync/`; §11 = bridge, na gałęzi PR 14) | `docs/SYNC_DESIGN.md` |
+| Zszycie gry z siecią (`sync/`; §11 = bridge) | `docs/SYNC_DESIGN.md` |
 | Kodek komend `api.cmd` | `docs/CMD_CODEC.md` |
 | Mody i DLC (`mod_set_sha256` v2) | `docs/MOD_SET.md` |
 | UI sesji i API sieci dla UI | `docs/UI_DESIGN.md`, `docs/UI_NET_API.md` |
@@ -151,7 +143,9 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
 | Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (opis mechanizmów; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3/SwiftFever nie) |
 | MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
-| Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md` |
+| Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md`, test: `docs/testing/autosave_p1.md` |
+| Plan scalenia stosu PR do `main` (kolejność, konflikty, zmiana baz, testy przed merge) | `docs/MERGE_PLAN.md` |
+| Kontrola spójności dokumentów (odnośniki, `ENTRY.md`, D-xx; job CI `docs`) | `tools/check_docs.py`, wyjątki: `tools/check_docs_allow.txt` |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |
 | Prompty dla lokalnych sesji (Ghidra: krokowanie) | `docs/testing/prompts/` |
