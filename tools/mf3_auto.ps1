@@ -421,16 +421,16 @@ function Get-AutoMarkerEvent {
 # Scala zdarzenia z kilku odczytów stdout.txt (także tych zebranych w trakcie gry): bez duplikatów, kompletny
 # segment wygrywa z urwanym, wynik posortowany po czasie sterownika.
 function Merge-AutoMarkerEvent {
-    param([object[]]$Event)
+    param([Alias('Event')][object[]]$MarkerEvent)
     $complete = @{}
     $order = New-Object System.Collections.Generic.List[object]
-    foreach ($e in @($Event)) {
+    foreach ($e in @($MarkerEvent)) {
         if ($null -eq $e -or $e.Truncated) { continue }
         $key = "$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)"
         if (-not $complete.ContainsKey($key)) { $complete[$key] = $e; $order.Add($e) }
     }
     $partial = @{}
-    foreach ($e in @($Event)) {
+    foreach ($e in @($MarkerEvent)) {
         if ($null -eq $e -or -not $e.Truncated) { continue }
         $prefix = "$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|"
         $covered = $false
@@ -707,7 +707,6 @@ function Test-AutoCheck {
     $evLines = @()
     $evFile = ''
     $evSource = @()
-    $evHit = @()
     $searched = 0
 
     if ($type -eq 'exit') {
