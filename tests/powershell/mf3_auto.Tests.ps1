@@ -898,7 +898,7 @@ Describe 'Przechwyt linii MF3RESYNC/MF3BRIDGE (zadanie 4b)' {
         (Test-AutoCheck -Check $bridge -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
     }
 
-    It 'Invoke-AutoScenario writes logs/stdout_captured.txt and uses captured lines in checks' {
+    It 'Read-AutoLogSet merges captured lines and Write-AutoCapturedLine writes logs/stdout_captured.txt' {
         $fx = New-AutoFixture
         $script:Fx = $fx
         $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
@@ -909,5 +909,23 @@ Describe 'Przechwyt linii MF3RESYNC/MF3BRIDGE (zadanie 4b)' {
         (Get-Command Write-AutoCapturedLine -ErrorAction SilentlyContinue) | Should -Not -BeNullOrEmpty
         Write-AutoCapturedLine -Ctx $ctx -Dir $dirOut -Line @('MF3RESYNC connected', 'MF3BRIDGE x')
         [System.IO.File]::ReadAllText((Join-Path $dirOut 'logs/stdout_captured.txt')) | Should -BeLike '*MF3RESYNC connected*MF3BRIDGE x*'
+    }
+
+    It 'captures MF3RESYNC/MF3BRIDGE segments that start mid-row and several markers in one row' {
+        $path = Join-Path $TestDrive 'midrow.txt'
+        $lines = New-Object System.Collections.Specialized.OrderedDictionary
+        [System.IO.File]::WriteAllText($path, "[2026-12-04 23:23:21Z - MESSAGE  - SMF3RESYNC loading save=s1 tid=1 role=client`nfoo MF3BRIDGE hello a=1 MF3RESYNC connected proto=1`nMF3AUTO run=r slot=1 t=1.0 ev=HB step=1 MF3BRIDGE tail x`n")
+        Add-AutoMarkerCapture -Table @{} -Path $path -State @{} -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC loading save=s1 tid=1 role=client', 'MF3BRIDGE hello a=1', 'MF3RESYNC connected proto=1', 'MF3BRIDGE tail x')
+    }
+
+    It 'Wait-AutoRun returns CapturedLines from the shared stdout.txt' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path (Split-Path $ctx.Layout.StdoutPath) | Out-Null
+        [System.IO.File]::WriteAllText($ctx.Layout.StdoutPath, "MF3RESYNC connected proto=1`nx`n")
+        $inst = @([pscustomobject]@{ Slot = 1; Process = [pscustomobject]@{ HasExited = $true; ExitCode = 0 } })
+        $w = Wait-AutoRun -Instances $inst -Ctx $ctx -TimeoutSec 5 -StallSec 5 -DumpDir $fx.Root -MakeDump $false -FullDump $false -PollMs 10
+        @($w.CapturedLines) | Should -Be @('MF3RESYNC connected proto=1')
     }
 }

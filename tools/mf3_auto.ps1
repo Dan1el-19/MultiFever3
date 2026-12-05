@@ -498,12 +498,20 @@ function Add-AutoMarkerCapture {
     foreach ($e in @(Get-AutoMarkerEvent -Line $trimmed)) {
         $Table["$($e.Run)|$($e.Slot)|$($e.T)|$($e.Ev)|$($e.Rest)|$($e.Truncated)"] = $e
     }
-    # linie Lua (MF3RESYNC/MF3BRIDGE): pelne linie, bez duplikatow (pelny odczyt co 10 s widzi je ponownie),
+    # linie Lua (MF3RESYNC/MF3BRIDGE): segmenty, bez duplikatow (pelny odczyt co 10 s widzi je ponownie),
     # w kolejnosci pojawienia sie; $LineStore to OrderedDictionary (klucz = linia)
     if ($null -ne $LineStore) {
         foreach ($text in $trimmed) {
-            if ($text -notmatch '^(MF3RESYNC|MF3BRIDGE)( |$)') { continue }
-            if (-not $LineStore.Contains($text)) { $LineStore.Add($text, $true) }
+            # segment od kazdego "MF3RESYNC "/"MF3BRIDGE " (takze w srodku wiersza, po urwanym obcym wierszu)
+            # do nastepnego znacznika (MF3AUTO/MF3RESYNC/MF3BRIDGE) albo konca wiersza
+            $marks = @([regex]::Matches($text, 'MF3(AUTO|RESYNC|BRIDGE) '))
+            for ($i = 0; $i -lt $marks.Count; $i++) {
+                if ($marks[$i].Groups[1].Value -eq 'AUTO') { continue }
+                $end = $text.Length
+                if ($i + 1 -lt $marks.Count) { $end = $marks[$i + 1].Index }
+                $segment = $text.Substring($marks[$i].Index, $end - $marks[$i].Index).TrimEnd()
+                if (-not $LineStore.Contains($segment)) { $LineStore.Add($segment, $true) }
+            }
         }
     }
 }
