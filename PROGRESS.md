@@ -24,7 +24,9 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | Host/join session, network handshake (equal hook and mod hashes) | works **only with the PR 50 fixes** | [GRA] 2026-12-05 |
 | Manual and forced-desync resync, exit to menu, world change (B_resync, B_desync, B_exit, A3) | works **only with the PR 50 fixes** | [GRA] 2026-12-05 |
 | Clean PR 37 head `d064b6d`: session dies while the world is loading (`heartbeat_timeout` after ~4 s) | **broken** | [GRA] 2026-12-05 |
-| Pause longer than ~3 s closes the session (`counter_unreadable_timeout`); the joiner stays paused | **broken** (suspected PR 26 regression) | [GRA] 2026-12-05; the automation gave a false PASS (`B.rewound`) |
+| Pause longer than ~3 s closes the session (`counter_unreadable_timeout`); the joiner stays paused | **broken on the PR 50 build** (suspected PR 26 regression) | [GRA] 2026-12-05; the automation gave a false PASS (`B.rewound`) |
+| Pause 10 s and 30 s on PR 37 head `bc88253` (no PR 26 line) | works | [GRA] 2026-12-05 evening (comment on PR 37) |
+| Second world load in the same process: host hangs (`loadGame` never `ready`, then `0xc0000005`); first load on the join: `GetComponentDataIndex` assertion in 2 of 5 launches | **broken** on `bc88253`; fix in D-92 (getter only at the entry of the script update), **not yet run in the game** | [GRA] 2026-12-05 evening; cause [HYPOTHESIS], see `docs/re_notes/command_layer_40444.md` section 6 |
 | Autosave P1 on two instances of one PC: both games crash ~3.5 min after the save; `saved` is logged despite the write error | **broken** | [GRA] 2026-12-05 |
 | `mod/mf3_bridge` without `mf3_codec` (mod fails to load after a plain install) | **bug** | [GRA] 2026-12-05 |
 | `mf3_dev.ps1 install -Pr N` (JSON parsing of `gh` output) | **bug** (fixed by `Invoke-Gh` in PR 53) | [GRA] 2026-12-05 |
@@ -42,7 +44,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
 | **49** | `claude/project-thread-myx65o` (base: PR 37 branch) | open | `B_autosave` and `B.rewound` fixes (task 5); do not merge or run `run C` before that |
-| **26** | `fix/reseed-second-world` (base `main`) | open | contains the `world_entity=-1` line that probably breaks pause; reworked in task 2, then close |
+| **26** | `fix/reseed-second-world` (base `main`) | open | superseded by task 2 (D-92: same getter restriction, without the `world_entity=-1` line); close when task 2 is merged |
 | 19, 24, 25 | `claude/project-thread-rnqozp`, `feat/save-provider-bridge`, `feat/lua-cmd-bridge` | closed (content is in PR 37) | none |
 | 35, 36, 50 | `docs/testy-w-grze-2026-12-04`, `claude/auto-fixes-...`, `fix/pr37-port-2026-12-05` | closed (content ported by PR 53) | none |
 | 47, 48, 51, 53, 54 | integration PRs | merged into the PR 37 branch | none |
@@ -71,7 +73,7 @@ Each development task is a separate thread and a separate branch from the curren
 | :--- | :--- | :--- | :--- |
 | 0 | Merge PRs 47, 51, 48 into the PR 37 branch | | done |
 | 1 | Port the PR 50 fixes (session start after world load, session cycle on world change, `app.saveGame` callback, `Invoke-Gh`, resync diagnostics, per-session flight record, `mf3_auto` capture) without the PR 26 line, renumber decisions | 0 | done (PR 53); not yet run in the game |
-| 2 | Counter in pause (PR 26) plus a unit test that pause does not close the session | 1 | next |
+| 2 | Getter only at the entry of the script update, safe on a second world load, no pause regression (D-92), with a unit test (`tests/bridge/test_command_log.cpp`, CI Windows); in-game plan: `docs/testing/second_world_load.md` | 1 | code done on the PR 37 branch after CI; not run in the game |
 | 3 | Ship `mf3_codec` inside the mod on every install (`mf3_dev.ps1 install`), with a Pester test | 1 | next |
 | 4 | Autosave: instance-specific file name for single-PC tests, no `saved` on write error, check whether the game requests further autosaves after a dropped command | 1 | next |
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | queued |
@@ -92,7 +94,7 @@ Each development task is a separate thread and a separate branch from the curren
 
 ## 6. Decision numbering
 
-Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. Free numbers: D-92, D-93 (reserved for tasks 2 and 4) and D-95 onwards. `tools/check_docs.py` enforces uniqueness in CI.
+Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). Free numbers: D-93 (reserved for task 4) and D-95 onwards. `tools/check_docs.py` enforces uniqueness in CI.
 
 ## 7. Documentation language
 

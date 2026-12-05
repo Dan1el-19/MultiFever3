@@ -72,6 +72,11 @@ struct State {
   ComponentGetter component_getter = nullptr;
   std::atomic<std::uint64_t> engine{0};
   std::atomic<std::int64_t> world_entity{-1};
+  // updateCount as the last script update read it with its own engine (-1: not known). The
+  // script callbacks use this number and never call the getter: the engine they could pass
+  // is a remembered one, and after the world is left it is freed memory (nothing tells the
+  // bridge that it went). A callback also runs on threads that must not touch the ECS.
+  std::atomic<std::int64_t> update_count{-1};
   // The sync runtime reads the counter on the UI thread, where the component must not be
   // touched: the simulation thread publishes it here at every update (-1: not readable).
   std::atomic<bool> publish_counter{false};
@@ -239,11 +244,6 @@ std::optional<GameTimeCounters> read_game_time_of(State& state, std::uint64_t en
   return decode_game_time(bytes);
 }
 
-// The same for the engine of the script update and the entity of the world, as they were learned.
-std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
-  return read_game_time_of(state, state.engine.load(), state.world_entity.load());
-}
-
 // The performance counter in microseconds, low 32 bits (it wraps after about 71 minutes; the
 // probe only subtracts).
 std::uint32_t now_us() noexcept {
@@ -274,48 +274,37 @@ void on_update(safetyhook::Context& context) noexcept {
   const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
   state.engine.store(context.rdx);
-  if (state.publish_counter.load(std::memory_order_relaxed) && state.component_getter != nullptr) {
-    const DWORD publish_error = GetLastError();
-    try {
-      const auto counters = read_game_time(state);
-      state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
-      state.published_ticks.store(counters ? counters->ticks : -1, std::memory_order_release);
-    } catch (...) {  // NOLINT: the game goes on
-      state.published_updates.store(-1, std::memory_order_release);
-      state.published_ticks.store(-1, std::memory_order_release);
-    }
-    SetLastError(publish_error);
+  if (state.component_getter == nullptr) return;
+  // The only place that calls the getter with the engine of the script update: it is the
+  // argument of this very call, so it exists now. One read serves everything below.
+  const DWORD last_error = GetLastError();
+  const auto counters = read_game_time_of(state, context.rdx, state.world_entity.load());
+  state.update_count.store(counters ? counters->updates : -1, std::memory_order_release);
+  if (state.publish_counter.load(std::memory_order_relaxed)) {
+    state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
+    state.published_ticks.store(counters ? counters->ticks : -1, std::memory_order_release);
   }
-  if (state.probe_time.load(std::memory_order_relaxed) && state.component_getter != nullptr) {
-    const DWORD probe_error = GetLastError();
-    try {
-      const auto counters = read_game_time(state);
+  try {
+    if (state.probe_time.load(std::memory_order_relaxed)) {
       post(state, {.kind = EventKind::GameTimeUpdate,
                    .thread = GetCurrentThreadId(),
                    .value = counters ? 1U : 0U,
                    .extra = now_us(),
                    .a = pack_counters(counters),
                    .b = calls});
-    } catch (...) {  // NOLINT: a diagnostic must never take the game down
     }
-    SetLastError(probe_error);
-  }
-  // A few samples for comparing the counter with what the scripts see.
-  if (state.component_getter != nullptr && calls % kSamplePeriod == 0 &&
-      calls <= kSamplePeriod * kMaxSamples) {
-    const DWORD last_error = GetLastError();
-    try {
-      const auto counters = read_game_time(state);
+    // A few samples for comparing the counter with what the scripts see.
+    if (calls % kSamplePeriod == 0 && calls <= kSamplePeriod * kMaxSamples) {
       post(state, {.kind = EventKind::GameTimeSample,
                    .thread = GetCurrentThreadId(),
                    .value = counters ? 1U : 0U,
                    .extra = static_cast<std::uint32_t>(calls),
                    .a = counters ? static_cast<std::uint64_t>(counters->ticks) : 0,
                    .b = counters ? static_cast<std::uint64_t>(counters->updates) : 0});
-    } catch (...) {  // NOLINT: a diagnostic must never take the game down
     }
-    SetLastError(last_error);
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
   }
+  SetLastError(last_error);
 }
 
 // probe_gametime=1: what the hook reads at the entry of CGameTime::GameTimeChanged, with the
@@ -387,14 +376,15 @@ void on_script_callback(safetyhook::Context& context) noexcept {
       state.reseed_unnamed.fetch_add(1);
       t_pending = {};
       os_time_leave_callback();
-    } else if (const auto counters = read_game_time(state); !counters) {
+    } else if (const std::int64_t updates = state.update_count.load(std::memory_order_acquire);
+               updates < 0) {
       // No counter of the game: seeding by anything else (the number of script
       // updates of this process) would differ between instances.
       state.reseed_no_counter.fetch_add(1);
       t_pending = {};
       os_time_leave_callback();
     } else {
-      const auto counter = static_cast<std::uint64_t>(counters->updates);
+      const auto counter = static_cast<std::uint64_t>(updates);
       t_pending = {.pending = true,
                    .seed = reseed_value(state.world_nonce.load(), first, second, counter),
                    .frame = context.rsp,
@@ -1006,8 +996,10 @@ bool set_reseed_world_nonce(std::uint64_t nonce) noexcept {
   State* state = g_state;
   if (state == nullptr || !state->random_draw_hook) return false;
   state->world_nonce.store(nonce);
-  // A new world: the entity of its GameTime component is learned again.
+  // A new world: the entity of its GameTime component is learned again and nothing of the
+  // previous one is used for seeding until its first script update has read the counter.
   state->world_entity.store(-1);
+  state->update_count.store(-1, std::memory_order_release);
   post(*state, {.kind = EventKind::ReseedNonce, .a = nonce});
   return true;
 }
