@@ -71,6 +71,13 @@ class CheckDocsFixture(unittest.TestCase):
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
 
+    def test_allowlist_accepts_patterns(self):
+        make_repo(self.root, status="Wynik: `docs/re_notes/x_40444.md`.\n")
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "check_docs_allow.txt").write_text("docs/*\t*_40444.md\n", encoding="utf-8")
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
     def test_code_fence_and_urls_ignored(self):
         make_repo(self.root, status="```\n`docs/NIE_MA.md`\n```\n[x](https://example.com/a.md)\n")
         code, out = run(self.root)

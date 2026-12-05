@@ -6,6 +6,7 @@ Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swo
 - **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
 - Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
 - Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).
+- Prompty dla sesji z Ghidrą (analiza exe, bez gry): [`prompts/README.md`](prompts/README.md) (krokowanie, pętla i stan gry, pule wątków, kolejka ID, `TerrainTileBrush`, `EntityExists`, `getLocalTime`).
 - Sondy alokatora IPC i licznika `GameTimeChanged` (osobne uruchomienia gry, `probe_alloc=1` / `probe_gametime=1`): [`probes_alloc_gametime.md`](probes_alloc_gametime.md).
 
 ## 1. Zasady (dla każdego testu)

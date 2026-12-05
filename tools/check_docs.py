@@ -20,6 +20,7 @@ albo `*<TAB>token`; `#` zaczyna komentarz.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import re
 import sys
 from pathlib import Path
@@ -180,6 +181,10 @@ def tracked_basenames(root: Path) -> set[str]:
     return names
 
 
+def allowed(allow: set[tuple[str, str]], rel: str, token: str) -> bool:
+    return any(fnmatch.fnmatchcase(rel, d) and fnmatch.fnmatchcase(token, t) for d, t in allow)
+
+
 def check_links(root: Path, docs: list[Path], allow: set[tuple[str, str]]) -> list[str]:
     errors: list[str] = []
     basenames = tracked_basenames(root)
@@ -199,9 +204,7 @@ def check_links(root: Path, docs: list[Path], allow: set[tuple[str, str]]) -> li
                 cand = candidate(token)
                 if cand is None:
                     continue
-                if (rel, token) in allow or ("*", token) in allow:
-                    continue
-                if (rel, cand) in allow or ("*", cand) in allow:
+                if allowed(allow, rel, token) or allowed(allow, rel, cand):
                     continue
                 if not resolve(root, rel, cand, basenames):
                     errors.append(f"{rel}:{lineno}: brak pliku `{token}`")
