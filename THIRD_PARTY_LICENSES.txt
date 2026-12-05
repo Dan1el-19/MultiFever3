@@ -23,10 +23,15 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
   - kopia budowy (typ 52): właściwości copy-on-read w SimpleProposal.streetProposal, NodeAndEntity.comp, SegmentAndEntity.comp;
     playerEntity == -1 (budynki miasta) i deterministyczny params.seed dla ConstructionEntity; narzędzia konstrukcyjne
     (builder.proposalPrepareForApply) a uliczne (builder.proposalCreate z errorState.critical, budżet 8 ms i 1 s przerwy) (PR 33).
+  - kształt wywołań API React w stanie UI gry dla okna sesji MF3 (mod/teal/mf3_ui.script.tl, mod/mf3_ui_1/content/mf3_ui.res.lua):
+    RegisterPluginRecipe na ModEntryPointExtension, RegisterWrapperRecipe + builtin.Window, TextView/Button/BoxLayout,
+    addSingletonWindow przez getDefaultWindowContainer, forma filePath "<mod>::/<plik>.script@<Receptura>". Źródło:
+    mod/mpfever_1/content/mpfever_ui.script.lua (linie ok. 2020-2030, 3050-3060, 6310-6360, 7660-7720) i mpfever_bar.res.lua,
+    commit a9e75db. Dosłownie nic nie skopiowano (nazwy funkcji API gry nie są wyrażeniem twórczym); wpis dla przejrzystości.
   Przy każdym skopiowanym fragmencie dopisać tu: plik MF3, plik i commit MPFever, zakres, zmiany; w nagłówku pliku MF3 ta sama informacja.
   Kopiowany kod GPL wiąże repozytorium z GPL-3.0 (D-03, D-57).
 
-Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT).
+Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT), Teal `tl` 0.24.8 (MIT, https://github.com/teal-language/tl; pobierany w CI i lokalnie przez tools/teal/fetch_tl.sh z SHA-256, nie jest w repo; sprawdza i generuje Lua dla mod/teal/).
 Pełne teksty licencji dołączane przy pierwszym użyciu zależności w kodzie.
 Poniżej: zależności linkowane do mf3_core / mf3_bridge.dll.
 

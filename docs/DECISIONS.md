@@ -100,6 +100,7 @@ Szczegóły i oznaczenia [GRA]/[STAT]: `docs/spike_40444.md`.
 | ID | Decyzja | Uzasadnienie | Status |
 | :--- | :--- | :--- | :--- |
 | D-80 | W porównaniu z MPFever / FeverLink3 **w v1 różnice w rozgrywce będą małe** (GOG, brak launchera, docelowo brak przycięć). Realna przewaga dopiero w v2 (szybki resync). Zaraz po v1: **próbka wykonalności szybkiego resyncu** | ocena koordynatora (bez badania konkurencji w repo) | obowiązuje jako rekomendacja |
+| D-81 | **UI v1 w dwóch krokach**: najpierw minimalne okno statusu (`mod/mf3_ui_1`, Teal) oparte wyłącznie na istniejącym IPC (`resync.status`, `cmd.status`, `resync.trigger`), bez intentów Host/Join/start/leave (tryb nadal z `config.txt`); lobby i Host/Join dopiero po wyniku części C i po dodaniu intentów w bridge. Źródła Teal w `mod/teal/`, wygenerowany Lua w `content/` (generowanie `tools/teal/tlcheck.lua --gen`, CI `--verify`, `tl` 0.24.8 przypięty SHA-256, uruchamiany na Lua 5.4) | pozwala w pierwszym teście w grze sprawdzić samą drogę wtyczki i okna (największa niewiadoma UI) bez zależności od nieistniejących intentów (`UI_DESIGN.md` §7) | obowiązuje; **nietestowane w grze** |
 
 ## 7. Decyzje otwarte (do rozstrzygnięcia)
 
