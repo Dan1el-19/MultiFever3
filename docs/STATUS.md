@@ -74,7 +74,7 @@ Analiza MPFever z 2026-12-04 (`docs/re_notes/mpfever_blockers_40444.md`); autoza
 2. **Most C++ <-> Lua, reszta**: wykonanie cudzych komend działa dla `api.cmd` (PR 25); komendy spoza kodeka są wstrzymywane i zgłaszane (`sync_intercept`).
 3. **Budowa (typ 52)**: kodek i rekord w PR 33 (D-54), **bez testu w grze**; ryzyko wątku `stage_cmd` (§3). Polityka dla budowy niezakodowalnej: otwarta (DECISIONS §7 pkt 6).
 4. **Resync w grze**: podpięty w PR 24/31, **nietestowany** (czeka na sesję 4.1).
-5. **UI sesji w grze**: okno `ModEntryPointExtension` (Host/Join/lobby/wskaźnik), `docs/UI_NET_API.md`. Wymaga wyniku testu UI część C.
+5. **UI sesji w grze**: okno `ModEntryPointExtension` (Host/Join/lobby/wskaźnik), `docs/UI_NET_API.md`. Wymaga wyniku testu UI część C. **Wersja minimalna jest w repo** (2026-12-05, `mod/mf3_ui_1`, Teal, status połączenia i ręczny resync hosta, `docs/UI_DESIGN.md` §7; **nietestowana w grze**); Host/Join/lobby dalej czekają na intenty w bridge i wynik części C.
 6. **Drobne punkty wejścia**: przechwyt `sendScriptEvent` (okna modów), `api.util.getLocalTime` (nie objęte hookami PR 19), 12 typów komend spoza kodeka (`docs/re_notes/missing_cmd_types_40444.md`). Typ 13 lokalnie: zrobione w PR 24, test w grze czeka.
 7. **Podpięcie hashy handshake'u**: dziś w trybach `host/join` zera (niezgodny zapis NIE zostanie odrzucony). Potrzebne: `save_sha256`, `mod_set_sha256` (lista aktywnych modów z wczytanego zapisu: otwarte N1, `docs/MOD_SET.md`), `hook_set_sha256`.
 8. **Pierwsza pełna gra na 2 kopiach (localhost)**, potem **test na drugim komputerze przez VPN** (jedyna platforma testowa to 1 PC AMD: v1 tylko AMD, mieszane CPU = "nieprzetestowane").
