@@ -39,7 +39,7 @@ FileOpenProbe probe_open_for_read(const std::filesystem::path& path) noexcept {
   if (f == nullptr) {
     return FileOpenProbe{.ok = false, .os_error = static_cast<std::uint32_t>(errno)};
   }
-  std::fclose(f);
+  static_cast<void>(std::fclose(f));
   return FileOpenProbe{.ok = true, .os_error = 0};
 #endif
 }

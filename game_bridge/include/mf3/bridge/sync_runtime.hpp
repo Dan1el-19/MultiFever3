@@ -197,7 +197,6 @@ class SyncRuntime {
   GameClock clock_;
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
-  bool world_gone_ = false;                 // Stopped: the world of that session has been unloaded
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
@@ -212,6 +211,7 @@ class SyncRuntime {
   std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};
   std::atomic<bool> in_resync_{false};
   bool in_pump_ = false;
+  bool world_gone_ = false;  // Stopped: the world of that session has been unloaded
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
   bool begun_ = false;
