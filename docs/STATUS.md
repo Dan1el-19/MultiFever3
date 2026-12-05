@@ -2,6 +2,8 @@
 
 Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **Stos testowy PR 24/29-33/37 nie jest w `main`**: baza nowej pracy to gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`, `c360187`), D-15. Ten plik jest źródłem prawdy o tym, co jest zrobione i co dalej. Przy każdej zmianie stanu (merge PR, wynik testu, nowa decyzja) zaktualizuj go w tym samym PR. Starsze dokumenty mogą być nieaktualne: patrz sekcja 9. Pełniejszy opis stanu bez gry (z 2026-12-05): `/mnt/project-files/status/stan_projektu_2026-12-05.md` (plik projektu, nie repo).
 
+**Gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`) po integracji 2026-12-05:** zawiera PR 38 (`commands_<pid>.log`, D-52), 39 (STATUS/DECISIONS, licencje, prompt Ghidry), 40 (diagnostyka odrzuceń, `auto.log`, test `modId`; D-78, D-79), 41 (start sesji, D-76), 42 (UI minimalne, D-81), 43 (`stage_match`, D-82), 44 (hashe handshake'u, D-83), 45 (autozapis P1, D-84); CI 8/8 zielone. Numery D-xx wyrównane przy scalaniu (D-76 = start sesji, D-78/D-79 = diagnostyka i folder moda, D-83 = hashe, D-84 = autozapis). Nic nie trafiło do `main`; w grze nie sprawdzono żadnej z tych zmian.
+
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 3 (stos PR), 4 (co robić), 6 (zasady pracy).
 
 ## 1. Cel i postęp
