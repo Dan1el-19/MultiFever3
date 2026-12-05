@@ -237,6 +237,66 @@ Describe 'mods' {
         { Invoke-Dev $fx @{ Command = 'install'; Mod = @($dir) } } | Should -Throw '*mod.json*'
     }
 
+    It 'copies folders listed in mf3_include.json into the mod and keeps the manifest out of the game' {
+        $fx = New-Fixture
+        $repo = Join-Path $fx.Root 'repo/mod'
+        $mod = New-ModFolder -Root $repo -Name 'mf3_bridge' -Marker 'bridge'
+        $codec = Join-Path $repo 'mf3_codec'
+        New-Item -ItemType Directory -Force -Path $codec | Out-Null
+        Set-Content -LiteralPath (Join-Path $codec 'wire.lua') -Value 'wire' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mod 'mf3_include.json') -Value '{ "include": [ { "from": "../mf3_codec", "to": "content/mf3_codec" } ] }' -NoNewline
+        Invoke-Dev $fx @{ Command = 'install'; Mod = @($mod) }
+        Get-Text (Join-Path $fx.User 'mods/mf3_bridge/content/mf3_codec/wire.lua') | Should -Be 'wire'
+        Get-Text (Join-Path $fx.User 'mods/mf3_bridge/content/mod.script.lua') | Should -Be 'bridge'
+        Join-Path $fx.User 'mods/mf3_bridge/mf3_include.json' | Should -Not -Exist
+        Join-Path $mod 'content/mf3_codec' | Should -Not -Exist
+        Invoke-Dev $fx @{ Command = 'install'; Mod = @($mod) }
+        Join-Path $fx.User 'mods/mf3_bridge/content/mf3_codec/mf3_codec' | Should -Not -Exist
+        Invoke-Dev $fx @{ Command = 'restore' }
+        Join-Path $fx.User 'mods/mf3_bridge' | Should -Not -Exist
+    }
+
+    It 'overwrites an already present include target instead of nesting it' {
+        $fx = New-Fixture
+        $repo = Join-Path $fx.Root 'repo/mod'
+        $mod = New-ModFolder -Root $repo -Name 'mf3_bridge' -Marker 'bridge'
+        $codec = Join-Path $repo 'mf3_codec'
+        New-Item -ItemType Directory -Force -Path $codec, (Join-Path $mod 'content/mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $codec 'wire.lua') -Value 'new' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mod 'content/mf3_codec/wire.lua') -Value 'stale' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mod 'mf3_include.json') -Value '{ "include": [ { "from": "../mf3_codec", "to": "content/mf3_codec" } ] }' -NoNewline
+        Invoke-Dev $fx @{ Command = 'install'; Mod = @($mod) }
+        Get-Text (Join-Path $fx.User 'mods/mf3_bridge/content/mf3_codec/wire.lua') | Should -Be 'new'
+        Join-Path $fx.User 'mods/mf3_bridge/content/mf3_codec/mf3_codec' | Should -Not -Exist
+    }
+
+    It 'fails with a clear message when the included folder is missing' {
+        $fx = New-Fixture
+        $mod = New-ModFolder -Root (Join-Path $fx.Root 'repo/mod') -Name 'mf3_bridge' -Marker 'bridge'
+        Set-Content -LiteralPath (Join-Path $mod 'mf3_include.json') -Value '{ "include": [ { "from": "../mf3_codec", "to": "content/mf3_codec" } ] }' -NoNewline
+        { Invoke-Dev $fx @{ Command = 'install'; Mod = @($mod) } } | Should -Throw '*mf3_codec*'
+        Join-Path $fx.User 'mods/mf3_bridge' | Should -Not -Exist
+    }
+
+    It 'rejects an include target outside the mod' {
+        $fx = New-Fixture
+        $repo = Join-Path $fx.Root 'repo/mod'
+        $mod = New-ModFolder -Root $repo -Name 'mf3_bridge' -Marker 'bridge'
+        New-Item -ItemType Directory -Force -Path (Join-Path $repo 'mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $mod 'mf3_include.json') -Value '{ "include": [ { "from": "../mf3_codec", "to": "../evil" } ] }' -NoNewline
+        { Invoke-Dev $fx @{ Command = 'install'; Mod = @($mod) } } | Should -Throw '*..*'
+    }
+
+    It 'the repo mf3_bridge manifest points at an existing mod/mf3_codec' {
+        $repoMod = Join-Path $PSScriptRoot '../../mod'
+        $manifest = Get-Content -LiteralPath (Join-Path $repoMod 'mf3_bridge/mf3_include.json') -Raw | ConvertFrom-Json
+        @($manifest.include).Count | Should -BeGreaterThan 0
+        foreach ($item in @($manifest.include)) {
+            Join-Path (Join-Path $repoMod 'mf3_bridge') $item.from | Should -Exist
+        }
+        Join-Path $repoMod 'mf3_codec/codec.lua' | Should -Exist
+    }
+
     It 'installs DLLs and mods together' {
         $fx = New-Fixture
         $mod = New-ModFolder -Root $fx.Root -Name 'mf3_ui_probe' -Marker 'x'
