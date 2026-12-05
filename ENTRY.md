@@ -80,7 +80,7 @@ Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji
 | Firmy (Faza 4) | `docs/ARCHITECTURE.md` §3.6 | `core/company/`, `game_bridge/company/` | testy + sesja 2 firm |
 | Kodek komend `api.cmd` (`cmd_data` kategorii API_CMD) | `docs/CMD_CODEC.md`, `docs/re_notes/command_layer_40444.md` | `mod/mf3_codec/`, `tests/lua/` | `lua5.2 tests/lua/run.lua` |
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
-| Test w grze (sesja z lokalnym agentem) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
+| Test w grze (sesja z lokalnym agentem; B3 ręcznie: `docs/testing/manual_B3_road.md`) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
 | Automatyczny test w grze (scenariusz, sterownik, punkty PASS/FAIL) | `docs/testing/AUTOMATION.md` | `tools/mf3_auto.ps1`, `tools/auto/` | `lua5.2 tests/lua/run.lua` (sterownik), `Invoke-Pester tests/powershell` (`mf3_auto`) |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 

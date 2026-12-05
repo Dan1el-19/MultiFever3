@@ -2,7 +2,7 @@
 
 Runda testów w grze z 2026-12-04 (wieczór) na PR 37 (`c360187`, stos PR 24 + 29, 30, 31, 33, 32 + poprawki skryptu), jedna platforma testowa (AMD). Oznaczenia: **[GRA]** zaobserwowane w grze, **[STAT]** z lektury kodu, **[HIPOTEZA]**.
 
-**Stan poprawki z §3:** w chwili pisania nie ma jej w żadnym commicie na `origin`. Wyniki z §4 dotyczą DLL zbudowanej lokalnie (llvm-mingw, clang 23.1.6), **nie** z CI (MSVC). Pierwsza część rundy (przed poprawką) szła na artefakcie CI PR 37.
+**Stan poprawki z §3:** w chwili pisania rundy nie było jej na `origin`; od 2026-12-05 jest w stosie lokalnym (`cf55e12`, gałąź `fix/pr37-stack-2026-12-04`), bez PR. Wyniki z §4 dotyczą DLL zbudowanej lokalnie (llvm-mingw, clang 23.1.6), **nie** z CI (MSVC). Pierwsza część rundy (przed poprawką) szła na artefakcie CI PR 37.
 
 ## 1. Objaw (przed poprawką)
 
@@ -95,9 +95,18 @@ Bez zawieszeń i minidumpów. `L.bridge_alive` i `L.resync_alive`: PASS we wszys
 - Liczb `updateCount` w logu nie było (linie `load confirm rejected` zginęły we wspólnym `stdout.txt`). Tempo `GameTime.updateCount` ok. 5/s; zapis robi wątek symulacji ("Simulation Thread - Saving").
 - **[HIPOTEZA, najbardziej prawdopodobna]** Lua podawał jako stan zapisu odczyt z chwili callbacku (symulacja poszła dalej), a plik ma `updateCount` z chwili zapisu, więc po wczytaniu `got < expected`. Poprawka (zadanie 8b): Lua zgłasza odczyt SPRZED `app.saveGame` (dolna granica), odczyt z callbacku tylko gdy tamtego nie ma. Diagnostyka: `detail=world_mismatch:expected=<u>:got=<u>:max=<n>` i `detail=engine_world_mismatch:engine=<u>:got=<u>:max=<n>` (bez spacji), linia `MF3RESYNC save cb ... u_before=<u> u_after=<u>`, `load confirm rejected ... updateCount=<u>`. Do potwierdzenia w kolejnym przebiegu.
 
+## 7c. Runda 2026-12-05 (lokalny build llvm-mingw, `8537757`; surowe raporty lokalnie u właściciela) **[GRA]**
+
+- **Przyczyna przerwania nr 2 potwierdzona i poprawiona (`188c150`, D-83):** `MF3RESYNC save cb ... u_before=1229 u_after=1231`, po wczytaniu `updateCount=1230`, czyli plik leży między odczytami, a nie na odczycie z callbacku. Przyczyna nr 1 (callback `app.saveGame` z 3 argumentami, D-82): `flag=true` przy udanym zapisie.
+- **B_resync PASS** (00:21, `188c150`): host i klient `resync COMPLETED tid=1` (zapis, hash, transfer, wczytanie u obu, weryfikacja hasha hosta).
+- **B_desync PASS** (08:38, `8537757`): `DESYNC tick=500 lane=sim_tick` i automatyczny resync `COMPLETED` u obu. **B_session PASS** (19 PASS, 1 INFO); `commands.log` pisały obie instancje (560 i 548 linii, przeplecione; D-85); czarna skrzynka `flight_<pid>_s<N>` (D-84).
+- **B_exit:** punkty E.* PASS, FAIL tylko `G.process` (strażnik czasu ubił join po 330 s; wcześniejsze przebiegi 468-483 s). **A3 nieuruchomiony** (ubity po 2 s z tego samego powodu).
+- Zostawione pliki testowe w folderze zapisów (`mf3_resync_{4520,6536}_{1,2}.sav/.jpg`, `mf3_auto_B8.*`, starsze `mf3_resync_*.jpg`): do decyzji właściciela.
+- Testy lokalne: ctest 424/424, Pester 70/70; `tests/lua/run.lua` 92 ok, 1 FAIL w `test_wire` (f64 wektor 20: `3.4028234663852886e+038` vs `e+38`, LuaBinaries linkuje msvcrt.dll z 3-cyfrowym wykładnikiem; test bez zmian względem `main`).
+
 ## 8. Czego nie sprawdzono
 
-Budowa (typ 52, PR 33) i jej przechwyt; autozapis gry w sesji (sprawdzony tylko zapis wywołany ze skryptu); udany resync; poprawka na DLL z CI (MSVC); drugi komputer i sieć inna niż localhost; długa sesja.
+Budowa (typ 52, PR 33) i jej przechwyt (B3: `docs/testing/manual_B3_road.md`); autozapis gry w sesji (sprawdzony tylko zapis wywołany ze skryptu); ~~udany resync~~ (sprawdzony 2026-12-05, §7c); poprawka na DLL z CI (MSVC); drugi komputer i sieć inna niż localhost; długa sesja.
 
 ## 9. Odtworzenie
 
