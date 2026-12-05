@@ -43,7 +43,30 @@ std::size_t occurrences(const std::string& text, std::string_view what) {
 
 // The GameTime component the fake getter hands out: tickCount @0x3C, updateCount @0x40.
 alignas(16) std::array<std::byte, mf3::bridge::kGameTimeSize> g_component{};
+// The engines of worlds that follow each other in one process. A world that is gone leaves
+// freed memory behind, so the getter must only ever get the engine of the update running now.
 alignas(16) std::array<std::byte, 0x80> g_engine{};
+alignas(16) std::array<std::byte, 0x80> g_engine_b{};
+alignas(16) std::array<std::byte, 0x80> g_engine_c{};
+
+// Every call of the component getter: which engine and entity the bridge passed.
+struct GetterCall {
+  std::uint64_t engine;
+  std::uint32_t entity;
+  bool operator==(const GetterCall&) const = default;
+};
+std::vector<GetterCall> g_getter_calls;
+bool g_getter_faults = false;  // the getter ends in an access violation
+
+std::uint64_t component_getter(std::uint64_t engine, std::uint32_t entity) {
+  g_getter_calls.push_back({engine, entity});
+  if (g_getter_faults) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+  return reinterpret_cast<std::uint64_t>(g_component.data());
+}
+
+GetterCall call_with(const std::array<std::byte, 0x80>& engine, std::uint32_t entity) {
+  return {reinterpret_cast<std::uint64_t>(engine.data()), entity};
+}
 
 void set_counters(std::int32_t ticks, std::int32_t updates) {
   std::memcpy(g_component.data() + mf3::bridge::kGameTimeTicksOffset, &ticks, sizeof ticks);
@@ -77,12 +100,13 @@ std::span<std::byte> executable_module() {
     pe.put8(kFirstCallback + kCallbackSize * i + 7, 0xC3);
   }
   // CGameTime::GameTimeChanged begins with the lea of the resolver and returns right
-  // after it. The component getter is `mov rax, <g_component>; ret`.
+  // after it. The component getter is `mov rax, <component_getter>; jmp rax`.
   pe.put8(kChanged + 7, 0xC3);
   pe.put8(kComponentGetter, 0x48);
   pe.put8(kComponentGetter + 1, 0xB8);
-  pe.put64(kComponentGetter + 2, reinterpret_cast<std::uint64_t>(g_component.data()));
-  pe.put8(kComponentGetter + 10, 0xC3);
+  pe.put64(kComponentGetter + 2, reinterpret_cast<std::uint64_t>(&component_getter));
+  pe.put8(kComponentGetter + 10, 0xFF);
+  pe.put8(kComponentGetter + 11, 0xE0);
   std::uint32_t at = kAdd;
   for (int i = 0; i < 16; ++i) pe.put8(at++, 0x90);
   for (const std::uint32_t byte : {0x48U, 0x89U, 0xD0U, 0xC3U}) pe.put8(at++, byte);
@@ -240,32 +264,94 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
       return std::string(text.data());
     };
 
-    // The game's counter is not known yet (no GameTime entity): no seed, no
+    // The game's counter is not known yet (no script update has read it): no seed, no
     // substitute counter.
     set_counters(900, 850);
     run_callback();
 
     // A session sets the nonce; the entity is learned from GameTimeChanged (rcx is
-    // the CGameTime, +0x10 points to the entity) and the engine from the update.
+    // the CGameTime, +0x10 points to the entity). The update reads the counter with its
+    // own engine; a callback never calls the getter.
     REQUIRE(mf3::bridge::set_reseed_world_nonce(77));
     std::uint32_t entity = 5;
     std::array<std::uint64_t, 4> game_time{0, 0, reinterpret_cast<std::uint64_t>(&entity), 0};
     const volatile VoidFn changed = reinterpret_cast<VoidFn>(module.data() + kChanged);
     changed(game_time.data());
+    g_getter_calls.clear();
     update(nullptr, g_engine.data());
+    CHECK(g_getter_calls == std::vector{call_with(g_engine, 5)});
+    g_getter_calls.clear();
     run_callback();                                      // seeded with updateCount 850 and nonce 77
     random(const_cast<std::uint64_t*>(closure.data()));  // the callback has returned: stale
     random(const_cast<std::uint64_t*>(closure.data()));  // nothing pending any more
+    CHECK(g_getter_calls.empty());
 
     set_counters(10, 20);  // more updates than ticks: cannot be right
-    run_callback();
+    update(nullptr, g_engine.data());
+    run_callback();  // no counter
 
-    // The world is loaded again: a new nonce, the entity is learned again.
+    // The session loads the world again: a new nonce. The counter and the entity of the
+    // old world are void until GameTimeChanged and a script update have run.
     REQUIRE(mf3::bridge::set_reseed_world_nonce(78));
     set_counters(950, 900);
-    run_callback();  // entity unknown again
+    run_callback();  // no counter
     changed(game_time.data());
+    run_callback();  // still none: no update has read it
+    update(nullptr, g_engine.data());
     run_callback();  // seeded with updateCount 900 and nonce 78
+
+    // Second world in the same process, without a session. Nothing tells the bridge that the
+    // first one is gone (in-game test of 2026-12-05: the host hung in the second load while
+    // callbacks passed a remembered engine to the getter). Callbacks before the first update
+    // of the new world get the last number and the getter is not called.
+    g_getter_calls.clear();
+    run_callback();  // seeded with 900 (the last number of the old world)
+    std::uint32_t entity_b = 9;
+    std::array<std::uint64_t, 4> game_time_b{0, 0, reinterpret_cast<std::uint64_t>(&entity_b), 0};
+    changed(game_time_b.data());
+    run_callback();  // seeded with 900
+    CHECK(g_getter_calls.empty());
+    set_counters(60, 50);
+    update(nullptr, g_engine_b.data());
+    CHECK(g_getter_calls == std::vector{call_with(g_engine_b, 9)});
+    run_callback();  // seeded with updateCount 50 and nonce 78
+
+    // Pause: the game goes on calling the script update, GameTimeChanged is silent. The
+    // counter must stay readable for as long as it lasts, with the same engine and with
+    // another one (the first attempt at the fix above dropped the entity whenever the engine
+    // changed without a GameTimeChanged, and the session was closed 3 s into a pause).
+    mf3::bridge::publish_update_count();
+    for (int i = 0; i < 50; ++i) update(nullptr, g_engine_b.data());
+    CHECK(mf3::bridge::published_update_count() == 50);
+    update(nullptr, g_engine_c.data());
+    CHECK(mf3::bridge::published_update_count() == 50);
+    CHECK(g_getter_calls.back() == call_with(g_engine_c, 9));
+
+    // Resync reloads the save in the same process: set_reseed_world_nonce, then the new
+    // world reports its entity before its first update.
+    REQUIRE(mf3::bridge::set_reseed_world_nonce(79));
+    g_getter_calls.clear();
+    run_callback();  // no counter: the old world's number is not used
+    std::uint32_t entity_d = 13;
+    std::array<std::uint64_t, 4> game_time_d{0, 0, reinterpret_cast<std::uint64_t>(&entity_d), 0};
+    changed(game_time_d.data());
+    run_callback();  // no counter yet
+    CHECK(g_getter_calls.empty());
+    set_counters(70, 60);
+    update(nullptr, g_engine_c.data());
+    CHECK(g_getter_calls == std::vector{call_with(g_engine_c, 13)});
+    run_callback();  // seeded with updateCount 60 and nonce 79
+
+#if defined(_MSC_VER)
+    // A getter that faults, in the build that guards it (MSVC, the one the game runs): the
+    // update goes on, with no counter until a read succeeds again.
+    g_getter_faults = true;
+    update(nullptr, g_engine_c.data());
+    CHECK_FALSE(mf3::bridge::published_update_count().has_value());
+    g_getter_faults = false;
+    update(nullptr, g_engine_c.data());
+    CHECK(mf3::bridge::published_update_count() == 60);
+#endif
     flush_command_log();
 
     const std::lock_guard sink_lock(g_sink_mutex);
@@ -275,9 +361,13 @@ TEST_CASE("calls of Add are logged and passed through unchanged", "[command_log]
     CHECK(g_output.find("reseed pending tid=" + std::to_string(GetCurrentThreadId()) + " " +
                         seed_text(77, 850)) != std::string::npos);
     CHECK(g_output.find(seed_text(78, 900)) != std::string::npos);
-    CHECK(occurrences(g_output, "reseed pending") == 2);
-    CHECK(g_output.find("reseed callbacks=5 applied=0 refused=0 explicit=0 unnamed=0 stale=1 "
-                        "nocounter=3") != std::string::npos);
+    CHECK(g_output.find(seed_text(78, 50)) != std::string::npos);
+    CHECK(g_output.find(seed_text(79, 60)) != std::string::npos);
+    // 850, 900, 900 twice more (before the first update of the second world), 50, 60.
+    CHECK(occurrences(g_output, "reseed pending") == 6);
+    // 12 callbacks: seeded 6, without a counter 6.
+    CHECK(g_output.find("reseed callbacks=12 applied=0 refused=0 explicit=0 unnamed=0 stale=1 "
+                        "nocounter=6") != std::string::npos);
   }
 }
 
