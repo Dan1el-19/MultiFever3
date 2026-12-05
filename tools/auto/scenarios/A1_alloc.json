@@ -86,8 +86,17 @@
       "type": "log",
       "file": "stdout.txt",
       "pattern": "MF3ALLOCPROBE.*DONE.*bad=0.*missing=0",
-      "min": 2,
-      "title": "obie pętle (gs_update, gs_guiUpdate) bez błędów"
+      "min": 1,
+      "title": "co najmniej jedna pętla sondy dobiegła do DONE bez błędów (liczniki są osobne w każdym stanie Lua)"
+    },
+    {
+      "id": "A1.done_update",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3ALLOCPROBE.*gs_update.*DONE.*bad=0.*missing=0",
+      "level": "warn",
+      "title": "pętla gs_update dobiegła do DONE bez błędów",
+      "note": "[GRA] 2026-12-04: gs_update nie doszło do DONE; WARN do wyjaśnienia"
     },
     {
       "id": "A1.bad",

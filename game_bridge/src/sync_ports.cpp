@@ -170,6 +170,17 @@ void GameClock::clear_world_changed() noexcept {
   last_drift_.reset();
 }
 
+void GameClock::reset() noexcept {
+  clear_world_changed();
+  apply_sim_state_ = false;
+  expected_ = 0;
+  stepped_ticks_ = 0;
+  max_abs_drift_ = 0;
+  paused_ = false;
+  speed_ = 1;
+  pending_desync_offset_.store(0, std::memory_order_relaxed);
+}
+
 void GameClock::inject_one_shot_desync_offset(std::uint64_t delta) noexcept {
   pending_desync_offset_.fetch_add(delta, std::memory_order_relaxed);
 }
@@ -177,6 +188,26 @@ void GameClock::inject_one_shot_desync_offset(std::uint64_t delta) noexcept {
 std::vector<mf3::core::SumEntry> GameClock::sample(mf3::core::Tick /*tick*/) {
   const std::uint64_t offset = pending_desync_offset_.exchange(0, std::memory_order_relaxed);
   return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_ + offset}};
+}
+
+void WorldStartGate::reset() noexcept {
+  last_calls_.reset();
+  streak_start_.reset();
+  last_advance_ = 0;
+}
+
+bool WorldStartGate::observe(mf3::sync::TimeMs now, std::uint64_t update_calls) noexcept {
+  if (!last_calls_) {
+    last_calls_ = update_calls;
+    return false;
+  }
+  if (update_calls != *last_calls_) {
+    last_calls_ = update_calls;
+    if (!streak_start_ || now - last_advance_ > max_gap_ms_) streak_start_ = now;
+    last_advance_ = now;
+  }
+  return streak_start_ && now - last_advance_ <= max_gap_ms_ &&
+         last_advance_ - *streak_start_ >= min_span_ms_;
 }
 
 const char* world_exit_reason_name(WorldExitReason reason) noexcept {

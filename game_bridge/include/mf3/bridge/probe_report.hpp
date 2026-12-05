@@ -8,7 +8,8 @@
 //  1. The allocator probe answers: does the `std::string` that the game's `getenv` wrapper
 //     returns live on the process heap, so that a block we allocate with `HeapAlloc` (as
 //     os_hooks.cpp does for replies longer than 15 characters) can be released by the game's
-//     own destructor? [HIPOTEZA in os_hooks.cpp until this is run.]
+//     own destructor? [GRA] Yes: process_heap, bad=0 (docs/re_notes/session_lifecycle_40444.md
+//     section 7).
 //  2. The GameTime probe answers: how often is CGameTime::GameTimeChanged called, on which
 //     threads, and is the counter read inside it already increased? It compares the values
 //     read in that hook with the values read in GameScriptSystem::Update.

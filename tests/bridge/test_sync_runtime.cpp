@@ -7,7 +7,11 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <random>
+#include <span>
 #include <string>
 #include <thread>
 
@@ -15,6 +19,7 @@
 #include "../support/temp_token.hpp"
 #include "fake_add.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
@@ -57,6 +62,13 @@ struct Env final : ISyncEnv {
     }
     return false;
   }
+  [[nodiscard]] std::size_t count(std::string_view part) const {
+    std::size_t n = 0;
+    for (const auto& l : lines) {
+      if (l.find(part) != std::string::npos) ++n;
+    }
+    return n;
+  }
 };
 
 // One game process: environment, original Add and the runtime.
@@ -94,6 +106,34 @@ void run(Instance& i, mf3::sync::TimeMs& now, int steps, int per_step = 1, bool 
     if (game_runs && i.env.counter) *i.env.counter += per_step;
     i.runtime->pump(now);
   }
+}
+
+// A world as the game was seen to run it (A2 commands.log, 2026-12-04): while it runs, the
+// script update is called every 200 ms, paused or not; in the main menu it is not called.
+void world(Instance& game, mf3::sync::TimeMs& now, int steps, bool updating) {
+  for (int s = 0; s < steps; ++s) {
+    now += 50;
+    if (updating && s % 4 == 0) {
+      ++game.env.update_calls;
+      if (game.env.counter) ++*game.env.counter;
+    }
+    game.runtime->pump(now);
+  }
+}
+
+// Loading a world: ONE update call (it publishes the counter), then none for 11 s.
+void load_world(Instance& game, mf3::sync::TimeMs& now, std::int64_t counter) {
+  game.env.has_update_calls = true;
+  game.env.counter = counter;
+  ++game.env.update_calls;
+  world(game, now, 220, false);
+}
+
+SyncOptions lone_host() {
+  SyncOptions o;
+  o.mode = mf3::bridge::SyncMode::Host;
+  o.port = 0;
+  return o;
 }
 
 }  // namespace
@@ -392,6 +432,7 @@ struct LuaSaveLoop {
   std::optional<std::int64_t>& counter;
   std::int64_t& saved_u;
   std::uint64_t gen = 0;
+  std::string fail_save_detail;  // when set, the save is reported as failed with this detail
 
   void poll() {
     if (gen == 0) {
@@ -406,6 +447,10 @@ struct LuaSaveLoop {
       const std::size_t p1 = reply.find(':', 5);
       const std::string tid = reply.substr(5, p1 - 5);
       const std::string name = reply.substr(p1 + 1);
+      if (!fail_save_detail.empty()) {
+        CHECK(ch.handle_ipc("resync.done:" + tid + ":save:err:" + fail_save_detail) == "OK");
+        return;
+      }
       {
         std::ofstream out(save_dir / (name + ".sav"), std::ios::binary | std::ios::trunc);
         const std::string payload(4096, 'R');
@@ -450,12 +495,14 @@ struct ResyncPair {
   std::int64_t saved_u = 1000;
   std::unique_ptr<LuaSaveLoop> host_lua;
   std::unique_ptr<LuaSaveLoop> join_lua;
+  std::vector<std::string> provider_lines;
 
   explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
                       bool autosave = false) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
+    hc.log = [this](std::string_view l) { provider_lines.emplace_back(l); };
     host_provider = std::make_unique<GameSaveProvider>(sha, host_ch, std::move(hc));
 
     SaveProviderConfig jc;
@@ -494,9 +541,9 @@ struct ResyncPair {
     join = std::make_unique<Instance>(std::move(j));
     join->env.counter = 5000;
     host_lua = std::make_unique<LuaSaveLoop>(
-        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u});
+        LuaSaveLoop{host_ch, host_dir.path, host->env.counter, saved_u, 0, {}});
     join_lua = std::make_unique<LuaSaveLoop>(
-        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u});
+        LuaSaveLoop{join_ch, join_dir.path, join->env.counter, saved_u, 0, {}});
   }
 
   void run(int steps) {
@@ -801,7 +848,7 @@ TEST_CASE("menu exit during Connecting closes listener and discards nothing", "[
   game.env.update_calls = 10;
 
   mf3::sync::TimeMs now = 0;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 30; ++i) {
     now += 50;
     ++game.env.update_calls;
     game.runtime->pump(now);
@@ -895,7 +942,7 @@ TEST_CASE("paused game with advancing update_calls does not false-trigger world 
   game.env.update_calls = 1;
   game.env.ticks = 1000;
   mf3::sync::TimeMs now = 0;
-  for (int s = 0; s < 10; ++s) {
+  for (int s = 0; s < 30; ++s) {
     now += 50;
     ++*game.env.counter;
     ++*game.env.ticks;
@@ -943,6 +990,168 @@ TEST_CASE("frozen counter with stalled update_calls (menu without unloading memo
   CHECK(pair.host->env.logged("heartbeat_timeout"));
   CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
   CHECK(pair.join->env.logged("host connection lost"));
+}
+
+TEST_CASE("the one update while a world loads neither starts nor ends a session",
+          "[runtime][exit][load]") {
+  Instance game(lone_host());
+  game.env.has_update_calls = true;
+  game.env.counter = std::nullopt;
+  mf3::sync::TimeMs now = 0;
+  world(game, now, 20, false);  // main menu
+
+  load_world(game, now, 711);
+  CHECK(game.runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK_FALSE(game.env.logged("host listening"));
+  CHECK_FALSE(game.env.logged("STOPPED"));
+
+  world(game, now, 60, true);
+  CHECK(game.runtime->status().state == RuntimeState::Connecting);
+  CHECK(game.env.logged("host listening"));
+  CHECK_FALSE(game.env.logged("STOPPED"));
+
+  world(game, now, 80, false);  // back to the main menu
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.logged("heartbeat_timeout"));
+}
+
+TEST_CASE("after an exit to the menu the next world gets a new session", "[runtime][exit][rearm]") {
+  Instance game(lone_host());
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 711);
+  world(game, now, 60, true);
+  REQUIRE(game.env.count("host listening") == 1);
+
+  world(game, now, 80, false);
+  REQUIRE(game.runtime->status().state == RuntimeState::Stopped);
+  world(game, now, 400, false);  // the menu: the counter of the old world is still published
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.count("host listening") == 1);
+
+  load_world(game, now, 712);
+  CHECK(game.env.count("host listening") == 1);  // still loading
+  world(game, now, 60, true);
+  CHECK(game.runtime->status().state == RuntimeState::Connecting);
+  CHECK(game.env.count("host listening") == 2);
+}
+
+TEST_CASE("a reload without the menu ends the session and starts a fresh one",
+          "[runtime][exit][rearm]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 1000);
+  world(game, now, 120, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  const auto stepped_before = game.runtime->clock().stepped_ticks();
+  REQUIRE(stepped_before > 10);
+
+  load_world(game, now, 900);  // the counter of the loaded save is lower
+  REQUIRE(game.runtime->status().state == RuntimeState::Stopped);
+  world(game, now, 30, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  // The sums of the new session start from zero, as they do on a peer that just joined.
+  CHECK(game.runtime->clock().stepped_ticks() < stepped_before);
+
+  FakeCall& build = game.add(52, 2);
+  REQUIRE(game.runtime->on_add(build.call()) == Verdict::Suppress);
+  world(game, now, 40, true);
+  CHECK(game.original.calls.size() == 1);
+}
+
+namespace {
+struct KeepSink final : mf3::bridge::IFileSink {
+  std::mutex mutex;
+  std::map<std::string, std::vector<std::uint8_t>> files;
+  bool replace(std::string_view name, std::span<const std::uint8_t> data) noexcept override {
+    const std::lock_guard lock(mutex);
+    files[std::string(name)].assign(data.begin(), data.end());
+    return true;
+  }
+};
+}  // namespace
+
+TEST_CASE("each session of a process writes its own black box files", "[runtime][rearm][flight]") {
+  KeepSink sink;
+  mf3::bridge::FlightDumper dumper(sink, 55, [](const std::string&) {});
+  Instance game(loopback());
+  game.runtime->set_flight_dumper(&dumper);
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 1000);
+  world(game, now, 120, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+
+  load_world(game, now, 900);  // a reload: session 1 ends, session 2 starts
+  REQUIRE(game.runtime->status().state == RuntimeState::Stopped);
+  dumper.wait_idle();
+  REQUIRE(sink.files.count("flight_55_s1.mf3l") == 1);
+  const auto first_bytes = sink.files["flight_55_s1.mf3l"];
+  CHECK(sink.files.count("flight_55_s2.mf3l") == 0);
+
+  world(game, now, 120, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  game.runtime->stop("test");
+  dumper.wait_idle();
+  CHECK(sink.files.count("flight_55_s2.mf3l") == 1);
+  CHECK(sink.files.count("flight_55_s2.txt") == 1);
+  CHECK(sink.files["flight_55_s1.mf3l"] == first_bytes);  // the first session is untouched
+  CHECK(sink.files.count("flight_55_s3.mf3l") == 0);
+}
+
+TEST_CASE("a save made in the previous session grants no grace in the next one",
+          "[runtime][exit][rearm]") {
+  Instance game(loopback());
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 1000);
+  world(game, now, 60, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  FakeCall& save = game.add(13);
+  REQUIRE(game.runtime->on_add(save.call()) == Verdict::PassToGame);
+  REQUIRE(game.runtime->status().gate.passed_local == 1);
+  world(game, now, 20, true);
+
+  load_world(game, now, 900);
+  world(game, now, 60, true);
+  REQUIRE(game.runtime->status().state == RuntimeState::Running);
+  world(game, now, 80, false);  // menu
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+}
+
+TEST_CASE("a join that lost its host waits for its own world to be replaced",
+          "[runtime][pair][rearm]") {
+  Pair pair(/*intercept=*/true, /*allow_force_desync=*/false, /*opaque=*/true);
+  pair.host->env.has_update_calls = true;
+  pair.join->env.has_update_calls = true;
+  auto step = [&](int count, bool host_updates, bool join_updates) {
+    for (int s = 0; s < count; ++s) {
+      pair.net.advance_by(50);
+      const auto now = pair.net.now_ms();
+      if (host_updates && s % 4 == 0) {
+        ++pair.host->env.update_calls;
+        ++*pair.host->env.counter;
+      }
+      if (join_updates && s % 4 == 0) {
+        ++pair.join->env.update_calls;
+        ++*pair.join->env.counter;
+      }
+      pair.host->runtime->pump(now);
+      pair.join->runtime->pump(now);
+    }
+  };
+  step(100, true, true);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+
+  step(100, false, true);  // the host goes to the menu
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Stopped);
+  step(200, false, true);  // the join stays in its world: no reconnect to another save
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+
+  pair.join->env.counter = 10;  // now the join loads a world
+  ++pair.join->env.update_calls;
+  step(220, false, false);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  step(60, false, true);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Connecting);
 }
 
 TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via LuaBridge",
@@ -1156,4 +1365,35 @@ TEST_CASE("handshake digests: failed digests stop the session before any connect
   pair.run(20);
   CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
   CHECK(pair.join->env.logged("handshake digests: mod set: not installed: x"));
+}
+
+TEST_CASE("a save that fails on the host shows the reason in both the runtime and provider logs",
+          "[runtime][pair][resync][diag]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  pair.host_lua->fail_save_detail = "disk_full";
+  CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
+  pair.run(200);
+
+  const auto find_line = [](const Env& env, std::string_view part) {
+    for (const auto& l : env.lines) {
+      if (l.find(part) != std::string::npos) return l;
+    }
+    return std::string();
+  };
+  const std::string aborted = find_line(pair.host->env, "host resync ABORTED");
+  INFO(aborted);
+  CHECK(aborted.find("reason=ResyncFailed") != std::string::npos);
+  const std::string dropped = find_line(pair.host->env, "disconnected reason=");
+  CHECK(dropped.find("reason=4 name=ResyncFailed") != std::string::npos);
+
+  bool provider_says = false;
+  for (const auto& l : pair.provider_lines) {
+    if (l.find("poll_capture FAILED") != std::string::npos &&
+        l.find("detail=disk_full") != std::string::npos) {
+      provider_says = true;
+    }
+  }
+  CHECK(provider_says);
 }

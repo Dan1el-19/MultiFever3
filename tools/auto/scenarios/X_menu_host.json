@@ -1,0 +1,131 @@
+{
+  "id": "X_menu_host",
+  "group": "X",
+  "instances": 2,
+  "title": "Dodatkowy: host wychodzi do menu, join zostaje",
+  "description": "Dodatkowy, lokalny (niezacommitowany): prawdziwe wyjście do menu przez app.stopGame() zamiast reload_save.",
+  "needs": [
+    "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
+    "ta sama kopia zapisu w obu instancjach (-Save)",
+    "kopia zapisu z WŁĄCZONYMI modami mf3_bridge_1 i mf3_resync_1 (skrypt instaluje oba z drzewa repo; w zapisie włącza je tylko gracz)"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "sec": 100,
+          "op": "wait_sec"
+        },
+        {
+          "op": "mark",
+          "label": "menu_slot1"
+        },
+        {
+          "path": "app.stopGame",
+          "op": "call"
+        },
+        {
+          "sec": 90,
+          "op": "wait_sec"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "sec": 180,
+          "op": "wait_sec"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "M.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona"
+    },
+    {
+      "id": "M.host_stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED",
+      "slot": 1,
+      "level": "info",
+      "title": "host: zamknięcie sesji"
+    },
+    {
+      "id": "M.join_stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED",
+      "slot": 2,
+      "level": "info",
+      "title": "join: zamknięcie sesji"
+    }
+  ],
+  "manual": []
+}

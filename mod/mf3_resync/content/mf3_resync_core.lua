@@ -12,16 +12,21 @@
 --      `tickCount`) >= 0 (live world, NOT main menu), then sends
 --      `resync.loaded:<tid>:<load_nonce>:<new_gen>:<world_entity>:<update_count>:<tick_count>`.
 --
--- [DO WERYFIKACJI W GRZE] exact callback signature of app.saveGame(name, cb, false, true)
--- and the SaveGameId built from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
+-- [GRA 2026-12-04] app.saveGame(name, cb, false, true) calls cb(GameSave, boolean, table);
+-- the meaning of the boolean (true = success) is still [HIPOTEZA]. [DO WERYFIKACJI W GRZE]
+-- the SaveGameId built from app.findAllSavegames(app.SaveGameNamespace.getSavegame()).
 
 local M = {}
 
 local IPC_PREFIX = "__MF3_IPC_v1__:"
 
 local math_floor = math.floor
+local ipairs = ipairs
+local math = math
 local pairs = pairs
 local pcall = pcall
+local select = select
+local table = table
 local tonumber = tonumber
 local tostring = tostring
 local type = type
@@ -198,61 +203,150 @@ function M.new(opts)
     return reply
   end
 
+  -- Returns the bridge's reply to `resync.done` (nil when the transport failed).
   local function report_done(tid, op, ok, detail_or_world)
     if ok then
       if type(detail_or_world) == "table" then
-        send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok:" ..
+        return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok:" ..
           tostring(detail_or_world.world) .. ":" ..
           tostring(detail_or_world.update_count) .. ":" ..
           tostring(detail_or_world.tick_count))
-      else
-        send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok")
       end
-    else
-      send("resync.done:" .. tostring(tid) .. ":" .. op .. ":err:" .. sanitize(detail_or_world))
+      return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":ok")
     end
+    return send("resync.done:" .. tostring(tid) .. ":" .. op .. ":err:" .. sanitize(detail_or_world))
+  end
+
+  -- Reports a save result and logs it once: `MF3RESYNC save reported tid=.. ok=1|0 reply=..`
+  -- (plus ` detail=..` for a failure).
+  local function report_save(tid, ok, detail_or_world)
+    local reply = report_done(tid, "save", ok, detail_or_world)
+    local line = "MF3RESYNC save reported tid=" .. tostring(tid) .. " ok=" .. (ok and "1" or "0") ..
+      " reply=" .. tostring(reply)
+    if not ok then line = line .. " detail=" .. sanitize(detail_or_world) end
+    log_fn(line)
+  end
+
+  -- Up to 8 string keys of a table (sorted) with value types, for the diagnostic line:
+  -- `k=number`, short strings (<= 40 chars) as `k=string(text)`. Never throws.
+  local function summarize_table(tbl)
+    local ok, parts = pcall(function()
+      local keys = {}
+      for k in pairs(tbl) do
+        if type(k) == "string" then keys[#keys + 1] = k end
+      end
+      table.sort(keys)
+      local out = {}
+      for i = 1, math.min(#keys, 8) do
+        local v = tbl[keys[i]]
+        local item = sanitize(keys[i]) .. "=" .. type(v)
+        if type(v) == "string" and #v <= 40 then item = item .. "(" .. sanitize(v) .. ")" end
+        out[#out + 1] = item
+      end
+      return out
+    end)
+    if not ok or #parts == 0 then return nil end
+    return table.concat(parts, ",")
+  end
+
+  -- `MF3RESYNC save cb tid=.. args=<n>[ types=t1,t2,..][ flag=true|false][ keys=k=type,..]`:
+  -- what the game passes to the app.saveGame callback. [GRA 2026-12-04] the game calls it as
+  -- (GameSave userdata, boolean, table); api/tealdef says `function()` [STAT]. `flag` is the
+  -- boolean second argument, `keys` summarizes the first table among arguments 2..n.
+  local function log_save_cb(tid, u_before, u_after, ...)
+    local n = select("#", ...)
+    local line = "MF3RESYNC save cb tid=" .. tostring(tid) .. " args=" .. tostring(n)
+    if n > 0 then
+      local types = {}
+      for i = 1, n do types[i] = type((select(i, ...))) end
+      line = line .. " types=" .. table.concat(types, ",")
+      local flag = select(2, ...)
+      if type(flag) == "boolean" then line = line .. " flag=" .. tostring(flag) end
+      for i = 2, n do
+        local arg = select(i, ...)
+        if type(arg) == "table" then
+          local keys = summarize_table(arg)
+          if keys ~= nil then line = line .. " keys=" .. keys end
+          break
+        end
+      end
+    end
+    line = line .. " u_before=" .. tostring(u_before) .. " u_after=" .. tostring(u_after)
+    log_fn(line)
+  end
+
+  -- Decides the save result from the callback arguments. [GRA] the game passes
+  -- (GameSave, boolean, table): a boolean second argument decides. Otherwise (tealdef shape
+  -- `function()` or an older error-text shape) a non-empty string first argument is an error
+  -- text and everything else is success. Returns `ok, detail`.
+  local function interpret_save_cb(...)
+    local first, flag, extra = ...
+    if type(flag) == "boolean" then
+      if flag then return true end
+      local detail = "save_flag_false"
+      if type(extra) == "table" then
+        for _, key in ipairs({ "error", "err", "message", "reason" }) do
+          local v = safe_get(extra, key)
+          if type(v) == "string" and v ~= "" then
+            detail = detail .. "_" .. v
+            break
+          end
+        end
+      end
+      return false, detail
+    end
+    if type(first) == "string" and first ~= "" then return false, first end
+    return true
   end
 
   local function handle_save(app, api, tid, save_name)
     self.saving_tid = tid
+    log_fn("MF3RESYNC save start tid=" .. tostring(tid) .. " name=" .. tostring(save_name))
     if type(app) ~= "table" and type(app) ~= "userdata" then
       self.saving_tid = nil
-      report_done(tid, "save", false, "app_unavailable")
+      report_save(tid, false, "app_unavailable")
       return
     end
     local save_fn = safe_get(app, "saveGame")
     if save_fn == nil then
       self.saving_tid = nil
-      report_done(tid, "save", false, "missing_saveGame")
+      report_save(tid, false, "missing_saveGame")
       return
     end
     local saved_w, saved_u, saved_t = read_world_state(api)
     local completed = false
-    local function on_saved(err)
+    -- Vararg on purpose: api/tealdef says `function()`, but log what the game really passes.
+    local function on_saved(...)
       if completed then return end
       completed = true
+      local _, u_after = read_world_state(api)
+      log_save_cb(tid, saved_u, u_after, ...)
+      local saved_ok, fail_detail = interpret_save_cb(...)
       if self.saving_tid == tid then self.saving_tid = nil end
-      -- Treat nil, false, or empty string as success; any other error text as failure.
-      if err == nil or err == false or err == "" then
-        local w, u, tc = read_world_state(api)
+      if saved_ok then
+        -- The simulation keeps running while the save is written, so the callback-time state
+        -- is ahead of the file. The state read before app.saveGame is the lower bound the
+        -- saved file satisfies (updateCount >= u_before); use it as the proof.
+        local w, u, tc = saved_w, saved_u, saved_t
         if w == nil then
-          w, u, tc = saved_w, saved_u, saved_t
+          w, u, tc = read_world_state(api)
         end
         if w ~= nil then
-          report_done(tid, "save", true, { world = w, update_count = u, tick_count = tc })
+          report_save(tid, true, { world = w, update_count = u, tick_count = tc })
         else
-          report_done(tid, "save", true)
+          report_save(tid, true)
         end
       else
-        report_done(tid, "save", false, err)
+        report_save(tid, false, fail_detail)
       end
     end
     local ok, err = pcall(save_fn, save_name, on_saved, false, true)
     if not ok then
+      log_fn("MF3RESYNC save pcall failed tid=" .. tostring(tid) .. " err=" .. sanitize(err))
       if not completed then
         completed = true
         self.saving_tid = nil
-        report_done(tid, "save", false, err)
+        report_save(tid, false, err)
       end
     end
   end
@@ -308,7 +402,8 @@ function M.new(opts)
       return true
     end
     if reply ~= "ERR:no_world" then
-      log_fn("MF3RESYNC load confirm rejected tid=" .. pending.tid .. " reply=" .. tostring(reply))
+      log_fn("MF3RESYNC load confirm rejected tid=" .. pending.tid .. " reply=" .. tostring(reply) ..
+        " updateCount=" .. tostring(u))
       self.pending_confirm = nil
     end
     return false
