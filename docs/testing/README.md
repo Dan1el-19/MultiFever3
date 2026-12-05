@@ -1,5 +1,7 @@
 # Testy w grze: plan sesji
 
+**Ostatnie wyniki: [`wyniki_2026-12-05.md`](wyniki_2026-12-05.md)** (PR 37; sesja, resync, wyjście do menu, pauza, autozapis). Plan poniżej jest starszy niż te wyniki.
+
 Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swoim PC (Windows, GOG, build 40444), a przy nim lokalny agent Claude Code, który prowadzi kroki, zbiera logi i pisze raport. Wszystkie oczekujące testy są złożone w **jedną sesję**, żeby nie uruchamiać gry kilka razy.
 
 - **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33; ręcznie zostaje budowa, UI i interpretacja. Niesprawdzone jeszcze w prawdziwej grze: zacząć od `run S`.

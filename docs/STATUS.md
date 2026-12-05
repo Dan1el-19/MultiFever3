@@ -4,6 +4,8 @@ Stan na **2026-12-05** (poprzednio 2026-12-04). `main` = `bf79c25` (PR 34). **St
 
 **Gałąź PR 37 (`claude/auto-mods-resync-debug-17964103552979`) po integracji 2026-12-05:** zawiera PR 38 (`commands_<pid>.log`, D-52), 39 (STATUS/DECISIONS, licencje, prompt Ghidry), 40 (diagnostyka odrzuceń, `auto.log`, test `modId`; D-78, D-79), 41 (start sesji, D-76), 42 (UI minimalne, D-81), 43 (`stage_match`, D-82), 44 (hashe handshake'u, D-83), 45 (autozapis P1, D-84); CI 8/8 zielone. Numery D-xx wyrównane przy scalaniu (D-76 = start sesji, D-78/D-79 = diagnostyka i folder moda, D-83 = hashe, D-84 = autozapis). Nic nie trafiło do `main`; w grze nie sprawdzono żadnej z tych zmian.
 
+**Testy w grze 2026-12-05 (`docs/testing/wyniki_2026-12-05.md`; zastępuje zdania „w grze nie sprawdzono” i „nieuruchomione” poniżej, tam gdzie ich dotyczy):** na czystym `d064b6d` sesja pada w trakcie wczytywania świata, więc testy sesji nie przechodzą. Z poprawkami z gałęzi `fix/pr37-stack-2026-12-04`, scalonymi do `fix/pr37-port-2026-12-05` (PR 50, draft, nie scalać w tej postaci): resync, wymuszony desync, wyjście do menu, A3 i handshake PASS; **pauza dłuższa niż ok. 3 s zamyka sesję** ([HIPOTEZA] regresja z PR 26) i **autozapis na dwóch instancjach jednego PC kończy się awarią obu gier**. Budowa (typ 52) i droga u drugiego gracza niesprawdzone.
+
 Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 3 (stos PR), 4 (co robić), 6 (zasady pracy).
 
 ## 1. Cel i postęp
@@ -62,7 +64,9 @@ Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr2
 
 ## 4. Co robić dalej
 
-### 4.1. Najbliższy krok: jedna sesja testowa w grze (czeka na Daniela)
+### 4.1. Najbliższy krok: poprawki po testach 2026-12-05, potem powtórka
+Kolejność (szczegóły: `docs/testing/wyniki_2026-12-05.md` §5): (1) przeniesienie poprawek startu i cyklu sesji z PR 50 na PR 37 bez linii z PR 26 w obecnej postaci; (2) licznik w pauzie; (3) pakowanie `mf3_codec` do moda; (4) autozapis; (5) powtórka B_session i autozapisu, potem B3 ręcznie. Poniższy opis sesji testowej sprzed testów:
+
 Build z gałęzi PR 37, kopia zapisu z włączonymi `mf3_bridge` i `mf3_resync`. Automatyzacja: `tools/mf3_auto.ps1` (`docs/testing/AUTOMATION.md`): scenariusze `B_*` i `A3` (PR 29-31, 33, resync, `force_desync` za `resync_debug=1`) z kontrolą żywotności Lua (`L.bridge_alive`, `L.resync_alive`), powtórka sond A1/A2 po poprawkach (A1: poprawiony odczyt bajtu `call`; A2: statystyki per obiekt `CGameTime`). Ręcznie: budowa drogi i toru (typ 52, test wątków stage/`Add`), UI (część C), autozapis w sesji, klikane pauza/prędkość. Pełny plan i prompt: `docs/testing/README.md`, `docs/testing/session_prompt.md`. Po testach `tools/mf3_dev.ps1 restore`. Dopiero po wynikach decyzja o merge stosu do `main`.
 W grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`).
 
@@ -99,6 +103,10 @@ Patrz `docs/DECISIONS.md` §7 (licencja, hashe handshake'u, `mod_set_hash` v1, b
 Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny `input_delay`, CORE-MATH i przekierowanie importów (dopiero po pomiarze dryfu na 2 CPU), osobne firmy (Separate Companies, Faza 4), dołączanie w trakcie gry (hot-join), NAT traversal, profilowanie modów, szyfrowanie i hasło sesji, reconnect. **Rekomendacja: zaraz po v1 próbka wykonalności szybkiego resyncu**, bo tylko tam MF3 realnie wygrywa z MPFever/FeverLink3 (w v1 różnice w rozgrywce są małe: GOG, brak launchera, docelowo brak przycięć).
 
 ## 5. Znane pułapki i fakty, które łatwo przeoczyć
+
+- **[GRA 2026-12-05] Pauza zamyka sesję** (`counter_unreadable_timeout`), join zostaje w pauzie bez sesji. [HIPOTEZA] przyczyna: z linią PR 26 (`other_engine && same_game_time` → `world_entity=-1`) licznik znika w pauzie i monitor świata zamyka sesję.
+- **[GRA 2026-12-05] Autozapis gry co 1 min** przy limicie 10 usuwa rotacją starsze autozapisy gracza; przed testem przenieść je do kopii. Dwie instancje na jednym PC piszą te same pliki `mf3_autosave_*`, co kończy się awarią gry.
+- **[GRA 2026-12-05] `mod/mf3_bridge` nie zawiera `mf3_codec`**; bez kopii do `content/mf3_codec` strona Lua nie ładuje się.
 
 - **Add woła tylko wątek UI** (w przebadanych akcjach); `Swap` na UI, dyspozytor i tick na wątku symulacji. Detour musi odroczyć wywołanie oryginału (`Command` + `std::function` + `weak_ptr<CmdProgress>` przenoszone do magazynu), Odroczenie wybrano zamiast `Suppress` z pustym wynikiem w `*rdx` (to tylko plan awaryjny). (`docs/re_notes/sync_spike_40444.md`)
 - **Prędkość/pauza = typ 17 `GameSetSpeed`**, `speedup` 0/1/2/4. **Typ 27 (`ScriptingSendEvent`) widać w `Add` tylko dla jawnego `sendScriptEvent`**; zdarzenia GUI buildera nie przechodzą jako typ 27.
