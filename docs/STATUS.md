@@ -53,7 +53,7 @@ Przegląd stosu i nierozwiązane uwagi: `/mnt/project-files/reviews/przeglad_pr2
 ## 4. Co robić dalej
 
 ### 4.1. Najbliższy krok: poprawki po testach 2026-12-05, potem powtórka
-Kolejność (szczegóły: `docs/testing/wyniki_2026-12-05.md` §5): (1) przeniesienie poprawek startu i cyklu sesji z PR 50 na PR 37 bez linii z PR 26 w obecnej postaci; (2) licznik w pauzie; (3) pakowanie `mf3_codec` do moda; (4) autozapis; (5) powtórka B_session i autozapisu, potem B3 ręcznie. Poniższy opis sesji testowej sprzed testów:
+Kolejność zadań i ich stan: `PROGRESS.md` §4 (wyniki: `docs/testing/wyniki_2026-12-05.md`). Opis sesji testowej sprzed testów 2026-12-05:
 
 Build z gałęzi PR 37, kopia zapisu z włączonymi `mf3_bridge` i `mf3_resync`. Automatyzacja: `tools/mf3_auto.ps1` (`docs/testing/AUTOMATION.md`): scenariusze `B_*` i `A3` (PR 29-31, 33, resync, `force_desync` za `resync_debug=1`) z kontrolą żywotności Lua (`L.bridge_alive`, `L.resync_alive`), powtórka sond A1/A2 po poprawkach (A1: poprawiony odczyt bajtu `call`; A2: statystyki per obiekt `CGameTime`). Ręcznie: budowa drogi i toru (typ 52, test wątków stage/`Add`), UI (część C), autozapis w sesji, klikane pauza/prędkość. Pełny plan i prompt: `docs/testing/README.md`, `docs/testing/session_prompt.md`. Po testach `tools/mf3_dev.ps1 restore`. Dopiero po wynikach decyzja o merge stosu do `main`.
 W grze Daniela jest **stary build PR 14 i mod `mf3_ui_probe`** (backup oryginałów w `C:\Users\Daniel\mf3_re\sync_stage_a\backup_orig`).
