@@ -18,7 +18,7 @@ constexpr std::uint32_t kConnectTimeoutMs = 500;
 std::string number(std::uint64_t value) { return std::to_string(value); }
 
 std::string hex64(std::uint64_t value) {
-  constexpr char kDigits[] = "0123456789abcdef";
+  constexpr std::string_view kDigits = "0123456789abcdef";
   std::string out(16, '0');
   for (std::size_t i = 0; i < out.size(); ++i) {
     out[out.size() - 1 - i] = kDigits[(value >> (4U * i)) & 0xFU];
