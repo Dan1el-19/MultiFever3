@@ -60,6 +60,8 @@ local record mf3_native
   trigger_resync: function(reason?: string): boolean, string
   resync_status: function(): string, string
   force_desync: function(): boolean, string
+  -- Writes one diagnostic line (control characters become spaces, 400 characters max) to the bridge log.
+  log_line: function(text: string): boolean, string
   -- Notifies native runtime that the local Lua world is closing / returning to menu.
   notify_world_exit: function(): boolean, string
 end

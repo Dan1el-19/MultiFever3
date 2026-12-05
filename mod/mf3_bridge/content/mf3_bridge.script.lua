@@ -38,6 +38,12 @@ local function load_deps()
     replay_mod = replay_mod,
     build_capture_mod = build_capture_mod,
     log = function(msg) pcall(print, msg) end,
+    -- diagnostics: stdout and the bridge log of this process (bridge.log is per process, stdout is
+    -- shared by both game instances in a two-instance test)
+    diag = function(msg)
+      pcall(print, msg)
+      if type(native.log_line) == "function" then pcall(native.log_line, msg) end
+    end,
   }, nil
 end
 
@@ -76,11 +82,69 @@ end
 -- The return value is the game's answer to the event. Normally nil (as before). With
 -- build_preview_refuse=1 handle_event can return { errorMessages = {...}, skipRender = false } for
 -- builder.proposalCreate: the tool then shows the reason in red and does not build [HIPOTEZA, 40444].
-mod.gsGuiHandleEvent = function(_, _, _, _, id, name, param)
-  if build_capture ~= nil and replay_driver ~= nil and replay_driver.connected then
-    local ok, _, _, veto = pcall(build_capture.handle_event, id, name, param)
-    if ok and type(veto) == "table" then
-      return veto
+--
+-- Argument layout: MPFever's game script receives (userParams, state, guiState, src, id, name, param)
+-- [ICH KOD]; for a `guiHandleEventScript` entry of a mod the layout was not recorded in the game
+-- ([DO WERYFIKACJI]). The event is therefore located by its name (the first string argument that
+-- starts with "builder."), with `id` the argument before and `param` the one after it; when no such
+-- argument exists, arguments 5..7 are used for the diagnostic line only.
+local gui_events_seen = {}
+local gui_events_logged = 0
+local MAX_GUI_EVENT_LOGS = 30
+
+local function locate_event(...)
+  local argc = select("#", ...)
+  for i = 1, argc do
+    local v = select(i, ...)
+    if type(v) == "string" and v:find("^builder%.") then
+      local id = nil
+      if i > 1 then id = (select(i - 1, ...)) end
+      local param = nil
+      if i < argc then param = (select(i + 1, ...)) end
+      return id, v, param, argc
+    end
+  end
+  if argc >= 7 then
+    local id, name, param = select(5, ...)
+    return id, name, param, argc
+  end
+  return nil, nil, nil, argc
+end
+
+local function arg_types(...)
+  local parts = {}
+  for i = 1, select("#", ...) do
+    parts[#parts + 1] = type((select(i, ...)))
+  end
+  return table.concat(parts, ",")
+end
+
+mod.gsGuiHandleEvent = function(...)
+  local id, name, param, argc = locate_event(...)
+  if deps ~= nil and type(name) == "string" then
+    local key = tostring(id) .. "/" .. name
+    if not gui_events_seen[key] and gui_events_logged < MAX_GUI_EVENT_LOGS then
+      gui_events_seen[key] = true
+      gui_events_logged = gui_events_logged + 1
+      -- first time per (id, name): proves the entry point is called, and with which arguments
+      deps.diag("MF3BRIDGE gsGuiHandleEvent first " .. key .. " argc=" .. tostring(argc) ..
+        " types=" .. arg_types(...) .. " capture=" .. tostring(build_capture ~= nil) ..
+        " connected=" .. tostring(replay_driver ~= nil and replay_driver.connected))
+    end
+  end
+  if build_capture ~= nil and replay_driver ~= nil and type(name) == "string" then
+    -- The capture does not wait for the pump to connect: this entry point can run in another
+    -- script instance than gsGuiUpdate, whose `connected` flag would stay false for ever.
+    local ready = replay_driver.connected
+    if not ready and type(replay_driver.ensure_ready) == "function" then
+      local ok_r, r = pcall(replay_driver.ensure_ready)
+      ready = ok_r and r == true
+    end
+    if ready then
+      local ok, _, _, veto = pcall(build_capture.handle_event, id, name, param)
+      if ok and type(veto) == "table" then
+        return veto
+      end
     end
   end
   return nil

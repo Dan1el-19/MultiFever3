@@ -274,6 +274,23 @@ local function make_client(transport)
     return { enabled = en == "1", session = session }, nil
   end
 
+  -- Diagnostic line into the bridge log of this process (route "auto.log:", shared with the test
+  -- driver). Fire and forget: returns true when the bridge accepted it, never throws.
+  function client.log_line(text)
+    local line = tostring(text == nil and "" or text):gsub("[%c]", " ")
+    if #line > 400 then
+      line = sub(line, 1, 400)
+    end
+    local reply, err = send("auto.log:" .. line)
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   function client.trigger_resync(reason)
     local req = "resync.trigger"
     if type(reason) == "string" and reason ~= "" then

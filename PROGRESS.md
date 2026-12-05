@@ -28,7 +28,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | Autosave P1 on two instances of one PC: both games crash ~3.5 min after the save; `saved` is logged despite the write error | **broken** | [GRA] 2026-12-05 |
 | `mod/mf3_bridge` without `mf3_codec` (mod fails to load after a plain install) | **bug** | [GRA] 2026-12-05 |
 | `mf3_dev.ps1 install -Pr N` (JSON parsing of `gh` output) | **bug** (fixed by `Invoke-Gh` in PR 53) | [GRA] 2026-12-05 |
-| Build (type 52) and a road built by the other player | **unverified** | B3 not run |
+| Build (type 52) and a road built by the other player | **broken**: `encode_failed type=52` in both directions, nothing staged (`staged=0`); cause not yet identified; capture entry point and diagnostics reworked (D-95), not yet re-run in the game | [GRA] 2026-12-05 evening (comment 7446911120 on PR 37, head `bc88253`) |
 | Session UI (`mod/mf3_ui_1`): the log says the window opens, appearance not inspected | unverified | stdout, 2026-12-05 |
 | Handshake rejection on differing hashes, rejoin after a world change | unverified / missing | 2026-12-05 |
 | Stepping the game per tick, deterministic world state | **not implemented** (needs Ghidra work) | `docs/STATUS.md` section 4.2 |
@@ -76,6 +76,7 @@ Each development task is a separate thread and a separate branch from the curren
 | 4 | Autosave: instance-specific file name for single-PC tests, no `saved` on write error, check whether the game requests further autosaves after a dropped command | 1 | next |
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | queued |
 | 6 | Re-test in the game: `B_session`, autosave, manual B3 (both `stage_match` modes); then Lua time (`mf3_ostime`, `reseed=1`), N1 (active mod list and save path), UI part C | 1-5 | owner, one local session |
+| 7 | B3 capture (type 52): entry point independent of the pump and of the argument layout, `builder.*` diagnostics in `bridge.log` (D-95); re-test plan in `docs/testing/b3_retest.md` | 1 | PR open against the PR 37 branch; in-game re-test pending (part of task 6) |
 | parallel | Ghidra sessions (prompts in `docs/testing/prompts/`): stepping (`StepsForBatch`), simulation loop, ID queue, `getLocalTime` | | required for determinism |
 
 ## 5. Rules

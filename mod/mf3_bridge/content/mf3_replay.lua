@@ -133,6 +133,10 @@ function M.new(deps)
     return true
   end
 
+  -- Connects to the bridge without pumping (the build capture of the GUI game script can see a
+  -- builder event before, or in another script instance than, the pump that connects).
+  self.ensure_ready = ensure_ready
+
   function self.pump(api, role)
     if api == nil then
       return 0, "missing_api"
