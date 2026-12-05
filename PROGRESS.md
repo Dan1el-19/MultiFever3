@@ -44,10 +44,10 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
 | **49** | `claude/project-thread-myx65o` (base: PR 37 branch) | open | `B_autosave` and `B.rewound` fixes (task 5); do not merge or run `run C` before that |
-| **26** | `fix/reseed-second-world` (base `main`) | open | superseded by task 2 (D-92: same getter restriction, without the `world_entity=-1` line); close when task 2 is merged |
+| 26 | `fix/reseed-second-world` | closed (superseded by PR 56) | none |
 | 19, 24, 25 | `claude/project-thread-rnqozp`, `feat/save-provider-bridge`, `feat/lua-cmd-bridge` | closed (content is in PR 37) | none |
 | 35, 36, 50 | `docs/testy-w-grze-2026-12-04`, `claude/auto-fixes-...`, `fix/pr37-port-2026-12-05` | closed (content ported by PR 53) | none |
-| 47, 48, 51, 53, 54 | integration PRs | merged into the PR 37 branch | none |
+| 47, 48, 51, 53, 54, 56 | integration PRs (56 = D-92, task 2) | merged into the PR 37 branch | none |
 | 52 | `claude/project-thread-jerhnk` | merged to `main` (this file) | none |
 
 ### Branches pending deletion
@@ -63,7 +63,7 @@ git push origin --delete \
   feat/lua-cmd-bridge feat/save-provider-bridge
 ```
 
-Kept: `main`, `claude/auto-mods-resync-debug-17964103552979` (PR 37), `claude/project-thread-myx65o` (PR 49), `fix/reseed-second-world` (PR 26). The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
+Kept: `main`, `claude/auto-mods-resync-debug-17964103552979` (PR 37), `claude/project-thread-myx65o` (PR 49). `fix/reseed-second-world` (PR 26, closed) and `claude/project-thread-cm56ui` (PR 56, merged) can be deleted too. The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
 
 ## 4. Task queue
 
@@ -73,7 +73,7 @@ Each development task is a separate thread and a separate branch from the curren
 | :--- | :--- | :--- | :--- |
 | 0 | Merge PRs 47, 51, 48 into the PR 37 branch | | done |
 | 1 | Port the PR 50 fixes (session start after world load, session cycle on world change, `app.saveGame` callback, `Invoke-Gh`, resync diagnostics, per-session flight record, `mf3_auto` capture) without the PR 26 line, renumber decisions | 0 | done (PR 53); not yet run in the game |
-| 2 | Getter only at the entry of the script update, safe on a second world load, no pause regression (D-92), with a unit test (`tests/bridge/test_command_log.cpp`, CI Windows); in-game plan: `docs/testing/second_world_load.md` | 1 | code done on the PR 37 branch after CI; not run in the game |
+| 2 | Getter only at the entry of the script update, safe on a second world load, no pause regression (D-92), with a unit test (`tests/bridge/test_command_log.cpp`, CI Windows); in-game plan: `docs/testing/second_world_load.md` | 1 | done (PR 56, CI green); not run in the game |
 | 3 | Ship `mf3_codec` inside the mod on every install (`mf3_dev.ps1 install`), with a Pester test | 1 | next |
 | 4 | Autosave: instance-specific file name for single-PC tests, no `saved` on write error, check whether the game requests further autosaves after a dropped command | 1 | next |
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | queued |
