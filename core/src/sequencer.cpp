@@ -4,6 +4,8 @@
 #include <tuple>
 #include <utility>
 
+#include "mf3/core/cmd/save_now.hpp"
+
 namespace mf3::core {
 namespace {
 
@@ -32,7 +34,16 @@ CmdAck Sequencer::submit(ClientId from, const CmdSubmit& cmd) {
   if (cmd.world_session_nonce != nonce_) {
     return reject(cmd, CmdRejectReason::InvalidNonce);
   }
-  if (cmd.cmd_kind != CmdKind::ApiCmd && cmd.cmd_kind != CmdKind::NativeCmd) {
+  if (cmd.cmd_kind != CmdKind::ApiCmd && cmd.cmd_kind != CmdKind::NativeCmd &&
+      cmd.cmd_kind != CmdKind::SaveNow) {
+    return reject(cmd, CmdRejectReason::UnknownCmd);
+  }
+  // A save is the host's decision (autosave timer, skip rules, slot): a client cannot order
+  // every peer to write a file.
+  if (cmd.cmd_kind == CmdKind::SaveNow && from != kHostClientId) {
+    return reject(cmd, CmdRejectReason::PermissionDenied);
+  }
+  if (cmd.cmd_kind == CmdKind::SaveNow && !parse_save_now(cmd.cmd_data)) {
     return reject(cmd, CmdRejectReason::UnknownCmd);
   }
   // TODO(B3 / Phase 4): validate cmd.acting_company_id ownership against client's

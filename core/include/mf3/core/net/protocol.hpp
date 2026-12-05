@@ -209,6 +209,9 @@ enum class CmdKind : std::uint16_t {
   Invalid = 0,
   ApiCmd = 1,
   NativeCmd = 2,
+  // Synchronised save (docs/AUTOSAVE_DESIGN.md P1): host-only, payload = SaveNowPayload
+  // (core/cmd/save_now.hpp). Every peer saves its own copy when the tick comes up.
+  SaveNow = 3,
 };
 
 // Axis-aligned box {min_x, min_y, min_z, max_x, max_y, max_z} in Q24.8 (1/256 m).

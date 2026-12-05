@@ -22,6 +22,7 @@ mf3_enable_tidy(mf3_resolver)
 # without the game. Linked into mf3_activate on Windows.
 find_package(Threads REQUIRED)
 add_library(mf3_syncbridge STATIC
+  src/autosave_writer.cpp
   src/deferred_add.cpp
   src/flight_dump.cpp
   src/lua_bridge.cpp

@@ -1,6 +1,7 @@
 # mf3_sync: portable glue between the game bridge and the lockstep session
 # (command gate, tick driver, flight recorder). No Windows or game headers.
 add_library(mf3_sync STATIC
+  src/autosave.cpp
   src/command_gate.cpp
   src/flight_recorder.cpp
   src/lua_replay.cpp

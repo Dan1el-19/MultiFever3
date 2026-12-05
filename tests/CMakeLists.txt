@@ -11,6 +11,7 @@ add_executable(mf3_core_tests
   core/test_lockstep.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
+  core/test_save_now.cpp
   core/test_save_provider.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
@@ -48,6 +49,7 @@ target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2
 catch_discover_tests(mf3_bridge_tests)
 
 add_executable(mf3_sync_tests
+  sync/test_autosave.cpp
   sync/test_command_gate.cpp
   sync/test_flight_recorder.cpp
   sync/test_lua_replay.cpp
@@ -114,6 +116,7 @@ if(WIN32)
 endif()
 
 add_executable(mf3_syncbridge_tests
+  bridge/test_autosave_writer.cpp
   bridge/test_deferred_add.cpp
   bridge/test_flight_dump.cpp
   bridge/test_lua_bridge.cpp
