@@ -21,8 +21,10 @@ namespace {
 
 using Path = std::array<wchar_t, 1024>;
 
-// commands.log (also the script and reseed lines) stays below about 8 MiB, plus
-// the previous generation in commands.log.1.
+// commands_<pid>.log (also the script and reseed lines) stays below about 8 MiB, plus
+// the previous generation in commands_<pid>.log.1. One file per process: two game instances
+// share the folder, and a file opened for writing without FILE_SHARE_WRITE (the rotation
+// also needs one owner) made the second instance silently write nothing (D-52).
 constexpr std::uint64_t kCommandsLogLimit = std::uint64_t{8} << 20U;
 
 Path g_log_path{};
@@ -49,14 +51,16 @@ void open_log() noexcept {
     g_config_path = override_path;
   }
   std::array<wchar_t, 1024> commands_path{};
-  std::swprintf(commands_path.data(), commands_path.size(), L"%ls\\commands.log", directory.data());
+  std::swprintf(commands_path.data(), commands_path.size(), L"%ls\\commands_%lu.log",
+                directory.data(), static_cast<unsigned long>(GetCurrentProcessId()));
   g_commands_log.configure(commands_path.data(), kCommandsLogLimit);
 }
 
 void append_log(const char* line) noexcept {
   if (g_log_path.front() == L'\0') return;
-  const HANDLE file = CreateFileW(g_log_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const HANDLE file =
+      CreateFileW(g_log_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return;
   SYSTEMTIME now{};
   GetSystemTime(&now);
@@ -72,7 +76,7 @@ void append_log(const char* line) noexcept {
   CloseHandle(file);
 }
 
-// Appends a block of lines to commands.log, each prefixed like in bridge.log.
+// Appends a block of lines to commands_<pid>.log, each prefixed like in bridge.log.
 void append_commands(std::string_view block) noexcept {
   SYSTEMTIME now{};
   GetSystemTime(&now);

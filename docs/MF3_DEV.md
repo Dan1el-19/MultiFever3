@@ -52,7 +52,7 @@ Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log
 .\tools\mf3_dev.ps1 collect -OutDir C:\Users\Daniel\mf3_re\sync_stage_a -Label proba_B
 ```
 
-`clean-logs` usuwa `mf3\*.log`, `mf3\*.log.*` (rotacja `commands.log.1`) i `crash_dump\stdout.txt` (nie rusza `config.txt`). `collect` tworzy folder `<OutDir>\<rrrrMMdd-GGmmss>[-etykieta]` (domyślnie `mf3\dev\collected\`) z: `mf3\` (logi, `config.txt`, pliki `instance*.txt`), `stdout.txt`, `manifest.txt` (SHA-256 exe i DLL, źródło instalacji, PID-y działającej gry) oraz `pid-<PID>\<log>`: te same logi rozdzielone po `pid=` z każdej linii (linie bez `pid=` trafiają do poprzedniego pid). Przy dwóch instancjach `stdout.txt` jest jeden (wspólny `%APPDATA%`), nadpisuje go ostatnio wystartowana gra: dla dwóch instancji polegaj na logach mostka.
+`clean-logs` usuwa `mf3\*.log`, `mf3\*.log.*` (rotacja `commands_<pid>.log.1`; od D-52 `commands_<pid>.log` osobno dla każdego procesu, wcześniej jeden `commands.log`) i `crash_dump\stdout.txt` (nie rusza `config.txt`). `collect` tworzy folder `<OutDir>\<rrrrMMdd-GGmmss>[-etykieta]` (domyślnie `mf3\dev\collected\`) z: `mf3\` (logi, `config.txt`, pliki `instance*.txt`), `stdout.txt`, `manifest.txt` (SHA-256 exe i DLL, źródło instalacji, PID-y działającej gry) oraz `pid-<PID>\<log>`: te same logi rozdzielone po `pid=` z każdej linii (linie bez `pid=` trafiają do poprzedniego pid). Przy dwóch instancjach `stdout.txt` jest jeden (wspólny `%APPDATA%`), nadpisuje go ostatnio wystartowana gra: dla dwóch instancji polegaj na logach mostka.
 
 ### restore
 

@@ -75,6 +75,6 @@ Struktura jak w grze: `mod.json` bezpośrednio w katalogu moda; do instalacji `t
 
 - Wynik `OK` z `mf3_logdiff` w sesji cieniowej jeszcze nic nie dowodzi: `sim_tick` to liczba zamówionych kroków, nie prawdziwa suma stanu (`docs/LOGDIFF.md` §4).
 - Handshake w trybach `host/join` PR 14 nie liczy hashy (zera): niezgodny zapis NIE zostanie odrzucony. Obie instancje muszą wczytać TĘ SAMĄ kopię zapisu.
-- Obie instancje dzielą `%APPDATA%`: osobny plik konfiguracji przez `MF3_CONFIG` (robi to `mf3_dev.ps1 start -Instances 2`), `stdout.txt` jest wspólny i nadpisywany; `commands.log` drugiej instancji może się nie zapisywać.
+- Obie instancje dzielą `%APPDATA%`: osobny plik konfiguracji przez `MF3_CONFIG` (robi to `mf3_dev.ps1 start -Instances 2`), `stdout.txt` jest wspólny i nadpisywany; od D-52 każdy proces pisze własny `commands_<pid>.log` (build sprzed poprawki: `commands.log` drugiej instancji może się nie zapisywać; do sprawdzenia w grze, że oba pliki są niepuste).
 - `stdout.txt` jest nadpisywany przy każdym starcie gry: zbieraj logi (`mf3_dev.ps1 collect`) przed kolejnym uruchomieniem.
 - Gra domyślnie wysyła zrzuty awarii (`uploadCrashDumps` w `settings.lua`).

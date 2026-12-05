@@ -104,6 +104,33 @@ Describe 'Get-AutoMarkerEvent' {
     }
 }
 
+Describe 'Get-AutoLogPath' {
+    It 'bridge.log: rotated generation first, missing files skipped' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log') -Value 'a'
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log.1') -Value 'b'
+        $paths = @(Get-AutoLogPath -Dir $dir -Name 'bridge.log')
+        $paths.Count | Should -Be 2
+        Split-Path -Leaf $paths[0] | Should -Be 'bridge.log.1'
+        Split-Path -Leaf $paths[1] | Should -Be 'bridge.log'
+    }
+
+    It 'commands.log: one file per pid (and the old name), each with .1 before the current file' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        foreach ($name in @('commands.log', 'commands_100.log', 'commands_100.log.1', 'commands_200.log', 'commands_x.log', 'bridge.log')) {
+            Set-Content -LiteralPath (Join-Path $dir $name) -Value 'x'
+        }
+        $names = @(Get-AutoLogPath -Dir $dir -Name 'commands.log' | ForEach-Object { Split-Path -Leaf $_ })
+        $names | Should -Be @('commands.log', 'commands_100.log.1', 'commands_100.log', 'commands_200.log')
+    }
+
+    It 'returns nothing for a missing folder' {
+        @(Get-AutoLogPath -Dir (Join-Path $TestDrive 'nie_ma') -Name 'commands.log').Count | Should -Be 0
+    }
+}
+
 Describe 'Test-AutoCheck' {
     BeforeAll {
         $script:Logs = @{

@@ -366,7 +366,31 @@ function Read-AutoTailLine {
     }
 }
 
-# Wczytuje logi scenariusza: stdout.txt oraz mf3\bridge.log i mf3\commands.log (z rotacją .1 na początku).
+# Ścieżki plików jednego logu mostu, od najstarszych: bridge.log i commands.log (rotacja .1 pierwsza).
+# Od D-52 most pisze commands_<pid>.log osobno dla każdego procesu (dwie instancje nie gubią już
+# wierszy); stary commands.log też jest czytany (build sprzed zmiany). Wiersze mają prefiks pid,
+# więc Split-LogByPid rozdziela je jak dawniej.
+function Get-AutoLogPath {
+    param([string]$Dir, [string]$Name)
+    $bases = @($Name)
+    if ($Name -eq 'commands.log' -and (Test-Path -LiteralPath $Dir -PathType Container)) {
+        $found = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^commands_\d+\.log(\.1)?$' } |
+                ForEach-Object { $_.Name -replace '\.1$', '' } |
+                Sort-Object -Unique)
+        $bases += $found
+    }
+    $paths = @()
+    foreach ($base in $bases) {
+        foreach ($file in @("$base.1", $base)) {
+            $path = Join-Path $Dir $file
+            if (Test-Path -LiteralPath $path -PathType Leaf) { $paths += $path }
+        }
+    }
+    return $paths
+}
+
+# Wczytuje logi scenariusza: stdout.txt oraz mf3\bridge.log i mf3\commands.log (patrz Get-AutoLogPath).
 function Read-AutoLogSet {
     param($Ctx)
     $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
@@ -375,9 +399,8 @@ function Read-AutoLogSet {
     }
     foreach ($name in @('bridge.log', 'commands.log')) {
         $lines = @()
-        foreach ($file in @("$name.1", $name)) {
-            $path = Join-Path $Ctx.Layout.Mf3Dir $file
-            if (Test-Path -LiteralPath $path -PathType Leaf) { $lines += @(Read-LogLine -Path $path) }
+        foreach ($path in @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name $name)) {
+            $lines += @(Read-LogLine -Path $path)
         }
         $logs[$name] = $lines
     }
@@ -673,8 +696,8 @@ function Wait-AutoRun {
     $lastProgress = Get-Date
     $reason = 'exited'
     $dumps = @()
-    $files = @($Ctx.Layout.StdoutPath, (Join-Path $Ctx.Layout.Mf3Dir 'bridge.log'), (Join-Path $Ctx.Layout.Mf3Dir 'commands.log'))
     while ($true) {
+        $files = @($Ctx.Layout.StdoutPath) + @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'bridge.log') + @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'commands.log')
         $alive = @($Instances | Where-Object { -not $_.Process.HasExited })
         if ($alive.Count -eq 0) { break }
         $now = Get-Date

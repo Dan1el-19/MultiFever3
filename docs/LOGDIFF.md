@@ -18,7 +18,7 @@ Kod wyjścia: `0` OK, `1` DESYNC, `2` błąd wejścia (zły/obcięty plik, niezn
 | :--- | :--- | :--- |
 | **MF3L v1** (binarny) | `FlightRecorder::serialize()` (`sync/src/flight_recorder.cpp`) | pełne bundle: tick, `granted_tick`, pauza, prędkość, komendy z danymi, sumy per lane, notatka DESYNC, nonce |
 | **zrzut tekstowy** | `FlightRecorder::format_text()` | to samo bez danych komend (długość + FNV-1a) i bez `granted_tick` |
-| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands.log` (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
+| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands_<pid>.log` (od D-52 jeden na proces; wcześniej `commands.log`) (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
 
 Dwie instancje dzielą `%APPDATA%`, więc jeden `bridge.log` zawiera oba `pid`: tryb automatyczny przypisuje je do A i B wg czasu pierwszego wpisu; przy innej liczbie procesów trzeba wskazać `--pid-a`/`--pid-b`.
 
