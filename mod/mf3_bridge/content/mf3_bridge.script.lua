@@ -73,10 +73,17 @@ mod.gsGuiUpdate = function()
   end
 end
 
+-- The return value is the game's answer to the event. Normally nil (as before). With
+-- build_preview_refuse=1 handle_event can return { errorMessages = {...}, skipRender = false } for
+-- builder.proposalCreate: the tool then shows the reason in red and does not build [HIPOTEZA, 40444].
 mod.gsGuiHandleEvent = function(_, _, _, _, id, name, param)
   if build_capture ~= nil and replay_driver ~= nil and replay_driver.connected then
-    pcall(build_capture.handle_event, id, name, param)
+    local ok, _, _, veto = pcall(build_capture.handle_event, id, name, param)
+    if ok and type(veto) == "table" then
+      return veto
+    end
   end
+  return nil
 end
 
 mod.installReactWrap = function()

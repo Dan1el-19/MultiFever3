@@ -117,6 +117,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       if (const auto n = parse_number(trim(line.substr(equals + 1)), 600'000); n != 0) {
         config.stage_ttl_ms = n;
       }
+    } else if (key == "build_preview_refuse") {
+      config.build_preview_refuse = on;
     } else if (key == "resync_provider") {
       config.resync_provider = on;
     } else if (key == "autosave") {

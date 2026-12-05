@@ -260,6 +260,20 @@ local function make_client(transport)
     return body, nil
   end
 
+  -- cmd.refuse -> OK:<0|1>:<inactive|intercept|resync>. Returns { enabled, session } or (nil, err).
+  -- enabled = config `build_preview_refuse=1`; session = state of the sync gate in the bridge.
+  function client.refuse_state()
+    local reply, err = send("cmd.refuse")
+    if not reply then
+      return nil, err
+    end
+    local en, session = reply:match("^OK:([01]):(%a+)$")
+    if not en then
+      return nil, reply
+    end
+    return { enabled = en == "1", session = session }, nil
+  end
+
   function client.trigger_resync(reason)
     local req = "resync.trigger"
     if type(reason) == "string" and reason ~= "" then

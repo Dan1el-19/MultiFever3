@@ -184,6 +184,35 @@ return function(t)
     t.truthy(e2)
   end)
 
+  test("mf3_native.refuse_state parses cmd.refuse and rejects malformed replies", function()
+    local function client_for(reply)
+      local seen = {}
+      local c = mf3_native.with_transport(function(raw)
+        seen[#seen + 1] = raw
+        return reply
+      end)
+      return c, seen
+    end
+    local c1, seen = client_for("OK:1:intercept")
+    local st, err = c1.refuse_state()
+    eq(err, nil)
+    eq(st.enabled, true)
+    eq(st.session, "intercept")
+    eq(seen[1], "__MF3_IPC_v1__:10:cmd.refuse")
+    local st0 = client_for("OK:0:inactive").refuse_state()
+    eq(st0.enabled, false)
+    eq(st0.session, "inactive")
+    eq(client_for("OK:1:resync").refuse_state().session, "resync")
+    for _, bad in ipairs({ "ERR:unknown_cmd", "OK:2:resync", "OK:1:", "OK:1:re sync", "garbage" }) do
+      local r, e = client_for(bad).refuse_state()
+      eq(r, nil, bad)
+      t.truthy(e, bad)
+    end
+    local r, e = mf3_native.with_transport(function() return nil end).refuse_state()
+    eq(r, nil)
+    eq(e, "bridge_absent")
+  end)
+
   test("mf3_ui_wrap encodes EntitySetName called with two arguments (forceSameEntity optional)", function()
     local sender_api = make_tf3_like_api()
     local bridge_state, transport = make_fake_bridge()

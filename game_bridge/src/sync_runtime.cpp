@@ -467,6 +467,14 @@ void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
   }
 }
 
+void SyncRuntime::publish_session_gate(bool resyncing) noexcept {
+  if (opt_.lua_bridge == nullptr) return;
+  opt_.lua_bridge->set_session_gate(resyncing ? SessionGate::Resync
+                                    : gate_.mode() == mf3::sync::GateMode::Intercept
+                                        ? SessionGate::Intercept
+                                        : SessionGate::Inactive);
+}
+
 void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
   if (check_world_lifecycle(now)) return;
   const bool resyncing = in_resync_.load(std::memory_order_acquire) ||
@@ -474,6 +482,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
                          (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
                                       client_->state() == mf3::net::ClientState::ResyncReceiving ||
                                       client_->state() == mf3::net::ClientState::ResyncLoading));
+  publish_session_gate(resyncing);
   if (!resyncing && !env_.update_count().has_value()) {
     return;
   }
@@ -759,6 +768,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
     }
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
     gate_.set_save_handling(mf3::sync::SaveHandling::Local);
+    publish_session_gate(false);  // the gate passes everything through now: Inactive
     if (autosave_) autosave_->cancel();
     static_cast<void>(gate_.drain());
     static_cast<void>(gate_.take_drops());
