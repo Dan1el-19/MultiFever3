@@ -124,39 +124,3 @@ TEST_CASE("without a usable path nothing is written", "[rotating_log]") {
 
   CHECK(log.size() == 0);
 }
-
-// D-52: two game instances share %APPDATA%\Transport Fever 3\mf3\commands.log; each has its own
-// RotatingLog (own handle), both must land their lines, and no line may be torn.
-TEST_CASE("two loggers on the same file both write, whole lines", "[rotating_log]") {
-  const TempDirectory temp(fresh_directory());
-  const fs::path path = temp.path / "commands.log";
-  mf3::bridge::RotatingLog first;
-  mf3::bridge::RotatingLog second;
-  first.configure(path.c_str(), 1 << 20);
-  second.configure(path.c_str(), 1 << 20);
-
-  for (int i = 0; i < 50; ++i) {
-    first.append("pid=1 ", "a" + std::to_string(i) + "\nb" + std::to_string(i) + "\n");
-    second.append("pid=2 ", "c" + std::to_string(i));
-  }
-
-  const std::string text = read_all(path);
-  std::size_t from_first = 0;
-  std::size_t from_second = 0;
-  std::size_t begin = 0;
-  while (begin < text.size()) {
-    const std::size_t end = text.find('\n', begin);
-    REQUIRE(end != std::string::npos);
-    const std::string line = text.substr(begin, end - begin);
-    if (line.rfind("pid=1 a", 0) == 0 || line.rfind("pid=1 b", 0) == 0) {
-      ++from_first;
-    } else if (line.rfind("pid=2 c", 0) == 0) {
-      ++from_second;
-    } else {
-      FAIL("torn or unknown line: " << line);
-    }
-    begin = end + 1;
-  }
-  CHECK(from_first == 100);
-  CHECK(from_second == 50);
-}

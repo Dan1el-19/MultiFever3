@@ -3,9 +3,7 @@
 // Windows only: an append-only text file that is opened once and kept open, and
 // that never grows beyond a limit: when the next block would pass it, the file
 // becomes `<path>.1` (replacing an older one) and a new file is started. So at
-// most about twice the limit is on the disk. Not thread safe: one writer per object. Several
-// processes (two game instances) may append to the same file, each line in one write (D-52);
-// each process rotates by its own count, so the limit is approximate with two writers.
+// most about twice the limit is on the disk. Not thread safe: one writer.
 // Nothing here allocates, so it can be used while the process shuts down.
 
 #include <array>
@@ -35,7 +33,6 @@ class RotatingLog {
  private:
   bool open() noexcept;
   void rotate() noexcept;
-  void flush(const char* data, std::size_t size) noexcept;
 
   std::array<wchar_t, kMaxPath> path_{};
   std::array<wchar_t, kMaxPath + 3> previous_{};
