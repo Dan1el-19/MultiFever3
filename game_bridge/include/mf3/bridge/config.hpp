@@ -34,6 +34,19 @@ enum class SyncMode : std::uint8_t {
   Join = 3,
 };
 
+// How an outbound staged ApiCmd (mod/mf3_bridge, `cmd.stage`) is matched with the
+// CommandList::Add call that consumes it (docs/SYNC_DESIGN.md §11).
+enum class StageMatch : std::uint8_t {
+  // The stage and the Add call must come from the same thread (the default, the behaviour
+  // of PR 24..33). A stage made on another thread is never found.
+  Thread = 0,
+  // Thread first; when the calling thread has no stage of the expected type, the newest
+  // stage of that type from ANY thread that is younger than `stage_ttl_ms` is used (the
+  // payload is single-use either way). For the case that the GUI event that stages
+  // WorldBuildProposal (type 52) and the Add call are on different threads [HIPOTEZA].
+  Latest = 1,
+};
+
 struct BridgeConfig {
   bool log_commands = false;  // log_commands=1: hook CommandList::Add, write commands.log
   bool log_scripts = false;   // log_scripts=1: hook the script update, log threads and scripts
@@ -54,6 +67,12 @@ struct BridgeConfig {
   // lua_bridge=1: EXPERIMENTAL. Enables the C++ <-> Lua command bridge over os.getenv IPC
   // (staging outbound ApiCmd from mod/mf3_bridge and replaying remote ApiCmd via mod/mf3_codec).
   bool lua_bridge = false;
+  // stage_match=thread|latest (anything else: thread). See StageMatch. Only matters with
+  // lua_bridge=1. stage_ttl_ms=<1..600000>: age limit of a stage that is taken from another
+  // thread in `latest` mode (default 30000; a stage made on the calling thread never expires,
+  // because a preview can be held under the cursor for a long time).
+  StageMatch stage_match = StageMatch::Thread;
+  std::uint32_t stage_ttl_ms = 30'000;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;

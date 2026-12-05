@@ -81,6 +81,13 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       }
     } else if (key == "lua_bridge") {
       config.lua_bridge = on;
+    } else if (key == "stage_match") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      config.stage_match = value == "latest" ? StageMatch::Latest : StageMatch::Thread;
+    } else if (key == "stage_ttl_ms") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 600'000); n != 0) {
+        config.stage_ttl_ms = n;
+      }
     } else if (key == "resync_provider") {
       config.resync_provider = on;
     } else if (key == "resync_debug") {

@@ -159,6 +159,125 @@ TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and R
   CHECK(bridge.stats().replayed_fail == 1);
 }
 
+namespace {
+
+// Type 52 (WorldBuildProposal) header (codec version 2, type 52) plus one dummy body byte.
+constexpr const char* kBuildHexA = "02340001";
+constexpr const char* kBuildHexB = "02340002";
+
+}  // namespace
+
+TEST_CASE("stage_match=thread (default): a stage made on another thread is never found",
+          "[bridge][lua_bridge][stage]") {
+  LuaBridge bridge;  // StageMatch::Thread
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 10) == "OK");
+  CHECK_FALSE(bridge.take_staged_cmd(11, 52).has_value());
+  const auto st = bridge.stats();
+  CHECK(st.stage_misses == 1);
+  CHECK(st.last_miss_thread == 11);
+  CHECK(st.stage_cross_thread == 0);
+  // The stage of thread 10 is untouched and still usable on thread 10.
+  const auto taken = bridge.take_staged_cmd(10, 52);
+  REQUIRE(taken.has_value());
+  CHECK(hex_encode(*taken) == kBuildHexA);
+}
+
+TEST_CASE("stage_match=latest: another thread takes the newest stage of the type, once",
+          "[bridge][lua_bridge][stage]") {
+  std::uint64_t now = 1000;
+  LuaBridgeConfig cfg;
+  cfg.stage_match = StageMatch::Latest;
+  cfg.stage_ttl_ms = 5000;
+  LuaBridge bridge(cfg, [&now] { return now; });
+
+  // Two previews from two threads; the newer one wins (a preview replaces the older one).
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 10) == "OK");
+  now += 10;
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexB), 12) == "OK");
+  const auto staged_fp = bridge.stats().last_staged_fingerprint;
+  CHECK(bridge.stats().last_staged_thread == 12);
+
+  const auto taken = bridge.take_staged_cmd(99, 52);
+  REQUIRE(taken.has_value());
+  CHECK(hex_encode(*taken) == kBuildHexB);
+  auto st = bridge.stats();
+  CHECK(st.stage_cross_thread == 1);
+  CHECK(st.stage_consumed == 1);
+  CHECK(st.last_taken_thread == 99);
+  CHECK(st.last_taken_from_thread == 12);
+  CHECK(st.last_taken_fingerprint == staged_fp);  // same payload: same fingerprint
+  CHECK(st.last_taken_fingerprint != 0);
+
+  // Single use, and the older preview (thread 10) was superseded by the one that was taken.
+  CHECK_FALSE(bridge.take_staged_cmd(99, 52).has_value());
+  CHECK_FALSE(bridge.take_staged_cmd(10, 52).has_value());
+  CHECK(bridge.stats().stage_misses == 2);
+}
+
+TEST_CASE("stage_match=latest: own thread first, type must match, old stages expire",
+          "[bridge][lua_bridge][stage]") {
+  std::uint64_t now = 0;
+  LuaBridgeConfig cfg;
+  cfg.stage_match = StageMatch::Latest;
+  cfg.stage_ttl_ms = 1000;
+  LuaBridge bridge(cfg, [&now] { return now; });
+
+  // Own thread wins over a newer stage of another thread.
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 10) == "OK");
+  now += 5;
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexB), 12) == "OK");
+  const auto own = bridge.take_staged_cmd(10, 52);
+  REQUIRE(own.has_value());
+  CHECK(hex_encode(*own) == kBuildHexA);
+  CHECK(bridge.stats().stage_cross_thread == 0);
+
+  // A stage of another type is never taken for type 52.
+  CHECK(bridge.handle_ipc("cmd.stage:10:" + std::string(kEntitySetNameHex), 13) == "OK");
+  CHECK_FALSE(bridge.take_staged_cmd(99, 24).has_value());  // nothing of type 24
+  const auto build = bridge.take_staged_cmd(99, 52);        // thread 12's stage of type 52
+  REQUIRE(build.has_value());
+  CHECK(hex_encode(*build) == kBuildHexB);
+
+  // Another thread's stage older than the TTL is dropped, never used.
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 14) == "OK");
+  now += 1001;
+  CHECK_FALSE(bridge.take_staged_cmd(99, 52).has_value());
+  CHECK(bridge.stats().stage_expired >= 1);
+
+  // The calling thread's own stage does not expire: a preview can be held for a long time.
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexB), 15) == "OK");
+  now += 600'000;
+  const auto held = bridge.take_staged_cmd(15, 52);
+  REQUIRE(held.has_value());
+  CHECK(hex_encode(*held) == kBuildHexB);
+}
+
+TEST_CASE("stage_match=latest: stages of dead threads do not fill the table",
+          "[bridge][lua_bridge][stage]") {
+  std::uint64_t now = 0;
+  LuaBridgeConfig cfg;
+  cfg.stage_match = StageMatch::Latest;
+  cfg.stage_ttl_ms = 100;
+  cfg.max_staged_threads = 2;
+  LuaBridge bridge(cfg, [&now] { return now; });
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 1) == "OK");
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 2) == "OK");
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 3) == "ERR:stage:too large");
+  now += 101;
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + std::string(kBuildHexA), 3) == "OK");
+}
+
+TEST_CASE("lua_bridge_config_from carries stage_match and stage_ttl_ms",
+          "[bridge][lua_bridge][stage]") {
+  BridgeConfig cfg;
+  CHECK(lua_bridge_config_from(cfg).stage_match == StageMatch::Thread);
+  cfg.stage_match = StageMatch::Latest;
+  cfg.stage_ttl_ms = 1234;
+  const LuaBridgeConfig out = lua_bridge_config_from(cfg);
+  CHECK(out.stage_match == StageMatch::Latest);
+  CHECK(out.stage_ttl_ms == 1234);
+}
+
 TEST_CASE("2-peer SyncRuntime delivers staged ApiCmd from Host to Join Lua replay queue",
           "[bridge][lua_bridge][runtime]") {
   InMemoryNetwork net;

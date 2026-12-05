@@ -134,11 +134,13 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     std::array<char, 256> line{};
     std::snprintf(line.data(), line.size(),
                   "config: log_commands=%d log_scripts=%d reseed=%d sync=%d lua_bridge=%d "
-                  "resync_provider=%d resync_debug=%d probe_alloc=%d probe_gametime=%d",
+                  "resync_provider=%d resync_debug=%d probe_alloc=%d probe_gametime=%d "
+                  "stage_match=%d stage_ttl_ms=%u",
                   config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0,
                   static_cast<int>(config.sync), config.lua_bridge ? 1 : 0,
                   config.resync_provider ? 1 : 0, config.resync_debug ? 1 : 0,
-                  config.probe_alloc ? 1 : 0, config.probe_gametime ? 1 : 0);
+                  config.probe_alloc ? 1 : 0, config.probe_gametime ? 1 : 0,
+                  static_cast<int>(config.stage_match), config.stage_ttl_ms);
     append_log(line.data());
     mf3::bridge::activate_extras(image, append_log, append_commands, config);
   }
