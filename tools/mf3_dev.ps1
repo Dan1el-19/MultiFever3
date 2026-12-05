@@ -717,8 +717,8 @@ function Invoke-InstallCommand {
 function Get-KnownConfigKey {
     return @('log_commands', 'log_scripts', 'reseed', 'sync', 'sync_address', 'sync_port', 'sync_intercept',
         'sync_steps_per_tick', 'sync_input_delay', 'lua_bridge', 'resync_provider', 'resync_debug',
-        'probe_alloc', 'probe_gametime', 'sync_verify', 'sync_save', 'sync_mods', 'autosave',
-        'autosave_interval_min', 'autosave_tag')
+        'probe_alloc', 'probe_gametime', 'sync_verify', 'sync_save', 'sync_mods', 'stage_match', 'stage_ttl_ms',
+        'autosave', 'autosave_interval_min', 'autosave_tag')
 }
 
 function Get-PresetEntry {

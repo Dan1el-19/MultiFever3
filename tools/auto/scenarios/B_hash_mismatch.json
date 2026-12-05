@@ -1,0 +1,131 @@
+{
+  "id": "B_hash_mismatch",
+  "group": "C",
+  "instances": 2,
+  "title": "Handshake: inna lista modów, join odrzucony MOD_MISMATCH (PR 40, D-83)",
+  "description": "Host liczy hash ze wszystkich zainstalowanych modów, join z sync_mods=none (pusta lista). Oczekiwane: host odrzuca klienta (reason=4, mod set differs), join zatrzymuje sesję.",
+  "needs": [
+    "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45)",
+    "ta sama kopia zapisu w obu instancjach (-Save); plik <nazwa>.sav musi leżeć w folderze zapisów gry (<UserDataDir>\\save), skrypt wstawia jego ścieżkę za {SAVE_PATH}",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 100
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "sync_save={SAVE_PATH}",
+        "sync_mods=none"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 100
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "H.digests",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: handshake digests hook=[0-9a-f]+ mods=[0-9a-f]+ \\(\\d+ mods, \\d+ dlc, \\d+ files\\) save=[0-9a-f]+",
+      "slot": "all",
+      "title": "oba bridge'e policzyły hashe hooków, modów i zapisu (zapis zweryfikowany)"
+    },
+    {
+      "id": "H.host_rejects",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client rejected, reason=4 \\(mod set differs\\)",
+      "slot": 1,
+      "title": "host odrzucił klienta: MOD_MISMATCH"
+    },
+    {
+      "id": "H.join_stops",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: join: handshake rejected",
+      "slot": 2,
+      "title": "join zatrzymał sesję po odrzuceniu"
+    },
+    {
+      "id": "H.other_reject",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client rejected, reason=(1|2|3|5|6|7|9) ",
+      "slot": 1,
+      "max": 0,
+      "title": "odrzucenie nie z innego powodu niż oczekiwany"
+    },
+    {
+      "id": "H.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "max": 0,
+      "title": "żadna strona nie weszła w Running"
+    }
+  ],
+  "manual": [
+    "Hashe są liczone z tych samych folderów modów (jeden PC): test sprawdza mechanizm, nie zgodność dwóch maszyn."
+  ]
+}

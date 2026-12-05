@@ -80,7 +80,7 @@ function Get-AutoDir { return (Join-Path $PSScriptRoot 'auto') }
 function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
-        'set_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'quit')
+        'set_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'quit')
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -110,6 +110,42 @@ function Add-AutoAutosaveTag {
     $hasTag = @($entries | Where-Object { $_ -match '^\s*autosave_tag\s*=' }).Count -gt 0
     if ($hasAutosave -and -not $hasTag) { $entries += "autosave_tag=slot$SlotNumber" }
     return $entries
+}
+
+# Pliki gracza w folderze zapisów, które test mógłby skasować: autozapis gry co minutę przy limicie
+# 10 plików usuwa rotacją starsze autozapisy gracza (wynik 2026-12-05). Pole 'protectSaves' scenariusza
+# (wzorce nazw w <UserDataDir>\save, także w podfolderach): kopia do $BackupDir przed startem.
+function Protect-AutoPlayerSave {
+    param([string]$UserDataDir, [string[]]$Glob, [string]$BackupDir)
+    $root = Join-Path $UserDataDir 'save'
+    $kept = @()
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $kept }
+    $rootFull = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\', '/')
+    foreach ($pattern in @($Glob)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter $pattern -File -Recurse -ErrorAction SilentlyContinue)) {
+            $relative = $file.FullName.Substring($rootFull.Length).TrimStart('\', '/')
+            if (@($kept | Where-Object { $_.Relative -eq $relative }).Count -gt 0) { continue }
+            $backup = Join-Path $BackupDir $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backup) | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $backup -Force
+            $kept += [pscustomobject]@{ Relative = $relative; Original = $file.FullName; Backup = $backup }
+        }
+    }
+    return $kept
+}
+
+# Po teście: przywraca pliki gracza, których nie ma (skasowane rotacją albo błędem); istniejących nie rusza.
+function Restore-AutoPlayerSave {
+    param($Kept)
+    $restored = 0
+    foreach ($item in @($Kept)) {
+        if (Test-Path -LiteralPath $item.Original -PathType Leaf) { continue }
+        if (-not (Test-Path -LiteralPath $item.Backup -PathType Leaf)) { continue }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $item.Original) | Out-Null
+        Copy-Item -LiteralPath $item.Backup -Destination $item.Original -Force
+        $restored++
+    }
+    return $restored
 }
 
 function Show-AutoUsage {
@@ -165,6 +201,11 @@ function Assert-AutoScenario {
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         if (-not $spec.Path) { throw "Scenariusz '$id': wpis 'mods' bez ścieżki." }
     }
+    foreach ($glob in @(Get-AutoProp -Object $Scenario -Name 'protectSaves' -Default @())) {
+        if ([string]$glob -notmatch '^[A-Za-z0-9_*?.-]+$' -or [string]$glob -match '\.\.') {
+            throw "Scenariusz '$id': zły wzorzec w 'protectSaves': '$glob' (litery, cyfry, _ - . * ?, bez '..')."
+        }
+    }
     $seen = @{}
     foreach ($check in @(Get-AutoProp -Object $Scenario -Name 'checks' -Default @())) {
         $checkId = Get-AutoProp -Object $check -Name 'id' -Default ''
@@ -172,13 +213,47 @@ function Assert-AutoScenario {
         if ($seen.ContainsKey($checkId)) { throw "Scenariusz '$id': powtórzony check '$checkId'." }
         $seen[$checkId] = $true
         $type = Get-AutoProp -Object $check -Name 'type' -Default 'log'
-        if ($type -notin 'log', 'driver', 'exit', 'abort') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
+        if ($type -notin 'log', 'driver', 'exit', 'abort', 'file', 'common') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
         $pattern = Get-AutoProp -Object $check -Name 'pattern' -Default $null
-        if ($type -eq 'log' -and -not $pattern) { throw "Scenariusz '$id', check '$checkId': brak 'pattern'." }
+        if ($type -in 'log', 'common' -and -not $pattern) { throw "Scenariusz '$id', check '$checkId': brak 'pattern'." }
+        if ($type -eq 'file' -and -not (Get-AutoProp -Object $check -Name 'glob' -Default '')) {
+            throw "Scenariusz '$id', check '$checkId': brak 'glob'."
+        }
         if ($type -eq 'driver' -and -not (Get-AutoProp -Object $check -Name 'ev' -Default '')) {
             throw "Scenariusz '$id', check '$checkId': brak 'ev'."
         }
     }
+}
+
+# Plik .sav o nazwie z -Save w folderze zapisów gry (<UserDataDir>\save, także podfoldery; najnowszy).
+# Brak nazwy albo pliku: pusty wynik. [STAT]: układ folderu wg resync_bridge.cpp (default_save_dir).
+function Find-AutoSaveFile {
+    param([string]$UserDataDir, [string]$Name)
+    if (-not $Name) { return '' }
+    $stem = $Name
+    if ($stem -like '*.sav') { $stem = $stem.Substring(0, $stem.Length - 4) }
+    $dir = Join-Path $UserDataDir 'save'
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return '' }
+    $hit = @(Get-ChildItem -LiteralPath $dir -Filter "$stem.sav" -File -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+    if ($hit.Count -eq 0) { return '' }
+    return $hit[0].FullName
+}
+
+# Znacznik {SAVE_PATH} w wpisie config (np. sync_save={SAVE_PATH}) = pełna ścieżka zapisu z -Save.
+# Bez znalezionego pliku wpis jest pomijany (z ostrzeżeniem): bridge liczy wtedy zapis jako NIEZWERYFIKOWANY.
+function Resolve-AutoConfigEntry {
+    param([string[]]$Entry, [string]$SavePath = '')
+    $out = @()
+    foreach ($item in @($Entry)) {
+        if ($item -notlike '*{SAVE_PATH}*') { $out += $item; continue }
+        if (-not $SavePath) {
+            Write-Warn "config '$item': brak pliku zapisu z -Save (szukano w <UserDataDir>\save); wpis pominięty, zapis niezweryfikowany."
+            continue
+        }
+        $out += $item.Replace('{SAVE_PATH}', $SavePath)
+    }
+    return $out
 }
 
 function Read-AutoScenario {
@@ -700,8 +775,14 @@ function Test-AutoAbortReason {
         Evidence = $evidence; EvidenceLines = $evLines; Note = [string](Get-AutoProp -Object $Check -Name 'note' -Default '') }
 }
 
+# Typy punktów (pole 'type'): log | driver | exit | abort | file | common.
+#   file:   pliki w folderze (dir: mf3 | userdata, sub: podfolder, glob, recurse, nonempty), tylko zmienione
+#           po starcie scenariusza (Since); wymaga Dirs (UserData, Mf3).
+#   common: jak log, ale 'pattern' ma nazwane grupy (?<nazwa>...); liczy wartości grup (np. tick i seq)
+#           występujące w KAŻDEJ instancji (dwie instancje: ten sam autozapis, ten sam tick).
 function Test-AutoCheck {
-    param($Check, [hashtable]$Logs, [hashtable]$Pids, $Events, [hashtable]$ExitCodes, [int]$Instances)
+    param($Check, [hashtable]$Logs, [hashtable]$Pids, $Events, [hashtable]$ExitCodes, [int]$Instances,
+        [hashtable]$Dirs = @{}, $Since = $null)
     if ([string](Get-AutoProp -Object $Check -Name 'type' -Default 'log') -eq 'abort') {
         return (Test-AutoAbortReason -Check $Check -Logs $Logs)
     }
@@ -734,6 +815,59 @@ function Test-AutoCheck {
             $ok = $false
             $evidence = "slot $key nie zakończył się sam (ubity albo nie wystartował)"
         }
+        $evLines = @($evidence)
+    } elseif ($type -eq 'file') {
+        $base = ''
+        if ((Get-AutoProp -Object $Check -Name 'dir' -Default 'mf3') -eq 'userdata') {
+            if ($Dirs.ContainsKey('UserData')) { $base = [string]$Dirs['UserData'] }
+        } elseif ($Dirs.ContainsKey('Mf3')) {
+            $base = [string]$Dirs['Mf3']
+        }
+        $sub = [string](Get-AutoProp -Object $Check -Name 'sub' -Default '')
+        if ($base -and $sub) { $base = Join-Path $base $sub }
+        $found = @()
+        if ($base -and (Test-Path -LiteralPath $base -PathType Container)) {
+            $recurse = [bool](Get-AutoProp -Object $Check -Name 'recurse' -Default $false)
+            $found = @(Get-ChildItem -LiteralPath $base -Filter ([string]$Check.glob) -File -Recurse:$recurse -ErrorAction SilentlyContinue)
+            if ($null -ne $Since) { $found = @($found | Where-Object { $_.LastWriteTime -ge $Since }) }
+            if ([bool](Get-AutoProp -Object $Check -Name 'nonempty' -Default $false)) { $found = @($found | Where-Object { $_.Length -gt 0 }) }
+        } else {
+            $evidence = "brak folderu: $base"
+        }
+        $count = $found.Count
+        if ($count -gt 0) { $evidence = (@($found | ForEach-Object { "$($_.Name) ($($_.Length) B)" }) -join ', ') }
+        $ok = ($count -ge [int]$min)
+        if ($null -ne $max -and $count -gt [int]$max) { $ok = $false }
+        $evLines = @($evidence)
+    } elseif ($type -eq 'common') {
+        $file = [string](Get-AutoProp -Object $Check -Name 'file' -Default 'bridge.log')
+        $regex = [string]$Check.pattern
+        $sets = @()
+        $slots = @(1)
+        if ($Instances -gt 1) { $slots = @(1, 2) }
+        foreach ($n in $slots) {
+            $keys = @()
+            foreach ($line in @(Get-AutoSlotLine -Logs $Logs -File $file -Slot $n -Pids $Pids)) {
+                $m = [regex]::Match([string]$line, $regex)
+                if (-not $m.Success) { continue }
+                $parts = @()
+                foreach ($group in @($m.Groups | Where-Object { $_.Name -notmatch '^\d+$' } | Sort-Object Name)) {
+                    $parts += "$($group.Name)=$($group.Value)"
+                }
+                $keys += ($parts -join ' ')
+            }
+            $sets += , @($keys | Select-Object -Unique)
+        }
+        $common = @($sets[0])
+        for ($i = 1; $i -lt $sets.Count; $i++) { $common = @($common | Where-Object { $sets[$i] -contains $_ }) }
+        $count = $common.Count
+        if ($count -gt 0) {
+            $evidence = [string]$common[0]
+        } else {
+            $evidence = 'wartości: ' + ((0..($sets.Count - 1) | ForEach-Object { "slot $($_ + 1): $(@($sets[$_]).Count)" }) -join ', ') + '; wspólnych 0'
+        }
+        $ok = ($count -ge [int]$min)
+        if ($null -ne $max -and $count -gt [int]$max) { $ok = $false }
         $evLines = @($evidence)
     } else {
         $matched = @()
@@ -1227,10 +1361,13 @@ function Invoke-AutoScenario {
     Invoke-InstallCommand -Ctx $installCtx | Out-Null
 
     # config per instancja (MF3_CONFIG), osobny plik na slot
+    $savePath = Find-AutoSaveFile -UserDataDir $Ctx.UserDataDir -Name ([string]$Opt.Save)
     $configPaths = @()
     for ($n = 1; $n -le $instanceCount; $n++) {
         $entries = @(Get-AutoProp -Object @($Scenario.slots)[$n - 1] -Name 'config' -Default @())
+        $entries = @(Resolve-AutoConfigEntry -Entry @($entries | ForEach-Object { [string]$_ }) -SavePath $savePath)
         $entries = @(Add-AutoAutosaveTag -Entry $entries -SlotNumber $n -SlotCount $instanceCount)
+        if ($Ctx.DryRun) { Write-Info "[DRY-RUN] config slotu ${n}: $($entries -join ' ')" }
         $text = ConvertTo-ConfigText -Entry $entries
         $path = Join-Path $Ctx.Layout.DevDir "auto_slot$n.txt"
         Write-Mf3Text -Ctx $Ctx -Path $path -Text $text
@@ -1252,20 +1389,35 @@ function Invoke-AutoScenario {
 
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Invoke-CleanLogsCommand -Ctx $Ctx | Out-Null
+    $protectGlob = @(Get-AutoProp -Object $Scenario -Name 'protectSaves' -Default @() | ForEach-Object { [string]$_ })
+    $protected = @()
+    if ($protectGlob.Count -gt 0) {
+        $backupDir = Join-Path $dir 'protected_saves'
+        $protected = @(Protect-AutoPlayerSave -UserDataDir $Ctx.UserDataDir -Glob $protectGlob -BackupDir $backupDir)
+        Write-Info "  chronione pliki gracza ($($protectGlob -join ', ')): $($protected.Count), kopia w $backupDir"
+    }
     $startTime = Get-Date
     $instances = @()
-    for ($n = 1; $n -le $instanceCount; $n++) {
-        if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
-        $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
-        $proc = Start-AutoInstance -ExePath $Ctx.Layout.ExePath -WorkDir $Ctx.GameDir -ConfigPath $configPaths[$n - 1] -ScriptUri $uri
-        $instances += [pscustomobject]@{ Slot = $n; Process = $proc }
-        Write-Info "  slot ${n}: PID $($proc.Id), --script $uri"
-    }
-    $pids = @{}
-    foreach ($instance in $instances) { $pids["$($instance.Slot)"] = $instance.Process.Id }
+    try {
+        for ($n = 1; $n -le $instanceCount; $n++) {
+            if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
+            $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
+            $proc = Start-AutoInstance -ExePath $Ctx.Layout.ExePath -WorkDir $Ctx.GameDir -ConfigPath $configPaths[$n - 1] -ScriptUri $uri
+            $instances += [pscustomobject]@{ Slot = $n; Process = $proc }
+            Write-Info "  slot ${n}: PID $($proc.Id), --script $uri"
+        }
+        $pids = @{}
+        foreach ($instance in $instances) { $pids["$($instance.Slot)"] = $instance.Process.Id }
 
-    $wait = Wait-AutoRun -Instances $instances -Ctx $Ctx -TimeoutSec $timeout -StallSec $stall -DumpDir $dir `
-        -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump
+        $wait = Wait-AutoRun -Instances $instances -Ctx $Ctx -TimeoutSec $timeout -StallSec $stall -DumpDir $dir `
+            -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump
+    } finally {
+        if ($protected.Count -gt 0) {
+            $back = Restore-AutoPlayerSave -Kept $protected
+            if ($back -gt 0) { Write-Warn "  przywrócono $back skasowanych plików gracza z kopii (rotacja autozapisów gry?)" }
+            else { Write-Info '  pliki gracza nietknięte' }
+        }
+    }
     Write-Info "  koniec: $($wait.Reason) po $($wait.ElapsedSec) s"
 
     # po zamknięciu gry: logi do folderu wyników i ocena
@@ -1287,7 +1439,8 @@ function Invoke-AutoScenario {
     $result = @()
     $result += @(Get-AutoImplicitResult -Events $events -Wait $wait -Instances $instanceCount -NewCrashFile $crash -UnattributedCrashFile @($crashReport.Unattributed))
     foreach ($check in @(Get-AutoProp -Object $Scenario -Name 'checks' -Default @())) {
-        $result += Test-AutoCheck -Check $check -Logs $logs -Pids $pids -Events $events -ExitCodes $wait.ExitCodes -Instances $instanceCount
+        $result += Test-AutoCheck -Check $check -Logs $logs -Pids $pids -Events $events -ExitCodes $wait.ExitCodes -Instances $instanceCount `
+            -Dirs @{ UserData = $Ctx.UserDataDir; Mf3 = $Ctx.Layout.Mf3Dir } -Since $startTime
     }
     $verdict = Get-AutoVerdict -Result $result
     $report = Format-AutoReport -Scenario $Scenario -Result $result -Wait $wait -Verdict $verdict -Save $Opt.Save `
