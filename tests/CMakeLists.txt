@@ -96,6 +96,7 @@ if(WIN32)
 
   add_executable(mf3_activate_tests bridge/test_activate.cpp bridge/test_command_log.cpp
     bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp bridge/test_rotating_log.cpp)
+  target_include_directories(mf3_activate_tests PRIVATE support)
   target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_activate_tests PRIVATE -static)
@@ -103,6 +104,7 @@ if(WIN32)
   catch_discover_tests(mf3_activate_tests)
 
   add_executable(mf3_bcrypt_tests bridge/test_bcrypt_sha256.cpp)
+  target_include_directories(mf3_bcrypt_tests PRIVATE support)
   target_link_libraries(mf3_bcrypt_tests PRIVATE mf3::bcrypt mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_bcrypt_tests PRIVATE -static)
