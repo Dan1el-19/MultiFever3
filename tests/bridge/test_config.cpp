@@ -186,3 +186,23 @@ TEST_CASE("probe switches are off by default and enabled only by 1", "[config][p
     CHECK_FALSE(config.any());
   }
 }
+
+TEST_CASE("handshake digest options", "[config][sync]") {
+  const BridgeConfig defaults;
+  CHECK(defaults.sync_verify);
+  CHECK(defaults.sync_save.empty());
+  CHECK(defaults.sync_mods.empty());
+
+  const BridgeConfig c = parse_config(
+      "sync_verify=0\nsync_save=C:\\Users\\x\\save\\my game.sav\nsync_mods=a_1, b.2\n");
+  CHECK_FALSE(c.sync_verify);
+  CHECK(c.sync_save == "C:\\Users\\x\\save\\my game.sav");
+  CHECK(c.sync_mods == "a_1, b.2");
+  // Anything but 0 keeps the check on.
+  CHECK(parse_config("sync_verify=1").sync_verify);
+  CHECK(parse_config("sync_verify=").sync_verify);
+  // Bad values keep the defaults.
+  CHECK(parse_config("sync_save=").sync_save.empty());
+  CHECK(parse_config("sync_mods=a;b").sync_mods.empty());
+  CHECK(parse_config("sync_mods=a/b").sync_mods.empty());
+}

@@ -1,6 +1,6 @@
 # `mod_set_sha256` v2: mody, kolejność, DLC
 
-Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) i kolektor manifestu z dysku (`game_bridge/`) są gotowe i przetestowane; strumieniowy SHA-256 przez BCrypt jest w `mf3::bcrypt` (Windows). Otwarte pozostaje **skąd w działającej grze wziąć listę aktywnych modów** (sekcja 4, N1).
+Dotyczy pola `mod_set_sha256` w handshake (`HELLO_REQ`). **Format ramki się nie zmienia** (nadal `u8[32]`); zmienia się tylko to, co trafia do skrótu. Czysta część (`core/modset/`) i kolektor manifestu z dysku (`game_bridge/`) są gotowe i przetestowane, a od D-81 **podpięte do handshake'u** (`handshake_hashes.*`, wątek roboczy przy starcie sesji; lista aktywnych: wszystkie zainstalowane mody po id albo `sync_mods=<id>,<id>`, `sync_verify=0` wyłącza; N1 nadal otwarte); strumieniowy SHA-256 przez BCrypt jest w `mf3::bcrypt` (Windows). Otwarte pozostaje **skąd w działającej grze wziąć listę aktywnych modów** (sekcja 4, N1).
 
 Oznaczenia: **[GRA]** zaobserwowane w grze (logi spike'a), **[STAT]** analiza statyczna, **[NIEUSTALONE]** brak potwierdzenia.
 

@@ -14,6 +14,7 @@
 
 #include "../support/sha256_portable.hpp"
 #include "fake_add.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
@@ -966,4 +967,133 @@ TEST_CASE("two instances: WorldBuildProposal (type 52) flows over lockstep via L
   CHECK(join->runtime->hybrid_executor().remote_enqueued() == 1);
   CHECK(join->runtime->hybrid_executor().remote_refused() == 0);
   CHECK(join_bridge.stats().replayed_ok == static_cast<std::uint64_t>(1 + other_acked));
+}
+
+// ---- handshake digests -------------------------------------------------------------------
+
+namespace {
+
+HashPoll ready_hashes(std::uint8_t hook, std::uint8_t mods, std::uint8_t save) {
+  HashPoll p;
+  p.state = HashPollState::Ready;
+  p.hashes.hook_set[0] = hook;
+  p.hashes.mod_set[0] = mods;
+  p.hashes.save[0] = save;
+  p.hashes.save_verified = save != 0;
+  return p;
+}
+
+// A digest source the test can change while the session waits.
+struct SwitchSource final : IHandshakeHashSource {
+  HashPoll value;
+  explicit SwitchSource(HashPoll v) : value(std::move(v)) {}
+  HashPoll poll() override { return value; }
+};
+
+// A host and a client with their own digest sources on an in-memory link.
+struct DigestPair {
+  mf3::net::InMemoryNetwork net;
+  SwitchSource host_source;
+  SwitchSource join_source;
+  std::unique_ptr<Instance> host;
+  std::unique_ptr<Instance> join;
+
+  DigestPair(HashPoll host_poll, HashPoll join_poll)
+      : host_source(std::move(host_poll)), join_source(std::move(join_poll)) {
+    auto [client_stream, host_stream] =
+        net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+    SyncOptions h;
+    h.mode = mf3::bridge::SyncMode::Host;
+    h.sum_interval_ticks = 5;
+    h.prepared_stream = std::move(host_stream);
+    h.hash_source = &host_source;
+    SyncOptions j;
+    j.mode = mf3::bridge::SyncMode::Join;
+    j.sum_interval_ticks = 5;
+    j.prepared_stream = std::move(client_stream);
+    j.hash_source = &join_source;
+    host = std::make_unique<Instance>(std::move(h));
+    join = std::make_unique<Instance>(std::move(j));
+  }
+
+  void run(int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      ++*host->env.counter;
+      ++*join->env.counter;
+      host->runtime->pump(now);
+      join->runtime->pump(now);
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("handshake digests: equal digests start the session and are logged",
+          "[runtime][digest]") {
+  DigestPair pair(ready_hashes(1, 2, 3), ready_hashes(1, 2, 3));
+  pair.run(100);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.logged("handshake digests"));
+  CHECK_FALSE(pair.host->env.logged("NOT VERIFIED"));
+}
+
+TEST_CASE("handshake digests: a differing mod set, hook set or save is rejected",
+          "[runtime][digest]") {
+  struct Case {
+    HashPoll join;
+    const char* reason;
+  };
+  const std::vector<Case> cases = {
+      {ready_hashes(9, 2, 3), "hook set differs"},
+      {ready_hashes(1, 9, 3), "mod set differs"},
+      {ready_hashes(1, 2, 9), "save differs"},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.reason);
+    DigestPair pair(ready_hashes(1, 2, 3), c.join);
+    pair.run(100);
+    CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+    CHECK(pair.join->env.logged("handshake rejected"));
+    CHECK(pair.host->runtime->status().state != RuntimeState::Running);
+    CHECK(pair.host->env.logged(c.reason));
+  }
+}
+
+TEST_CASE("handshake digests: an unverified save (zero) matches only another zero",
+          "[runtime][digest]") {
+  DigestPair both_zero(ready_hashes(1, 2, 0), ready_hashes(1, 2, 0));
+  both_zero.run(100);
+  CHECK(both_zero.host->runtime->status().state == RuntimeState::Running);
+  CHECK(both_zero.host->env.logged("NOT VERIFIED"));
+
+  DigestPair one_zero(ready_hashes(1, 2, 3), ready_hashes(1, 2, 0));
+  one_zero.run(100);
+  CHECK(one_zero.join->runtime->status().state == RuntimeState::Stopped);
+}
+
+TEST_CASE("handshake digests: pending digests hold the session back, then it starts",
+          "[runtime][digest]") {
+  HashPoll pending;
+  DigestPair pair(ready_hashes(1, 2, 3), pending);
+  pair.run(60);
+  CHECK(pair.join->runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK(pair.join->env.logged("waiting for the handshake digests"));
+  pair.join_source.value = ready_hashes(1, 2, 3);
+  pair.run(100);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("handshake digests: failed digests stop the session before any connection",
+          "[runtime][digest]") {
+  HashPoll failed;
+  failed.state = HashPollState::Failed;
+  failed.error = "mod set: not installed: x";
+  DigestPair pair(ready_hashes(1, 2, 3), failed);
+  pair.run(20);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Stopped);
+  CHECK(pair.join->env.logged("handshake digests: mod set: not installed: x"));
 }

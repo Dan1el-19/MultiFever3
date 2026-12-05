@@ -14,6 +14,7 @@
 #include "mf3/bridge/activate.hpp"
 #include "mf3/bridge/command_log.hpp"
 #include "mf3/bridge/config.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/module_image.hpp"
 #include "mf3/bridge/rotating_log.hpp"
 
@@ -129,6 +130,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   // A failure leaves the game untouched; the reason is in the log.
   const auto image = mf3::bridge::module_image(GetModuleHandleW(nullptr));
   if (mf3::bridge::activate(image, mf3::bridge::kPocSeed, append_log)) {
+    mf3::bridge::note_active_hook("makeseed");
     // The diagnostics and the experiments are off unless the config asks for them.
     const auto config = read_config();
     std::array<char, 256> line{};

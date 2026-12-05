@@ -26,6 +26,7 @@
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_ports.hpp"
@@ -73,6 +74,10 @@ struct SyncOptions {
   // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
   bool allow_force_desync = false;
   mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
+  // Digests of the handshake (host / join). Null: all three are zero on both sides, i.e.
+  // nothing is verified (tests). With a source the session starts only when it is Ready, and
+  // a Failed source stops the session (fail-closed). Non-owning; must outlive SyncRuntime.
+  IHandshakeHashSource* hash_source = nullptr;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -151,6 +156,7 @@ class SyncRuntime {
   void start_host();
   void start_join(mf3::sync::TimeMs now);
   void begin_driver();
+  [[nodiscard]] bool poll_handshake_hashes();
   void handle(const mf3::sync::SyncEvent& event);
   void log_status(mf3::sync::TimeMs now);
   void dump_flight_periodically();
@@ -194,6 +200,9 @@ class SyncRuntime {
   std::unique_ptr<mf3::net::LockstepHost> host_;
   std::unique_ptr<mf3::net::LockstepClient> client_;
   bool client_loaded_ = false;
+  HandshakeHashes hashes_;
+  bool hashes_ready_ = false;
+  bool hashes_wait_logged_ = false;
   std::unique_ptr<mf3::sync::SyncDriver> driver_;
 };
 
