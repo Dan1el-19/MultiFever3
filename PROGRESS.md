@@ -43,7 +43,8 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
-| **49** | `claude/project-thread-myx65o` (base: PR 37 branch) | open | `B_autosave` and `B.rewound` fixes (task 5); do not merge or run `run C` before that |
+| **59** | `claude/project-thread-lbzemo` (base: PR 37 branch) | merged into the PR 37 branch (tasks 4 and 5, D-93; contains PR 49) | none |
+| 49 | `claude/project-thread-myx65o` | closed (merged through PR 59) | none |
 | 26 | `fix/reseed-second-world` | closed (superseded by PR 56) | none |
 | 19, 24, 25 | `claude/project-thread-rnqozp`, `feat/save-provider-bridge`, `feat/lua-cmd-bridge` | closed (content is in PR 37) | none |
 | 35, 36, 50 | `docs/testy-w-grze-2026-12-04`, `claude/auto-fixes-...`, `fix/pr37-port-2026-12-05` | closed (content ported by PR 53) | none |
@@ -63,7 +64,7 @@ git push origin --delete \
   feat/lua-cmd-bridge feat/save-provider-bridge
 ```
 
-Kept: `main`, `claude/auto-mods-resync-debug-17964103552979` (PR 37), `claude/project-thread-myx65o` (PR 49). `fix/reseed-second-world` (PR 26, closed) and `claude/project-thread-cm56ui` (PR 56, merged) can be deleted too. The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
+Kept: `main`, `claude/auto-mods-resync-debug-17964103552979` (PR 37). `claude/project-thread-myx65o` (PR 49) and `claude/project-thread-lbzemo` (PR 59) can be deleted after the merge. `fix/reseed-second-world` (PR 26, closed) and `claude/project-thread-cm56ui` (PR 56, merged) can be deleted too. The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
 
 ## 4. Task queue
 
@@ -85,7 +86,7 @@ Each development task is a separate thread and a separate branch from the curren
 
 - **Language and style (public repository).** All repository text is written in English in a neutral, professional tone and does not address individuals: documentation, code comments, commit messages, pull request titles and descriptions, issue and review comments. Pull requests follow the repository template when one exists. Chat with the owner outside the repository is in Polish. See `AGENTS.md` section 6.
 - Merge to `main` only on the owner's explicit instruction; green CI is necessary but not sufficient.
-- Do not run `run C` or `B_autosave` before task 5; autosave on two instances of one PC can crash both games.
+- `run C` and `B_autosave` may be run only on a build that contains PR 59 (per-instance autosave files); without it autosave on two instances of one PC crashes both games.
 - In-game tests: use a save copy, exit without saving, move the player's `autosave_*` files away first (the game rotation deletes older ones), install and restore through `tools/mf3_dev.ps1`. A PASS from the automation must be cross-checked in `bridge.log` (`sync: STOPPED`).
 - Label facts about the binary as [STAT] / [GRA] / [HYPOTHESIS]; do not guess. RVAs live in notes only; code uses the runtime resolver.
 - Experimental functions in `game_bridge/` are disabled by default and enabled through `config.txt`.
