@@ -335,6 +335,89 @@ return function(t)
     eq(find(env2, "label=x"), nil)
   end)
 
+  -- krok "build": przeplyw typu 52 (kodek -> cmd.stage -> replay/sendCommand) na atrapach
+  local function build_env(opts)
+    opts = opts or {}
+    local mock = require("mock_api")
+    local env = make_env()
+    env.api = mock.new()
+    env.staged = {}
+    local native = {
+      stage_cmd = function(id, bytes)
+        if opts.stage_reply then return false, opts.stage_reply end
+        env.staged[#env.staged + 1] = { id = id, bytes = bytes }
+        return true, nil
+      end,
+      clear_stage = function() env.cleared = (env.cleared or 0) + 1; return true end,
+    }
+    env.require = function(name)
+      if name == "mf3_codec.codec" and not opts.no_codec then return require("mf3_codec.codec") end
+      if name == "mf3_native" and not opts.no_native then return native end
+      error("module '" .. name .. "' not found")
+    end
+    return env
+  end
+
+  local function run_build(env, step)
+    local drv = module.build(env, { run_id = "b", slot = 1, hb_sec = 1000, steps = { step, { op = "mark", label = "po" } } })
+    pump(env, drv, 6)
+    return drv
+  end
+
+  test("auto: build koduje proposal, wstawia etap i wysyla komende typu 52", function()
+    local env = build_env()
+    run_build(env, { op = "build", from = { x = 1, y = 2, z = 3 }, to = { x = 41, y = 2, z = 3 } })
+    eq(#env.staged, 1)
+    eq(env.staged[1].id, 52)
+    eq(#env.api.sent, 1, "komenda poszla przez api.cmd.sendCommand")
+    local codec = require("mf3_codec.codec")
+    local d = assert(codec.decode(env.staged[1].bytes))
+    eq(d.id, 52)
+    eq(d.values.proposal.streetProposal.nodesToAdd[2].comp.position.x, 41)
+    truthy(find(env, "ev=BUILD ok=true stage=ok bytes=%d+ cmd=WorldBuildProposal"), "linia BUILD")
+    truthy(find(env, "STEP_DONE i=1 op=build status=done"))
+    truthy(find(env, "label=po"), "scenariusz idzie dalej")
+  end)
+
+  test("auto: build ze stage=false nie dotyka mostka, ale wysyla komende", function()
+    local env = build_env()
+    run_build(env, { op = "build", stage = false })
+    eq(#env.staged, 0)
+    eq(#env.api.sent, 1)
+    truthy(find(env, "ev=BUILD ok=true stage=skipped"))
+  end)
+
+  test("auto: build bez kodeka albo mostka zglasza unsupported i niczego nie wysyla", function()
+    local env = build_env({ no_codec = true })
+    run_build(env, { op = "build" })
+    truthy(find(env, "STEP_DONE i=1 op=build status=unsupported info=no_codec"))
+    truthy(find(env, "ev=BUILD ok=false stage=%- why=no_codec_"))
+    eq(#env.api.sent, 0)
+    truthy(find(env, "label=po"), "brak wyjatku, scenariusz idzie dalej")
+
+    local env2 = build_env({ no_native = true })
+    run_build(env2, { op = "build" })
+    truthy(find(env2, "status=unsupported info=no_native"))
+    eq(#env2.api.sent, 0)
+  end)
+
+  test("auto: build, gdy mostek odrzuca etap: unsupported, bez wysylania", function()
+    local env = build_env({ stage_reply = "bridge_absent" })
+    run_build(env, { op = "build" })
+    truthy(find(env, "status=unsupported info=stage_bridge_absent"))
+    eq(#env.api.sent, 0)
+  end)
+
+  test("auto: build, gdy api.type.SimpleProposal* nie istnieje: unsupported i czyszczenie etapu", function()
+    local env = build_env()
+    env.api.cmd.sendCommand = function() error("nie powinno dojsc") end
+    env.api.type.SimpleProposal = nil
+    env.api.cmd.makeWorldBuildProposalCmd = nil
+    run_build(env, { op = "build" })
+    truthy(find(env, "status=unsupported info=replay"), "brak fabryki: replay zwraca blad")
+    eq(env.cleared, 1, "etap wstawiony przed proba zostaje usuniety")
+  end)
+
   test("auto: szablon bez scenariusza nie definiuje data()", function()
     eq(type(module.build), "function")
     eq(rawequal(_G.data, nil), true)

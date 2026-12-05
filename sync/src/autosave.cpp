@@ -51,6 +51,11 @@ void AutosaveController::order_failed() {
       AutosaveEvent{.outcome = AutosaveOutcome::Skipped, .reason = SkipReason::SubmitFailed});
 }
 
+void AutosaveController::note_request(TimeMs now) {
+  ++requests_;
+  last_request_ = now;
+}
+
 void AutosaveController::note_client_request() {
   events_.push_back(
       AutosaveEvent{.outcome = AutosaveOutcome::Skipped, .reason = SkipReason::ClientRequest});

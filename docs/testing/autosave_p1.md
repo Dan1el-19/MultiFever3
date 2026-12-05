@@ -23,3 +23,11 @@ Znane ograniczenie: dopóki gra nie jest krokowana pod tick (STATUS §4.2 pkt 2)
 ## Wynik w grze 2026-12-05: FAIL
 
 Dwie instancje na jednym PC, poprawki z gałęzi `fix` na `d064b6d`. Kryterium 1 PASS; 2 częściowo (ten sam `tick` i `seq`, ale wspólny plik i błąd `Rename filesystem_error` mimo `autosave saved`); 3 FAIL (brak kolejnego zamówienia, potem awaria obu gier); 5 i 6 bez uwag dla pierwszego zapisu; 4 zaobserwowane raz; 7 niesprawdzone. Szczegóły: [`wyniki_2026-12-05.md`](wyniki_2026-12-05.md) §3.2.
+
+## Update 2026-12-05 (D-93): two instances on one PC
+
+- `tools/mf3_auto.ps1` sets `autosave_tag=slot<N>` for every slot that has `autosave=1` when a scenario runs two or more instances; for a manual run set `autosave_tag=hostpc` and `autosave_tag=joinpc` in the two config files. The files are then `mf3_autosave_<tag>_<slot>.sav`. Without a tag the two games share their files and the save fails.
+- Criterion 2 (file): look for `mf3_autosave_<tag>_1.sav` of each instance. `autosave saved` now means the file was found; a missing, empty or stale file gives `autosave FAILED` and a line `the game reported the save done but the file is ...: <path>`.
+- Criterion 3 (next order): `bridge.log` prints `autosave status: game_requests=N saves_started=M last_request_ago=S` every 30 s. PASS needs `game_requests` of the host's game to grow past 1 after the first save; `autosave WARNING: the game has not requested an autosave` means the dropped `GameSave` command probably left the game's autosave busy (`docs/AUTOSAVE_DESIGN.md` section 7 lists the fallbacks).
+- Before the test move the player's own `autosave_*` files away: the game's rotation deletes older ones.
+

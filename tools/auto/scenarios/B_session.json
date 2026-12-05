@@ -349,9 +349,10 @@
       "id": "B.rewound",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "STOPPED: world changed \\(the game counter went backwards\\)",
+      "pattern": "sync: STOPPED: (world changed \\(the game counter went backwards\\)|world changed or exited \\((update_count_rewound|tick_count_rewound|world_entity_changed|counter_unreadable_timeout)\\)|session halted)",
       "max": 0,
-      "title": "monitor świata nie zamknął sesji w pauzie ani przy zapisie (B7, B8)"
+      "title": "sesja nie została zamknięta przez monitor świata ani Halted w pauzie, przy zapisie i zmianach prędkości (B7, B8)",
+      "note": "Obejmuje wszystkie przyczyny zamknięcia sesji przez monitor świata poza wyjściem (explicit_exit) i heartbeat_timeout przy końcu gry: 'world changed (counter went backwards)', update_count_rewound, tick_count_rewound, world_entity_changed, counter_unreadable_timeout (pauza dłuższa niż ok. 3 s, wynik 2026-12-05) i 'session halted'. Wcześniejszy wzorzec łapał tylko pierwszą z nich i dawał fałszywy PASS przy zamknięciu w pauzie. Zamknięcia przy końcu scenariusza pokazuje punkt B.stopped (info)."
     },
     {
       "id": "B.stopped",

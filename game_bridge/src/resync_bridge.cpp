@@ -23,6 +23,7 @@ struct Shared {
   std::unique_ptr<BcryptSha256> bcrypt;
   std::unique_ptr<SaveBridgeChannel> channel;
   std::unique_ptr<GameSaveProvider> provider;
+  std::filesystem::path save_dir;
 };
 
 // Never freed on process exit: hooks and session objects outlive DllMain detach.
@@ -115,6 +116,7 @@ core::Result<CallSites> activate_resync_bridge(std::span<std::byte> image, LogFn
     shared.bcrypt = std::move(bcrypt);
     shared.channel = std::move(channel);
     shared.provider = std::move(provider);
+    shared.save_dir = save_dir;
     register_os_getenv_ipc_route("resync.",
                                  [raw_channel](std::string_view body, std::uint32_t /*thread_id*/) {
                                    return raw_channel->handle_ipc(body);
@@ -162,6 +164,17 @@ const core::ISha256* active_resync_sha256() noexcept {
     return nullptr;
   }
   return g_shared->bcrypt.get();
+}
+
+std::filesystem::path active_save_dir() noexcept {
+  if (g_shared == nullptr || !g_shared->active.load(std::memory_order_acquire)) {
+    return {};
+  }
+  try {
+    return g_shared->save_dir;
+  } catch (...) {  // NOLINT: bad_alloc on the copy; empty means "unknown"
+    return {};
+  }
 }
 
 SaveBridgeChannel* active_save_bridge_channel() noexcept {

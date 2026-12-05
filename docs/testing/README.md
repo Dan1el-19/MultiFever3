@@ -4,7 +4,7 @@
 
 Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swoim PC (Windows, GOG, build 40444), a przy nim lokalny agent Claude Code, który prowadzi kroki, zbiera logi i pisze raport. Wszystkie oczekujące testy są złożone w **jedną sesję**, żeby nie uruchamiać gry kilka razy.
 
-- **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33; ręcznie zostaje budowa, UI i interpretacja. Sprawdzone w grze 2026-12-04: wyniki i znane błędy w [`wyniki_2026-12-04.md`](wyniki_2026-12-04.md).
+- **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33 (grupy `A`, `B`) oraz funkcje z PR 38-45 (grupa `C`: autozapis, hashe handshake'u, przepływ budowy, osobne `commands_<pid>.log`); ręcznie zostaje budowa narzędziem z interfejsu, UI i interpretacja. Grupa `C` jest nieuruchomiona w grze. Sprawdzone w grze 2026-12-04 (`discover`, `smoke`): wyniki i znane błędy w [`wyniki_2026-12-04.md`](wyniki_2026-12-04.md).
 - **Gotowy prompt dla lokalnego agenta: [`session_prompt.md`](session_prompt.md)** (części I-IV, kolejność, kryteria, format raportu). Wklej go agentowi w całości.
 - Stan i kontekst: `docs/STATUS.md`. Narzędzie do instalacji/restore/start/collect: `tools/mf3_dev.ps1` (`docs/MF3_DEV.md`).
 - Historyczne prompty (testy wykonane lub włączone do wspólnego): [`archive/`](archive/). Mody-sondy: [`mods/`](mods/).

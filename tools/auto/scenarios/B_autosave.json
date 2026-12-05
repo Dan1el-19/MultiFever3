@@ -1,0 +1,261 @@
+{
+  "id": "B_autosave",
+  "group": "C",
+  "instances": 2,
+  "title": "Autozapis zsynchronizowany P1 w sesji 2 instancji na jednym PC (PR 45, D-84, D-93)",
+  "description": "Kryteria 1-7 z docs/testing/autosave_p1.md. Autozapis wyzwala sama gra (opcja gracza), więc w grze musi być ustawiony autozapis co 1 minutę; sesja trwa ok. 7 minut, żeby zdążyły 2-3 zapisy. Dwie instancje jednego PC dzielą folder zapisów: każda ma własny autosave_tag (pliki mf3_autosave_slot1_N.sav i mf3_autosave_slot2_N.sav), inaczej piszą te same pliki i gra zawodzi przy zapisie (wynik 2026-12-05). Pliki gracza autosave_* są przed startem kopiowane i po teście przywracane (protectSaves).",
+  "needs": [
+    "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45 i D-93)",
+    "ta sama kopia zapisu w obu instancjach (-Save); plik <nazwa>.sav musi leżeć w folderze zapisów gry (<UserDataDir>\\save), skrypt wstawia jego ścieżkę za {SAVE_PATH}",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)",
+    "w opcjach gry włączony autozapis co 1 minutę (to opcja gracza, sterownik jej nie zmienia; bez niej punkty A.saved* dadzą FAIL)",
+    "bez ręcznej opieki nad autosave_*: skrypt kopiuje je przed startem i przywraca skasowane po teście (rotacja gry przy limicie 10 sztuk)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "autosave=1",
+        "autosave_interval_min=1",
+        "autosave_tag=slot1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 420
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "autosave=1",
+        "autosave_interval_min=1",
+        "autosave_tag=slot2"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 440
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "A.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona"
+    },
+    {
+      "id": "A.on",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "synchronised autosave ON",
+      "slot": "all",
+      "title": "kryt. 1: autozapis zsynchronizowany włączony"
+    },
+    {
+      "id": "A.needs",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave=1 needs",
+      "max": 0,
+      "title": "kryt. 1: konfiguracja kompletna (sync_intercept, resync_provider)"
+    },
+    {
+      "id": "A.saved_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved .*slot=1 ",
+      "slot": 1,
+      "title": "kryt. 2: host zapisał w slocie 1"
+    },
+    {
+      "id": "A.saved_client",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved ",
+      "slot": 2,
+      "title": "kryt. 2: klient zapisał z zamówienia hosta"
+    },
+    {
+      "id": "A.same_tick",
+      "type": "common",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved .*seq=(?<seq>\\d+) tick=(?<tick>\\d+)",
+      "title": "kryt. 2: ten sam seq i tick w obu bridge.log"
+    },
+    {
+      "id": "A.file_host",
+      "type": "file",
+      "dir": "userdata",
+      "sub": "save",
+      "recurse": true,
+      "glob": "mf3_autosave_slot1_*.sav",
+      "nonempty": true,
+      "title": "kryt. 2: plik hosta mf3_autosave_slot1_N.sav w folderze zapisów",
+      "note": "własny plik instancji (autosave_tag=slot1); zapis liczy się dopiero po znalezieniu pliku (D-93), więc zgodne z A.saved_host"
+    },
+    {
+      "id": "A.file_client",
+      "type": "file",
+      "dir": "userdata",
+      "sub": "save",
+      "recurse": true,
+      "glob": "mf3_autosave_slot2_*.sav",
+      "nonempty": true,
+      "title": "kryt. 2: plik klienta mf3_autosave_slot2_N.sav w folderze zapisów",
+      "note": "własny plik instancji (autosave_tag=slot2)"
+    },
+    {
+      "id": "A.second",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved .*slot=2 ",
+      "slot": 1,
+      "level": "warn",
+      "title": "kryt. 3: kolejny autozapis idzie do slotu 2"
+    },
+    {
+      "id": "A.requests",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave status: game_requests=([2-9]|[1-9]\\d+) ",
+      "slot": 1,
+      "title": "kryt. 3: gra hosta zamówiła autozapis więcej niż raz (porzucona komenda GameSave nie blokuje następnych)",
+      "note": "FAIL = gra nie zamawia kolejnych autozapisów po pierwszym (albo sesja trwała za krótko); linia 'autosave status' idzie co 30 s. Zob. docs/AUTOSAVE_DESIGN.md sekcja 7, warianty awaryjne"
+    },
+    {
+      "id": "A.silent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave WARNING: the game has not requested an autosave",
+      "max": 0,
+      "title": "kryt. 3: brak ostrzeżenia, że gra przestała zamawiać autozapisy"
+    },
+    {
+      "id": "A.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave (FAILED|TIMED OUT)",
+      "max": 0,
+      "title": "kryt. 2/3: brak nieudanych i przeterminowanych zapisów"
+    },
+    {
+      "id": "A.client_req",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave skipped reason=client_request",
+      "slot": 2,
+      "level": "info",
+      "title": "kryt. 4: własny autozapis klienta pominięty (zamawia host)"
+    },
+    {
+      "id": "A.no_changes",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave skipped reason=no_changes",
+      "level": "info",
+      "title": "kryt. 3: pominięcie bez zmian"
+    },
+    {
+      "id": "A.took",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved .*took_ms=\\d+",
+      "level": "info",
+      "title": "kryt. 5: czas zapisu (took_ms)"
+    },
+    {
+      "id": "A.halted",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "STOPPED: session halted",
+      "max": 0,
+      "title": "kryt. 5: sesja nie przeszła w Halted"
+    },
+    {
+      "id": "A.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "max": 0,
+      "title": "kryt. 6: brak DESYNC po zapisach"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
+    }
+  ],
+  "manual": [
+    "Kryt. 3: gra po zapisie nie wisi, UI zapisu wraca do normy (G.process łapie tylko zawieszenie całej gry); najważniejsze ryzyko to porzucona komenda GameSave hosta (A.requests, A.silent sprawdzają, czy gra zamawia dalej).",
+    "Kryt. 7: zapis ręczny gracza i szybki zapis działają lokalnie (passed_local rośnie, plik gracza powstaje).",
+    "Awaria ok. 3,5 min po zapisie z 2026-12-05 (json::type_error): jeśli się powtórzy mimo osobnych plików, zachować minidumpy (G.crashdump) i dołączyć do wyniku.",
+    "Bez krokowania pod tick 'ten sam tick' znaczy ten sam tick sieci, nie ten sam updateCount (docs/testing/autosave_p1.md)."
+  ],
+  "protectSaves": [
+    "autosave_*"
+  ]
+}

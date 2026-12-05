@@ -152,6 +152,19 @@ TEST_CASE("host plans an order only when something changed and not too often", "
   }
 }
 
+TEST_CASE("the controller counts every request of the game and remembers the last one",
+          "[sync][autosave]") {
+  FakeWriter writer;
+  AutosaveController c(writer);
+  CHECK(c.requests() == 0);
+  CHECK_FALSE(c.last_request().has_value());
+  c.note_request(1000);
+  c.note_request(61'000);
+  CHECK(c.requests() == 2);
+  CHECK(c.last_request() == 61'000);
+  CHECK(events_of(c).empty());  // counting alone reports nothing
+}
+
 TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]") {
   FakeWriter writer;
   AutosaveController c(writer, AutosaveConfig{.drain_timeout_ms = 100, .save_timeout_ms = 500});
@@ -564,6 +577,10 @@ TEST_CASE("host's autosave saves the same world at the same tick on both peers",
   CHECK(rig.h.writer.snapshots == rig.c.writer.snapshots);
   // The client's own request was finished without a file (the game's command is rejected).
   CHECK(rig.c.rejected_tokens() == std::vector<std::uint64_t>{600});
+  // Both games' requests were counted, whatever the host decided.
+  CHECK(rig.h.autosave.requests() == 1);
+  CHECK(rig.c.autosave.requests() == 1);
+  CHECK(rig.h.autosave.last_request().has_value());
   const auto hev = rig.h.autosave_events();
   const auto cev = rig.c.autosave_events();
   REQUIRE_FALSE(hev.empty());

@@ -1,7 +1,11 @@
 // SaveChannelAutosaveWriter on a fake save driver, the GameSave flag reader, and the encoder's
 // handling of type 13 (docs/AUTOSAVE_DESIGN.md P1).
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 
@@ -72,6 +76,126 @@ TEST_CASE("the autosave stems are valid save stems", "[autosave][writer]") {
   CHECK(autosave_stem(1) == "mf3_autosave_1");
   CHECK(autosave_stem(2) == "mf3_autosave_2");
   CHECK(mf3::core::is_valid_save_stem(autosave_stem(1)));
+}
+
+TEST_CASE("a tag keeps two instances off each other's files", "[autosave][writer]") {
+  CHECK(autosave_stem(1, "host") == "mf3_autosave_host_1");
+  CHECK(autosave_stem(2, "pc-2") == "mf3_autosave_pc-2_2");
+  CHECK(mf3::core::is_valid_save_stem(autosave_stem(2, "pc-2")));
+  CHECK(is_valid_autosave_tag("A_b-9"));
+  CHECK_FALSE(is_valid_autosave_tag(""));
+  CHECK_FALSE(is_valid_autosave_tag("a b"));
+  CHECK_FALSE(is_valid_autosave_tag("../x"));
+  CHECK_FALSE(is_valid_autosave_tag("zażółć"));
+  CHECK_FALSE(is_valid_autosave_tag("12345678901234567"));  // 17 characters
+
+  Rig rig;
+  AutosaveWriterOptions options;
+  options.tag = "joinpc";
+  SaveChannelAutosaveWriter tagged(rig.driver, rig.store, nullptr, options);
+  REQUIRE(tagged.begin(job(2, 0)).has_value());
+  CHECK(rig.driver.started.back().save_name == "mf3_autosave_joinpc_2");
+
+  // An unusable tag never reaches the game.
+  AutosaveWriterOptions bad;
+  bad.tag = "no/slash";
+  SaveChannelAutosaveWriter plain(rig.driver, rig.store, nullptr, bad);
+  REQUIRE(plain.begin(job(1, 0)).has_value());
+  CHECK(rig.driver.started.back().save_name == "mf3_autosave_1");
+}
+
+namespace {
+
+struct TempSaveDir {
+  std::filesystem::path path;
+  TempSaveDir() {
+    static std::atomic<std::uint64_t> seq{0};
+    path = std::filesystem::temp_directory_path() /
+           ("mf3_autosave_writer_test_" + std::to_string(++seq) + "_" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(path);
+  }
+  ~TempSaveDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+  TempSaveDir(const TempSaveDir&) = delete;
+  TempSaveDir& operator=(const TempSaveDir&) = delete;
+};
+
+void write_file(const std::filesystem::path& file, std::size_t bytes) {
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  const std::string payload(bytes, 'S');
+  out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+}
+
+}  // namespace
+
+TEST_CASE("a save the game reports done counts only when its file is there",
+          "[autosave][writer][file]") {
+  TempSaveDir dir;
+  std::vector<std::string> lines;
+  AutosaveWriterOptions options;
+  options.tag = "t";
+  options.save_dir = dir.path;
+  options.verify_timeout = std::chrono::milliseconds(0);
+  options.log = [&lines](const std::string& line) { lines.push_back(line); };
+  FakeDriver driver;
+  FakeOriginal original;
+  DeferredStore store{original, real_read, real_write};
+  SaveChannelAutosaveWriter writer(driver, store, nullptr, options);
+  const auto file = dir.path / "mf3_autosave_t_1.sav";
+  const auto succeed = [&] {
+    driver.state[driver.started.back().transfer_id] = GameOpState::Succeeded;
+  };
+
+  // Reported done, nothing on disk ([GRA] 2026-12-05: the rename failed after the callback).
+  REQUIRE(writer.begin(job(1, 0)).has_value());
+  succeed();
+  CHECK(writer.poll() == SaveProgress::Failed);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].find("file is missing") != std::string::npos);
+
+  // An empty file is no save either.
+  write_file(file, 0);
+  REQUIRE(writer.begin(job(1, 0)).has_value());
+  succeed();
+  CHECK(writer.poll() == SaveProgress::Failed);
+  CHECK(lines.back().find("file is empty") != std::string::npos);
+
+  // The previous save of the slot (older than this one) does not count.
+  write_file(file, 64);
+  std::filesystem::last_write_time(
+      file, std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
+  REQUIRE(writer.begin(job(1, 0)).has_value());
+  succeed();
+  CHECK(writer.poll() == SaveProgress::Failed);
+  CHECK(lines.back().find("file is stale") != std::string::npos);
+
+  // A file written after begin() does.
+  REQUIRE(writer.begin(job(1, 0)).has_value());
+  write_file(file, 64);
+  succeed();
+  CHECK(writer.poll() == SaveProgress::Done);
+}
+
+TEST_CASE("a file that lags behind the callback is waited for, up to the timeout",
+          "[autosave][writer][file]") {
+  TempSaveDir dir;
+  AutosaveWriterOptions options;
+  options.save_dir = dir.path;
+  options.verify_timeout = std::chrono::seconds(30);
+  FakeDriver driver;
+  FakeOriginal original;
+  DeferredStore store{original, real_read, real_write};
+  SaveChannelAutosaveWriter writer(driver, store, nullptr, options);
+
+  REQUIRE(writer.begin(job(2, 0)).has_value());
+  driver.state[driver.started.back().transfer_id] = GameOpState::Succeeded;
+  CHECK(writer.poll() == SaveProgress::Running);  // not there yet
+  CHECK(writer.poll() == SaveProgress::Running);
+  write_file(dir.path / "mf3_autosave_2.sav", 64);
+  CHECK(writer.poll() == SaveProgress::Done);
 }
 
 TEST_CASE("the writer saves through the driver and drops the game's own command",

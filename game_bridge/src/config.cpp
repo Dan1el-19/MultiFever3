@@ -1,6 +1,17 @@
 #include "mf3/bridge/config.hpp"
 
 namespace mf3::bridge {
+
+bool is_valid_autosave_tag(std::string_view tag) noexcept {
+  if (tag.empty() || tag.size() > 16) return false;
+  for (const char c : tag) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 namespace {
 
 constexpr std::string_view kBlanks = " \t\r";
@@ -127,6 +138,9 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       if (const auto n = parse_number(trim(line.substr(equals + 1)), 240); n != 0) {
         config.autosave_interval_min = n;
       }
+    } else if (key == "autosave_tag") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      if (is_valid_autosave_tag(value)) config.autosave_tag = std::string(value);
     } else if (key == "resync_debug") {
       config.resync_debug = on;
     } else if (key == "probe_alloc") {

@@ -1,6 +1,7 @@
 #include "mf3/bridge/sync_runtime.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <utility>
 #include <variant>
@@ -421,17 +422,25 @@ void SyncRuntime::attach_autosave() {
         "autosave stays local");
     return;
   }
-  autosave_writer_ =
-      std::make_unique<SaveChannelAutosaveWriter>(*opt_.save_bridge_channel, store_, [this] {
+  AutosaveWriterOptions writer_options;
+  writer_options.tag = opt_.autosave_tag;
+  writer_options.save_dir = opt_.autosave_save_dir;
+  writer_options.verify_timeout = std::chrono::milliseconds(opt_.autosave_verify_timeout_ms);
+  writer_options.log = [this](const std::string& line) { say(line); };
+  autosave_writer_ = std::make_unique<SaveChannelAutosaveWriter>(
+      *opt_.save_bridge_channel, store_,
+      [this] {
         if (opt_.lua_bridge == nullptr) return true;
         const auto s = opt_.lua_bridge->stats();
         return s.pending == 0 && s.in_flight == 0;
-      });
+      },
+      std::move(writer_options));
   autosave_ =
       std::make_unique<mf3::sync::AutosaveController>(*autosave_writer_, opt_.autosave_config);
   driver_->set_autosave(autosave_.get());
-  say("sync: synchronised autosave ON (the game's autosave is replaced by mf3_autosave_1/2, "
-      "min gap " +
+  say("sync: synchronised autosave ON (the game's autosave is replaced by " +
+      autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
+      ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
       number(opt_.autosave_config.min_gap_ms / 1000) + " s)");
 }
 
@@ -774,9 +783,33 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
           " last_miss tid=" + number(ls.last_miss_thread));
     }
   }
+  if (autosave_) log_autosave_status(now);
   if (opt_.save_bridge_channel != nullptr) {
     const auto rs = opt_.save_bridge_channel->stats();
     say("resync lua status: hellos=" + number(rs.lua_hellos) + " polls=" + number(rs.lua_polls));
+  }
+}
+
+void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
+  const auto last = autosave_->last_request();
+  const std::string age =
+      last && now >= *last ? number((now - *last) / 1000) + " s" : std::string("-");
+  say("autosave status: game_requests=" + number(autosave_->requests()) +
+      " saves_started=" + number(autosave_->saves_started()) + " last_request_ago=" + age +
+      " deferred_discarded=" + number(store_.stats().discarded));
+  // The game's own command of a save is dropped (DeferredStore::discard, D-84). If the game's
+  // autosave state stays busy because of it, no request comes any more: say so, once per silence.
+  const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
+  const bool silent = last && autosave_->saves_started() != 0 && now >= *last &&
+                      now - *last > interval * 3 + kStatusEveryMs;
+  if (silent && !autosave_silence_warned_) {
+    autosave_silence_warned_ = true;
+    say("autosave WARNING: the game has not requested an autosave for " + age + " (interval " +
+        number(interval / 1000) +
+        " s) although this peer saved: the dropped GameSave command may have left the game's "
+        "autosave busy (docs/AUTOSAVE_DESIGN.md section 7)");
+  } else if (!silent) {
+    autosave_silence_warned_ = false;
   }
 }
 
