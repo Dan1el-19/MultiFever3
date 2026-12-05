@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Testy tools/mf3_auto.ps1 (Pester 5): generowanie sterownika, ocena logow, scenariusze i przebieg
 # jednego scenariusza z podstawionym startem gry. Nic nie dotyka prawdziwej gry.
 
