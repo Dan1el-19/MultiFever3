@@ -8,11 +8,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <random>
 #include <string>
 #include <thread>
 
 #include "../support/sha256_portable.hpp"
+#include "../support/temp_token.hpp"
 #include "fake_add.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/save_provider.hpp"
@@ -372,10 +372,9 @@ struct ResyncTempDir {
   explicit ResyncTempDir(const char* tag) {
     static std::atomic<std::uint64_t> seq{0};
     // Another test process (ctest -j) must not use the same directory.
-    static const std::uint64_t process_token = std::random_device{}();
     path = std::filesystem::temp_directory_path() /
-           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + std::to_string(process_token) +
-            "_" + std::to_string(++seq));
+           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + mf3::test::process_token() + "_" +
+            std::to_string(++seq));
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path);

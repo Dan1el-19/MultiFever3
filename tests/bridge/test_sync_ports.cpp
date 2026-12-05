@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 
 #include "fake_add.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 
 using namespace mf3::bridge;
@@ -167,6 +169,35 @@ TEST_CASE("the clock reports the session's pause and speed", "[ports][clock]") {
   clock.show_sim_state(false, 4);
   CHECK(clock.speed() == 4);
   CHECK(env.lines.size() == 2);
+}
+
+TEST_CASE("the clock says once that the session start overwrites the game's pause and speed",
+          "[ports][clock][sim_control]") {
+  Env env;
+  LuaBridge bridge;
+  GameClock clock(env, &bridge);
+  const auto overwrites = [&] {
+    return std::count_if(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+      return l.find("session start overwrites") != std::string::npos;
+    });
+  };
+
+  // Not applied to the game (loopback, no intercept): nothing is overwritten, nothing is said.
+  clock.show_sim_state_at(0, false, 1);
+  CHECK(overwrites() == 0);
+
+  clock.set_apply_sim_state(true);
+  clock.show_sim_state_at(1, false, 1);
+  CHECK(overwrites() == 1);
+  CHECK(std::any_of(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+    return l.find("paused=0 speed=1") != std::string::npos &&
+           l.find("session start overwrites") != std::string::npos;
+  }));
+  // Later changes are the players' own: queued for the game, no repeated notice.
+  clock.show_sim_state_at(2, true, 1);
+  clock.show_sim_state_at(3, false, 4);
+  CHECK(overwrites() == 1);
+  CHECK(bridge.poll_replay("sim").has_value());
 }
 
 TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",

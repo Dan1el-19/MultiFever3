@@ -32,7 +32,7 @@ Automatyczne scenariusze (start do zapisu bez klikania, PASS/FAIL, 2 instancje) 
 .\tools\mf3_dev.ps1 install -Mod .\docs\testing\mods\mf3_ostime   # sam mod
 ```
 
-`-Pr` i `-Run` wymagają `gh` (GitHub CLI) z `gh auth login`; `-Repo` zmienia repozytorium (domyślnie `Dan1el-19/MultiFever3`). Dla `-Pr` brany jest najnowszy run głowy PR, który ma jeszcze niewygasły artefakt (także gdy inny job CI padł). Każdy plik: kopia oryginału (jeśli istniał), kopiowanie, weryfikacja SHA-256. Ponowna instalacja tego samego pliku nic nie zmienia. Mod to folder z `mod.json` w korzeniu; trafia do `mods\<nazwa folderu>`, istniejący mod o tej nazwie jest zachowany w kopii. Nazwa folderu nie musi mieć sufiksu `_1`: id moda w grze to `modId` z `mod.json` (np. folder `mf3_bridge` z `modId=mf3_bridge_1` ładuje się jako `mf3_bridge_1::`; wiki TF3, D-77). Sama instalacja moda go nie włącza: trzeba go włączyć w zapisie (MODS w grze).
+`-Pr` i `-Run` wymagają `gh` (GitHub CLI) z `gh auth login`; `-Repo` zmienia repozytorium (domyślnie `Dan1el-19/MultiFever3`). Dla `-Pr` brany jest najnowszy run głowy PR, który ma jeszcze niewygasły artefakt (także gdy inny job CI padł). Każdy plik: kopia oryginału (jeśli istniał), kopiowanie, weryfikacja SHA-256. Ponowna instalacja tego samego pliku nic nie zmienia. Mod to folder z `mod.json` w korzeniu; trafia do `mods\<nazwa folderu>`, istniejący mod o tej nazwie jest zachowany w kopii. Nazwa folderu nie musi mieć sufiksu `_1`: id moda w grze to `modId` z `mod.json` (np. folder `mf3_bridge` z `modId=mf3_bridge_1` ładuje się jako `mf3_bridge_1::`; wiki TF3, D-79). Sama instalacja moda go nie włącza: trzeba go włączyć w zapisie (MODS w grze).
 
 ### config
 

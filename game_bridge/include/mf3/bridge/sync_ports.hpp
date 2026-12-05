@@ -169,6 +169,7 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   ISyncEnv& env_;
   LuaBridge* bridge_ = nullptr;
   bool apply_sim_state_ = false;
+  bool sim_state_started_ = false;
   std::optional<std::int64_t> base_;
   std::optional<std::int64_t> last_seen_;
   std::uint64_t expected_ = 0;
