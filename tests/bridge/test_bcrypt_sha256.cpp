@@ -38,7 +38,7 @@ class TempFile {
   explicit TempFile(const std::string& content) {
     static unsigned counter = 0;
     path_ = fs::temp_directory_path() / ("mf3_bcrypt_test_" + mf3::test::process_token() + "_" +
-                                              std::to_string(++counter) + ".bin");
+                                         std::to_string(++counter) + ".bin");
     std::ofstream(path_, std::ios::binary)
         .write(content.data(), static_cast<std::streamsize>(content.size()));
   }

@@ -372,8 +372,8 @@ struct ResyncTempDir {
     static std::atomic<std::uint64_t> seq{0};
     // Another test process (ctest -j) must not use the same directory.
     path = std::filesystem::temp_directory_path() /
-           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + mf3::test::process_token() +
-            "_" + std::to_string(++seq));
+           ("mf3_runtime_resync_test_" + std::string(tag) + "_" + mf3::test::process_token() + "_" +
+            std::to_string(++seq));
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
     std::filesystem::create_directories(path);
