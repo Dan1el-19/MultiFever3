@@ -8,7 +8,7 @@ Szybka ścieżka: sekcje 1-2 (gdzie jesteśmy), 4 (co robić), 6 (zasady pracy).
 
 Cel: niezależny mod multiplayer do *Transport Fever 3* (build gry **40444**, wersja GOG), lockstep przez TCP, Windows x64, bez Steamworks i launchera.
 
-- **v1** (grywalna sesja 2 graczy, wspólna firma, LAN/VPN): ok. **45%** (szacunek koordynatora, nie pomiar). Fundamenty są (protokół, sieć, zszycie, hooki, kodek komend), sesja dwóch instancji rusza (D-76), **pauza i prędkość idą przez lockstep** (45/45 zmian w B_session) i **resync po desyncu przechodzi w grze** (B_resync, B_desync PASS 2026-12-05). Nadal **nie ma przesłanej budowy ani innych komend gracza** (typ 52 niesprawdzony, B3).
+- **v1** (grywalna sesja 2 graczy, wspólna firma, LAN/VPN): ok. **40%** (szacunek koordynatora z 2026-12-04, nie przeliczany; od tego czasu resync działa w grze: B_resync i B_desync PASS 2026-12-05 na lokalnym buildzie mingw, więc właściciel może zaktualizować szacunek). Fundamenty są (protokół, sieć, zszycie, hooki, kodek komend), sesja dwóch instancji rusza (D-76), **pauza i prędkość idą przez lockstep** (45/45 zmian w B_session) i **resync po desyncu przechodzi w grze** (B_resync, B_desync PASS 2026-12-05). Nadal **nie ma przesłanej budowy ani innych komend gracza** (typ 52 niesprawdzony, B3).
 - **v1 + v2: ok. 20%**. v2 to w większości RE o nieznanej wykonalności.
 
 Procenty to szacunek koordynatora, nie pomiar.
@@ -137,7 +137,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Wyniki spike'a (build 40444) | `docs/spike_40444.md`, `docs/re_notes/` |
 | Prior art (MPFever, FeverLink3, TPF3-MP, TpF2MP): budowa, krokowanie, determinizm, resync, mody | `docs/re_notes/prior_art_mpfever_feverlink.md` (opis mechanizmów; od 2026-12-04 kod MPFever wolno kopiować z atrybucją, D-57; FeverLink3/SwiftFever nie) |
 | MPFever a blokery (getter GameTime, autozapis, `res.lua`, licznik GUI, IPC `getenv`), co da się bez gry | `docs/re_notes/mpfever_blockers_40444.md` |
-| Cykl życia sesji `sync` a wczytywanie świata, wyniki testów PR 37, otwarte przerwanie resyncu (D-76) | `docs/re_notes/session_lifecycle_40444.md` |
+| Cykl życia sesji `sync` a wczytywanie świata, wyniki testów PR 37, wyniki rundy 2026-12-05 (D-76, D-82, D-83) | `docs/re_notes/session_lifecycle_40444.md` |
 | Autozapis w sesji (P0 lokalnie, P1 zsynchronizowany) | `docs/AUTOSAVE_DESIGN.md` |
 | Plan spike'a (archiwum) | `docs/SPIKE.md` |
 | Przeglądy PR (6, 7, 16) | `docs/reviews/` |
