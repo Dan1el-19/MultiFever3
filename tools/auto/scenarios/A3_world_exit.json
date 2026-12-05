@@ -18,7 +18,8 @@
           "to": "content/mf3_codec"
         }
       ]
-    }
+    },
+    "mod/mf3_resync"
   ],
   "timeoutSec": 600,
   "stallSec": 180,
