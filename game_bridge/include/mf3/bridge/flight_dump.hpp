@@ -4,7 +4,7 @@
 // (docs/LOGDIFF.md §4): `flight_<pid>_s<N>.mf3l` (binary MF3L v1, FlightRecorder::serialize) and
 // `flight_<pid>_s<N>.txt` (FlightRecorder::format_text). The pid is in the name because two
 // game instances share the folder; N is the session number in the process (1, 2, ...; a
-// world change starts a new session, D-76), so a later session never overwrites an earlier one.
+// world change starts a new session, D-85), so a later session never overwrites an earlier one.
 //
 // Threads. The recorder belongs to the UI thread (SyncRuntime::pump). `submit` copies it
 // there (memory only, once per session end) and a worker thread serializes and writes, so

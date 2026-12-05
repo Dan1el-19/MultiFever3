@@ -1,6 +1,6 @@
 #pragma once
 
-// Payload of CmdKind::SaveNow (docs/AUTOSAVE_DESIGN.md P1, D-76): the host orders every peer to
+// Payload of CmdKind::SaveNow (docs/AUTOSAVE_DESIGN.md P1, D-84): the host orders every peer to
 // save the world at the tick that carries the command. The file name is built by each peer from
 // its own world name and `slot`; it never travels.
 //

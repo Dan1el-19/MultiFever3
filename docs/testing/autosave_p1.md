@@ -19,3 +19,7 @@ Dla jednej sesji testowej, po merge (albo na gałęzi PR). Kod i testy na atrapa
 | 7 | zapis ręczny | zapis ręczny gracza i szybki zapis działają lokalnie (`passed_local` rośnie, plik gracza powstaje) | |
 
 Znane ograniczenie: dopóki gra nie jest krokowana pod tick (STATUS §4.2 pkt 2), "ten sam tick" znaczy ten sam tick sieci, a nie ten sam `updateCount`; zapisy obu peerów mogą się różnić stanem o kilka kroków gry.
+
+## Wynik w grze 2026-12-05: FAIL
+
+Dwie instancje na jednym PC, poprawki z gałęzi `fix` na `d064b6d`. Kryterium 1 PASS; 2 częściowo (ten sam `tick` i `seq`, ale wspólny plik i błąd `Rename filesystem_error` mimo `autosave saved`); 3 FAIL (brak kolejnego zamówienia, potem awaria obu gier); 5 i 6 bez uwag dla pierwszego zapisu; 4 zaobserwowane raz; 7 niesprawdzone. Szczegóły: [`wyniki_2026-12-05.md`](wyniki_2026-12-05.md) §3.2.

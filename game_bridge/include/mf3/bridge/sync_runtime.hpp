@@ -172,6 +172,8 @@ class SyncRuntime {
   void pump_world(mf3::sync::TimeMs now);
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
+  // Tells the Lua bridge whether builds go through (cmd.refuse, build_preview_refuse).
+  void publish_session_gate(bool resyncing) noexcept;
   void start_loopback();
   void start_host();
   void start_join(mf3::sync::TimeMs now);

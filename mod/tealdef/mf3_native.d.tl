@@ -48,6 +48,14 @@ local record mf3_native
   -- Returns bridge diagnostic counters as a key=value string.
   status: function(): string, string
 
+  -- Build-preview refusal switch (config `build_preview_refuse=1`) and the sync gate state in the bridge:
+  -- session is "inactive" (no intercepting session), "intercept" or "resync" (world reload running).
+  record RefuseState
+    enabled: boolean
+    session: string
+  end
+  refuse_state: function(): RefuseState, string
+
   -- Triggers a manual host resync, queries resync state, or injects a one-shot desync (requires resync_provider=1).
   trigger_resync: function(reason?: string): boolean, string
   resync_status: function(): string, string

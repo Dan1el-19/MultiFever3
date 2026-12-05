@@ -206,6 +206,18 @@ TEST_CASE("stage_match is thread by default and latest only for exactly `latest`
         mf3::bridge::StageMatch::Thread);
 }
 
+TEST_CASE("build_preview_refuse is off by default and on only for a true value",
+          "[config][lua_bridge][refuse]") {
+  CHECK_FALSE(parse_config("").build_preview_refuse);
+  CHECK(parse_config("build_preview_refuse=1").build_preview_refuse);
+  CHECK(parse_config(" build_preview_refuse = 1 \n").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=true").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=0").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=").build_preview_refuse);
+  // The switch alone starts nothing (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("build_preview_refuse=1").any());
+}
+
 TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
           "[config][lua_bridge][stage]") {
   CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);

@@ -446,6 +446,113 @@ return function(t)
     eq(cap_dormant.stats.encode_errors, 0)
   end)
 
+  test("mf3_build_capture: odmowa w podglądzie (build_preview_refuse) tylko w opisanych przypadkach", function()
+    local good_prop = {
+      toAdd = { { fileName = "a.con", params = {}, transf = make_transf(0, 0, 0) } },
+    }
+    local bad_prop = { -- kodek odrzuca: transf musi mieć 0 lub 16 liczb
+      toAdd = { { fileName = "a.con", params = {}, transf = { 1, 2 } } },
+    }
+    local street_prop = {
+      streetProposal = { nodesToAdd = { { entity = -1, position = { x = 1, y = 2, z = 0 } } }, edgesToAdd = {} },
+    }
+    local function make(state, stage_ok)
+      local env = { state = state, staged = 0, cleared = 0, queries = 0, t = 100.0 }
+      env.cap = capture.new({
+        codec = codec,
+        native = {
+          in_replay_scope = function() return false end,
+          stage_cmd = function()
+            env.staged = env.staged + 1
+            if stage_ok == false then return false, "ERR:stage:x" end
+            return true
+          end,
+          clear_stage = function() env.cleared = env.cleared + 1 end,
+          refuse_state = function()
+            env.queries = env.queries + 1
+            if env.state == nil then return nil, "bridge_absent" end
+            return env.state
+          end,
+        },
+        clock = function() return env.t end,
+      })
+      return env
+    end
+    local function ev(env, id, payload, extra)
+      return env.cap.handle_event(id, "builder.proposalCreate", { payload, extra })
+    end
+    local function text_of(veto)
+      for k in pairs(veto.errorMessages) do return k end
+    end
+
+    -- klucz wyłączony: nigdy odmowy, odpowiedź ostateczna (jedno zapytanie)
+    local off = make({ enabled = false, session = "intercept" })
+    local ok, err, veto = ev(off, "roadTool", bad_prop)
+    eq(ok, false); t.truthy(err); eq(veto, nil)
+    off.t = off.t + 1000
+    eq(select(3, ev(off, "roadTool", bad_prop)), nil)
+    eq(off.queries, 1)
+    eq(off.cap.stats.refused_unsupported, 0)
+
+    -- bridge nieobecny: bez odmowy, ponowna próba dopiero po REFUSE_ABSENT_RETRY_S
+    local absent = make(nil)
+    eq(select(3, ev(absent, "roadTool", bad_prop)), nil)
+    eq(select(3, ev(absent, "roadTool", bad_prop)), nil)
+    eq(absent.queries, 1)
+    absent.t = absent.t + capture.REFUSE_ABSENT_RETRY_S + 0.1
+    ev(absent, "roadTool", bad_prop)
+    eq(absent.queries, 2)
+
+    -- sesja nieaktywna (bez intercept): zły kształt nie jest odmawiany
+    local inactive = make({ enabled = true, session = "inactive" })
+    eq(select(3, ev(inactive, "roadTool", bad_prop)), nil)
+
+    -- intercept: odmowa tylko dla kształtu odrzuconego przez kodek
+    local on = make({ enabled = true, session = "intercept" })
+    local ok_good, _, veto_good = ev(on, "roadTool", good_prop)
+    t.truthy(ok_good); eq(veto_good, nil)
+    local ok_bad, err_bad, veto_bad = ev(on, "roadTool", bad_prop)
+    eq(ok_bad, false)
+    t.truthy(err_bad)
+    eq(type(veto_bad), "table")
+    eq(veto_bad.skipRender, false)
+    eq(text_of(veto_bad), capture.DEFAULT_MESSAGES.unsupported)
+    eq(on.cap.stats.refused_unsupported, 1)
+    t.truthy(on.cleared >= 1, "stary etap podglądu usunięty przy odmowie")
+    -- pusty podgląd, krytyczny podgląd i błąd etapu (nie kodeka): bez odmowy
+    eq(select(3, ev(on, "roadTool", {})), nil)
+    eq(select(3, ev(on, "roadTool", bad_prop, { errorState = { critical = true } })), nil)
+    local stage_fail = make({ enabled = true, session = "intercept" }, false)
+    local okf, _, vf = ev(stage_fail, "roadTool", good_prop)
+    eq(okf, false); eq(vf, nil)
+    eq(on.cap.stats.refused_unsupported, 1)
+
+    -- resync: odmowa dla każdego podglądu (także poprawnego i narzędzia z Prepare), własny tekst
+    local rs = make({ enabled = true, session = "resync" })
+    local okr, errr, vr = ev(rs, "roadTool", good_prop)
+    eq(okr, false); eq(errr, "refused_resync")
+    eq(text_of(vr), capture.DEFAULT_MESSAGES.resync)
+    eq(rs.staged, 0, "w resyncu nic nie buforujemy")
+    local _, errp, vp = ev(rs, "conBuilder", good_prop)
+    eq(errp, "refused_resync")
+    eq(type(vp), "table")
+    rs.cap.handle_event("conTool", "builder.proposalPrepareForApply", { good_prop })
+    local _, errq, vq = ev(rs, "conTool", good_prop)
+    eq(errq, "uses_prepare")
+    eq(type(vq), "table")
+    eq(rs.cap.stats.refused_resync, 3)
+
+    -- stan odświeża się po TTL: koniec resyncu = koniec odmowy
+    rs.state = { enabled = true, session = "intercept" }
+    rs.t = rs.t + capture.REFUSE_STATE_TTL_S + 0.01
+    local oke, _, ve = ev(rs, "roadTool", good_prop)
+    t.truthy(oke); eq(ve, nil)
+
+    -- Apply i wnętrze replay scope: bez zmian, bez odmowy
+    local okp, ep, vpp = on.cap.handle_event("roadTool", "builder.proposalApply", {})
+    eq(okp, true); eq(ep, "applied"); eq(vpp, nil)
+  end)
+
   test("benchmark: 200x encode+decode propozycji 16-węzłowej poniżej 2.0s (<8ms/iter) i mniejsze od tekstu Lua", function()
     local nodes, edges = {}, {}
     for i = 1, 16 do

@@ -97,9 +97,9 @@ Bez zawieszeń i minidumpów. `L.bridge_alive` i `L.resync_alive`: PASS we wszys
 
 ## 7c. Runda 2026-12-05 (lokalny build llvm-mingw, `8537757`; surowe raporty lokalnie u właściciela) **[GRA]**
 
-- **Przyczyna przerwania nr 2 potwierdzona i poprawiona (`188c150`, D-83):** `MF3RESYNC save cb ... u_before=1229 u_after=1231`, po wczytaniu `updateCount=1230`, czyli plik leży między odczytami, a nie na odczycie z callbacku. Przyczyna nr 1 (callback `app.saveGame` z 3 argumentami, D-82): `flag=true` przy udanym zapisie.
-- **B_resync PASS** (00:21, `188c150`): host i klient `resync COMPLETED tid=1` (zapis, hash, transfer, wczytanie u obu, weryfikacja hasha hosta).
-- **B_desync PASS** (08:38, `8537757`): `DESYNC tick=500 lane=sim_tick` i automatyczny resync `COMPLETED` u obu. **B_session PASS** (19 PASS, 1 INFO); `commands.log` pisały obie instancje (560 i 548 linii, przeplecione; D-85); czarna skrzynka `flight_<pid>_s<N>` (D-84).
+- **Przyczyna przerwania nr 2 potwierdzona i poprawiona (poprawka PR 50, D-89):** `MF3RESYNC save cb ... u_before=1229 u_after=1231`, po wczytaniu `updateCount=1230`, czyli plik leży między odczytami, a nie na odczycie z callbacku. Przyczyna nr 1 (callback `app.saveGame` z 3 argumentami, D-87): `flag=true` przy udanym zapisie.
+- **B_resync PASS** (00:21, build PR 50): host i klient `resync COMPLETED tid=1` (zapis, hash, transfer, wczytanie u obu, weryfikacja hasha hosta).
+- **B_desync PASS** (08:38, build PR 50): `DESYNC tick=500 lane=sim_tick` i automatyczny resync `COMPLETED` u obu. **B_session PASS** (19 PASS, 1 INFO); `commands.log` pisały obie instancje (560 i 548 linii, przeplecione) w buildzie PR 50 ze wspólnym plikiem; na PR 37 każdy proces ma własny `commands_<pid>.log` (D-52), bez testu w grze; czarna skrzynka `flight_<pid>_s<N>` (D-90).
 - **B_exit:** punkty E.* PASS, FAIL tylko `G.process` (strażnik czasu ubił join po 330 s; wcześniejsze przebiegi 468-483 s). **A3 nieuruchomiony** (ubity po 2 s z tego samego powodu).
 - Zostawione pliki testowe w folderze zapisów (`mf3_resync_{4520,6536}_{1,2}.sav/.jpg`, `mf3_auto_B8.*`, starsze `mf3_resync_*.jpg`): do decyzji właściciela.
 - Testy lokalne: ctest 424/424, Pester 70/70; `tests/lua/run.lua` 92 ok, 1 FAIL w `test_wire` (f64 wektor 20: `3.4028234663852886e+038` vs `e+38`, LuaBinaries linkuje msvcrt.dll z 3-cyfrowym wykładnikiem; test bez zmian względem `main`).

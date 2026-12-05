@@ -1,0 +1,34 @@
+# Wyjątki dla tools/check_docs.py: odwołania do plików, których nie ma w repo na tej gałęzi.
+# Format: dokument<TAB>token (dokument = ścieżka względem korzenia repo; oba pola jako wzorce fnmatch, `*` = wszystko).
+# Każdy wpis ma powód; po dodaniu pliku do repo usuń wpis.
+
+# Planowane (nie istnieją jeszcze):
+*	target_table.gen.hpp
+*	game_bridge/include/mf3/bridge/target_table.gen.hpp
+*	tools/ghidra/
+ENTRY.md	core/company/
+ENTRY.md	game_bridge/company/
+
+# Na gałęzi PR 35 (wyniki testów 2026-12-04), nie na gałęzi PR 37:
+docs/DECISIONS.md	wyniki_2026-12-04.md
+docs/testing/probes_alloc_gametime.md	docs/re_notes/probes_alloc_gametime_40444.md
+
+# Wyniki testów w grze: powstają lokalnie u Daniela (`C:\Users\Daniel\mf3_re\`) albo jako
+# plik wynikowy sesji testowej, nie w repo:
+docs/testing/README.md	docs/re_notes/sync_stage_a_40444.md
+docs/testing/session_prompt.md	docs/re_notes/sync_stage_a_40444.md
+docs/testing/README.md	docs/re_notes/modset_40444.md
+docs/testing/session_prompt.md	docs/re_notes/modset_40444.md
+docs/MOD_SET.md	modset_40444_static.md
+docs/testing/session_prompt.md	modset_40444_static.md
+docs/testing/README.md	ui_discovery.md
+docs/testing/session_prompt.md	ui_discovery.md
+docs/testing/AUTOMATION.md	report.md
+docs/testing/AUTOMATION.md	summary.md
+
+# Pliki wynikowe zadań Ghidry (powstają po sesji lokalnej; prompty w docs/testing/prompts/ je zapowiadają):
+docs/testing/prompts/*	*_40444.md
+docs/testing/prompts/*	docs/re_notes/*_40444.md
+
+# Plik projektu (/mnt/project-files/reviews/), nie repo:
+docs/testing/AUTOMATION.md	przeglad_pr29_30_31_33_i_plan_testu.md

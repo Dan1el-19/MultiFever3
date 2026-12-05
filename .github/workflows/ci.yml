@@ -88,6 +88,14 @@ jobs:
       - name: Tests
         run: python3 -I -m unittest discover -s tests/tools -v
 
+  docs:
+    name: docs (tools/check_docs)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Links, ENTRY.md coverage, unique D-xx
+        run: python3 -I tools/check_docs.py
+
   build:
     name: ${{ matrix.preset }}
     strategy:

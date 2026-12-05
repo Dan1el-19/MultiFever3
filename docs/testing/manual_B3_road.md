@@ -19,7 +19,7 @@ Budowy (typ 52, `WorldBuildProposal`, PR 33) nie da się oskryptować: wymaga kl
 
 ## Czego szukać w logach
 
-Logi: `%APPDATA%\Transport Fever 3\mf3\` (`bridge.log`, `commands.log`; wiersze rozróżnia `pid=`; od D-85 piszą obie instancje) i `mf3_dev.ps1 collect` (rozdziela po `pid-<PID>\`).
+Logi: `%APPDATA%\Transport Fever 3\mf3\` (`bridge.log`, `commands_<pid>.log` osobno dla każdego procesu, D-52; `bridge.log` wspólny, wiersze rozróżnia `pid=`) i `mf3_dev.ps1 collect` (rozdziela po `pid-<PID>\`).
 
 - `bridge.log` hosta, **pomyślny** przebieg: brak linii `sync: command suppressed and not sent: ... type=52` oraz brak `MF3BRIDGE build capture encode error (...)`.
 - `bridge.log` hosta, **porażka kodera**: `sync: command suppressed and not sent: encode_failed type=52` (budowa nie jest wysłana; czy narzędzie budowy da się odblokować Esc: [HIPOTEZA], nie sprawdzone).
