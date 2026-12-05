@@ -1,0 +1,245 @@
+{
+  "id": "B_build",
+  "group": "C",
+  "instances": 2,
+  "title": "Przepływ budowy (typ 52) z proposalem ze sterownika, stage_match=latest (PR 33, 43, D-82)",
+  "description": "Sterownik składa SimpleProposal z jednym odcinkiem drogi, koduje go kodekiem, wstawia etap (cmd.stage) i wysyła przez api.cmd. Sprawdza potok koder -> etap -> Add -> sieć -> odtworzenie u joina, nie samą zgodę silnika na drogę w tym miejscu. Gdy stan --script nie widzi kodeka/mostka albo api.type.SimpleProposal*, krok daje 'unsupported' (WARN, nie FAIL) i budowę trzeba zrobić ręcznie (B3 w docs/testing/README.md).",
+  "needs": [
+    "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45)",
+    "ta sama kopia zapisu w obu instancjach (-Save); plik <nazwa>.sav musi leżeć w folderze zapisów gry (<UserDataDir>\\save), skrypt wstawia jego ścieżkę za {SAVE_PATH}",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "stage_match=latest",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "mark",
+          "label": "B3_build"
+        },
+        {
+          "op": "build",
+          "from": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "to": {
+            "x": 40,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "op": "wait_sec",
+          "sec": 8
+        },
+        {
+          "op": "build",
+          "from": {
+            "x": 0,
+            "y": 60,
+            "z": 0
+          },
+          "to": {
+            "x": 40,
+            "y": 60,
+            "z": 0
+          }
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "stage_match=latest",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 200
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "BU.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona"
+    },
+    {
+      "id": "BU.driver",
+      "type": "driver",
+      "ev": "BUILD",
+      "match": "ok=true",
+      "slot": 1,
+      "level": "warn",
+      "title": "sterownik zbudował, zakodował i wysłał proposal (inaczej: unsupported, patrz driver.txt)"
+    },
+    {
+      "id": "BU.suppressed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: command suppressed and not sent: \\S+ type=52",
+      "max": 0,
+      "title": "brak komend typu 52 wstrzymanych bez wysłania (m.in. encode_failed type=52)"
+    },
+    {
+      "id": "BU.staged",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* staged=[1-9]",
+      "slot": 1,
+      "level": "warn",
+      "title": "host: etap zapisany w mostku (staged>0)"
+    },
+    {
+      "id": "BU.consumed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* consumed=[1-9]",
+      "slot": 1,
+      "level": "warn",
+      "title": "host: etap pobrany przez Add (consumed>0, stage_match=latest działa)"
+    },
+    {
+      "id": "BU.miss",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge stage:.* miss=[1-9]",
+      "slot": 1,
+      "max": 0,
+      "level": "warn",
+      "title": "host: brak 'miss' (Add bez dopasowanego etapu)"
+    },
+    {
+      "id": "BU.cross",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge stage:.* cross_thread=[1-9]",
+      "slot": 1,
+      "level": "info",
+      "title": "host: etap pochodził z innego wątku (potwierdza potrzebę latest)"
+    },
+    {
+      "id": "BU.enqueued",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* enqueued=[1-9]",
+      "slot": 2,
+      "level": "warn",
+      "title": "join: komenda 52 odebrana do odtworzenia"
+    },
+    {
+      "id": "BU.replayed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* (ok|fail)=[1-9]",
+      "slot": 2,
+      "level": "warn",
+      "title": "join: odtworzenie zakończone (ok albo fail, wynik w ok=/fail=)"
+    },
+    {
+      "id": "BU.replay_fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* fail=[1-9]",
+      "slot": 2,
+      "max": 0,
+      "level": "warn",
+      "title": "join: odtworzenie nie zawiodło (fail=0)"
+    },
+    {
+      "id": "BU.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "max": 0,
+      "level": "warn",
+      "title": "brak DESYNC po budowie"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
+    }
+  ],
+  "manual": [
+    "Droga u obu graczy: czy odcinek (0,0,0)-(40,0,0) i (0,60,0)-(40,60,0) powstał w obu grach (silnik mógł odrzucić budowę w tym miejscu).",
+    "Budowa narzędziem z interfejsu (B3): zdarzenia GUI builder.proposal* przechodzą inną ścieżką niż ten krok; dwa przebiegi (domyślny i stage_match=latest)."
+  ]
+}

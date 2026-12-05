@@ -222,6 +222,86 @@ Describe 'Test-AutoCheck' {
     }
 }
 
+Describe 'Test-AutoCheck: common i file' {
+    BeforeAll {
+        $script:Logs2 = @{
+            'stdout.txt' = @()
+            'commands.log' = @()
+            'bridge.log' = @(
+                't pid=100 sync: autosave saved reason=ordered slot=1 seq=3 tick=420 took_ms=2000',
+                't pid=100 sync: autosave saved reason=ordered slot=2 seq=4 tick=900 took_ms=2000',
+                't pid=200 sync: autosave saved reason=ordered slot=1 seq=3 tick=420 took_ms=2500',
+                't pid=200 sync: autosave saved reason=ordered slot=2 seq=4 tick=901 took_ms=2500'
+            )
+        }
+        $script:Pids2 = @{ '1' = '100'; '2' = '200' }
+    }
+
+    It 'common: counts values of the named groups that occur in every instance' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>\d+)' }
+        $r = Test-AutoCheck -Check $check -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'PASS'
+        $r.Count | Should -Be 1
+        $r.Evidence | Should -Be 'seq=3 tick=420'
+    }
+
+    It 'common: fails with a per-instance summary when nothing is shared, honours min' {
+        $none = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>9\d\d)' }
+        $r = Test-AutoCheck -Check $none -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'FAIL'
+        $r.Evidence | Should -BeLike '*0'
+        $two = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>\d+)'; min = 2 }
+        (Test-AutoCheck -Check $two -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+    }
+
+    It 'file: finds non-empty files changed after the start, in a sub folder, recursively' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $mf3 = Join-Path $root 'mf3'
+        $save = Join-Path $root 'save/sub'
+        New-Item -ItemType Directory -Force -Path $mf3, $save | Out-Null
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_1.log') -Value 'x'
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_2.log') -Value 'y'
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_3.log') -Value '' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_2.log.1') -Value 'z'
+        Set-Content -LiteralPath (Join-Path $save 'mf3_autosave_1.sav') -Value 'sav'
+        $dirs = @{ UserData = $root; Mf3 = $mf3 }
+        $past = (Get-Date).AddMinutes(-5)
+        $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
+
+        $files = [pscustomobject]@{ id = 'F'; type = 'file'; dir = 'mf3'; glob = 'commands_*.log'; nonempty = $true; min = 2 }
+        $r = Test-AutoCheck -Check $files -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since $past
+        $r.Status | Should -Be 'PASS'
+        $r.Count | Should -Be 2
+        $r.Evidence | Should -BeLike '*commands_1.log*'
+        (Test-AutoCheck -Check $files -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since (Get-Date).AddMinutes(5)).Status | Should -Be 'FAIL'
+
+        $sav = [pscustomobject]@{ id = 'S'; type = 'file'; dir = 'userdata'; sub = 'save'; recurse = $true; glob = 'mf3_autosave_*.sav'; nonempty = $true }
+        (Test-AutoCheck -Check $sav -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since $past).Status | Should -Be 'PASS'
+        $gone = Test-AutoCheck -Check $sav -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs @{ UserData = (Join-Path $root 'nie_ma'); Mf3 = $mf3 }
+        $gone.Status | Should -Be 'FAIL'
+        $gone.Evidence | Should -BeLike 'brak folderu*'
+    }
+}
+
+Describe 'Resolve-AutoConfigEntry i Find-AutoSaveFile' {
+    It 'replaces {SAVE_PATH} and drops the entry (with a warning) when there is no save file' {
+        (Resolve-AutoConfigEntry -Entry @('a=1', 'sync_save={SAVE_PATH}') -SavePath 'C:\x y\s.sav') -join '|' | Should -Be 'a=1|sync_save=C:\x y\s.sav'
+        @(Resolve-AutoConfigEntry -Entry @('a=1', 'sync_save={SAVE_PATH}') -SavePath '').Count | Should -Be 1
+    }
+
+    It 'finds the newest <name>.sav under <UserDataDir>/save, with or without the extension' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $sub = Join-Path $root 'save/sub'
+        New-Item -ItemType Directory -Force -Path $sub | Out-Null
+        Set-Content -LiteralPath (Join-Path $sub 'Kopia.sav') -Value 'a'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Kopia' | Should -BeLike '*Kopia.sav'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Kopia.sav' | Should -BeLike '*Kopia.sav'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Inna' | Should -Be ''
+        Find-AutoSaveFile -UserDataDir $root -Name '' | Should -Be ''
+        Find-AutoSaveFile -UserDataDir (Join-Path $root 'nie_ma') -Name 'Kopia' | Should -Be ''
+    }
+}
+
 Describe 'Get-AutoImplicitResult' {
     BeforeAll {
         $script:GoodLines = @(
@@ -294,11 +374,29 @@ Describe 'scenarios' {
         { Assert-AutoScenario -Scenario $badConfig -Source 't' } | Should -Throw '*config*'
     }
 
+    It 'ships the scenarios for PR 38-45 in group C (group B stays as it was)' {
+        $all = @(Get-AutoScenarioList)
+        $c = @($all | Where-Object { $_.group -eq 'C' } | ForEach-Object { $_.id } | Sort-Object)
+        ($c -join ',') | Should -Be 'B_autosave,B_build,B_hash_mismatch,B_hash_off,B_hash_ok,B_hash_save,B_logs'
+        foreach ($id in $c) { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+        @($all | Where-Object { $_.group -eq 'B' }).Count | Should -Be 4
+    }
+
+    It 'the handshake scenarios take the save path from -Save, and the build scenario uses the build step with stage_match=latest' {
+        foreach ($id in 'B_hash_ok', 'B_hash_mismatch', 'B_hash_save', 'B_hash_off') {
+            ((Get-Scenario -Id $id).slots | ForEach-Object { $_.config }) -join ' ' | Should -BeLike '*sync_save={SAVE_PATH}*'
+        }
+        $build = Get-Scenario -Id 'B_build'
+        (@($build.slots)[0].steps | Where-Object { $_.op -eq 'build' }).Count | Should -BeGreaterThan 0
+        foreach ($slot in @($build.slots)) { @($slot.config) | Should -Contain 'stage_match=latest' }
+    }
+
     It 'selects by id, group and all' {
         $all = @(Get-AutoScenarioList)
         @(Select-AutoScenario -All $all -Name @('A1')).Count | Should -Be 1
         @(Select-AutoScenario -All $all -Name @('A')).Count | Should -Be 3
         @(Select-AutoScenario -All $all -Name @('B')).Count | Should -Be 4
+        @(Select-AutoScenario -All $all -Name @('C')).Count | Should -Be 7
         @(Select-AutoScenario -All $all -Name @('all')).Count | Should -Be $all.Count
         @(Select-AutoScenario -All $all -Name @('A', 'A1')).Count | Should -Be 3
         { Select-AutoScenario -All $all -Name @('nie_ma') } | Should -Throw '*nie_ma*'
@@ -425,6 +523,41 @@ Describe 'Invoke-AutoScenario (podstawiony start gry)' {
         $join | Should -BeLike '*sync=join*'
         $host1 = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt'))
         $host1 | Should -BeLike '*sync=host*'
+    }
+}
+
+Describe 'Invoke-AutoScenario: {SAVE_PATH} i punkty file/common' {
+    BeforeEach {
+        $script:Fx = New-AutoFixture
+        $script:Template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
+        $script:StdoutText = @('x')
+        Mock Start-AutoInstance {
+            $dir = Join-Path $script:AutoFx.User 'crash_dump'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir 'stdout.txt'), (($script:StdoutText -join "`r`n") + "`r`n"))
+            return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
+        }
+        Mock Wait-AutoRun { return @{ Reason = 'exited'; ElapsedSec = 5; ExitCodes = @{ '1' = 0; '2' = 0 }; Dumps = @() } }
+    }
+
+    It 'writes the resolved sync_save into the config of the slot that asks for it' {
+        $saveDir = Join-Path $script:Fx.User 'save'
+        New-Item -ItemType Directory -Force -Path $saveDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $saveDir 'MojaKopia.sav') -Value 'sav'
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_hash_save') }
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_hash_save') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/h1') -Template $script:Template | Out-Null
+        $host1 = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt'))
+        $host1 | Should -BeLike '*sync_save=*MojaKopia.sav*'
+        $join = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot2.txt'))
+        $join | Should -Not -BeLike '*sync_save*'
+    }
+
+    It 'leaves sync_save out when the save file is not found' {
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_hash_ok') }
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_hash_ok') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/h2') -Template $script:Template | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt')) | Should -Not -BeLike '*sync_save*'
     }
 }
 
