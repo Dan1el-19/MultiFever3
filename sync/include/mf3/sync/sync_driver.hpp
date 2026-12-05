@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "mf3/net/session.hpp"
+#include "mf3/sync/autosave.hpp"
 #include "mf3/sync/command_gate.hpp"
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/peer_ports.hpp"
@@ -87,7 +88,7 @@ struct ResyncCompleted {
 };
 
 using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted, ResyncStarted,
-                               ResyncCompleted>;
+                               ResyncCompleted, AutosaveEvent>;
 
 class SyncDriver {
  public:
@@ -95,6 +96,10 @@ class SyncDriver {
   SyncDriver(std::unique_ptr<IPeerPort> port, CommandGate& gate, ICommandExecutor& executor,
              IGameControl& game, IStateSampler& sampler, FlightRecorder* recorder = nullptr,
              SyncConfig config = {});
+
+  // Turns on the synchronised autosave (docs/AUTOSAVE_DESIGN.md P1). Not owned; before begin().
+  // Without it a SaveNow in a bundle is validated and ignored, and an OutboundSave is rejected.
+  void set_autosave(AutosaveController* autosave) noexcept { autosave_ = autosave; }
 
   // Lobby -> Running: the gate starts intercepting, the game is frozen, a host
   // starts emitting ticks. Call once the shared save is loaded.
@@ -127,6 +132,11 @@ class SyncDriver {
 
   void send_outbound(TimeMs now);
   void send_one(Outbound& item, TimeMs now);
+  void send_save(const OutboundSave& save, TimeMs now);
+  [[nodiscard]] mf3::core::Result<void> handle_save_now(const mf3::core::BundleCmd& cmd,
+                                                        const ExecContext& ctx);
+  void run_steps(std::uint64_t steps);
+  void cancel_autosave();
   void track(std::uint64_t seq, std::uint64_t token, bool is_speed);
   void reject_local(std::uint64_t token, mf3::core::Errc error);
   void reject_all_pending(mf3::core::Errc error);
@@ -146,6 +156,10 @@ class SyncDriver {
   IStateSampler& sampler_;
   FlightRecorder* recorder_;
   SyncConfig cfg_;
+
+  AutosaveController* autosave_ = nullptr;
+  bool saving_hold_ = false;  // tick current_tick_ waits for the autosave before it steps
+  std::uint64_t held_steps_ = 0;
 
   SyncState state_ = SyncState::Lobby;
   bool stepping_ = false;

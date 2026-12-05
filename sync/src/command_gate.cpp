@@ -19,14 +19,59 @@ CommandGate::CommandGate(ICommandEncoder& encoder, IOriginClassifier* classifier
 
 Verdict CommandGate::on_add(const mf3::bridge::AddCall& call, mf3::bridge::ReadFn read) noexcept {
   if (mode() == GateMode::Passthrough || ReplayScope::active()) {
-    return intercept(EntryPoint::CommandListAdd, call, mf3::bridge::kUnknownType);
+    return decide(EntryPoint::CommandListAdd, call, mf3::bridge::kUnknownType, std::nullopt);
   }
-  return intercept(EntryPoint::CommandListAdd, call,
-                   mf3::bridge::read_command_type(call.command, read));
+  const std::uint8_t type = mf3::bridge::read_command_type(call.command, read);
+  std::optional<mf3::bridge::GameSaveFlags> flags;
+  if (type == mf3::bridge::kGameSaveType && save_handling() == SaveHandling::Synced) {
+    flags = mf3::bridge::read_game_save_flags(call.command, read);
+  }
+  return decide(EntryPoint::CommandListAdd, call, type, flags);
 }
 
 Verdict CommandGate::intercept(EntryPoint entry, const mf3::bridge::AddCall& call,
                                std::uint8_t type) noexcept {
+  return decide(entry, call, type, std::nullopt);
+}
+
+Verdict CommandGate::decide_save(const mf3::bridge::AddCall& call,
+                                 std::optional<mf3::bridge::GameSaveFlags> flags) {
+  // Held back only the game's own timer autosave. Anything else (manual save, map save, flags
+  // we cannot read, a full queue, an encoder that cannot defer) runs locally: a save does not
+  // change the simulation, so failing open is the safe side here, unlike for other commands.
+  const bool synced =
+      save_handling() == SaveHandling::Synced && flags && flags->autosave && !flags->mapsave;
+  if (synced) {
+    {
+      const std::lock_guard lock(mutex_);
+      if (queue_.size() >= capacity_) {
+        ++stats_.passed_local;
+        return Verdict::PassToGame;
+      }
+    }
+    auto encoded = encoder_.encode(call, mf3::bridge::kGameSaveType);
+    if (encoded) {
+      if (const auto* save = std::get_if<EncodedSave>(&*encoded)) {
+        if (push(OutboundSave{.is_auto = true, .local_token = save->local_token})) {
+          const std::lock_guard lock(mutex_);
+          ++stats_.intercepted_saves;
+          return Verdict::Suppress;
+        }
+        // The encoder already took the command: it cannot run locally any more.
+        record_drop(GateDrop{.reason = DropReason::QueueFull,
+                             .type = mf3::bridge::kGameSaveType,
+                             .entry = EntryPoint::CommandListAdd});
+        return Verdict::Suppress;
+      }
+    }
+  }
+  const std::lock_guard lock(mutex_);
+  ++stats_.passed_local;
+  return Verdict::PassToGame;
+}
+
+Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, std::uint8_t type,
+                            std::optional<mf3::bridge::GameSaveFlags> save_flags) noexcept {
   try {
     if (mode() == GateMode::Passthrough) {
       const std::lock_guard lock(mutex_);
@@ -45,9 +90,7 @@ Verdict CommandGate::intercept(EntryPoint entry, const mf3::bridge::AddCall& cal
     }
 
     if (type == mf3::bridge::kGameSaveType) {
-      const std::lock_guard lock(mutex_);
-      ++stats_.passed_local;
-      return Verdict::PassToGame;
+      return decide_save(call, save_flags);
     }
 
     GateDrop drop{.type = type, .entry = entry};

@@ -27,6 +27,13 @@ mf3::sync::Origin UiThreadClassifier::classify(mf3::sync::EntryPoint /*entry*/,
 mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall& call,
                                                                    std::uint8_t type) {
   using mf3::core::Errc;
+  if (type == kGameSaveType) {
+    // Only reached for the game's timer autosave in SaveHandling::Synced: defer the command
+    // (the autosave controller decides what becomes of it, docs/AUTOSAVE_DESIGN.md P1).
+    const auto token = store_.take(call);
+    if (!token) return mf3::core::fail(token.error());
+    return mf3::sync::Encoded{mf3::sync::EncodedSave{.local_token = *token}};
+  }
   if (mode_ == EncoderMode::Strict) {
     if (type == kGameSetSpeedType) {
       // The command data is behind the first pointer of the Command; speedup is its first int.

@@ -450,7 +450,8 @@ struct ResyncPair {
   std::unique_ptr<LuaSaveLoop> host_lua;
   std::unique_ptr<LuaSaveLoop> join_lua;
 
-  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true) {
+  explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
+                      bool autosave = false) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
@@ -473,6 +474,8 @@ struct ResyncPair {
     h.auto_resync_on_desync = auto_resync;
     h.allow_force_desync = true;
     h.manual_resync_cooldown_ms = cooldown_ms;
+    h.autosave = autosave;
+    h.autosave_config.min_gap_ms = 1000;
     h.prepared_stream = std::move(hs);
 
     SyncOptions j;
@@ -482,6 +485,8 @@ struct ResyncPair {
     j.save_provider = join_provider.get();
     j.resync_sha256 = &sha;
     j.save_bridge_channel = &join_ch;
+    j.autosave = autosave;
+    j.autosave_config.min_gap_ms = 1000;
     j.prepared_stream = std::move(cs);
 
     host = std::make_unique<Instance>(std::move(h));
@@ -547,6 +552,61 @@ TEST_CASE("two instances: manual resync.trigger completes full-save reload acros
   CHECK(pair.host_ch.handle_ipc("resync.trigger:too_soon") == "ERR:cooldown");
   pair.run(260);  // > 5000ms
   CHECK(pair.host_ch.handle_ipc("resync.trigger:after_cooldown") == "OK:queued");
+}
+
+TEST_CASE("two instances: the game's autosave becomes one save per peer at the same tick",
+          "[runtime][pair][autosave]") {
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true);
+  pair.run(60);
+  REQUIRE(pair.host->runtime->status().state == RuntimeState::Running);
+  REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.host->env.logged("synchronised autosave ON"));
+  CHECK(pair.join->env.logged("synchronised autosave ON"));
+
+  // The game's timer autosave on both machines (isAutosave = 1); manual saves are not held back.
+  FakeCall& host_save = pair.host->add(13, 0);
+  host_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  FakeCall& join_save = pair.join->add(13, 0);
+  join_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  FakeCall& manual = pair.host->add(13, 0);
+  CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
+  CHECK(pair.join->runtime->on_add(join_save.call()) == Verdict::Suppress);
+  CHECK(pair.host->runtime->on_add(manual.call()) == Verdict::PassToGame);
+  CHECK(pair.host->original.calls.empty());
+
+  pair.run(150);
+
+  // Both peers wrote slot 1 and said so; nobody ran the game's own save command.
+  CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_1.sav"));
+  CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_1.sav"));
+  CHECK_FALSE(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_2.sav"));
+  CHECK(pair.host->env.logged("autosave saved"));
+  CHECK(pair.join->env.logged("autosave saved"));
+  CHECK(pair.join->env.logged("autosave skipped reason=client_request"));
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.join->original.calls.empty());
+  CHECK(pair.host->runtime->status().pending == 0);
+  CHECK(pair.join->runtime->status().pending == 0);
+  CHECK(pair.host->runtime->status().state == RuntimeState::Running);
+  CHECK(pair.join->runtime->status().state == RuntimeState::Running);
+  CHECK_FALSE(pair.host->env.logged("DESYNC"));
+  CHECK_FALSE(pair.host->env.logged("world changed"));
+  CHECK_FALSE(pair.join->env.logged("world changed"));
+}
+
+TEST_CASE("autosave=1 without the pieces it needs stays off and says so", "[runtime][autosave]") {
+  SyncOptions o;
+  o.mode = mf3::bridge::SyncMode::Host;
+  o.intercept = true;
+  o.autosave = true;  // no save_bridge_channel
+  Instance game(std::move(o));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 4);
+  CHECK(game.env.logged("autosave=1 needs"));
+  FakeCall& save = game.add(13, 0);
+  save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
+  // Local, as before: no gate in front of a save that the game must be able to run.
+  CHECK(game.runtime->on_add(save.call()) == Verdict::PassToGame);
 }
 
 TEST_CASE("two instances: resync.force_desync triggers automatic resync and resumes running",

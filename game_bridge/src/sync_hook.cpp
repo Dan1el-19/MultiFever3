@@ -348,6 +348,9 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (config.lua_bridge) {
       options.lua_bridge = active_lua_bridge();
     }
+    options.autosave = config.autosave;
+    options.autosave_config.min_gap_ms =
+        static_cast<mf3::sync::TimeMs>(config.autosave_interval_min) * 60'000 / 2;
     if (config.resync_provider) {
       options.save_provider = active_save_provider();
       options.resync_sha256 = active_resync_sha256();

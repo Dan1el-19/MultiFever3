@@ -57,6 +57,15 @@ struct BridgeConfig {
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
+  // autosave=1: EXPERIMENTAL (docs/AUTOSAVE_DESIGN.md P1). With sync=host|join, sync_intercept=1
+  // and resync_provider=1 (it saves through the same GUI driver): the game's autosave is held back
+  // and replaced by a save that every peer writes at the same tick (files mf3_autosave_1/2).
+  // Switch it on for BOTH peers. Off: autosave (and every other save) runs locally, as before.
+  bool autosave = false;
+  // autosave_interval_min=N (1..240): the interval of the game's autosave timer as the player
+  // set it (the setting is not read); orders closer than half of it to the previous one are
+  // skipped.
+  std::uint32_t autosave_interval_min = 10;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
@@ -73,7 +82,7 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || probe_alloc || probe_gametime;
+           resync_provider || autosave || probe_alloc || probe_gametime;
   }
 };
 

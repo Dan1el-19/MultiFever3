@@ -10,6 +10,8 @@
 namespace mf3::core {
 
 using ClientId = std::uint32_t;
+// The host's own id in TICK_BUNDLE (the same as net's LockstepHost::kHostClientId).
+inline constexpr ClientId kHostClientId = 0;
 using CompanyId = std::uint32_t;
 using Tick = std::uint64_t;
 using WorldNonce = std::uint64_t;

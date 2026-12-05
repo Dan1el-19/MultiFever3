@@ -1,5 +1,6 @@
 #include "mf3/bridge/sync_runtime.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <variant>
@@ -201,6 +202,9 @@ namespace {
 
 mf3::net::HostConfig host_config(const SyncOptions& opt) {
   mf3::net::HostConfig c;
+  if (opt.autosave && opt.autosave_idle_timeout_ms != 0) {
+    c.idle_timeout_ms = std::max(c.idle_timeout_ms, opt.autosave_idle_timeout_ms);
+  }
   c.game_build = opt.game_build;
   c.mf3_version = opt.mf3_version;
   // The hashes are not computed yet (no SHA-256 in the bridge): both sides use zeros, so
@@ -242,6 +246,7 @@ void SyncRuntime::start_host() {
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
                                             resync_enabled),
       gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+  attach_autosave();
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
       stop("host: could not take the connection");
@@ -275,6 +280,9 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   cc.game_build = opt_.game_build;
   cc.mf3_version = opt_.mf3_version;
   cc.player_name = "mf3";
+  if (opt_.autosave && opt_.autosave_idle_timeout_ms != 0) {
+    cc.idle_timeout_ms = std::max(cc.idle_timeout_ms, opt_.autosave_idle_timeout_ms);
+  }
   const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
   if (resync_enabled) {
     client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc, opt_.save_provider,
@@ -289,7 +297,35 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
       clock_, clock_, &recorder_, make_sync_config(opt_));
+  attach_autosave();
   set_state(RuntimeState::Connecting);
+}
+
+bool SyncRuntime::autosave_possible() const noexcept {
+  return opt_.autosave && opt_.intercept &&
+         (opt_.mode == SyncMode::Host || opt_.mode == SyncMode::Join) &&
+         opt_.save_bridge_channel != nullptr;
+}
+
+void SyncRuntime::attach_autosave() {
+  if (!opt_.autosave) return;
+  if (!autosave_possible()) {
+    say("sync WARNING: autosave=1 needs sync=host|join, sync_intercept=1 and resync_provider=1; "
+        "autosave stays local");
+    return;
+  }
+  autosave_writer_ =
+      std::make_unique<SaveChannelAutosaveWriter>(*opt_.save_bridge_channel, store_, [this] {
+        if (opt_.lua_bridge == nullptr) return true;
+        const auto s = opt_.lua_bridge->stats();
+        return s.pending == 0 && s.in_flight == 0;
+      });
+  autosave_ =
+      std::make_unique<mf3::sync::AutosaveController>(*autosave_writer_, opt_.autosave_config);
+  driver_->set_autosave(autosave_.get());
+  say("sync: synchronised autosave ON (the game's autosave is replaced by mf3_autosave_1/2, "
+      "min gap " +
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s)");
 }
 
 void SyncRuntime::begin_driver() {
@@ -300,6 +336,7 @@ void SyncRuntime::begin_driver() {
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
   }
   clock_.set_apply_sim_state(opt_.mode != SyncMode::Loopback && opt_.intercept);
+  if (autosave_) gate_.set_save_handling(mf3::sync::SaveHandling::Synced);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
       (gate_.mode() == mf3::sync::GateMode::Intercept ? "intercept" : "passthrough"));
@@ -547,6 +584,15 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
+  } else if (const auto* save = std::get_if<mf3::sync::AutosaveEvent>(&event)) {
+    const char* outcome = save->outcome == mf3::sync::AutosaveOutcome::Saved      ? "saved"
+                          : save->outcome == mf3::sync::AutosaveOutcome::Failed   ? "FAILED"
+                          : save->outcome == mf3::sync::AutosaveOutcome::TimedOut ? "TIMED OUT"
+                                                                                  : "skipped";
+    say(std::string("sync: autosave ") + outcome +
+        " reason=" + mf3::sync::skip_reason_name(save->reason) + " slot=" + number(save->slot) +
+        " seq=" + number(save->save_seq) + " tick=" + number(save->tick) +
+        " took_ms=" + number(save->elapsed_ms));
   } else if (const auto* halted = std::get_if<mf3::sync::Halted>(&event)) {
     stop("session halted at tick " + number(halted->tick) + " lane " +
          mf3::sync::lane_name(halted->lane));
@@ -589,7 +635,9 @@ bool SyncRuntime::check_world_lifecycle(mf3::sync::TimeMs now) {
   const std::uint64_t gui_hb = opt_.lua_bridge != nullptr ? opt_.lua_bridge->gui_heartbeats() : 0U;
   const bool explicit_exit =
       opt_.lua_bridge != nullptr && opt_.lua_bridge->consume_world_exit_request();
-  const std::uint64_t local_saves = gate_.stats().passed_local;
+  // A save blocks the UI thread: a local one and a synchronised one alike get the grace period.
+  const std::uint64_t local_saves =
+      gate_.stats().passed_local + (autosave_ ? autosave_->saves_started() : 0U);
   const bool resyncing = in_resync_.load(std::memory_order_acquire) ||
                          (host_ && host_->resync_in_progress()) ||
                          (client_ && (client_->state() == mf3::net::ClientState::Desynced ||
@@ -616,6 +664,8 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
       opt_.save_bridge_channel->clear_control_handlers();
     }
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
+    gate_.set_save_handling(mf3::sync::SaveHandling::Local);
+    if (autosave_) autosave_->cancel();
     static_cast<void>(gate_.drain());
     static_cast<void>(gate_.take_drops());
     if (opt_.lua_bridge != nullptr) opt_.lua_bridge->clear_pending();

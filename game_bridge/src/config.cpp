@@ -83,6 +83,12 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.lua_bridge = on;
     } else if (key == "resync_provider") {
       config.resync_provider = on;
+    } else if (key == "autosave") {
+      config.autosave = on;
+    } else if (key == "autosave_interval_min") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 240); n != 0) {
+        config.autosave_interval_min = n;
+      }
     } else if (key == "resync_debug") {
       config.resync_debug = on;
     } else if (key == "probe_alloc") {

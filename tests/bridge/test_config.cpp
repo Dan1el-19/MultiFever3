@@ -186,3 +186,22 @@ TEST_CASE("probe switches are off by default and enabled only by 1", "[config][p
     CHECK_FALSE(config.any());
   }
 }
+
+TEST_CASE("autosave is off by default; the interval is a plain number in range",
+          "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave);
+  CHECK(parse_config("").autosave_interval_min == 10);
+  CHECK_FALSE(parse_config("autosave=0").autosave);
+  CHECK_FALSE(parse_config("autosave=yes").autosave);
+
+  const BridgeConfig on = parse_config("autosave=1\nautosave_interval_min=20\n");
+  CHECK(on.autosave);
+  CHECK(on.any());
+  CHECK(on.autosave_interval_min == 20);
+
+  for (const char* text : {"autosave_interval_min=0", "autosave_interval_min=241",
+                           "autosave_interval_min=ten", "autosave_interval_min=-5"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).autosave_interval_min == 10);
+  }
+}
