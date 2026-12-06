@@ -799,9 +799,8 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       last && now >= *last ? number((now - *last) / 1000) + " s" : std::string("-");
   say("autosave status: game_requests=" + number(autosave_->requests()) +
       " saves_started=" + number(autosave_->saves_started()) + " last_request_ago=" + age +
-      " game_saves_released=" + number(autosave_->game_saves_released()) +
-      " game_saves_held=" + number(autosave_->game_saves_held()) +
-      " timer_orders=" + number(autosave_->timer_orders()) +
+      " game_saves_released=" + number(autosave_->game_saves_released()) + " game_saves_held=" +
+      number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
   // The game's own GameSave command is released after every synchronised save (D-103). If the
   // game still stops requesting autosaves, say so once per silence; the host's own timer then

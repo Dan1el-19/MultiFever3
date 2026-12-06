@@ -450,10 +450,9 @@ void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
 bool SyncDriver::submit_save_order(const mf3::core::SaveNowPayload& payload, TimeMs now,
                                    std::uint64_t game_token) {
   auto seq = port_->submit_command(
-      port_->company(),
-      mf3::net::OpaqueCommand{.cmd_kind = mf3::core::CmdKind::SaveNow,
-                              .payload = mf3::core::encode_save_now(payload),
-                              .bbox = std::nullopt});
+      port_->company(), mf3::net::OpaqueCommand{.cmd_kind = mf3::core::CmdKind::SaveNow,
+                                                .payload = mf3::core::encode_save_now(payload),
+                                                .bbox = std::nullopt});
   if (!seq) {
     autosave_->order_failed();
     return false;
