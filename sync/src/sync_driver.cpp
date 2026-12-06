@@ -189,9 +189,12 @@ void SyncDriver::pump(TimeMs now) {
   if (state_ != SyncState::Running) {
     return;
   }
+  if (autosave_ != nullptr) {
+    service_autosave(now);
+  }
 
   for (std::uint32_t i = 0; i < cfg_.max_ticks_per_pump; ++i) {
-    if (saving_hold_) {
+    if (saving_hold_ && autosave_ != nullptr) {
       // The tick's commands ran; the save of this peer is part of the tick. No steps and no
       // TICK_DONE until it is over, so the barrier holds the others, not the connection.
       autosave_->poll(now);
@@ -243,6 +246,11 @@ void SyncDriver::send_outbound(TimeMs now) {
       token = speed->local_token;
     } else {
       token = std::get<OutboundSave>(item).local_token;
+    }
+    if (autosave_ != nullptr && std::holds_alternative<OutboundSave>(item)) {
+      // The game's own autosave must not be dropped (D-103): it waits until the session runs.
+      autosave_->game_save_unused(now, token, true);
+      continue;
     }
     reject_local(token, Errc::OutOfOrder);  // lobby, loading or halted
   }
@@ -417,32 +425,54 @@ void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
   if (autosave_ != nullptr) {
     autosave_->note_request(now);
   }
-  // Only the host orders saves; a client's own autosave ends without a file (its game saves
-  // when the host's order arrives).
-  if (autosave_ == nullptr || port_->self_id() != mf3::core::kHostClientId) {
-    if (autosave_ != nullptr) {
-      autosave_->note_client_request();
-    }
+  // Only the host orders saves. A client's own autosave request is not answered with a file (its
+  // game saves from the host's order); its game command waits for that order and is then released
+  // so the game's autosave state completes (D-103).
+  if (autosave_ == nullptr) {
     reject_local(save.local_token, Errc::OutOfOrder);
+    return;
+  }
+  if (port_->self_id() != mf3::core::kHostClientId) {
+    autosave_->note_client_request();
+    autosave_->game_save_unused(now, save.local_token, true);
     return;
   }
   const SaveDecision decision = autosave_->plan_order(now, save.is_auto);
   if (!decision.submit) {
-    reject_local(save.local_token, Errc::OutOfOrder);  // the event says why
+    autosave_->game_save_unused(now, save.local_token, false);  // the event says why
     return;
   }
+  if (!submit_save_order(decision.payload, now, save.local_token)) {
+    autosave_->game_save_unused(now, save.local_token, false);
+  }
+}
+
+bool SyncDriver::submit_save_order(const mf3::core::SaveNowPayload& payload, TimeMs now,
+                                   std::uint64_t game_token) {
   auto seq = port_->submit_command(
       port_->company(),
       mf3::net::OpaqueCommand{.cmd_kind = mf3::core::CmdKind::SaveNow,
-                              .payload = mf3::core::encode_save_now(decision.payload),
+                              .payload = mf3::core::encode_save_now(payload),
                               .bbox = std::nullopt});
   if (!seq) {
     autosave_->order_failed();
-    reject_local(save.local_token, seq.error());
+    return false;
+  }
+  // The game's command is kept by the controller, not tracked with the order: a rejected order
+  // would otherwise drop it (D-103).
+  autosave_->order_submitted(now, payload, game_token);
+  track(*seq, 0, false);
+  return true;
+}
+
+void SyncDriver::service_autosave(TimeMs now) {
+  autosave_->service(now);
+  if (port_->self_id() != mf3::core::kHostClientId || !port_->ready()) {
     return;
   }
-  autosave_->order_submitted(now, decision.payload);
-  track(*seq, save.local_token, false);
+  if (const auto order = autosave_->due_timer_order(now)) {
+    static_cast<void>(submit_save_order(order->payload, now, 0));
+  }
 }
 
 void SyncDriver::finish_tick() {

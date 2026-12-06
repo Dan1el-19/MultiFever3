@@ -31,3 +31,22 @@ Dwie instancje na jednym PC, poprawki z gałęzi `fix` na `d064b6d`. Kryterium 1
 - Criterion 3 (next order): `bridge.log` prints `autosave status: game_requests=N saves_started=M last_request_ago=S` every 30 s. PASS needs `game_requests` of the host's game to grow past 1 after the first save; `autosave WARNING: the game has not requested an autosave` means the dropped `GameSave` command probably left the game's autosave busy (`docs/AUTOSAVE_DESIGN.md` section 7 lists the fallbacks).
 - Before the test move the player's own `autosave_*` files away: the game's rotation deletes older ones.
 
+
+## Update 2026-12-06 (D-103): release of the game's command, own timer
+
+Result of the previous run (`90f268b`, comment on PR 37): first synchronised autosave PASS on both instances; the host's game did not order a second one (`game_requests=1` for about 6 minutes); criterion 3 FAIL.
+
+Change under test: the game's own `GameSave` command is released after every synchronised save instead of dropped, and the host orders saves from its own timer when the game is silent for 1.5 intervals (`docs/AUTOSAVE_DESIGN.md` section 8).
+
+Run `B_autosave` (or the manual equivalent) with `autosave_interval_min=1`, game autosave option 1 min, for **at least 8 minutes** (3 or more consecutive autosaves). Expected in `bridge.log`:
+
+| # | Check | PASS | If FAIL |
+| :--- | :--- | :--- | :--- |
+| 3a | consecutive autosaves | `autosave saved` with `slot=1`, `slot=2`, `slot=1` (three or more, same `seq` and `tick` on both peers) | note which slot is missing and the last `autosave status:` line |
+| 3b | the game keeps ordering | host `autosave status: game_requests` grows by about 1 per minute; `game_saves_released` grows with it; no `autosave WARNING` | if `game_requests` stays at 1 but `timer_orders` grows, the release did not unblock the game and the own timer carries the saves; report both numbers |
+| 3c | indicator | the autosave indicator disappears after each save in both games (observe) | report when it stays |
+| 3d | native save after ours | the game's own `autosave_*` file appears after each synchronised save on the host; no `FAILED`, no `DESYNC`, no crash, session `Running` | a crash or `DESYNC` right after a save points at the second save; report the log lines before it |
+| 3e | duration | note the freeze of one cycle (`took_ms` of ours plus the visible freeze of the native save) | |
+| 7 | manual and quick save | manual save and quick save work locally during the session; they do not reset or block the next autosave | |
+
+Also check `deferred_discarded` in `autosave status:` stays 0 (the game's command is no longer discarded). Move the player's `autosave_*` files away first: the game's rotation deletes older ones.

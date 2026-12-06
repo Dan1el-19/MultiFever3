@@ -46,7 +46,7 @@ struct FakeWriter final : IAutosaveWriter {
   bool running = false;
   std::vector<AutosaveJob> began;
   std::vector<WorldSnapshot> snapshots;
-  std::vector<std::uint64_t> abandoned;
+  std::vector<std::uint64_t> released;  // the game's own held commands handed back
   int cancels = 0;
   int finished = 0;
 
@@ -76,7 +76,7 @@ struct FakeWriter final : IAutosaveWriter {
     ++cancels;
     running = false;
   }
-  void abandon(std::uint64_t token) noexcept override { abandoned.push_back(token); }
+  void release_game_save(std::uint64_t token) noexcept override { released.push_back(token); }
 };
 
 BundleCmd save_cmd(SaveNowPayload p, mf3::core::ClientId from = 0) {
@@ -177,8 +177,10 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     CHECK(c.holds_tick());
     c.poll(1000);  // begin + first poll: running
     CHECK(c.holds_tick());
+    CHECK(writer.released.empty());  // the game's command must not run during our save
     c.poll(1100);
     CHECK(c.holds_tick());
+    CHECK(writer.released.empty());
     c.poll(1250);
     CHECK_FALSE(c.holds_tick());
     REQUIRE(writer.began.size() == 1);
@@ -186,7 +188,8 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     CHECK(writer.began[0].tick == 10);
     CHECK(writer.began[0].local);
     CHECK(writer.began[0].local_token == 55);
-    CHECK(writer.abandoned.empty());
+    // The game's own command runs once the synchronised save is over (D-103), not before.
+    CHECK(writer.released == std::vector<std::uint64_t>{55});
     const auto ev = events_of(c);
     REQUIRE(ev.size() == 1);
     CHECK(ev[0] == AutosaveEvent{.outcome = AutosaveOutcome::Saved,
@@ -209,7 +212,7 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     CHECK(writer.began.size() == 1);
     CHECK_FALSE(writer.began[0].local);
   }
-  SECTION("replay queue that never drains skips the save and frees the deferred command") {
+  SECTION("replay queue that never drains skips the save and lets the game save instead") {
     writer.idle = false;
     REQUIRE(c.on_save_now(10, save_cmd(p), true, 9).has_value());
     c.poll(0);
@@ -218,7 +221,7 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     c.poll(100);
     CHECK_FALSE(c.holds_tick());
     CHECK(writer.began.empty());
-    CHECK(writer.abandoned == std::vector<std::uint64_t>{9});
+    CHECK(writer.released == std::vector<std::uint64_t>{9});
     const auto ev = events_of(c);
     REQUIRE(ev.size() == 1);
     CHECK(ev[0].outcome == AutosaveOutcome::Skipped);
@@ -229,7 +232,7 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     REQUIRE(c.on_save_now(10, save_cmd(p), true, 9).has_value());
     c.poll(0);
     CHECK_FALSE(c.holds_tick());
-    CHECK(writer.abandoned.empty());  // begin() consumed the token
+    CHECK(writer.released == std::vector<std::uint64_t>{9});  // the game saves by itself instead
     const auto ev = events_of(c);
     REQUIRE(ev.size() == 1);
     CHECK(ev[0].outcome == AutosaveOutcome::Failed);
@@ -260,21 +263,35 @@ TEST_CASE("a SaveNow holds the tick until the save is over", "[sync][autosave]")
     writer.polls_to_finish = 5;
     REQUIRE(c.on_save_now(10, save_cmd(p), true, 1).has_value());
     REQUIRE(c.on_save_now(10, save_cmd(p), true, 2).has_value());  // still ok: same on all peers
-    CHECK(writer.abandoned == std::vector<std::uint64_t>{2});
+    CHECK(writer.released.empty());  // token 2 waits for the running save to end
+    CHECK(c.game_saves_held() == 1);
     const auto ev = events_of(c);
     REQUIRE(ev.size() == 1);
     CHECK(ev[0].reason == SkipReason::Busy);
     c.poll(0);
     CHECK(writer.began.size() == 1);
     CHECK(writer.began[0].local_token == 1);
+    for (int i = 1; i < 10 && c.holds_tick(); ++i) {
+      c.poll(i);
+    }
+    CHECK_FALSE(c.holds_tick());
+    CHECK(writer.released == std::vector<std::uint64_t>{1, 2});
   }
   SECTION("cancel drops a pending or running save") {
     writer.polls_to_finish = 5;
     REQUIRE(c.on_save_now(10, save_cmd(p), true, 3).has_value());
     c.cancel();  // before the first poll: still waiting to start
     CHECK_FALSE(c.holds_tick());
-    CHECK(writer.abandoned == std::vector<std::uint64_t>{3});
+    // A native save must not start while the world is being saved or reloaded: the game's
+    // command is kept and goes out later, through service().
+    CHECK(writer.released.empty());
+    CHECK(c.game_saves_held() == 1);
     CHECK(events_of(c).at(0).reason == SkipReason::Cancelled);
+    c.service(100);
+    CHECK(writer.released.empty());
+    c.service(100 + AutosaveConfig{}.hold_for_order_ms);
+    CHECK(writer.released == std::vector<std::uint64_t>{3});
+    CHECK(c.game_saves_held() == 0);
 
     REQUIRE(c.on_save_now(11, save_cmd(p), false, 0).has_value());
     c.poll(0);
@@ -296,11 +313,111 @@ TEST_CASE("the verdict on a SaveNow depends only on the bundle", "[sync][autosav
   auto bad = save_cmd(p);
   bad.cmd_data = {9, 9, 9};
   CHECK_FALSE(c.on_save_now(5, bad, true, 4).has_value());
-  CHECK(writer.abandoned == std::vector<std::uint64_t>{4});
+  CHECK(writer.released == std::vector<std::uint64_t>{4});
   CHECK_FALSE(c.holds_tick());
   // not from the host
   CHECK_FALSE(c.on_save_now(5, save_cmd(p, 3), false, 0).has_value());
   CHECK_FALSE(c.holds_tick());
+}
+
+TEST_CASE("the game's own command is released, never dropped (D-103)", "[sync][autosave]") {
+  FakeWriter writer;
+  AutosaveController c(writer, AutosaveConfig{.hold_for_order_ms = 1000, .order_timeout_ms = 5000});
+
+  SECTION("host, nothing to order: the command runs at once") {
+    c.game_save_unused(10, 5, false);
+    CHECK(writer.released == std::vector<std::uint64_t>{5});
+  }
+  SECTION("client: the command waits for the host's order, then runs after that save") {
+    c.note_bundle(bundle(1, false));
+    c.game_save_unused(10, 6, true);
+    c.service(500);
+    CHECK(writer.released.empty());
+    const SaveNowPayload p{.slot = 1, .is_auto = true, .save_seq = 1};
+    REQUIRE(c.on_save_now(3, save_cmd(p), false, 0).has_value());
+    c.poll(600);
+    CHECK_FALSE(c.holds_tick());
+    CHECK(writer.released == std::vector<std::uint64_t>{6});
+  }
+  SECTION("client: no order within hold_for_order_ms, the command runs anyway") {
+    c.game_save_unused(10, 6, true);
+    c.service(1009);
+    CHECK(writer.released.empty());
+    c.service(1010);
+    CHECK(writer.released == std::vector<std::uint64_t>{6});
+    CHECK(c.game_saves_held() == 0);
+  }
+  SECTION("a lost order does not block planning or leak the command") {
+    c.note_bundle(bundle(1, false));
+    const auto d = c.plan_order(100, true);
+    REQUIRE(d.submit);
+    c.order_submitted(100, d.payload, 8);
+    c.service(4000);
+    CHECK(c.order_in_flight());
+    CHECK(writer.released.empty());
+    c.service(5100);
+    CHECK_FALSE(c.order_in_flight());
+    CHECK(c.game_saves_held() == 1);  // goes out after hold_for_order_ms
+    c.service(6100);
+    CHECK(writer.released == std::vector<std::uint64_t>{8});
+  }
+  SECTION("a command noted while an order is pending runs after that save") {
+    c.note_bundle(bundle(1, false));
+    const auto d = c.plan_order(100, true);
+    REQUIRE(d.submit);
+    c.order_submitted(100, d.payload, 8);
+    c.game_save_unused(150, 9, false);  // e.g. Busy
+    CHECK(writer.released.empty());
+    c.note_bundle(bundle(3, false));
+    REQUIRE(c.on_save_now(3, save_cmd(d.payload), true, 0).has_value());  // token from the order
+    c.poll(200);
+    CHECK_FALSE(c.holds_tick());
+    CHECK(writer.released == std::vector<std::uint64_t>{8, 9});
+  }
+}
+
+TEST_CASE("the host orders saves from its own timer once the game has gone silent",
+          "[sync][autosave]") {
+  FakeWriter writer;
+  AutosaveController c(writer, AutosaveConfig{.min_gap_ms = 1000, .own_timer_ms = 3000});
+  c.note_bundle(bundle(1, false));
+
+  SECTION("never before the game has asked once") {
+    CHECK_FALSE(c.due_timer_order(100'000).has_value());
+  }
+  SECTION("not while the game keeps asking") {
+    c.note_request(1000);
+    CHECK_FALSE(c.due_timer_order(3999).has_value());
+    const auto due = c.due_timer_order(4000);
+    REQUIRE(due.has_value());
+    CHECK(due->submit);
+    CHECK(due->payload.is_auto);
+    CHECK(c.timer_orders() == 1);
+  }
+  SECTION("one attempt per period, also when nothing changed") {
+    c.note_request(0);
+    c.note_bundle(bundle(2, true));  // no: activity is already counted from bundle 1
+    const auto first = c.due_timer_order(3000);
+    REQUIRE(first.has_value());
+    c.order_submitted(3000, first->payload, 0);
+    CHECK_FALSE(c.due_timer_order(3500).has_value());  // an order is in flight
+    const SaveNowPayload p = first->payload;
+    REQUIRE(c.on_save_now(5, save_cmd(p), true, 0).has_value());
+    c.poll(3600);
+    CHECK_FALSE(c.holds_tick());
+    CHECK_FALSE(c.due_timer_order(5999).has_value());
+    CHECK(c.due_timer_order(6000).has_value() == false);  // nothing changed since the save...
+    c.note_bundle(bundle(6, false));                      // ...now something did
+    CHECK_FALSE(c.due_timer_order(8999).has_value());     // rate limited to one per period
+    CHECK(c.due_timer_order(9000).has_value());
+    CHECK(c.timer_orders() == 2);
+  }
+  SECTION("off by default") {
+    AutosaveController off(writer);
+    off.note_bundle(bundle(1, false));
+    off.note_request(0);
+    CHECK_FALSE(off.due_timer_order(1'000'000).has_value());
+  }
 }
 
 // ---- the gate ------------------------------------------------------------------------------
@@ -575,8 +692,11 @@ TEST_CASE("host's autosave saves the same world at the same tick on both peers",
   CHECK(cj.local_token == 0);
   // The world was identical when the two writers started (same tick, same commands).
   CHECK(rig.h.writer.snapshots == rig.c.writer.snapshots);
-  // The client's own request was finished without a file (the game's command is rejected).
-  CHECK(rig.c.rejected_tokens() == std::vector<std::uint64_t>{600});
+  // The game's own commands are never dropped (D-103): both run once the synchronised save is over.
+  CHECK(rig.h.writer.released == std::vector<std::uint64_t>{500});
+  CHECK(rig.c.writer.released == std::vector<std::uint64_t>{600});
+  CHECK(rig.h.rejected_tokens().empty());
+  CHECK(rig.c.rejected_tokens().empty());
   // Both games' requests were counted, whatever the host decided.
   CHECK(rig.h.autosave.requests() == 1);
   CHECK(rig.c.autosave.requests() == 1);
@@ -657,10 +777,11 @@ TEST_CASE("autosave requests while nothing changes are skipped, slots alternate"
   CHECK(rig.c.writer.began.size() == 2);
 
   rig.run(100);                                        // still paused: nothing happens
-  CHECK(rig.h.game_autosave(3) == Verdict::Suppress);  // skipped: the command is finished
+  CHECK(rig.h.game_autosave(3) == Verdict::Suppress);  // skipped: the game's command runs instead
   rig.run(100);
   CHECK(rig.h.writer.began.size() == 2);
-  CHECK(rig.h.rejected_tokens() == std::vector<std::uint64_t>{3});
+  CHECK(rig.h.rejected_tokens().empty());
+  CHECK(rig.h.writer.released == std::vector<std::uint64_t>{1, 2, 3});
   CHECK(rig.h.autosave_events().back().reason == SkipReason::NoChanges);
   CHECK(rig.h.driver->state() == SyncState::Running);
 }
@@ -677,4 +798,58 @@ TEST_CASE("a resync cancels a save in progress", "[sync][autosave][driver]") {
       ClientEvent{ClientResyncCompleted{.new_world_session_nonce = 99, .new_start_tick = 5}});
   CHECK_FALSE(rig.c.autosave.holds_tick());
   CHECK(rig.c.writer.cancels == 1);
+}
+
+TEST_CASE("the host's own timer saves when the game stops asking", "[sync][autosave][driver]") {
+  Rig rig(AutosaveConfig{.min_gap_ms = 0, .own_timer_ms = 1000});
+  rig.run(100);
+  CHECK(rig.h.game_autosave(1) == Verdict::Suppress);
+  rig.run(100);
+  REQUIRE(rig.h.writer.began.size() == 1);
+  REQUIRE(rig.c.writer.began.size() == 1);
+  CHECK(rig.h.writer.released == std::vector<std::uint64_t>{1});
+
+  // The game orders nothing more. After own_timer_ms the host orders a save itself.
+  rig.run(400);
+  REQUIRE(rig.h.writer.began.size() >= 2);
+  REQUIRE(rig.c.writer.began.size() == rig.h.writer.began.size());
+  CHECK(rig.h.writer.began[1].what.slot == 2);
+  CHECK(rig.h.writer.began[1].what == rig.c.writer.began[1].what);
+  CHECK(rig.h.writer.began[1].local_token == 0);  // no game command behind it
+  CHECK(rig.h.autosave.timer_orders() >= 1);
+  CHECK(rig.c.autosave.timer_orders() == 0);  // clients never order
+  CHECK(rig.h.driver->state() == SyncState::Running);
+  CHECK(rig.c.driver->state() == SyncState::Running);
+}
+
+TEST_CASE("a client's game command waits for the host's order and then runs",
+          "[sync][autosave][driver]") {
+  Rig rig(AutosaveConfig{.min_gap_ms = 0, .hold_for_order_ms = 500});
+  rig.run(100);
+  CHECK(rig.c.game_autosave(600) == Verdict::Suppress);
+  rig.run(20);
+  CHECK(rig.c.writer.released.empty());  // not at once: the host may still order
+  CHECK(rig.c.rejected_tokens().empty());
+  rig.run(100);  // the host never ordered: after hold_for_order_ms it runs anyway
+  CHECK(rig.c.writer.released == std::vector<std::uint64_t>{600});
+  CHECK(rig.c.rejected_tokens().empty());
+}
+
+TEST_CASE("a resync keeps the game's command until the session runs again",
+          "[sync][autosave][driver]") {
+  Rig rig(AutosaveConfig{.min_gap_ms = 0, .hold_for_order_ms = 10000});
+  rig.c.writer.polls_to_finish = 100000;
+  rig.run(100);
+  CHECK(rig.h.game_autosave(1) == Verdict::Suppress);
+  CHECK(rig.c.game_autosave(4) == Verdict::Suppress);
+  rig.run(200);
+  REQUIRE(rig.c.autosave.holds_tick());
+  CHECK(rig.c.writer.released.empty());
+
+  rig.c.driver->observe(
+      ClientEvent{ClientResyncCompleted{.new_world_session_nonce = 99, .new_start_tick = 5}});
+  CHECK_FALSE(rig.c.autosave.holds_tick());
+  CHECK(rig.c.writer.released.empty());  // no native save while the world is being replaced
+  CHECK(rig.c.autosave.game_saves_held() == 1);
+  CHECK(rig.c.rejected_tokens().empty());
 }

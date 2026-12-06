@@ -2,7 +2,7 @@
   "id": "B_autosave",
   "group": "C",
   "instances": 2,
-  "title": "Autozapis zsynchronizowany P1 w sesji 2 instancji na jednym PC (PR 45, D-84, D-93)",
+  "title": "Autozapis zsynchronizowany P1 w sesji 2 instancji na jednym PC (PR 45, D-84, D-93, D-103)",
   "description": "Kryteria 1-7 z docs/testing/autosave_p1.md. Autozapis wyzwala sama gra (opcja gracza), więc w grze musi być ustawiony autozapis co 1 minutę; sesja trwa ok. 7 minut, żeby zdążyły 2-3 zapisy. Dwie instancje jednego PC dzielą folder zapisów: każda ma własny autosave_tag (pliki mf3_autosave_slot1_N.sav i mf3_autosave_slot2_N.sav), inaczej piszą te same pliki i gra zawodzi przy zapisie (wynik 2026-12-05). Pliki gracza autosave_* są przed startem kopiowane i po teście przywracane (protectSaves).",
   "needs": [
     "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45 i D-93)",
@@ -163,8 +163,34 @@
       "file": "bridge.log",
       "pattern": "sync: autosave saved .*slot=2 ",
       "slot": 1,
-      "level": "warn",
-      "title": "kryt. 3: kolejny autozapis idzie do slotu 2"
+      "title": "kryt. 3: kolejny autozapis idzie do slotu 2",
+      "note": "D-103: failed on 90f268b (the game stopped ordering after the first save)"
+    },
+    {
+      "id": "A.three",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved ",
+      "slot": "all",
+      "min": 3,
+      "title": "kryt. 3a: at least three synchronised autosaves on each peer (slot 1, slot 2, slot 1)",
+      "note": "D-103: the session lasts 7 min at a 1 min interval, so 3 or more saves are expected on both peers"
+    },
+    {
+      "id": "A.released",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave status: .*game_saves_released=([1-9]|[1-9]\\d+) ",
+      "slot": 1,
+      "title": "kryt. 3b: the host released the game's own GameSave command after a synchronised save (D-103)"
+    },
+    {
+      "id": "A.not_dropped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave status: .*deferred_discarded=[1-9]",
+      "max": 0,
+      "title": "kryt. 3b: the game's own command is no longer discarded (D-103)"
     },
     {
       "id": "A.requests",
@@ -250,7 +276,8 @@
     }
   ],
   "manual": [
-    "Kryt. 3: gra po zapisie nie wisi, UI zapisu wraca do normy (G.process łapie tylko zawieszenie całej gry); najważniejsze ryzyko to porzucona komenda GameSave hosta (A.requests, A.silent sprawdzają, czy gra zamawia dalej).",
+    "Kryt. 3: gra po zapisie nie wisi, UI zapisu wraca do normy (G.process łapie tylko zawieszenie całej gry); the autosave indicator must disappear after each save in both games (D-103: the game's own command is released after every synchronised save; A.requests, A.silent, A.three and A.released check that the game keeps ordering).",
+    "D-103: after each synchronised save the game also writes its own autosave_* file (second save in the same held tick). Note the visible freeze per cycle and whether a crash or DESYNC follows a save.",
     "Kryt. 7: zapis ręczny gracza i szybki zapis działają lokalnie (passed_local rośnie, plik gracza powstaje).",
     "Awaria ok. 3,5 min po zapisie z 2026-12-05 (json::type_error): jeśli się powtórzy mimo osobnych plików, zachować minidumpy (G.crashdump) i dołączyć do wyniku.",
     "Bez krokowania pod tick 'ten sam tick' znaczy ten sam tick sieci, nie ten sam updateCount (docs/testing/autosave_p1.md)."

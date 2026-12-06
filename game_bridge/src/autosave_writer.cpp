@@ -40,10 +40,8 @@ SaveChannelAutosaveWriter::SaveChannelAutosaveWriter(IGameSaveDriver& driver, De
 bool SaveChannelAutosaveWriter::replay_idle() const { return !replay_idle_ || replay_idle_(); }
 
 mf3::core::Result<void> SaveChannelAutosaveWriter::begin(const mf3::sync::AutosaveJob& job) {
-  // The game's own autosave is replaced by ours, on every outcome of this call.
-  if (job.local_token != 0) {
-    store_.discard(job.local_token);
-  }
+  // job.local_token (the game's own held command) stays in the store: the controller releases it
+  // once the save is over (D-103).
   if (active_) {
     driver_.cancel_save(*active_);
     active_.reset();
@@ -124,10 +122,11 @@ void SaveChannelAutosaveWriter::cancel() noexcept {
   }
 }
 
-void SaveChannelAutosaveWriter::abandon(std::uint64_t local_token) noexcept {
-  // Skipped: the game's own request ends without a file (same as a rejected command).
+void SaveChannelAutosaveWriter::release_game_save(std::uint64_t local_token) noexcept {
+  // The game's own GameSave command runs, so its "saving" state completes (D-103). The game
+  // writes its own autosave file as well; releasing is what lets the game order the next one.
   if (local_token != 0) {
-    store_.discard(local_token);
+    store_.release(local_token);
   }
 }
 

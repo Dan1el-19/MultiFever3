@@ -198,7 +198,7 @@ TEST_CASE("a file that lags behind the callback is waited for, up to the timeout
   CHECK(writer.poll() == SaveProgress::Done);
 }
 
-TEST_CASE("the writer saves through the driver and drops the game's own command",
+TEST_CASE("the writer saves through the driver and leaves the game's own command alone",
           "[autosave][writer]") {
   Rig rig;
   FakeCall call(13, 0);
@@ -206,8 +206,8 @@ TEST_CASE("the writer saves through the driver and drops the game's own command"
   REQUIRE(rig.store.pending() == 1);
 
   REQUIRE(rig.writer.begin(job(2, token)).has_value());
-  CHECK(rig.store.pending() == 0);
-  CHECK(rig.original.calls.empty());  // discarded, not released
+  CHECK(rig.store.pending() == 1);  // still held: the controller releases it after the save
+  CHECK(rig.original.calls.empty());
   REQUIRE(rig.driver.started.size() == 1);
   CHECK(rig.driver.started[0].save_name == "mf3_autosave_2");
   CHECK((rig.driver.started[0].transfer_id & SaveChannelAutosaveWriter::kTransferIdBit) != 0);
@@ -229,7 +229,8 @@ TEST_CASE("a failing or vanished save is Failed", "[autosave][writer]") {
   CHECK(rig.writer.poll() == SaveProgress::Failed);
 }
 
-TEST_CASE("a busy channel fails begin() and still consumes the token", "[autosave][writer]") {
+TEST_CASE("a busy channel fails begin() and keeps the token for the controller",
+          "[autosave][writer]") {
   Rig rig;
   FakeCall call(13, 0);
   const std::uint64_t token = rig.defer(call);
@@ -237,10 +238,10 @@ TEST_CASE("a busy channel fails begin() and still consumes the token", "[autosav
   const auto r = rig.writer.begin(job(1, token));
   REQUIRE_FALSE(r.has_value());
   CHECK(r.error() == Errc::OutOfOrder);
-  CHECK(rig.store.pending() == 0);
+  CHECK(rig.store.pending() == 1);
 }
 
-TEST_CASE("cancel and abandon", "[autosave][writer]") {
+TEST_CASE("cancel and release_game_save", "[autosave][writer]") {
   Rig rig;
   REQUIRE(rig.writer.begin(job(1, 0)).has_value());
   const std::uint64_t id = rig.driver.started[0].transfer_id;
@@ -257,9 +258,13 @@ TEST_CASE("cancel and abandon", "[autosave][writer]") {
 
   FakeCall call(13, 0);
   const std::uint64_t token = rig.defer(call);
-  rig.writer.abandon(token);
+  rig.writer.release_game_save(token);
+  // Released, not discarded: the game's original Add ran, so its autosave state completes.
   CHECK(rig.store.pending() == 0);
-  rig.writer.abandon(0);  // no-op
+  CHECK(rig.original.calls.size() == 1);
+  CHECK(rig.store.stats().discarded == 0);
+  rig.writer.release_game_save(0);  // no-op
+  CHECK(rig.original.calls.size() == 1);
 }
 
 TEST_CASE("replay_idle follows the callback, and is true without one", "[autosave][writer]") {

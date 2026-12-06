@@ -399,6 +399,8 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     options.autosave_save_dir = active_save_dir();
     options.autosave_config.min_gap_ms =
         static_cast<mf3::sync::TimeMs>(config.autosave_interval_min) * 60'000 / 2;
+    // The host orders saves itself once the game has been silent for 1.5 intervals (D-103).
+    options.autosave_config.own_timer_ms = options.autosave_config.min_gap_ms * 3;
     if (config.resync_provider) {
       options.save_provider = active_save_provider();
       options.resync_sha256 = active_resync_sha256();
