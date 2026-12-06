@@ -38,28 +38,93 @@ function M.new(opts)
     end
   end
 
+  local tf3_enums = {
+    BaseEdgeType = { "NORMAL", "BRIDGE", "TUNNEL" },
+    RoadType = { "STREET", "TRACK" },
+    EdgeObjectType = { "STOP_LEFT", "STOP_RIGHT", "SIGNAL" },
+    PrecedencePreference = { "YES", "NO", "AUTO" },
+  }
+  api.type.enum = api.type.enum or {}
+  for ename, names in pairs(tf3_enums) do
+    api.type.enum[ename] = api.type.enum[ename] or {}
+    for _, n in ipairs(names) do
+      local v = { __enum = ename, name = n }
+      api.type.enum[ename][n] = v
+      api.enum_values[v] = n
+    end
+  end
+
+  local strict_allowed = {
+    ProposalNodeComp = { position = true },
+    ProposalEdgeComp = {
+      node0 = true, node1 = true, tangent0 = true, tangent1 = true,
+      type = true, typeIndex = true, roadType = true, roadTemplate = true,
+      roadStyle = true, roadDevelopmentLocked = true, objects = true,
+    },
+    ProposalSegment = {
+      entity = true, type = true, comp = true, streetEdge = true,
+      playerOwned = true, emissionEmitter = true,
+    },
+    BaseEdgeStreet = { precedenceNode0 = true, precedenceNode1 = true },
+    PlayerOwned = { player = true },
+  }
+
   local function copy_table(src)
-    if type(src) ~= "table" then return src end
+    if type(src) ~= "table" or src.__enum ~= nil then return src end
     local out = {}
     for k, v in pairs(src) do out[k] = copy_table(v) end
     return out
   end
 
-  local function make_copy_on_read_proxy(state, cor_field, sub_struct_name)
-    if sub_struct_name ~= nil then
-      state[cor_field] = { __struct = sub_struct_name }
+  local function make_strict_struct(struct_name, initial)
+    local state = initial or { __struct = struct_name }
+    if not opts.strict_tf3_userdata then
+      return state
+    end
+    local allowed = strict_allowed[struct_name]
+    local proxy = {}
+    setmetatable(proxy, {
+      __index = function(_, k)
+        return state[k]
+      end,
+      __newindex = function(_, k, v)
+        if allowed and not allowed[k] then
+          error("strict TF3 userdata: invalid field " .. tostring(struct_name) .. "." .. tostring(k), 2)
+        end
+        state[k] = v
+      end,
+      __pairs = function()
+        return pairs(state)
+      end,
+    })
+    return proxy
+  end
+
+  local function make_copy_on_read_proxy(state, cor_fields)
+    local cor_set = {}
+    for k, sub in pairs(cor_fields) do
+      cor_set[k] = true
+      if type(sub) == "string" then
+        state[k] = make_strict_struct(sub, { __struct = sub })
+      end
     end
     local proxy = {}
     setmetatable(proxy, {
       __index = function(_, k)
         local v = state[k]
-        if k == cor_field and type(v) == "table" then
+        if cor_set[k] and type(v) == "table" and not opts.strict_tf3_userdata then
           return copy_table(v)
         end
         return v
       end,
       __newindex = function(_, k, v)
-        if k == cor_field and type(v) == "table" then
+        if opts.strict_tf3_userdata then
+          local allowed = strict_allowed[state.__struct]
+          if allowed and not allowed[k] then
+            error("strict TF3 userdata: invalid field " .. tostring(state.__struct) .. "." .. tostring(k), 2)
+          end
+        end
+        if cor_set[k] and type(v) == "table" and not opts.strict_tf3_userdata then
           state[k] = copy_table(v)
         else
           state[k] = v
@@ -85,16 +150,30 @@ function M.new(opts)
           return obj
         end
       elseif name == "SimpleProposal" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "streetProposal", nil) end
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, { streetProposal = false }) end
       elseif name == "ProposalNode" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalNodeComp") end
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, { comp = "ProposalNodeComp" }) end
       elseif name == "ProposalSegment" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalEdgeComp") end
+        ctor.new = function()
+          return make_copy_on_read_proxy({ __struct = name }, {
+            comp = "ProposalEdgeComp",
+            streetEdge = "BaseEdgeStreet",
+            playerOwned = false,
+          })
+        end
+      elseif strict_allowed[name] then
+        ctor.new = function() return make_strict_struct(name) end
       else
         ctor.new = function() return { __struct = name } end
       end
     end
   end
+  api.type.BaseEdgeStreet = {
+    new = function() return make_strict_struct("BaseEdgeStreet") end,
+  }
+  api.type.PlayerOwned = {
+    new = function() return make_strict_struct("PlayerOwned") end,
+  }
   api.type.Vec4f = {
     new = function(x, y, z, w) return { __struct = "Vec4f", x = x, y = y, z = z, w = w } end,
   }

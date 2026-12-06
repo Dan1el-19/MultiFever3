@@ -1,6 +1,6 @@
 # CMD_CODEC: kodek komend `api.cmd` (`mod/mf3_codec/`)
 
-Status: kod i testy gotowe (`lua5.2 tests/lua/run.lua`), **nie sprawdzone w grze**. Wszystko oznaczone **[DO WERYFIKACJI]** to założenie z tealdef lub z analizy statycznej, którego żadna uruchomiona instancja gry jeszcze nie potwierdziła. Pola, indeksy i offsety typów komend: `docs/re_notes/command_layer_40444.md` (§3; plik wchodzi z PR #7, do czasu jego merge nie ma go na `main`). Stan formatu: `CODEC_VERSION = 2`.
+Status: kod i testy gotowe (`lua5.2 tests/lua/run.lua`), **nie sprawdzone w grze**. Wszystko oznaczone **[DO WERYFIKACJI]** to założenie z tealdef lub z analizy statycznej, którego żadna uruchomiona instancja gry jeszcze nie potwierdziła. Pola, indeksy i offsety typów komend: `docs/re_notes/command_layer_40444.md` (§3; plik wchodzi z PR #7, do czasu jego merge nie ma go na `main`). Stan formatu: `CODEC_VERSION = 3`.
 
 ## 1. Rola
 
@@ -43,7 +43,7 @@ Limity i ochrona dekodera (każda naruszona = błąd, nigdy wyjątek ani duża a
 ## 3. Wersjonowanie schematu
 
 - `CODEC_VERSION` (bajt 0 ładunku): zmiana = nowy format; dekoder odrzuca inną wersję.
-- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **1302974454**. Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
+- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **2165774052**. Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
 - Zmiana kolejności nazw enuma lub pól łamie format bez zmiany `type_id`, dlatego odcisk obejmuje wszystko, nie tylko listę typów.
 
 ## 4. Klasyfikacja komend
@@ -118,7 +118,7 @@ Komendy `plausible` i `script` są zakodowane na podstawie tealdef i rejestru Lu
 | 49 | VehicleSetModifiers | skrypt/edytor | tak | entity:entity, modifiers:struct(TransportVehicleModifiers) |
 | 50 | VehicleSetStoppedByUser | hipoteza UI | tak | vehicleEntity:entity, userStopped:bool |
 | 51 | VehicleTryToDepart | hipoteza UI | tak | vehicleEntity:entity |
-| 52 | WorldBuildProposal | W grze | tak | proposal:struct(SimpleProposal), context:opt<struct(BuildContext)>, withCostRep:bool, ignoreErrors:bool — normalizacja `Proposal` i `SimpleProposal` w `proposal.lua` **[DO WERYFIKACJI]** |
+| 52 | WorldBuildProposal | W grze | tak | proposal:struct(SimpleProposal), context:opt<struct(BuildContext)>, ignoreErrors:bool, playerInitiated:bool — normalization of `Proposal` and `SimpleProposal` in `proposal.lua` against TF3 build 40444 `api/tealdef` and v8 probe logs (`D-101`) |
 | 53 | WorldChangeWind | skrypt/edytor | tak | emissionGridEntity:entity, wind:struct(Vec2f) |
 | 54 | WorldReplaceTerrain | skrypt/edytor | nie | GameMap + BaseConfig.Terrain (edytor map) |
 | 55 | WorldSetBulldozable | skrypt/edytor | tak | entity:entity, bulldozable:bool |
@@ -159,8 +159,8 @@ Konstruktor: `api.type.<ścieżka>`. `new(pola po kolei)` = fabryka z argumentam
 | ProposalConstruction | `api.type.SimpleProposal.ConstructionEntity` | new() + przypisania | [DO WERYFIKACJI] | fileName:str, params:any, transf:list<num>, playerEntity:entity, name:str, setAsHeadquarterHack:bool |
 | ProposalNodeComp | `api.type.BaseNode` | new() + przypisania | [DO WERYFIKACJI] | position:struct(Vec3f), doubleSlipSwitch:bool, trafficLightPreference:int |
 | ProposalNode | `api.type.NodeAndEntity` | new() + przypisania | [DO WERYFIKACJI] | entity:entity, comp:struct(ProposalNodeComp) |
-| ProposalEdgeComp | `api.type.BaseEdge` | new() + przypisania | [DO WERYFIKACJI] | node0:entity, node1:entity, tangent0:struct(Vec3f), tangent1:struct(Vec3f), type:int, typeIndex:int, hasBus:bool, tramTrackType:int, catenary:bool, trackType:int, streetType:int, bridgeType:int, tunnelType:int, playerOwned:entity, objects:list<struct(EdgeObjectRef)> |
-| ProposalSegment | `api.type.SegmentAndEntity` | new() + przypisania | [DO WERYFIKACJI] | entity:entity, comp:struct(ProposalEdgeComp) |
+| ProposalEdgeComp | `api.type.BaseEdge` | new() + assign | TF3 40444 `api/tealdef` + probe | node0:entity, node1:entity, tangent0:struct(Vec3f), tangent1:struct(Vec3f), type:int, typeIndex:int, roadType:int, roadTemplate:str, roadStyle:str, roadDevelopmentLocked:bool, objects:list<struct(EdgeObjectRef)> |
+| ProposalSegment | `api.type.SegmentAndEntity` | new() + assign | TF3 40444 `api/tealdef` + probe | entity:entity, type:int, comp:struct(ProposalEdgeComp), precedenceNode0:int, precedenceNode1:int, playerOwned:entity |
 | ProposalEdgeObject | `api.type.SimpleStreetProposal.EdgeObject` | new() + przypisania | [DO WERYFIKACJI] | edgeEntity:entity, name:str, param:num, left:bool, playerEntity:entity, model:str |
 | SimpleStreetProposal | `api.type.SimpleStreetProposal` | new() + przypisania + writeback | [DO WERYFIKACJI] | nodesToAdd:list<struct(ProposalNode)>, edgesToAdd:list<struct(ProposalSegment)>, nodesToRemove:list<entity>, edgesToRemove:list<entity>, edgeObjectsToAdd:list<struct(ProposalEdgeObject)>, edgeObjectsToRemove:list<entity>, nodeConfigsToAdd:list<any>, nodeConfigsToRemove:list<entity>, new2oldSegments:list<struct(IdMapEntry)>, old2newSegments:list<struct(IdMapEntry)>, new2oldNodes:list<struct(IdMapEntry)>, old2newNodes:list<struct(IdMapEntry)>, frozenNodes:list<int> |
 | SimpleProposal | `api.type.SimpleProposal` | new() + przypisania | [DO WERYFIKACJI] | constructionsToAdd:list<struct(ProposalConstruction)>, constructionsToRemove:list<entity>, old2new:list<struct(EntityPair)>, old2newByRank:list<struct(EntityPair)>, streetProposal:opt<struct(SimpleStreetProposal)> |

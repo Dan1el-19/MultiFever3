@@ -306,7 +306,7 @@ TEST_CASE("WorldLifecycleMonitor handles timeouts, hitch clamping, save grace, a
 
 TEST_CASE("strict encoder with stage_match: thread refuses a cross-thread stage, latest takes it",
           "[ports][encoder][stage]") {
-  const mf3::core::Bytes build_payload{0x02, 0x34, 0x00, 0x01};  // codec v2, type 52
+  const mf3::core::Bytes build_payload{0x03, 0x34, 0x00, 0x01};  // codec v3, type 52
   for (const auto mode : {StageMatch::Thread, StageMatch::Latest}) {
     CAPTURE(static_cast<int>(mode));
     FakeOriginal original;

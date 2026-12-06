@@ -345,12 +345,57 @@ local function extract_node(n)
   }
 end
 
+local BASE_EDGE_TYPES = { path = "BaseEdgeType", names = { "NORMAL", "BRIDGE", "TUNNEL" } }
+local ROAD_TYPES = { path = "RoadType", names = { "STREET", "TRACK" } }
+local PRECEDENCE_PREFS = { path = "PrecedencePreference", names = { "YES", "NO", "AUTO" } }
+local EDGE_OBJECT_TYPES = { path = "EdgeObjectType", names = { "STOP_LEFT", "STOP_RIGHT", "SIGNAL" } }
+
+local function resolve_enum_holder(api, path)
+  if api == nil or api.type == nil then return nil end
+  local enum_tbl = safe_get(api.type, "enum")
+  if enum_tbl ~= nil then
+    local h = safe_get(enum_tbl, path)
+    if h ~= nil then return h end
+  end
+  return safe_get(api.type, path)
+end
+
+local function extract_enum_or_int(val, def, api, default_val)
+  if val == nil then return default_val end
+  if is_int(val) then return val end
+  if type(val) == "string" then
+    for i = 1, #def.names do
+      if def.names[i] == val then return i - 1 end
+    end
+  end
+  local holder = resolve_enum_holder(api, def.path)
+  if holder ~= nil then
+    for i = 1, #def.names do
+      if val == safe_get(holder, def.names[i]) then return i - 1 end
+    end
+  end
+  return nil, "invalid " .. def.path .. " (type=" .. type(val) .. ")"
+end
+
+local function build_enum_or_int(api, def, idx)
+  local name = def.names[idx + 1]
+  if name ~= nil then
+    local holder = resolve_enum_holder(api, def.path)
+    if holder ~= nil then
+      local v = safe_get(holder, name)
+      if v ~= nil then return v end
+    end
+  end
+  return idx
+end
+
 local function extract_objects_list(raw_objs, ctx)
   if raw_objs == nil then return {} end
   local n = list_len(raw_objs, ctx)
   if n > M.LIMITS.max_objects_per_segment then
     return nil, "za dużo obiektów na segmencie (" .. n .. ")"
   end
+  local api = ctx and ctx.api or nil
   local out = {}
   for i = 1, n do
     local item = list_at(raw_objs, i, ctx)
@@ -363,64 +408,112 @@ local function extract_objects_list(raw_objs, ctx)
       ent = safe_get(item, 1)
       side = safe_get(item, 2)
     end
-    if not is_int(ent) or not is_int(side) then
-      return nil, "EdgeObjectRef wymaga całkowitych entity i side"
+    local side_val, serr = extract_enum_or_int(side, EDGE_OBJECT_TYPES, api, nil)
+    if not is_int(ent) or side_val == nil then
+      return nil, serr or "EdgeObjectRef wymaga całkowitych entity i side"
     end
-    out[i] = { entity = ent, side = side }
+    out[i] = { entity = ent, side = side_val }
   end
   return out
 end
 
 local function extract_segment(s, ctx)
+  local api = ctx and ctx.api or nil
   local ent = safe_get(s, "entity")
   if ent == nil then ent = -1 end
   if not is_int(ent) then return nil, "entity segmentu musi być całkowite" end
-  local c = safe_get(s, "comp") or s
-  local node0 = safe_get(c, "node0") or 0
-  local node1 = safe_get(c, "node1") or 0
+  local c = safe_get(s, "comp")
+  local seg_type = -1
+  if c ~= nil then
+    local raw_st = safe_get(s, "type")
+    if raw_st ~= nil then
+      if not is_int(raw_st) then return nil, "SegmentAndEntity.type must be integer" end
+      seg_type = raw_st
+    end
+  end
+  local bc = c or s
+  local node0 = safe_get(bc, "node0") or 0
+  local node1 = safe_get(bc, "node1") or 0
   if not is_int(node0) or not is_int(node1) then return nil, "node0/node1 muszą być całkowite" end
-  local t0, err0 = extract_vec3(safe_get(c, "tangent0"))
+  local t0, err0 = extract_vec3(safe_get(bc, "tangent0"))
   if not t0 then return nil, err0 end
-  local t1, err1 = extract_vec3(safe_get(c, "tangent1"))
+  local t1, err1 = extract_vec3(safe_get(bc, "tangent1"))
   if not t1 then return nil, err1 end
-  local function int_or(k, def)
-    local v = safe_get(c, k)
-    if v == nil then return def end
-    if not is_int(v) then return nil end
-    return v
+
+  local edge_type, et_err = extract_enum_or_int(safe_get(bc, "type"), BASE_EDGE_TYPES, api, 0)
+  if edge_type == nil then return nil, "BaseEdge.type: " .. et_err end
+  local type_index = safe_get(bc, "typeIndex")
+  if type_index == nil then
+    type_index = -1
+  elseif not is_int(type_index) then
+    return nil, "BaseEdge.typeIndex must be integer"
   end
-  local ty = int_or("type", 0)
-  local tyi = int_or("typeIndex", 0)
-  local ttt = int_or("tramTrackType", 0)
-  local trk = int_or("trackType", -1)
-  local strk = int_or("streetType", -1)
-  local brg = int_or("bridgeType", -1)
-  local tun = int_or("tunnelType", -1)
-  local po = int_or("playerOwned", -1)
-  if not (ty and tyi and ttt and trk and strk and brg and tun and po) then
-    return nil, "całkowite pola BaseEdge mają nieprawidłowy typ"
+  local road_type, rt_err = extract_enum_or_int(safe_get(bc, "roadType"), ROAD_TYPES, api, -1)
+  if road_type == nil then return nil, "BaseEdge.roadType: " .. rt_err end
+  local road_template = safe_get(bc, "roadTemplate")
+  if road_template == nil then
+    road_template = ""
+  elseif type(road_template) ~= "string" then
+    return nil, "BaseEdge.roadTemplate must be string"
   end
-  local objs, oerr = extract_objects_list(safe_get(c, "objects"), ctx)
+  local road_style = safe_get(bc, "roadStyle")
+  if road_style == nil then
+    road_style = ""
+  elseif type(road_style) ~= "string" then
+    return nil, "BaseEdge.roadStyle must be string"
+  end
+  local road_locked = safe_get(bc, "roadDevelopmentLocked") == true
+
+  local objs, oerr = extract_objects_list(safe_get(bc, "objects"), ctx)
   if not objs then return nil, oerr end
+
+  local ste = safe_get(s, "streetEdge")
+  local raw_p0 = (ste ~= nil and safe_get(ste, "precedenceNode0")) or safe_get(s, "precedenceNode0")
+  local p0, p0_err = extract_enum_or_int(raw_p0, PRECEDENCE_PREFS, api, -1)
+  if p0 == nil then return nil, "streetEdge.precedenceNode0: " .. p0_err end
+  local raw_p1 = (ste ~= nil and safe_get(ste, "precedenceNode1")) or safe_get(s, "precedenceNode1")
+  local p1, p1_err = extract_enum_or_int(raw_p1, PRECEDENCE_PREFS, api, -1)
+  if p1 == nil then return nil, "streetEdge.precedenceNode1: " .. p1_err end
+
+  local raw_po = safe_get(s, "playerOwned")
+  if raw_po == nil and c ~= nil then raw_po = safe_get(c, "playerOwned") end
+  local po = -1
+  if raw_po ~= nil then
+    if is_int(raw_po) then
+      po = raw_po
+    elseif type(raw_po) == "table" or type(raw_po) == "userdata" then
+      local pe = safe_get(raw_po, "player")
+      if pe == nil then
+        po = -1
+      elseif is_int(pe) then
+        po = pe
+      else
+        return nil, "playerOwned.player must be integer"
+      end
+    else
+      return nil, "playerOwned must be integer or PlayerOwned"
+    end
+  end
+
   return {
     entity = ent,
+    type = seg_type,
     comp = {
       node0 = node0,
       node1 = node1,
       tangent0 = t0,
       tangent1 = t1,
-      type = ty,
-      typeIndex = tyi,
-      hasBus = safe_get(c, "hasBus") == true,
-      tramTrackType = ttt,
-      catenary = safe_get(c, "catenary") == true,
-      trackType = trk,
-      streetType = strk,
-      bridgeType = brg,
-      tunnelType = tun,
-      playerOwned = po,
+      type = edge_type,
+      typeIndex = type_index,
+      roadType = road_type,
+      roadTemplate = road_template,
+      roadStyle = road_style,
+      roadDevelopmentLocked = road_locked,
       objects = objs,
     },
+    precedenceNode0 = p0,
+    precedenceNode1 = p1,
+    playerOwned = po,
   }
 end
 
@@ -638,16 +731,20 @@ function M.normalize_command(data, ctx)
   local bctx, cerr = M.extract_context(raw_ctx)
   if cerr then return nil, cerr end
 
-  local wcr = safe_get(data, "withCostRep")
-  if type(wcr) ~= "boolean" then return nil, "withCostRep: oczekiwano bool" end
   local ie = safe_get(data, "ignoreErrors")
-  if type(ie) ~= "boolean" then return nil, "ignoreErrors: oczekiwano bool" end
+  if type(ie) ~= "boolean" then return nil, "ignoreErrors: expected bool" end
+  local pi = safe_get(data, "playerInitiated")
+  if pi == nil then
+    pi = true
+  elseif type(pi) ~= "boolean" then
+    return nil, "playerInitiated: expected bool"
+  end
 
   return {
     proposal = prop,
     context = bctx,
-    withCostRep = wcr,
     ignoreErrors = ie,
+    playerInitiated = pi,
   }
 end
 
@@ -831,8 +928,8 @@ function M.rebuild_proposal(api, m, opts)
         comp = new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
       end
       comp.position = make_vec3(api, sn.comp.position)
-      comp.doubleSlipSwitch = sn.comp.doubleSlipSwitch == true
-      comp.trafficLightPreference = sn.comp.trafficLightPreference
+      pcall(function() comp.doubleSlipSwitch = sn.comp.doubleSlipSwitch == true end)
+      pcall(function() comp.trafficLightPreference = sn.comp.trafficLightPreference end)
       ne.comp = comp
       nodes[i] = ne
     end
@@ -843,6 +940,9 @@ function M.rebuild_proposal(api, m, opts)
       local ss = src_st.edgesToAdd[i]
       local se = new_struct(api, { "SegmentAndEntity", "Proposal.SegmentAndEntity" })
       se.entity = ss.entity
+      if ss.type >= 0 then
+        pcall(function() se.type = ss.type end)
+      end
       local comp = safe_get(se, "comp")
       if comp == nil then
         comp = new_struct(api, { "BaseEdge", "api.engine.Component.BaseEdge" })
@@ -852,23 +952,62 @@ function M.rebuild_proposal(api, m, opts)
       comp.node1 = sc.node1
       comp.tangent0 = make_vec3(api, sc.tangent0)
       comp.tangent1 = make_vec3(api, sc.tangent1)
-      comp.type = sc.type
+      comp.type = build_enum_or_int(api, BASE_EDGE_TYPES, sc.type)
       comp.typeIndex = sc.typeIndex
-      comp.hasBus = sc.hasBus == true
-      comp.tramTrackType = sc.tramTrackType
-      comp.catenary = sc.catenary == true
-      comp.trackType = sc.trackType
-      comp.streetType = sc.streetType
-      comp.bridgeType = sc.bridgeType
-      comp.tunnelType = sc.tunnelType
-      comp.playerOwned = sc.playerOwned
+      if sc.roadType >= 0 then
+        pcall(function() comp.roadType = build_enum_or_int(api, ROAD_TYPES, sc.roadType) end)
+      end
+      if sc.roadTemplate ~= "" then
+        pcall(function() comp.roadTemplate = sc.roadTemplate end)
+      end
+      if sc.roadStyle ~= "" then
+        pcall(function() comp.roadStyle = sc.roadStyle end)
+      end
+      pcall(function() comp.roadDevelopmentLocked = sc.roadDevelopmentLocked == true end)
       local objs = {}
       for j = 1, #sc.objects do
         local ref = sc.objects[j]
-        objs[j] = { ref.entity, ref.side }
+        objs[j] = { ref.entity, build_enum_or_int(api, EDGE_OBJECT_TYPES, ref.side) }
       end
       comp.objects = objs
       se.comp = comp
+      if ss.precedenceNode0 >= 0 or ss.precedenceNode1 >= 0 then
+        local ste = safe_get(se, "streetEdge")
+        if ste == nil then
+          local ctor = resolve_path(api.type, "BaseEdgeStreet")
+          if ctor ~= nil and safe_get(ctor, "new") ~= nil then
+            local ok_s, res_s = pcall(ctor.new)
+            if ok_s then ste = res_s end
+          end
+        end
+        if ste ~= nil then
+          if ss.precedenceNode0 >= 0 then
+            pcall(function()
+              ste.precedenceNode0 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode0)
+            end)
+          end
+          if ss.precedenceNode1 >= 0 then
+            pcall(function()
+              ste.precedenceNode1 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode1)
+            end)
+          end
+          pcall(function() se.streetEdge = ste end)
+        end
+      end
+      if ss.playerOwned >= 0 then
+        local po = nil
+        local ctor = resolve_path(api.type, "PlayerOwned")
+        if ctor ~= nil and safe_get(ctor, "new") ~= nil then
+          local ok_p, res_p = pcall(ctor.new)
+          if ok_p then po = res_p end
+        end
+        if po ~= nil then
+          po.player = ss.playerOwned
+          pcall(function() se.playerOwned = po end)
+        else
+          pcall(function() se.playerOwned = ss.playerOwned end)
+        end
+      end
       edges[i] = se
     end
     ssp.edgesToAdd = edges
@@ -929,8 +1068,8 @@ function M.rebuild_args(api, values, opts)
     n = 4,
     sp,
     ctx,
-    values.withCostRep == true,
     values.ignoreErrors == true,
+    values.playerInitiated == true,
   }
 end
 

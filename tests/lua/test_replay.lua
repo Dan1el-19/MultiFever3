@@ -38,9 +38,9 @@ return function(t)
             local re = codec.encode(52, {
               proposal = obj.args[1],
               context = obj.args[2],
-              withCostRep = obj.args[3],
-              ignoreErrors = obj.args[4],
-            })
+              ignoreErrors = obj.args[3],
+              playerInitiated = obj.args[4],
+            }, { api = api })
             eq(re, bytes, c.name .. ": round-trip odbudowanej propozycji")
           else
             for ai, fname in ipairs(order) do
@@ -133,9 +133,10 @@ return function(t)
 
   test("replay: błędy zwracane, nic nie wysyłane", function()
     local api = mock.new()
-    local ok, err = codec.replay(api, "\2\17\0") -- ucięty
+    local v = string.char(schema.CODEC_VERSION)
+    local ok, err = codec.replay(api, v .. "\17\0") -- ucięty
     t.is_nil_err(ok, err)
-    ok, err = codec.replay(api, "\2\1\0") -- nieobsługiwany
+    ok, err = codec.replay(api, v .. "\1\0") -- nieobsługiwany
     t.is_nil_err(ok, err, "nieobsługiwana")
     eq(#api.made, 0)
     eq(#api.sent, 0)

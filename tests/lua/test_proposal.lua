@@ -64,6 +64,7 @@ local function make_rich_simple_cmd()
         edgesToAdd = {
           {
             entity = -3,
+            type = 0,
             comp = {
               node0 = -1,
               node1 = -2,
@@ -71,16 +72,15 @@ local function make_rich_simple_cmd()
               tangent1 = { x = 40, y = 0, z = 0 },
               type = 0,
               typeIndex = 3,
-              hasBus = true,
-              tramTrackType = 1,
-              catenary = true,
-              trackType = 2,
-              streetType = -1,
-              bridgeType = 4,
-              tunnelType = -1,
-              playerOwned = 7,
+              roadType = 1,
+              roadTemplate = "::/infrastructure/track/high_speed.track_template",
+              roadStyle = "::/infrastructure/track/high_speed.track",
+              roadDevelopmentLocked = true,
               objects = { { entity = 900, side = 1 } },
             },
+            precedenceNode0 = 2,
+            precedenceNode1 = 1,
+            playerOwned = 7,
           },
         },
         nodesToRemove = { 11, 12 },
@@ -112,8 +112,8 @@ local function make_rich_simple_cmd()
       gatherBuildings = false,
       gatherFields = true,
     },
-    withCostRep = true,
     ignoreErrors = false,
+    playerInitiated = true,
   }
 end
 
@@ -140,7 +140,9 @@ return function(t)
     -- Sprawdzenie copy-on-read w mock_api: streetProposal i comp zostały zapisane z powrotem.
     eq(sp.streetProposal.nodesToAdd[1].comp.position.x, 10.5)
     eq(sp.streetProposal.edgesToAdd[1].comp.node0, -1)
-    eq(sp.streetProposal.edgesToAdd[1].comp.catenary, true)
+    eq(sp.streetProposal.edgesToAdd[1].comp.roadTemplate, "::/infrastructure/track/high_speed.track_template")
+    eq(sp.streetProposal.edgesToAdd[1].comp.roadDevelopmentLocked, true)
+    eq(sp.streetProposal.edgesToAdd[1].playerOwned.player, 7)
     eq(sp.streetProposal.edgeObjectsToAdd[1].model, "railroad/signal.mdl")
     -- Pułapki MPFever: playerEntity == -1 zachowane, brak seed -> tick*1000+i, brak nazwy -> basename.
     eq(sp.constructionsToAdd[1].params.seed, 42)
@@ -148,8 +150,8 @@ return function(t)
     eq(sp.constructionsToAdd[2].params.seed, 77 * 1000 + 2)
     eq(sp.constructionsToAdd[2].name, "bakery")
     eq(args[2].player, 7)
-    eq(args[3], true)
-    eq(args[4], false)
+    eq(args[3], false)
+    eq(args[4], true)
 
     local ok, rerr = codec.replay(api, bytes, { tick = 77 })
     t.truthy(ok, rerr)
@@ -177,12 +179,23 @@ return function(t)
           edgesToAdd = {
             {
               entity = -2,
-              node0 = -1,
-              node1 = 9,
-              tangent0 = { x = 10, y = 0, z = 0 },
-              tangent1 = { x = 10, y = 0, z = 0 },
-              streetType = 2,
-              objects = { { 700, 0 } },
+              type = 0,
+              comp = {
+                node0 = -1,
+                node1 = 9,
+                tangent0 = { x = 10, y = 0, z = 0 },
+                tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0,
+                typeIndex = -1,
+                roadType = 0,
+                roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+                roadStyle = "::/infrastructure/street/country/country_new_small.street",
+                roadDevelopmentLocked = false,
+                objects = { { 700, 0 } },
+              },
+              precedenceNode0 = 2,
+              precedenceNode1 = 2,
+              playerOwned = { player = 16693 },
             },
           },
           nodesToRemove = { 5 },
@@ -199,8 +212,8 @@ return function(t)
         },
       },
       context = nil,
-      withCostRep = false,
       ignoreErrors = true,
+      playerInitiated = true,
     }
 
     local native_form = {
@@ -232,8 +245,8 @@ return function(t)
         },
       },
       context = nil,
-      withCostRep = false,
       ignoreErrors = true,
+      playerInitiated = true,
     }
 
     local b_ref, e1 = codec.encode(52, ref)
@@ -291,8 +304,8 @@ return function(t)
   test("proposal: odrzuca czysty terrain oraz błędy limitów/kolejności w encode i decode", function()
     local terrain_only = {
       proposal = { terrain = { raise = true }, constructionsToAdd = {}, constructionsToRemove = {} },
-      withCostRep = false,
       ignoreErrors = false,
+      playerInitiated = true,
     }
     local bt, et = codec.encode(52, terrain_only)
     t.is_nil_err(bt, et, "terrain")
@@ -303,14 +316,14 @@ return function(t)
         terrain = { raise = true },
         constructionsToAdd = { { fileName = "a.con", params = {}, transf = {} } },
       },
-      withCostRep = false,
       ignoreErrors = false,
+      playerInitiated = true,
     }
     local btc, etc = codec.encode(52, terrain_with_con)
     t.truthy(btc, etc)
 
     -- Limit konstrukcji > max_constructions
-    local too_many = { proposal = { constructionsToAdd = {} }, withCostRep = false, ignoreErrors = false }
+    local too_many = { proposal = { constructionsToAdd = {} }, ignoreErrors = false, playerInitiated = true }
     for i = 1, proposal.LIMITS.max_constructions + 1 do
       too_many.proposal.constructionsToAdd[i] = { fileName = "c.con", params = {}, transf = {} }
     end
@@ -566,6 +579,7 @@ return function(t)
       }
       edges[i] = {
         entity = -(100 + i),
+        type = 0,
         comp = {
           node0 = -i,
           node1 = -(i == 16 and 1 or i + 1),
@@ -573,16 +587,15 @@ return function(t)
           tangent1 = { x = 25.0, y = 0.0, z = 0.0 },
           type = 0,
           typeIndex = 2,
-          hasBus = true,
-          tramTrackType = 1,
-          catenary = true,
-          trackType = -1,
-          streetType = 3,
-          bridgeType = -1,
-          tunnelType = -1,
-          playerOwned = 1,
+          roadType = 0,
+          roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+          roadStyle = "::/infrastructure/street/country/country_new_small.street",
+          roadDevelopmentLocked = false,
           objects = { { entity = 1000 + i, side = 0 } },
         },
+        precedenceNode0 = 2,
+        precedenceNode1 = 2,
+        playerOwned = 1,
       }
     end
     local big = {
@@ -631,8 +644,8 @@ return function(t)
         gatherBuildings = true,
         gatherFields = false,
       },
-      withCostRep = false,
       ignoreErrors = false,
+      playerInitiated = true,
     }
 
     local function serialize_lua_text(v)
@@ -667,5 +680,91 @@ return function(t)
 
     local lua_text = serialize_lua_text(big)
     t.truthy(#bytes < #lua_text, "binarka (" .. #bytes .. " B) nie jest mniejsza od tekstu Lua (" .. #lua_text .. " B)")
+  end)
+
+  test("proposal: TF3 build 40444 road Proposal (v8_probe1 + api/tealdef) round-trip and strict userdata replay", function()
+    local api = mock.new({ strict_tf3_userdata = true })
+    local road_prop = {
+      toAdd = {},
+      toRemove = {},
+      old2new = {},
+      proposal = {
+        addedNodes = {
+          { entity = -1, comp = { position = { x = 0.0, y = 0.0, z = 30.5 } } },
+          { entity = -2, comp = { position = { x = 40.0, y = 0.0, z = 25.75 } } },
+        },
+        addedSegments = {
+          {
+            entity = -3,
+            type = 0,
+            comp = {
+              node0 = -1,
+              node1 = -2,
+              tangent0 = { x = 40.0, y = 0.0, z = -4.75 },
+              tangent1 = { x = 40.0, y = 0.0, z = -4.75 },
+              type = api.type.enum.BaseEdgeType.NORMAL,
+              typeIndex = -1,
+              roadType = api.type.enum.RoadType.STREET,
+              roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+              roadStyle = "::/infrastructure/street/country/country_new_small.street",
+              roadDevelopmentLocked = false,
+              objects = {},
+            },
+            streetEdge = {
+              precedenceNode0 = api.type.enum.PrecedencePreference.AUTO,
+              precedenceNode1 = api.type.enum.PrecedencePreference.AUTO,
+            },
+            playerOwned = { player = 16693 },
+          },
+        },
+        removedNodes = {},
+        removedSegments = {},
+        edgeObjectsToAdd = {},
+        edgeObjectsToRemove = {},
+        nodeConfigsToAdd = {},
+        nodeConfigsToRemove = {},
+      },
+    }
+
+    local bytes, enc_err = codec.encode(52, {
+      proposal = road_prop,
+      context = nil,
+      ignoreErrors = false,
+      playerInitiated = true,
+    }, { api = api })
+    t.truthy(bytes, enc_err)
+
+    local dec, dec_err = codec.decode(bytes)
+    t.truthy(dec, dec_err)
+    local re_bytes, re_err = codec.encode(52, dec.values)
+    t.truthy(re_bytes, re_err)
+    eq(re_bytes, bytes, "bit-identical re-encode")
+
+    local seg = dec.values.proposal.streetProposal.edgesToAdd[1]
+    eq(seg.type, 0)
+    eq(seg.comp.type, 0)
+    eq(seg.comp.typeIndex, -1)
+    eq(seg.comp.roadType, 0)
+    eq(seg.comp.roadTemplate, "::/infrastructure/street/country/country_new_small.street_template")
+    eq(seg.comp.roadStyle, "::/infrastructure/street/country/country_new_small.street")
+    eq(seg.precedenceNode0, 2)
+    eq(seg.precedenceNode1, 2)
+    eq(seg.playerOwned, 16693)
+
+    local ok, rerr = codec.replay(api, bytes, { tick = 10 })
+    t.truthy(ok, rerr)
+    eq(#api.made, 1)
+    local made = api.made[1]
+    eq(made.__cmd, "WorldBuildProposal")
+    eq(made.args.n, 4)
+    eq(made.args[3], false) -- ignoreErrors
+    eq(made.args[4], true)  -- playerInitiated
+    local built_seg = made.args[1].streetProposal.edgesToAdd[1]
+    eq(built_seg.type, 0)
+    eq(built_seg.comp.roadTemplate, "::/infrastructure/street/country/country_new_small.street_template")
+    eq(built_seg.comp.roadStyle, "::/infrastructure/street/country/country_new_small.street")
+    eq(built_seg.playerOwned.player, 16693)
+    eq(built_seg.streetEdge.precedenceNode0, api.type.enum.PrecedencePreference.AUTO)
+    eq(built_seg.streetEdge.precedenceNode1, api.type.enum.PrecedencePreference.AUTO)
   end)
 end

@@ -23,7 +23,7 @@
 
 local M = {}
 
-M.CODEC_VERSION = 2
+M.CODEC_VERSION = 3
 
 -- ------------------------------------------------------------------- enumy
 
@@ -156,20 +156,24 @@ M.structs = {
     fields = { { "entity", "entity" }, { "comp", S("ProposalNodeComp") } },
   },
   ProposalEdgeComp = {
-    ctor = "BaseEdge", verified = false,
+    ctor = "BaseEdge",
     fields = {
       { "node0", "entity" }, { "node1", "entity" },
       { "tangent0", S("Vec3f") }, { "tangent1", S("Vec3f") },
       { "type", "int" }, { "typeIndex", "int" },
-      { "hasBus", "bool" }, { "tramTrackType", "int" }, { "catenary", "bool" },
-      { "trackType", "int" }, { "streetType", "int" },
-      { "bridgeType", "int" }, { "tunnelType", "int" },
-      { "playerOwned", "entity" }, { "objects", L(S("EdgeObjectRef")) },
+      { "roadType", "int" }, { "roadTemplate", "str" }, { "roadStyle", "str" },
+      { "roadDevelopmentLocked", "bool" },
+      { "objects", L(S("EdgeObjectRef")) },
     },
   },
   ProposalSegment = {
-    ctor = "SegmentAndEntity", verified = false,
-    fields = { { "entity", "entity" }, { "comp", S("ProposalEdgeComp") } },
+    ctor = "SegmentAndEntity",
+    fields = {
+      { "entity", "entity" }, { "type", "int" },
+      { "comp", S("ProposalEdgeComp") },
+      { "precedenceNode0", "int" }, { "precedenceNode1", "int" },
+      { "playerOwned", "entity" },
+    },
   },
   ProposalEdgeObject = {
     ctor = "SimpleStreetProposal.EdgeObject", verified = false,
@@ -385,11 +389,11 @@ cmd(51, "VehicleTryToDepart", "makeVehicleTryToDepartCmd", "plausible", { F("veh
 cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "observed", {
   F("proposal", S("SimpleProposal")),
   F("context", O(S("BuildContext"))),
-  F("withCostRep", "bool"),
   F("ignoreErrors", "bool"),
+  F("playerInitiated", "bool"),
 }, {
   custom_proposal = true,
-  note = "ulice i konstrukcje przez mf3_codec.proposal (HIPOTEZA do weryfikacji w grze)",
+  note = "streets and constructions via mf3_codec.proposal (TF3 40444 api/tealdef layout)",
 })
 cmd(53, "WorldChangeWind", "makeWorldChangeWindCmd", "script", {
   F("emissionGridEntity", E), F("wind", S("Vec2f")),

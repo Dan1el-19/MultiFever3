@@ -30,7 +30,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | Autosave P1 on two instances of one PC: both games crash ~3.5 min after the save; `saved` is logged despite the write error | **broken**; shared files fixed with `autosave_tag`, `saved` now needs the file, ordering of further autosaves instrumented (D-93), **not yet run in the game** | [GRA] 2026-12-05 |
 | `mod/mf3_bridge` without `mf3_codec` (mod fails to load after a plain install) | **bug**; fixed in the installer (`mf3_include.json`, task 3), not yet run in the game | [GRA] 2026-12-05 |
 | `mf3_dev.ps1 install -Pr N` (JSON parsing of `gh` output) | **bug** (fixed by `Invoke-Gh` in PR 53) | [GRA] 2026-12-05 |
-| Build (type 52) and a road built by the other player | **broken**: `encode_failed type=52` in both directions, nothing staged (`staged=0`); cause not yet identified; capture entry point and diagnostics reworked (D-95), not yet re-run in the game | [GRA] 2026-12-05 evening (comment 7446911120 on PR 37, head `bc88253`) |
+| Build (type 52) and a road built by the other player | **broken on `ce798cd` (`T3_B3`)**: `encode_failed type=52 error=bad value`, `staged=0`, `miss=1`, zero `gsGuiHandleEvent` invocations because `gsGuiUpdate` did not subscribe `guiState`; fixed in `fix/b3-gui-subscribe-tf3-proposal` with `guiState` subscription, `seg1val{...}` diagnostics, and TF3 build 40444 `Proposal` / `BaseEdge` / `makeWorldBuildProposalCmd` codec alignment (`D-101`, `CODEC_VERSION = 3`); **not yet re-run in the game** | [GRA] 2026-12-06 `T3_B3` on `ce798cd` (comment 7456509503 on PR 37) |
 | Session UI (`mod/mf3_ui_1`): the log says the window opens, appearance not inspected | unverified | stdout, 2026-12-05 |
 | Handshake rejection on differing hashes, rejoin after a world change | unverified / missing | 2026-12-05 |
 | Stepping the game per tick, deterministic world state | **not implemented** (needs Ghidra work) | `docs/STATUS.md` section 4.2 |
@@ -52,6 +52,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | 52, 55 | `claude/project-thread-jerhnk` | merged to `main` (this file, language rule) | none |
 | 60, 61, 62, 63 | `re/thread-pools-40444`, `re/loop-state-ptr-40444`, `re/free-id-queue-40444`, `re/getlocaltime-40444` | merged to `main` 2026-12-06 (documentation only: `docs/re_notes/`) | none; basis of the determinism plan (section 6) |
 | 57, 58 | `claude/project-thread-4rmn3s`, `claude/project-thread-paqhf9` | merged into the PR 37 branch (task 7, task 3) | none |
+| (new) | `fix/b3-gui-subscribe-tf3-proposal` (base: PR 37 branch) | open PR against the PR 37 branch (`D-101`, TF3 40444 GUI subscription & codec v3) | in-game `docs/testing/b3_retest.md` with rebuilt DLLs |
 
 ### Branches pending deletion
 
@@ -88,7 +89,7 @@ Each development task is a separate thread and a separate branch from the curren
 | 4 | Autosave: instance-specific file name for single-PC tests (`autosave_tag`, set by `mf3_auto`), no `saved` without the file, count of the game's autosave requests with a warning when they stop (whether the game orders again after a dropped command stays open until the game test; fallbacks in `docs/AUTOSAVE_DESIGN.md` section 7) | 1 | done (D-93); not run in the game |
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | done: PR 49 merged into the PR 37 branch with `autosave_tag` per slot, `protectSaves`, `A.requests`/`A.silent`, widened `B.rewound`/`R.rewound` (D-93); not run in the game |
 | 6 | Re-test in the game: `B_session`, autosave, manual B3 (both `stage_match` modes); then Lua time (`mf3_ostime`, `reseed=1`), N1 (active mod list and save path), UI part C | 1-5 | owner, one local session |
-| 7 | B3 capture (type 52): entry point independent of the pump and of the argument layout, `builder.*` diagnostics in `bridge.log` (D-95); re-test plan in `docs/testing/b3_retest.md` | 1 | PR open against the PR 37 branch; in-game re-test pending (part of task 6) |
+| 7 | B3 capture (type 52): `gsGuiUpdate` event subscription via `guiState:subscribeToEvent`/`subscribeToAllEvents`, userdata `param` extraction, `seg1val{...}` diagnostics, and TF3 build 40444 `Proposal` / `BaseEdge` / `makeWorldBuildProposalCmd` schema alignment (`CODEC_VERSION = 3`, D-95, D-101); re-test plan in `docs/testing/b3_retest.md` | 1 | PR 57 merged into PR 37 (`ce798cd`, revealed opt-in `guiHandleEvent` root cause); follow-up PR (`fix/b3-gui-subscribe-tf3-proposal`, D-101) open against the PR 37 branch; in-game re-test pending (part of task 6) |
 | 8 | Determinism hooks (section 6): single-worker script pool, per-step `CGameTime` plus world start/stop, sorted free-ID insertion, `getLocalTime` time source; each behind its own default-off flag, each with unit tests, delivered as separate implementation threads | RE notes (PRs 60-63) | not started |
 | 9 | Host-to-join mod synchronization (v1 scope, section 5): design first (what is transferred, where mods are stored, whether a game restart is needed; messages in `net/` go to the external agent as a prompt) | D-83 hashes | not started; design needed |
 | 10 | Large-save acceptance measurement (section 5) | 6, 8, 9 | not started |
@@ -124,7 +125,7 @@ Open points: whether hook 2 can drive stepping per network tick (`steps_per_tick
 
 ## 7. Decision numbering
 
-Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). Free numbers: D-96 onwards (D-95 is used by task 7). `tools/check_docs.py` enforces uniqueness in CI.
+Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). D-95 is used (PR 57). D-96..D-100 are used by task 8 (PR 65). D-101 is used (B3 `guiState` subscription and codec v3 alignment). Free numbers: D-102 onwards. `tools/check_docs.py` enforces uniqueness in CI.
 
 ## 8. Documentation language
 

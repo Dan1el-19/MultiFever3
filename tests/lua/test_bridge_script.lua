@@ -63,8 +63,9 @@ local function load_script(opts)
   return mod, { printed = printed, logged = logged, staged = staged, pings = function() return pings end }
 end
 
--- The street part of a native Proposal as the game hands it over (member names of a native
--- Proposal: addedNodes / addedSegments ..., SegmentAndEntity with comp, streetEdge, playerOwned).
+-- The street part of a native Proposal as TF3 build 40444 hands it over (member names of a
+-- native Proposal from api/tealdef and v8_probe1: addedNodes / addedSegments, SegmentAndEntity with
+-- type, comp (BaseEdge), streetEdge (BaseEdgeStreet), playerOwned (PlayerOwned)).
 local function native_road_proposal()
   return {
     toAdd = {},
@@ -77,13 +78,19 @@ local function native_road_proposal()
       addedSegments = {
         {
           entity = -3,
+          type = 0,
           comp = {
             node0 = -1, node1 = -2,
             tangent0 = { x = 40, y = 0, z = 0 }, tangent1 = { x = 40, y = 0, z = 0 },
-            type = 0, typeIndex = -1, objects = {},
+            type = 0, typeIndex = -1,
+            roadType = 0,
+            roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+            roadStyle = "::/infrastructure/street/country/country_new_small.street",
+            roadDevelopmentLocked = false,
+            objects = {},
           },
-          streetEdge = { streetType = 2, hasBus = false, tramTrackType = 0 },
-          playerOwned = { player = 0 },
+          streetEdge = { precedenceNode0 = 2, precedenceNode1 = 2 },
+          playerOwned = { player = 16693 },
         },
       },
       removedNodes = {}, removedSegments = {},
@@ -141,6 +148,57 @@ return function(t)
     for _, line in ipairs(env.logged) do if line:find("-> staged", 1, true) then shape = line end end
     t.truthy(shape:find("addedSegments=table#1", 1, true), shape)
     t.truthy(shape:find("playerOwned=table", 1, true), shape)
+    t.truthy(shape:find("roadTemplate=string", 1, true), shape)
+    t.truthy(shape:find("roadStyle=string", 1, true), shape)
+    t.truthy(shape:find("seg1val{", 1, true), shape)
+    t.truthy(shape:find("po=16693", 1, true), shape)
+  end)
+
+  test("bridge script: gsGuiUpdate subscribes guiState to builder events once", function()
+    local mod, env = load_script()
+    local subs = {}
+    local guiState = {
+      subscribeToEvent = function(_, ev) subs[#subs + 1] = ev end,
+    }
+    mod.gsGuiUpdate({}, {}, guiState)
+    mod.gsGuiUpdate({}, {}, guiState)
+    t.deep_eq(subs, {
+      "builder.proposalCreate",
+      "builder.proposalPrepareForApply",
+      "builder.proposalApply",
+    })
+    local count = 0
+    for _, line in ipairs(env.logged) do
+      if line:find("gsGuiUpdate subscribed mode=events", 1, true) then count = count + 1 end
+    end
+    eq(count, 1)
+  end)
+
+  test("bridge script: gsGuiUpdate falls back to subscribeToAllEvents when subscribeToEvent fails", function()
+    local mod, env = load_script()
+    local all_calls = 0
+    local guiState = {
+      subscribeToAllEvents = function() all_calls = all_calls + 1 end,
+    }
+    mod.gsGuiUpdate({}, {}, guiState)
+    mod.gsGuiUpdate({}, {}, guiState)
+    eq(all_calls, 1)
+    local found = false
+    for _, line in ipairs(env.logged) do
+      if line:find("gsGuiUpdate subscribed mode=all", 1, true) then found = true end
+    end
+    t.truthy(found, "no mode=all diagnostic line")
+  end)
+
+  test("bridge script: gsGuiHandleEvent logs unmatched argument layout once", function()
+    local mod, env = load_script()
+    mod.gsGuiHandleEvent("x", 123)
+    mod.gsGuiHandleEvent("y", 456)
+    local count = 0
+    for _, line in ipairs(env.logged) do
+      if line:find("gsGuiHandleEvent unmatched argc=2 types=string,number", 1, true) then count = count + 1 end
+    end
+    eq(count, 1)
   end)
 
   test("bridge script: an empty preview is reported once with its shape, not silently", function()

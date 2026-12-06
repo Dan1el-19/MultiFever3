@@ -37,6 +37,7 @@ local function load_deps()
     ui_wrap = ui_wrap,
     replay_mod = replay_mod,
     build_capture_mod = build_capture_mod,
+    get_api = function() return api end,
     log = function(msg) pcall(print, msg) end,
     -- diagnostics: stdout and the bridge log of this process (bridge.log is per process, stdout is
     -- shared by both game instances in a two-instance test)
@@ -69,7 +70,45 @@ mod.gsUpdate = function()
   end
 end
 
-mod.gsGuiUpdate = function()
+local gui_events_subscribed = false
+local gui_subscribe_failed_logged = false
+local gui_unmatched_logged = false
+
+local function subscribe_gui_events(guiState)
+  if gui_events_subscribed or guiState == nil then
+    return
+  end
+  local ok_ev, err_ev = pcall(function()
+    if guiState.subscribeToEvent == nil then error("missing subscribeToEvent") end
+    guiState:subscribeToEvent("builder.proposalCreate")
+    guiState:subscribeToEvent("builder.proposalPrepareForApply")
+    guiState:subscribeToEvent("builder.proposalApply")
+  end)
+  if ok_ev then
+    gui_events_subscribed = true
+    if deps ~= nil then deps.diag("MF3BRIDGE gsGuiUpdate subscribed mode=events") end
+    return
+  end
+  local ok_all, err_all = pcall(function()
+    if guiState.subscribeToAllEvents == nil then error("missing subscribeToAllEvents") end
+    guiState:subscribeToAllEvents()
+  end)
+  if ok_all then
+    gui_events_subscribed = true
+    if deps ~= nil then deps.diag("MF3BRIDGE gsGuiUpdate subscribed mode=all") end
+    return
+  end
+  if not gui_subscribe_failed_logged then
+    gui_subscribe_failed_logged = true
+    if deps ~= nil then
+      deps.diag("MF3BRIDGE gsGuiUpdate subscribe failed: events=" .. tostring(err_ev) ..
+        " all=" .. tostring(err_all))
+    end
+  end
+end
+
+mod.gsGuiUpdate = function(_userParams, _state, guiState)
+  subscribe_gui_events(guiState)
   if deps ~= nil then
     -- Ensure api.cmd is wrapped in the GUI game-script state as well as React UI.
     pcall(deps.ui_wrap.install, api, deps)
@@ -121,6 +160,11 @@ end
 
 mod.gsGuiHandleEvent = function(...)
   local id, name, param, argc = locate_event(...)
+  if deps ~= nil and type(name) ~= "string" and not gui_unmatched_logged then
+    gui_unmatched_logged = true
+    deps.diag("MF3BRIDGE gsGuiHandleEvent unmatched argc=" .. tostring(argc) ..
+      " types=" .. arg_types(...))
+  end
   if deps ~= nil and type(name) == "string" then
     local key = tostring(id) .. "/" .. name
     if not gui_events_seen[key] and gui_events_logged < MAX_GUI_EVENT_LOGS then
