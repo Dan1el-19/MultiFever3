@@ -50,6 +50,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | 35, 36, 50 | `docs/testy-w-grze-2026-12-04`, `claude/auto-fixes-...`, `fix/pr37-port-2026-12-05` | closed (content ported by PR 53) | none |
 | 47, 48, 51, 53, 54, 56 | integration PRs (56 = D-92, task 2) | merged into the PR 37 branch | none |
 | 52, 55 | `claude/project-thread-jerhnk` | merged to `main` (this file, language rule) | none |
+| 68 | `claude/project-thread-lv61df` | open, base `main` (docs only: `docs/research/menu_tile.md`, D-102, task 11) | merge only on the owner's instruction |
 | 60, 61, 62, 63 | `re/thread-pools-40444`, `re/loop-state-ptr-40444`, `re/free-id-queue-40444`, `re/getlocaltime-40444` | merged to `main` 2026-12-06 (documentation only: `docs/re_notes/`) | none; basis of the determinism plan (section 6) |
 | 57, 58 | `claude/project-thread-4rmn3s`, `claude/project-thread-paqhf9` | merged into the PR 37 branch (task 7, task 3) | none |
 
@@ -92,7 +93,7 @@ Each development task is a separate thread and a separate branch from the curren
 | 8 | Determinism hooks (section 6): single-worker script pool, per-step `CGameTime` plus world start/stop, sorted free-ID insertion, `getLocalTime` time source; each behind its own default-off flag, each with unit tests, delivered as separate implementation threads | RE notes (PRs 60-63) | not started |
 | 9 | Host-to-join mod synchronization (v1 scope, section 5): design first (what is transferred, where mods are stored, whether a game restart is needed; messages in `net/` go to the external agent as a prompt) | D-83 hashes; research in PR 67 (`docs/research/mod_sync.md`) | not started; design needed. Runs in the menu page of task 11 (Mod Hub is privileged and menu-only) |
 | 10 | Large-save acceptance measurement (section 5) | 6, 8, 9 | not started |
-| 11 | Own "Multiplayer" tile in the main menu (D-102): lobby, mod check and download, then load and start of the world, no launcher. Research and architecture: `docs/research/menu_tile.md` (requirements for `net/` in §5, probe checklist M1-M10 in §7, slicing in §8). Probes M1-M10 and the `net/` prompt are heavy local work for the external agent | RE of `lua_load` (M2), `net/` lobby phase | research done (PR open against `main`); probes, hook and implementation not started; behind `menu_tile=1`, default off |
+| 11 | Own "Multiplayer" tile in the main menu (D-102): lobby, mod check and download, then load and start of the world, no launcher. Research and architecture: `docs/research/menu_tile.md` (requirements for `net/` in §5, probe checklist M1-M10 in §7, slicing in §8). Probes M1-M10 and the `net/` prompt are heavy local work for the external agent | RE of `lua_load` (M2), `net/` lobby phase | research done (PR 68 against `main`); probes, hook and implementation not started; behind `menu_tile=1`, default off |
 | Ghidra | `steps_for_batch` is covered by PR 61 (no further session). `entity_exists` and `terrain_brush_save` are deferred; prompts remain in `docs/testing/prompts/` | | deferred |
 
 ## 5. v1 scope and acceptance criteria
