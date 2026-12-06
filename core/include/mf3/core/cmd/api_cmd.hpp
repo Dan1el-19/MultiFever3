@@ -19,9 +19,10 @@
 
 namespace mf3::core {
 
-inline constexpr std::uint8_t kApiCmdCodecVersion = 3;
+inline constexpr std::uint8_t kApiCmdCodecVersion = 4;
 inline constexpr std::uint16_t kMaxApiCmdTypeId = 62;
 inline constexpr std::uint16_t kGameSetSpeedCmdTypeId = 17;
+inline constexpr std::uint16_t kWorldBuildProposalCmdTypeId = 52;
 inline constexpr std::size_t kApiCmdHeaderBytes = 3;
 
 struct ApiCmdHeader {

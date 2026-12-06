@@ -132,8 +132,9 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   // updateScript).
   [[nodiscard]] bool enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint8_t speed);
 
-  // Polls next pending replay job for `role` ("sim" always; "gui" while paused or for
-  // sim-control jobs flagged `allow_gui_anytime`).
+  // Polls next pending replay job for `role` ("sim" skips `gui_only` jobs such as
+  // WorldBuildProposal so they execute on the Main Thread; "gui" drains while paused or
+  // anytime-allowed jobs such as sim-control and WorldBuildProposal).
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
@@ -198,6 +199,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   struct PendingJob {
     mf3::sync::ReplayJob job;
     bool allow_gui_anytime = false;
+    bool gui_only = false;
   };
 
   struct InFlightEntry {

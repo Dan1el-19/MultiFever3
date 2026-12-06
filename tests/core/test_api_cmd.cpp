@@ -17,9 +17,9 @@ using mf3::core::parse_api_cmd_header;
 TEST_CASE("parse_api_cmd_header validates canonical mf3_codec header and golden vector",
           "[core][api_cmd]") {
   // Golden vector from tests/lua/test_codec.lua: EntitySetName(5, "ab", true).
-  const auto decoded = hex_decode("030a000500000002000000616201");
+  const auto decoded = hex_decode("040a000500000002000000616201");
   REQUIRE(decoded.has_value());
-  CHECK(hex_encode(*decoded) == "030a000500000002000000616201");
+  CHECK(hex_encode(*decoded) == "040a000500000002000000616201");
 
   const auto header = parse_api_cmd_header(*decoded);
   REQUIRE(header.has_value());
@@ -81,10 +81,10 @@ TEST_CASE("hex_encode and hex_decode enforce even length, alphabet, and pre-allo
 TEST_CASE("encode_game_set_speed_cmd emits canonical GameSetSpeed (type 17) payload",
           "[core][api_cmd]") {
   // Matches codec.encode(17, { speedup = ... }) in tests/lua/test_codec.lua.
-  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(0)) == "0311000000000000000000");
-  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(1)) == "0311000100000000000000");
-  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(2)) == "0311000200000000000000");
-  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(4)) == "0311000400000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(0)) == "0411000000000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(1)) == "0411000100000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(2)) == "0411000200000000000000");
+  CHECK(hex_encode(mf3::core::encode_game_set_speed_cmd(4)) == "0411000400000000000000");
 
   const auto header = parse_api_cmd_header(mf3::core::encode_game_set_speed_cmd(4));
   REQUIRE(header.has_value());

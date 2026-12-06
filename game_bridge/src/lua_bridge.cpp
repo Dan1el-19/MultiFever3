@@ -247,10 +247,15 @@ core::Result<std::uint64_t> LuaBridge::enqueue_replay(mf3::sync::ReplayJob job) 
   if (pending_.size() >= cfg_.max_replay_queue) {
     return core::fail(core::Errc::TooLarge);
   }
+  const bool gui_only = (header->type_id == mf3::core::kWorldBuildProposalCmdTypeId);
   const std::uint64_t id = next_job_id_++;
   job.job_id = id;
   job.cmd_type_id = header->type_id;
-  pending_.push_back(PendingJob{.job = std::move(job), .allow_gui_anytime = false});
+  pending_.push_back(PendingJob{
+      .job = std::move(job),
+      .allow_gui_anytime = gui_only,
+      .gui_only = gui_only,
+  });
   ++enqueued_;
   return id;
 }
@@ -297,6 +302,10 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
     if (!picked) {
       return std::nullopt;
     }
+  } else if (!gui_role && pending_.front().gui_only) {
+    // Route WorldBuildProposal exclusively through GUI guiUpdate (Main Thread), keeping
+    // later sim commands queued until it executes so entity/tick ordering holds.
+    return std::nullopt;
   } else {
     picked = std::move(pending_.front().job);
     pending_.pop_front();

@@ -1,32 +1,37 @@
-# B3 re-test: build capture (type 52)
+# B3 re-test: build capture and Main-Thread replay (type 52)
 
-Purpose: verify road/track/station build capture and codec v3 alignment after fixing both the `ce798cd` (`T3_B3`) missing event subscription and the `ea2f291` (`B3_pr66`) failure where `gsGuiUpdate` tried to subscribe `guiState` (`GameScriptTableHelper`) instead of simulation `state` (`GameScriptStateNotificationHelper`), and confirm a manually built road (plus track and station) reaches the other instance. Changes under test: D-95, D-101.
+Purpose: verify road, track, and station capture + join replay (`WorldBuildProposal`, type 52, `CODEC_VERSION = 4`) after `D-101` (`state` subscription) and `D-102` (TF3 build 40444 `BaseEdge.laneConfigs`, `RoadType` `TRACK=0 / STREET=1`, `BaseNodeLaneConnectionAndEntity`, `Context.new()` defaults, independent negative renumbering, exclusive Main-Thread `guiUpdate` routing, and per-stage + 1-edge probe diagnostics).
 
-Setup: as for B3 in `docs/testing/README.md` (two instances, `sync_intercept=1`, `lua_bridge=1`, mods `mf3_bridge` with `mf3_codec` v3, `mf3_resync`; rebuilt `version.dll` / `mf3_bridge.dll` with `kApiCmdCodecVersion = 3`; save copy, exit without saving). Keep `stage_match=thread` for the first run.
+## History
 
-Steps (one run, about 5 minutes):
-1. Host and join, wait for `sync: session running`.
-2. On the host, open the road tool, move the cursor over the map for about 5 seconds, place one road segment.
-3. Repeat on the join.
-4. Exit both without saving.
+1. `ce798cd` (`T3_B3`): no `guiHandleEvent` calls (`staged=0`). Fixed by `D-101` sim-side `state` event subscription (`update`/`handleEvent`).
+2. `ea2f291` (`B3_pr66`): failed subscribing `guiState` in `gsGuiUpdate` (`missing subscribeToEvent / subscribeToAllEvents`, PR #66 comment 7458881660).
+3. `db6c197` (`B3_pr66` run2, PR #66 comment 7460473184): host captured and staged builds (`staged=76, miss=0`), but join failed 3/3 with `Unknown exception` in `makeWorldBuildProposalCmd`:
+   - `job=5` (Main Thread): `lane_config_util.cpp:157: Assertion '!laneConfigs.empty()' failed`;
+   - inverted `RoadType` (`TRACK=0, STREET=1`), erased `nodeConfigsToAdd` userdata, missing `Context.new()` defaults, and `job=3` off-thread execution on `Sim Pool`.
 
-Read `bridge.log` of each instance (lines are per process; `stdout.txt` is shared and can lose lines):
+## Setup
 
-| Line | Meaning |
-| :--- | :--- |
-| `MF3BRIDGE cb <update\|handleEvent\|guiUpdate\|guiHandleEvent> args argc=N ...` | One-shot argument type/key/metatable diagnostic printed the first time each callback runs. |
-| `MF3BRIDGE <update\|handleEvent> subscribed mode=events\|all had=... now=...` | Simulation callback subscribed `state` (`GameScriptStateNotificationHelper`) to `builder.*` events (`events`) or fell back to `subscribeToAllEvents` (`all`). Absent: neither `update` nor `handleEvent` ran with writable `state`. |
-| `MF3BRIDGE guiHandleEvent first <id>/<name> argc=N types=... capture=<bool> connected=<bool>` | The `guiHandleEvent` entry point is called. Absent while the tool is used: the game did not call `guiHandleEvent` of this mod even after sim-side `state` subscription. `capture=false`: `mf3_build_capture` failed to load. |
-| `build capture: first event id=... param=...` | The event reached the capture; `param` shows the shape of the argument. |
-| `build capture: result ... -> staged p=... street=... seg1=... seg1val{...}` | A preview was encoded and staged. The member lists and `seg1val{type,ct,ti,rt,tmpl,style,lock,po,p0,p1}` show exact extracted values from native `SegmentAndEntity` / `BaseEdge` / `BaseEdgeStreet` / `PlayerOwned`. |
-| `build capture: result ... -> empty_proposal p=...` | The proposal was judged empty: compare `street=` member names with the code (`has_proposal_content`). |
-| `build capture: result ... -> <error text> p=...` | The codec rejected the shape; the text names the field. |
-| `lua bridge status: staged=N ... miss=M` and `lua bridge stage: ... last_staged tid=X` after the click | `staged>0` means the capture works; `miss=0` and a road on the other instance means the chain works. |
+1. Ensure CI build for PR #66 (`fix/b3-gui-subscribe-tf3-proposal`) is green and download the Windows artifact (`mf3_bridge.dll` built with `kApiCmdCodecVersion = 4` + `gui_only` routing for `type == 52`) or build locally (`windows-msvc` / `windows-mingw`) matching the commit under test.
+2. Install onto the primary TF3 copy (never touch `F:\`):
+   ```powershell
+   tools\mf3_dev.ps1 install -Ref fix/b3-gui-subscribe-tf3-proposal
+   ```
+3. Run the manual interactive B3 scenario (host clicks manually while agent monitors live `bridge.log` and `stdout.txt`):
+   - Step A: build a **road** on host -> verify join executes in `guiUpdate` (`MF3BRIDGE replay_gui job=... ok=1`) and road appears on both instances with zero `Unknown exception`.
+   - Step B: build a **track** on host -> verify `RoadType.TRACK` (`0`) and `distance` replay cleanly.
+   - Step C: build a **station / construction** on host -> verify `constructionsToAdd` + street approach replay cleanly.
+4. Restore the game directory unconditionally afterward:
+   ```powershell
+   tools\mf3_dev.ps1 restore
+   ```
 
-Outcomes:
-- Road appears on the other instance, no `encode_failed type=52`: capture fixed. Then run `stage_match=latest` only if `miss>0` or `cross_thread>0`.
-- `staged>0` but `encode_failed type=52` or `miss>0`: thread mismatch (D-82) or `CODEC_VERSION` mismatch if DLLs were not rebuilt; check `cmd.ping` version and rerun with `stage_match=latest`.
-- No `update subscribed` / `handleEvent subscribed` or no `guiHandleEvent first` line: check `subscribe` and `MF3BRIDGE cb ... args` logs; the rest of the chain is untested.
-- `empty_proposal` or an encode error: capture the `result` lines (they contain the shape and `seg1val{...}`) to adjust the codec field mapping.
+## Expected pass markers & diagnostics
 
-Report with the `subscribed`, `first`, and `result` lines of both instances, `lua bridge status` / `lua bridge stage` after the click, and whether the road appeared on the other instance.
+- **Host capture (`bridge.log` / `stdout.txt`)**: `staged>0`, `miss=0` (or `latest` fallback), `seg1val{...,rt=1,...,lc>=4,...}` for roads.
+- **Join replay (`bridge.log`)**:
+  - `MF3BRIDGE prop pre n=... e=... lc=.../...:template|rebuilt rt=... p=...`
+  - `MF3BRIDGE replay_gui job=... tick=... ok=1` (never dispatched on `Sim Pool` `update`).
+  - Zero `replay failed` / `Unknown exception` errors; zero desyncs.
+- **If a factory failure still happens**: inspect `MF3BRIDGE prop stage_fail ...`, `MF3BRIDGE prop factory_fail ...`, and `MF3BRIDGE prop min_edge_probe ok=... lc=... err=...`.
+- **`staged>0` but `encode_failed type=52` or `cmd.ping` version mismatch**: stale DLL (`kApiCmdCodecVersion != 4`) or `stage_match=thread` cross-thread drop (D-82).

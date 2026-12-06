@@ -354,4 +354,57 @@ return function(t)
     end
     t.truthy(found, "no diagnostic line with the encode error")
   end)
+
+  test("bridge replay: type 52 WorldBuildProposal runs in gui role under ReplayScope with diag", function()
+    local mock = require("mock_api")
+    local wire = require("mf3_codec.wire")
+    local schema = require("mf3_codec.schema")
+    local mf3_replay = require("mf3_bridge.content.mf3_replay")
+    local api = mock.new({ strict_tf3_userdata = true })
+    local prop = native_road_proposal()
+    prop.proposal.addedSegments[1].comp.roadType = api.type.enum.RoadType.STREET
+    local payload = assert(codec.encode(52, {
+      proposal = prop, context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local jobs = {
+      gui = { { job_id = 42, tick = 100, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = payload } },
+      sim = {},
+    }
+    local acks = {}
+    local diags = {}
+    local scope_depth = 0
+    local replayer, rerr = mf3_replay.new({
+      wire = wire,
+      schema = schema,
+      codec = codec,
+      native = {
+        ping = function() return { protocol = "bridge_v1" } end,
+        poll_replay = function(role)
+          local q = jobs[role]
+          if q and #q > 0 then return table.remove(q, 1) end
+          return nil
+        end,
+        ack_replay = function(id, ok) acks[#acks + 1] = { id = id, ok = ok }; return true end,
+        begin_replay_scope = function() scope_depth = scope_depth + 1; return true end,
+        end_replay_scope = function() scope_depth = scope_depth - 1; return true end,
+      },
+      diag = function(line) diags[#diags + 1] = line end,
+    })
+    eq(rerr, nil)
+    local n, perr = replayer.pump(api, "gui")
+    eq(perr, nil)
+    eq(n, 1)
+    eq(scope_depth, 0)
+    eq(#acks, 1)
+    eq(acks[1].id, 42)
+    eq(acks[1].ok, true)
+    eq(#api.sent, 1)
+    local has_gui_log, has_pre_log = false, false
+    for _, line in ipairs(diags) do
+      if line:find("MF3BRIDGE replay_gui job=42 tick=100 ok=1", 1, true) then has_gui_log = true end
+      if line:find("MF3BRIDGE prop pre", 1, true) then has_pre_log = true end
+    end
+    t.truthy(has_gui_log, "missing MF3BRIDGE replay_gui diagnostic")
+    t.truthy(has_pre_log, "missing MF3BRIDGE prop pre diagnostic")
+  end)
 end

@@ -356,6 +356,7 @@ function M.encode(id, data, ctx)
     local norm, nerr = proposal.normalize_command(data, ctx)
     if not norm then return nil, c.name .. ": " .. tostring(nerr) end
     data = norm
+    ctx = default_ctx({ max_len = ctx.max_len })
   end
   local w = wire.writer()
   w:u8(schema.CODEC_VERSION)
@@ -571,6 +572,36 @@ function M.build_args(api, decoded, ctx)
   return args
 end
 
+local function emit_prop_diag(ctx, msg)
+  if type(ctx) ~= "table" or type(ctx.diag) ~= "function" then return end
+  if #msg > 300 then msg = msg:sub(1, 297) .. "..." end
+  pcall(ctx.diag, msg)
+end
+
+local function short_prop_err(v)
+  local s = tostring(v or ""):gsub("[\r\n]+", " ")
+  s = s:gsub("^%[string \"[^\"]*\"%]:%d+: ", "")
+  if #s > 120 then s = s:sub(1, 117) .. "..." end
+  return s
+end
+
+local function format_prop_diag(tag, stage, info, err)
+  local base = "MF3BRIDGE prop " .. tag
+    .. " n=" .. tostring(info and info.nodes or "?")
+    .. " e=" .. tostring(info and info.edges or "?")
+    .. " c=" .. tostring(info and info.cons or "?")
+    .. " nc=" .. tostring(info and info.nca or "?")
+    .. " ncr=" .. tostring(info and info.ncr or "?")
+    .. " eo=" .. tostring(info and info.eoa or "?")
+    .. " lc=" .. tostring(info and info.lc1_src or "?") .. "/" .. tostring(info and info.lc1_built or "?")
+    .. ":" .. tostring(info and info.lc1_mode or "?")
+    .. " rt=" .. tostring(info and info.seg1_rt or "?")
+    .. " p=" .. tostring(info and info.ctx_player or "?")
+  if stage then base = base .. " st=" .. tostring(stage) end
+  if err then base = base .. " err=" .. short_prop_err(err) end
+  return base
+end
+
 --- Dekoduje ładunek, tworzy komendę fabryką make*Cmd i wysyła ją api.cmd.sendCommand
 --- (stan silnika wykonuje komendę natychmiast; callbacków nie używamy: w grze 40444
 --- sendCommand z callbackiem w stanie silnika kończy się błędem, docs/spike_40444.md).
@@ -580,16 +611,45 @@ function M.replay(api, bytes, ctx)
   local d, err = M.decode(bytes, ctx)
   if not d then return nil, err end
   local c = schema.by_id[d.id]
-  local built, args, e2 = pcall(M.build_args, api, d, ctx)
-  if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(args) end
-  if not args then return nil, e2 end
+  local args, e2, prop_summary
+  if c.custom_proposal then
+    local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, ctx)
+    if not built then
+      emit_prop_diag(ctx, format_prop_diag("stage_fail", "pcall", nil, res_args))
+      return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args)
+    end
+    args, e2, prop_summary = res_args, stage_err, b_sum
+    if not args then
+      emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
+      return nil, e2
+    end
+    emit_prop_diag(ctx, format_prop_diag("pre", nil, prop_summary, nil))
+  else
+    local built, res_args, stage_err = pcall(M.build_args, api, d, ctx)
+    if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args) end
+    args, e2 = res_args, stage_err
+    if not args then return nil, e2 end
+  end
   local holder = c.debug and api.cmd.debug or api.cmd
   local maker = holder and holder[c.maker]
   if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
   local ok, cmdobj = pcall(maker, unpack(args, 1, args.n))
-  if not ok then return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(cmdobj) end
+  if not ok then
+    if c.custom_proposal then
+      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, cmdobj))
+      local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
+      emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
+        .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+    end
+    return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(cmdobj)
+  end
   local sent, serr = pcall(api.cmd.sendCommand, cmdobj)
-  if not sent then return nil, c.name .. ": sendCommand rzucił błąd: " .. tostring(serr) end
+  if not sent then
+    if c.custom_proposal then
+      emit_prop_diag(ctx, format_prop_diag("send_fail", "send", prop_summary, serr))
+    end
+    return nil, c.name .. ": sendCommand rzucił błąd: " .. tostring(serr)
+  end
   return true, c.name
 end
 

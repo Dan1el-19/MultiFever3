@@ -183,6 +183,6 @@ return function(t)
   test("odcisk schematu: wartość przypięta (zmiana formatu wymaga świadomego bumpu)", function()
     -- Jeśli ten test padł po zmianie schema.lua: to zmiana formatu na drucie. Podbij
     -- CODEC_VERSION, zaktualizuj docs/CMD_CODEC.md i dopiero wtedy ten wektor.
-    eq(schema.fingerprint(), 2165774052)
+    eq(schema.fingerprint(), 3895253043)
   end)
 end

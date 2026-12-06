@@ -382,11 +382,17 @@ local function build(env, sc)
               comp = {
                 node0 = -1, node1 = -2, tangent0 = tangent, tangent1 = tangent,
                 type = 0, typeIndex = tonumber(step.type_index) or -1,
-                roadType = 0,
+                roadType = 1,
                 roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
                 roadStyle = "",
                 roadDevelopmentLocked = false,
                 objects = {},
+                laneConfigs = {
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { PERSON = true }, offset = -6 },
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = -2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = 2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { PERSON = true }, offset = 6 },
+                },
               },
               precedenceNode0 = -1,
               precedenceNode1 = -1,

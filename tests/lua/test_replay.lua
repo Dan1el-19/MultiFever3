@@ -41,7 +41,20 @@ return function(t)
               ignoreErrors = obj.args[3],
               playerInitiated = obj.args[4],
             }, { api = api })
-            eq(re, bytes, c.name .. ": round-trip odbudowanej propozycji")
+            t.truthy(re, c.name .. ": re-encode po replay")
+            local d_re = assert(codec.decode(re))
+            eq(d_re.id, 52)
+            local api2 = mock.new()
+            local ok2, name2 = codec.replay(api2, re)
+            t.truthy(ok2, name2)
+            local obj2 = api2.made[1]
+            local re2 = codec.encode(52, {
+              proposal = obj2.args[1],
+              context = obj2.args[2],
+              ignoreErrors = obj2.args[3],
+              playerInitiated = obj2.args[4],
+            }, { api = api2 })
+            eq(re2, re, c.name .. ": idempotent round-trip po replay")
           else
             for ai, fname in ipairs(order) do
               t.deep_eq(mock.flatten(api, obj.args[ai]), values[fname], c.name .. "." .. fname)

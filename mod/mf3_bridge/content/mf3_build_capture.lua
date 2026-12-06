@@ -111,6 +111,16 @@ local function describe_proposal(p)
         if po ~= nil then seg_desc = seg_desc .. "playerOwned" .. members_of(po, SEGMENT_MEMBERS) end
         parts[#parts + 1] = seg_desc
         local bc = c or s1
+        local function count_of(v)
+          if v == nil then return 0 end
+          local okc, cnt = pcall(function() return #v end)
+          return okc and cnt or 0
+        end
+        local lcs = safe_get(bc, "laneConfigs") or safe_get(bc, "laneConfig")
+        local ncs = safe_get(st, "nodeConfigsToAdd")
+        local eos = safe_get(st, "edgeObjectsToAdd")
+        local nodes = safe_get(st, "addedNodes") or safe_get(st, "nodesToAdd")
+        local segs = safe_get(st, "addedSegments") or safe_get(st, "edgesToAdd")
         local val_parts = {
           "type=" .. short_val(safe_get(s1, "type")),
           "ct=" .. short_val(safe_get(bc, "type")),
@@ -122,6 +132,13 @@ local function describe_proposal(p)
           "po=" .. short_val(po ~= nil and (safe_get(po, "player") or po) or nil),
           "p0=" .. short_val(ste ~= nil and safe_get(ste, "precedenceNode0") or nil),
           "p1=" .. short_val(ste ~= nil and safe_get(ste, "precedenceNode1") or nil),
+          "n=" .. count_of(nodes),
+          "e=" .. count_of(segs),
+          "lc=" .. count_of(lcs),
+          "d=" .. short_val(safe_get(bc, "distance")),
+          "dec=" .. count_of(safe_get(bc, "edgeDecorations")),
+          "nc=" .. count_of(ncs),
+          "eo=" .. count_of(eos),
         }
         parts[#parts + 1] = "seg1val{" .. table.concat(val_parts, ",") .. "}"
       end
@@ -415,6 +432,10 @@ function M.new(deps)
     end
 
     if name == "builder.proposalApply" then
+      if native ~= nil and type(native.in_replay_scope) == "function" and native.in_replay_scope() then
+        self.stats.skipped_replay = self.stats.skipped_replay + 1
+        return true, "in_replay_scope"
+      end
       if clear_pending_stage() then
         self.stats.cleared_apply = self.stats.cleared_apply + 1
       end

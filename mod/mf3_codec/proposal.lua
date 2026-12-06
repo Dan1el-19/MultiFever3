@@ -1,9 +1,22 @@
--- mf3_codec.proposal: normalizacja, walidacja, ekstrakcja i odbudowa WorldBuildProposal (typ 52).
+-- mf3_codec.proposal: normalization, validation, extraction and reconstruction of
+-- WorldBuildProposal (type 52).
 --
--- Czysta Lua 5.2, zero zmiennych globalnych (AGENTS.md §2.6).
--- Obsługuje zarówno natywne `Proposal` z narzędzi gry (toAdd/toRemove/proposal) jak i
--- skryptowe `SimpleProposal` (constructionsToAdd/constructionsToRemove/streetProposal)
--- oraz zapewnia obsługę pułapek silnika TF3 (copy-on-read, playerEntity == -1, sortowane mapy).
+-- Pure Lua 5.2, zero global variables (AGENTS.md §2.6).
+-- Handles both native `Proposal` (toAdd/toRemove/proposal) and script `SimpleProposal`
+-- (constructionsToAdd/constructionsToRemove/streetProposal).
+--
+-- Attribution (D-57): TF3 build 40444 SimpleStreetProposal reconstruction rules adapted
+-- from dkdknight/MPFever (https://github.com/dkdknight/MPFever, commit a9e75db,
+-- mod/mpfever_1/content/mpfever_common.lua lines 738-920, 1004-1084, 1545-1695,
+-- 2385-2400 and mpfever_bridge.script.lua line 5919, GPL-3.0-or-later):
+--   * BaseEdge.laneConfigs lookup via streetTemplateRep and LaneConfig.new() fallback
+--   * transportModesWriteShift() probe for Lua 5.2 lua_next array-vs-0-key ordering
+--   * independent negative entity renumbering for addedNodes vs addedSegments
+--   * BaseEdge position0/position1/distance/edgeDecorations preservation
+--   * BaseNodeLaneConnectionAndEntity (BaseNodeConfig + LaneConnection) reconstruction
+--   * cfgGuard check before replacing existing BASE_NODE_CONFIG components
+--   * native-tool Context.new() defaults when captured context is omitted
+-- MF3 keeps its own binary wire serialization (CODEC_VERSION = 4).
 
 local M = {}
 
@@ -12,6 +25,7 @@ local huge = math.huge
 local pairs = pairs
 local ipairs = ipairs
 local pcall = pcall
+local error = error
 local tostring = tostring
 local type = type
 local table_sort = table.sort
@@ -25,6 +39,8 @@ M.LIMITS = {
   max_map_entries = 1024,
   max_map_values = 64,
   max_objects_per_segment = 64,
+  max_lanes = 64,
+  max_edge_decorations = 64,
 }
 
 local function safe_get(obj, key)
@@ -346,9 +362,17 @@ local function extract_node(n)
 end
 
 local BASE_EDGE_TYPES = { path = "BaseEdgeType", names = { "NORMAL", "BRIDGE", "TUNNEL" } }
-local ROAD_TYPES = { path = "RoadType", names = { "STREET", "TRACK" } }
+-- [BIN] TF3 40444 RegisterUsertypesTransport (FUN_1422de450): TRACK = 0, STREET = 1.
+local ROAD_TYPES = { path = "RoadType", names = { "TRACK", "STREET" } }
 local PRECEDENCE_PREFS = { path = "PrecedencePreference", names = { "YES", "NO", "AUTO" } }
+-- [BIN] TF3 40444 RegisterUsertypesTransport (FUN_1422de450): YES = 0, NO = 1, AUTO = 2.
+local TRAFFIC_LIGHT_PREFS = { path = "TrafficLightPreference", names = { "YES", "NO", "AUTO" } }
 local EDGE_OBJECT_TYPES = { path = "EdgeObjectType", names = { "STOP_LEFT", "STOP_RIGHT", "SIGNAL" } }
+local TRANSPORT_MODES = {
+  "PERSON", "CARGO", "CAR", "BUS", "TRUCK", "TRAM", "ELECTRIC_TRAM", "TRAIN",
+  "ELECTRIC_TRAIN", "AIRCRAFT", "SHIP", "SMALL_AIRCRAFT", "SMALL_SHIP", "HELICOPTER",
+  "TRAM_TRACK", "ELECTRIC_TRAM_TRACK",
+}
 
 local function resolve_enum_holder(api, path)
   if api == nil or api.type == nil then return nil end
@@ -413,6 +437,81 @@ local function extract_objects_list(raw_objs, ctx)
       return nil, serr or "EdgeObjectRef wymaga całkowitych entity i side"
     end
     out[i] = { entity = ent, side = side_val }
+  end
+  return out
+end
+
+local function extract_lane_configs(raw_lcs, ctx)
+  if raw_lcs == nil then return {} end
+  local n = list_len(raw_lcs, ctx)
+  if n > M.LIMITS.max_lanes then
+    return nil, "za dużo pasów na segmencie (" .. n .. ")"
+  end
+  local api = ctx and ctx.api or nil
+  local tm_holder = resolve_enum_holder(api, "TransportMode")
+  local out = {}
+  for i = 1, n do
+    local item = list_at(raw_lcs, i, ctx)
+    if type(item) ~= "table" and type(item) ~= "userdata" then
+      return nil, "LaneConfig musi być tabelą"
+    end
+    local speed = safe_get(item, "speed")
+    if speed == nil then speed = 0 end
+    if not is_finite_num(speed) then return nil, "LaneConfig.speed musi być liczbą" end
+    local width = safe_get(item, "width")
+    if width == nil then width = 0 end
+    if not is_finite_num(width) then return nil, "LaneConfig.width musi być liczbą" end
+    local height = safe_get(item, "height")
+    if height == nil then height = 0 end
+    if not is_finite_num(height) then return nil, "LaneConfig.height musi być liczbą" end
+    local offset = safe_get(item, "offset")
+    if offset == nil then offset = 0 end
+    if not is_finite_num(offset) then return nil, "LaneConfig.offset musi być liczbą" end
+    local raw_tm = safe_get(item, "transportModes")
+    local tm_flags = {}
+    for m = 1, #TRANSPORT_MODES do
+      local mname = TRANSPORT_MODES[m]
+      local on = false
+      if raw_tm ~= nil then
+        if safe_get(raw_tm, m - 1) == true or safe_get(raw_tm, mname) == true then
+          on = true
+        elseif tm_holder ~= nil then
+          local tok = safe_get(tm_holder, mname)
+          if tok ~= nil and safe_get(raw_tm, tok) == true then on = true end
+        end
+      end
+      tm_flags[mname] = on
+    end
+    out[i] = {
+      speed = speed,
+      width = width,
+      height = height,
+      forward = safe_get(item, "forward") == true,
+      transportModes = tm_flags,
+      offset = offset,
+    }
+  end
+  return out
+end
+
+local function extract_edge_decorations(raw_decos, ctx)
+  if raw_decos == nil then return {} end
+  local n = list_len(raw_decos, ctx)
+  if n > M.LIMITS.max_edge_decorations then
+    return nil, "za dużo dekoracji na segmencie (" .. n .. ")"
+  end
+  local out = {}
+  for i = 1, n do
+    local item = list_at(raw_decos, i, ctx)
+    if type(item) ~= "table" and type(item) ~= "userdata" then
+      return nil, "EdgeDecoration musi być tabelą"
+    end
+    local id = safe_get(item, "id")
+    if id == nil then id = safe_get(item, 1) end
+    if not is_int(id) then return nil, "EdgeDecoration.id musi być całkowite" end
+    local flag = safe_get(item, "flag")
+    if flag == nil then flag = safe_get(item, 2) end
+    out[i] = { id = id, flag = flag == true }
   end
   return out
 end
@@ -495,6 +594,33 @@ local function extract_segment(s, ctx)
     end
   end
 
+  local raw_p0 = safe_get(bc, "position0")
+  local pos0 = nil
+  if raw_p0 ~= nil then
+    local pv0, perr0 = extract_vec3(raw_p0)
+    if not pv0 then return nil, "BaseEdge.position0: " .. perr0 end
+    pos0 = pv0
+  end
+  local raw_p1 = safe_get(bc, "position1")
+  local pos1 = nil
+  if raw_p1 ~= nil then
+    local pv1, perr1 = extract_vec3(raw_p1)
+    if not pv1 then return nil, "BaseEdge.position1: " .. perr1 end
+    pos1 = pv1
+  end
+  local dist = safe_get(bc, "distance")
+  if dist == nil then
+    dist = 0
+  elseif not is_finite_num(dist) then
+    return nil, "BaseEdge.distance musi być skończoną liczbą"
+  end
+  local raw_lanes = safe_get(bc, "laneConfigs")
+  if raw_lanes == nil then raw_lanes = safe_get(bc, "laneConfig") end
+  local lane_configs, lerr = extract_lane_configs(raw_lanes, ctx)
+  if not lane_configs then return nil, "BaseEdge.laneConfigs: " .. lerr end
+  local edge_decorations, derr = extract_edge_decorations(safe_get(bc, "edgeDecorations"), ctx)
+  if not edge_decorations then return nil, "BaseEdge.edgeDecorations: " .. derr end
+
   return {
     entity = ent,
     type = seg_type,
@@ -510,10 +636,124 @@ local function extract_segment(s, ctx)
       roadStyle = road_style,
       roadDevelopmentLocked = road_locked,
       objects = objs,
+      position0 = pos0,
+      position1 = pos1,
+      distance = dist,
+      laneConfigs = lane_configs,
+      edgeDecorations = edge_decorations,
     },
     precedenceNode0 = p0,
     precedenceNode1 = p1,
     playerOwned = po,
+  }
+end
+
+local function extract_lane_connection(raw_lc)
+  if type(raw_lc) ~= "table" and type(raw_lc) ~= "userdata" then
+    return nil, "LaneConnection wymaga tabeli"
+  end
+  local s0 = safe_get(raw_lc, "segment0") or 0
+  local l0 = safe_get(raw_lc, "lane0") or 0
+  local s1 = safe_get(raw_lc, "segment1") or 0
+  local l1 = safe_get(raw_lc, "lane1") or 0
+  if not is_int(s0) or not is_int(l0) or not is_int(s1) or not is_int(l1) then
+    return nil, "LaneConnection wymaga całkowitych segment/lane"
+  end
+  return {
+    segment0 = s0,
+    lane0 = l0,
+    segment1 = s1,
+    lane1 = l1,
+    withRoad = safe_get(raw_lc, "withRoad") == true,
+    withTram = safe_get(raw_lc, "withTram") == true,
+  }
+end
+
+local function extract_traffic_light_config(raw_tlc, ctx)
+  if raw_tlc == nil then return nil end
+  if type(raw_tlc) ~= "table" and type(raw_tlc) ~= "userdata" then
+    return nil, "TrafficLightConfig wymaga tabeli"
+  end
+  local tl_type = safe_get(raw_tlc, "trafficLightType")
+  if tl_type == nil then tl_type = 0 elseif not is_int(tl_type) then return nil, "trafficLightType musi być całkowite" end
+  local raw_states = safe_get(raw_tlc, "states")
+  local ns = list_len(raw_states, ctx)
+  if ns > M.LIMITS.max_lanes then return nil, "za dużo stanów sygnalizacji" end
+  local states = {}
+  for i = 1, ns do
+    local st = list_at(raw_states, i, ctx)
+    if type(st) ~= "table" and type(st) ~= "userdata" then
+      return nil, "TrafficLightState wymaga tabeli"
+    end
+    local raw_ll = safe_get(st, "lockedLanes")
+    local nll = list_len(raw_ll, ctx)
+    if nll > M.LIMITS.max_lanes then return nil, "za dużo lockedLanes" end
+    local locked = {}
+    for j = 1, nll do
+      local lv = list_at(raw_ll, j, ctx)
+      if not is_int(lv) then return nil, "lockedLanes wymaga liczb całkowitych" end
+      locked[j] = lv
+    end
+    local dur = safe_get(st, "duration")
+    if dur == nil then dur = 0 elseif not is_finite_num(dur) then return nil, "duration musi być liczbą" end
+    local mdur = safe_get(st, "minDuration")
+    if mdur == nil then mdur = 0 elseif not is_finite_num(mdur) then return nil, "minDuration musi być liczbą" end
+    states[i] = {
+      lockedLanes = locked,
+      duration = dur,
+      minDuration = mdur,
+      canSkip = safe_get(st, "canSkip") == true,
+    }
+  end
+  return {
+    trafficLightType = tl_type,
+    states = states,
+  }
+end
+
+local function extract_node_config(nc, ctx)
+  if type(nc) ~= "table" and type(nc) ~= "userdata" then
+    return nil, "nodeConfigsToAdd wymaga tabel"
+  end
+  local api = ctx and ctx.api or nil
+  local ent = safe_get(nc, "entity")
+  if ent == nil then ent = -1 end
+  if not is_int(ent) then return nil, "NodeConfig.entity musi być całkowite" end
+  local raw_comp = safe_get(nc, "comp") or nc
+  local raw_lcs = safe_get(raw_comp, "laneConnections")
+  local nlc = list_len(raw_lcs, ctx)
+  if nlc > M.LIMITS.max_node_configs then return nil, "przekroczony limit laneConnections" end
+  local lane_conns = {}
+  for i = 1, nlc do
+    local item, err = extract_lane_connection(list_at(raw_lcs, i, ctx))
+    if not item then return nil, "laneConnections[" .. i .. "]: " .. err end
+    lane_conns[i] = item
+  end
+  local crosswalks, cwerr = extract_entity_list(safe_get(raw_comp, "crosswalks"), M.LIMITS.max_nodes, ctx)
+  if not crosswalks then return nil, "crosswalks: " .. cwerr end
+  local tlp, tlperr = extract_enum_or_int(safe_get(raw_comp, "trafficLightPreference"), TRAFFIC_LIGHT_PREFS, api, 2)
+  if tlp == nil then return nil, "BaseNodeConfig.trafficLightPreference: " .. tlperr end
+  local mod_tl = safe_get(raw_comp, "userModifiedTrafficLightStates") == true
+  local tl_cfg = nil
+  if mod_tl then
+    local raw_tlc = safe_get(raw_comp, "trafficLightConfig")
+    if raw_tlc ~= nil then
+      local parsed_tlc, tlc_err = extract_traffic_light_config(raw_tlc, ctx)
+      if not parsed_tlc then return nil, tlc_err end
+      tl_cfg = parsed_tlc
+    end
+  end
+  return {
+    entity = ent,
+    comp = {
+      laneConnections = lane_conns,
+      crosswalks = crosswalks,
+      trafficLightPreference = tlp,
+      doubleSlipSwitch = safe_get(raw_comp, "doubleSlipSwitch") == true,
+      userModifiedLaneConnections = safe_get(raw_comp, "userModifiedLaneConnections") == true,
+      userModifiedTrafficLightStates = mod_tl,
+      trafficLightConfig = tl_cfg,
+    },
   }
 end
 
@@ -592,13 +832,9 @@ local function extract_street_proposal(st, ctx)
   if nnc > M.LIMITS.max_node_configs then return nil, "przekroczony limit nodeConfigsToAdd" end
   local nodeConfigsToAdd = {}
   for i = 1, nnc do
-    local raw_item = list_at(raw_nca, i, ctx)
-    if raw_item ~= nil and type(raw_item) ~= "table" and type(raw_item) ~= "userdata" then
-      return nil, "nodeConfigsToAdd wymaga tabel"
-    end
-    local nc, err = copy_plain(raw_item)
-    if err then return nil, err end
-    nodeConfigsToAdd[i] = nc ~= nil and nc or {}
+    local nc, err = extract_node_config(list_at(raw_nca, i, ctx), ctx)
+    if not nc then return nil, "nodeConfigsToAdd[" .. i .. "]: " .. err end
+    nodeConfigsToAdd[i] = nc
   end
 
   local nodeConfigsToRemove, ncrr = extract_entity_list(raw_ncr, M.LIMITS.max_node_configs, ctx)
@@ -782,8 +1018,18 @@ function M.validate_decoded(values)
       return false, "przekroczony limit segmentów"
     end
     for i = 1, #st.edgesToAdd do
-      if #st.edgesToAdd[i].comp.objects > M.LIMITS.max_objects_per_segment then
+      local ec = st.edgesToAdd[i].comp
+      if #ec.objects > M.LIMITS.max_objects_per_segment then
         return false, "przekroczony limit obiektów na segmencie"
+      end
+      if #ec.laneConfigs > M.LIMITS.max_lanes then
+        return false, "przekroczony limit pasów na segmencie"
+      end
+      if not is_finite_num(ec.distance) then
+        return false, "BaseEdge.distance musi być liczbą"
+      end
+      if #ec.edgeDecorations > M.LIMITS.max_edge_decorations then
+        return false, "przekroczony limit dekoracji na segmencie"
       end
     end
     if #st.edgeObjectsToAdd > M.LIMITS.max_edge_objects or
@@ -795,8 +1041,15 @@ function M.validate_decoded(values)
       return false, "przekroczony limit nodeConfigs"
     end
     for i = 1, #st.nodeConfigsToAdd do
-      if type(st.nodeConfigsToAdd[i]) ~= "table" then
-        return false, "nodeConfigsToAdd wymaga tabel"
+      local nc = st.nodeConfigsToAdd[i]
+      if type(nc) ~= "table" or not is_int(nc.entity) or type(nc.comp) ~= "table" then
+        return false, "nodeConfigsToAdd wymaga struktur BaseNodeConfig"
+      end
+      if type(nc.comp.laneConnections) ~= "table" or #nc.comp.laneConnections > M.LIMITS.max_node_configs then
+        return false, "przekroczony limit laneConnections"
+      end
+      if type(nc.comp.crosswalks) ~= "table" or #nc.comp.crosswalks > M.LIMITS.max_nodes then
+        return false, "przekroczony limit crosswalks"
       end
     end
     if #st.frozenNodes > M.LIMITS.max_nodes then
@@ -847,230 +1100,778 @@ local function basename_no_ext(file)
   return b
 end
 
-function M.rebuild_proposal(api, m, opts)
-  opts = opts or {}
-  local sp = new_struct(api, { "SimpleProposal" })
-  local tick = opts.tick or 0
+local api_cache = setmetatable({}, { __mode = "k" })
 
-  local cons = {}
-  for i = 1, #m.constructionsToAdd do
-    local src = m.constructionsToAdd[i]
-    local ce = new_struct(api, { "SimpleProposal.ConstructionEntity" })
-    ce.fileName = src.fileName
-    local params = copy_plain(src.params) or {}
-    if params.seed == nil then
-      params.seed = tick * 1000 + i
-    end
-    ce.params = params
-    if #src.transf == 16 then
-      local m4 = resolve_path(api.type, "Mat4f")
-      local v4 = resolve_path(api.type, "Vec4f")
-      if m4 ~= nil and safe_get(m4, "new") ~= nil and v4 ~= nil and safe_get(v4, "new") ~= nil then
-        local t = src.transf
-        local okm, mat = pcall(
-          m4.new,
-          v4.new(t[1], t[2], t[3], t[4]),
-          v4.new(t[5], t[6], t[7], t[8]),
-          v4.new(t[9], t[10], t[11], t[12]),
-          v4.new(t[13], t[14], t[15], t[16])
-        )
-        ce.transf = okm and mat or copy_plain(src.transf)
-      else
-        ce.transf = copy_plain(src.transf)
-      end
-    else
-      ce.transf = {}
-    end
-    -- Zachowaj -1 (budynek miejski / niczyi) bez podmiany na bieżącego gracza!
-    ce.playerEntity = src.playerEntity
-    ce.name = src.name ~= "" and src.name or basename_no_ext(src.fileName)
-    pcall(function() ce.setAsHeadquarterHack = src.setAsHeadquarterHack == true end)
-    cons[i] = ce
+local function get_api_cache(api)
+  if api == nil then return {} end
+  local c = api_cache[api]
+  if c == nil then
+    c = {}
+    api_cache[api] = c
   end
-  sp.constructionsToAdd = cons
-
-  local rm = copy_plain(m.constructionsToRemove) or {}
-  sp.constructionsToRemove = rm
-
-  if #m.old2newByRank > 0 then
-    pcall(function()
-      local o2n = {}
-      for _, pair in ipairs(m.old2newByRank) do
-        local old_ent = rm[pair.key]
-        if old_ent ~= nil then o2n[old_ent] = pair.value end
-      end
-      sp.old2new = o2n
-    end)
-  else
-    pcall(function()
-      local o2n = {}
-      for _, pair in ipairs(m.old2new) do o2n[pair.key] = pair.value end
-      sp.old2new = o2n
-    end)
-  end
-  pcall(function() sp.old2newByRank = copy_plain(m.old2newByRank) end)
-
-  if m.streetProposal ~= nil then
-    local src_st = m.streetProposal
-    -- Copy-on-read w TF3: wczytaj obiekt, zmodyfikuj pola i ZAPISZ z powrotem!
-    local ssp = safe_get(sp, "streetProposal")
-    if ssp == nil then
-      ssp = new_struct(api, { "SimpleStreetProposal" })
-    end
-
-    local nodes = {}
-    for i = 1, #src_st.nodesToAdd do
-      local sn = src_st.nodesToAdd[i]
-      local ne = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
-      ne.entity = sn.entity
-      local comp = safe_get(ne, "comp")
-      if comp == nil then
-        comp = new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
-      end
-      comp.position = make_vec3(api, sn.comp.position)
-      pcall(function() comp.doubleSlipSwitch = sn.comp.doubleSlipSwitch == true end)
-      pcall(function() comp.trafficLightPreference = sn.comp.trafficLightPreference end)
-      ne.comp = comp
-      nodes[i] = ne
-    end
-    ssp.nodesToAdd = nodes
-
-    local edges = {}
-    for i = 1, #src_st.edgesToAdd do
-      local ss = src_st.edgesToAdd[i]
-      local se = new_struct(api, { "SegmentAndEntity", "Proposal.SegmentAndEntity" })
-      se.entity = ss.entity
-      if ss.type >= 0 then
-        pcall(function() se.type = ss.type end)
-      end
-      local comp = safe_get(se, "comp")
-      if comp == nil then
-        comp = new_struct(api, { "BaseEdge", "api.engine.Component.BaseEdge" })
-      end
-      local sc = ss.comp
-      comp.node0 = sc.node0
-      comp.node1 = sc.node1
-      comp.tangent0 = make_vec3(api, sc.tangent0)
-      comp.tangent1 = make_vec3(api, sc.tangent1)
-      comp.type = build_enum_or_int(api, BASE_EDGE_TYPES, sc.type)
-      comp.typeIndex = sc.typeIndex
-      if sc.roadType >= 0 then
-        pcall(function() comp.roadType = build_enum_or_int(api, ROAD_TYPES, sc.roadType) end)
-      end
-      if sc.roadTemplate ~= "" then
-        pcall(function() comp.roadTemplate = sc.roadTemplate end)
-      end
-      if sc.roadStyle ~= "" then
-        pcall(function() comp.roadStyle = sc.roadStyle end)
-      end
-      pcall(function() comp.roadDevelopmentLocked = sc.roadDevelopmentLocked == true end)
-      local objs = {}
-      for j = 1, #sc.objects do
-        local ref = sc.objects[j]
-        objs[j] = { ref.entity, build_enum_or_int(api, EDGE_OBJECT_TYPES, ref.side) }
-      end
-      comp.objects = objs
-      se.comp = comp
-      if ss.precedenceNode0 >= 0 or ss.precedenceNode1 >= 0 then
-        local ste = safe_get(se, "streetEdge")
-        if ste == nil then
-          local ctor = resolve_path(api.type, "BaseEdgeStreet")
-          if ctor ~= nil and safe_get(ctor, "new") ~= nil then
-            local ok_s, res_s = pcall(ctor.new)
-            if ok_s then ste = res_s end
-          end
-        end
-        if ste ~= nil then
-          if ss.precedenceNode0 >= 0 then
-            pcall(function()
-              ste.precedenceNode0 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode0)
-            end)
-          end
-          if ss.precedenceNode1 >= 0 then
-            pcall(function()
-              ste.precedenceNode1 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode1)
-            end)
-          end
-          pcall(function() se.streetEdge = ste end)
-        end
-      end
-      if ss.playerOwned >= 0 then
-        local po = nil
-        local ctor = resolve_path(api.type, "PlayerOwned")
-        if ctor ~= nil and safe_get(ctor, "new") ~= nil then
-          local ok_p, res_p = pcall(ctor.new)
-          if ok_p then po = res_p end
-        end
-        if po ~= nil then
-          po.player = ss.playerOwned
-          pcall(function() se.playerOwned = po end)
-        else
-          pcall(function() se.playerOwned = ss.playerOwned end)
-        end
-      end
-      edges[i] = se
-    end
-    ssp.edgesToAdd = edges
-    ssp.nodesToRemove = copy_plain(src_st.nodesToRemove) or {}
-    ssp.edgesToRemove = copy_plain(src_st.edgesToRemove) or {}
-
-    local eos = {}
-    for i = 1, #src_st.edgeObjectsToAdd do
-      local seo = src_st.edgeObjectsToAdd[i]
-      local eo = new_struct(api, { "SimpleStreetProposal.EdgeObject" })
-      eo.edgeEntity = seo.edgeEntity
-      eo.name = seo.name
-      eo.param = seo.param
-      eo.left = seo.left == true
-      eo.playerEntity = seo.playerEntity
-      eo.model = seo.model
-      eos[i] = eo
-    end
-    pcall(function() ssp.edgeObjectsToAdd = eos end)
-    pcall(function() ssp.edgeObjectsToRemove = copy_plain(src_st.edgeObjectsToRemove) or {} end)
-    pcall(function() ssp.nodeConfigsToAdd = copy_plain(src_st.nodeConfigsToAdd) or {} end)
-    pcall(function() ssp.nodeConfigsToRemove = copy_plain(src_st.nodeConfigsToRemove) or {} end)
-
-    local function rebuild_id_map(entries)
-      local mp = {}
-      for _, entry in ipairs(entries) do
-        mp[entry.key] = copy_plain(entry.values) or {}
-      end
-      return mp
-    end
-    for _, k in ipairs({ "new2oldSegments", "old2newSegments", "new2oldNodes", "old2newNodes" }) do
-      pcall(function() ssp[k] = rebuild_id_map(src_st[k]) end)
-    end
-    pcall(function() ssp.frozenNodes = copy_plain(src_st.frozenNodes) or {} end)
-
-    -- Krytyczny zapis z powrotem (copy-on-read w TF3).
-    sp.streetProposal = ssp
-  end
-
-  return sp
+  return c
 end
 
-function M.rebuild_context(api, c)
-  if c == nil then return nil end
-  local ctx = new_struct(api, { "Context" })
-  ctx.player = c.player
-  ctx.checkTerrainAlignment = c.checkTerrainAlignment == true
-  ctx.cleanupStreetGraph = c.cleanupStreetGraph == true
-  ctx.gatherBuildings = c.gatherBuildings == true
-  ctx.gatherFields = c.gatherFields == true
+local function resolve_local_player(api)
+  if api == nil then return -1 end
+  local ok, lp = pcall(function() return api.engine.util.getPlayer() end)
+  if ok and is_int(lp) and lp >= 0 then return lp end
+  return -1
+end
+
+-- Adapted from MPFever (a9e75db, mpfever_common.lua:785-800):
+-- Probe whether assigning integer keys to LaneConfig.transportModes shifts by -1 during
+-- Lua 5.2 lua_next traversal (array keys 1..15 precede hash key 0).
+local function transport_modes_write_shift(api)
+  if api == nil or api.type == nil then return 0 end
+  local cache = get_api_cache(api)
+  if cache.tm_shift ~= nil then return cache.tm_shift end
+  local shift = 0
+  pcall(function()
+    local ctor = resolve_path(api.type, "LaneConfig")
+    if ctor == nil or safe_get(ctor, "new") == nil then return end
+    local lc = ctor.new()
+    local tm = safe_get(lc, "transportModes")
+    if tm == nil then return end
+    for j = 0, 15 do tm[j] = false end
+    tm[3] = true
+    lc.transportModes = tm
+    local back = safe_get(lc, "transportModes")
+    if back ~= nil then
+      if back[3] == true then
+        shift = 0
+      elseif back[2] == true then
+        shift = 1
+      end
+    end
+  end)
+  cache.tm_shift = shift
+  return shift
+end
+
+-- Adapted from MPFever (a9e75db, mpfever_common.lua:739-753).
+local function template_lanes(api, road_template)
+  if api == nil or type(road_template) ~= "string" or road_template == "" then return nil end
+  local cache = get_api_cache(api)
+  cache.tpl_lanes = cache.tpl_lanes or {}
+  local cached = cache.tpl_lanes[road_template]
+  if cached ~= nil then return cached or nil end
+  local lanes = false
+  pcall(function()
+    local rep = api.res and safe_get(api.res, "streetTemplateRep") or nil
+    if rep == nil then return end
+    local find_fn = safe_get(rep, "find")
+    local get_fn = safe_get(rep, "get")
+    if type(find_fn) ~= "function" or type(get_fn) ~= "function" then return end
+    local idx = find_fn(road_template)
+    if idx == nil or idx < 0 then
+      local stripped = road_template:gsub("^::/", "")
+      if stripped ~= road_template then idx = find_fn(stripped) end
+    end
+    if idx ~= nil and idx >= 0 then
+      local t = get_fn(idx)
+      local tl = t ~= nil and safe_get(t, "laneConfigs") or nil
+      if tl ~= nil and list_len(tl) > 0 then lanes = tl end
+    end
+  end)
+  cache.tpl_lanes[road_template] = lanes
+  return lanes or nil
+end
+
+local function lane_signature(lanes, api)
+  if lanes == nil then return nil end
+  local parts = {}
+  local tm_holder = resolve_enum_holder(api, "TransportMode")
+  local ok = pcall(function()
+    local n = list_len(lanes)
+    for i = 1, n do
+      local l = list_at(lanes, i)
+      local raw_tm = safe_get(l, "transportModes")
+      local modes = {}
+      for j = 1, #TRANSPORT_MODES do
+        local name = TRANSPORT_MODES[j]
+        local on = false
+        if raw_tm ~= nil then
+          if safe_get(raw_tm, j - 1) == true or safe_get(raw_tm, name) == true then
+            on = true
+          elseif tm_holder ~= nil then
+            local tok = safe_get(tm_holder, name)
+            if tok ~= nil and safe_get(raw_tm, tok) == true then on = true end
+          end
+        end
+        if on then modes[#modes + 1] = j - 1 end
+      end
+      parts[#parts + 1] = tostring(safe_get(l, "forward") == true) .. ":" .. table.concat(modes, ",")
+    end
+  end)
+  return ok and table.concat(parts, "|") or nil
+end
+
+local function rebuild_lanes(api, list)
+  local out = {}
+  if type(list) ~= "table" or #list == 0 then return out end
+  local lc_ctor = resolve_path(api.type, "LaneConfig")
+  local has_ctor = lc_ctor ~= nil and safe_get(lc_ctor, "new") ~= nil
+  local shift = has_ctor and transport_modes_write_shift(api) or 0
+  local tm_holder = resolve_enum_holder(api, "TransportMode")
+  for i = 1, #list do
+    local m = list[i]
+    local lc = has_ctor and lc_ctor.new() or {}
+    lc.speed = m.speed
+    lc.width = m.width
+    lc.height = m.height
+    lc.forward = m.forward == true
+    lc.offset = m.offset
+    local src_tm = type(m.transportModes) == "table" and m.transportModes or {}
+    if has_ctor then
+      local tm = safe_get(lc, "transportModes")
+      if type(tm) ~= "table" and type(tm) ~= "userdata" then tm = {} end
+      for j = 1, #TRANSPORT_MODES do
+        local idx = j - 1
+        local name = TRANSPORT_MODES[j]
+        local on = src_tm[name] == true
+        pcall(function() tm[idx + shift] = on end)
+      end
+      lc.transportModes = tm
+    else
+      local tm = {}
+      for j = 1, #TRANSPORT_MODES do
+        local idx = j - 1
+        local name = TRANSPORT_MODES[j]
+        local on = src_tm[name] == true
+        local tok = tm_holder ~= nil and safe_get(tm_holder, name) or nil
+        if tok ~= nil then tm[tok] = on end
+        tm[idx] = on
+        tm[name] = on
+      end
+      lc.transportModes = tm
+    end
+    out[i] = lc
+  end
+  return out
+end
+
+-- Adapted from MPFever (a9e75db, mpfever_common.lua:879-919):
+-- Native Proposal shares a single negative entity sequence across nodes, segments, and edgeObjects;
+-- script SimpleStreetProposal numbers added nodes (-1..-N) and added segments (-1..-M) separately.
+local function renumber_street(src_st)
+  local node_map, edge_map = {}, {}
+  local k = 0
+  for _, n in ipairs(src_st.nodesToAdd or {}) do
+    if type(n.entity) == "number" and n.entity < 0 then
+      k = k + 1
+      node_map[n.entity] = -k
+    end
+  end
+  k = 0
+  for _, e in ipairs(src_st.edgesToAdd or {}) do
+    if type(e.entity) == "number" and e.entity < 0 then
+      k = k + 1
+      edge_map[e.entity] = -k
+    end
+  end
+  return node_map, edge_map
+end
+
+local function rebuild_node_configs(api, list, node_map, edge_map)
+  local cfgs = {}
+  local bnce_ctor = resolve_path(api.type, "BaseNodeLaneConnectionAndEntity")
+    or resolve_path(api.type, "Proposal.BaseNodeLaneConnectionAndEntity")
+  local has_bnce = bnce_ctor ~= nil and safe_get(bnce_ctor, "new") ~= nil
+  local lc_ctor = resolve_path(api.type, "LaneConnection")
+  local has_lc = lc_ctor ~= nil and safe_get(lc_ctor, "new") ~= nil
+  local bnc_ctor = resolve_path(api.type, "BaseNodeConfig")
+    or (api.engine and resolve_path(api.engine, "Component.BaseNodeConfig") or nil)
+  for i = 1, #(list or {}) do
+    local m = list[i]
+    local mc = m.comp or {}
+    local o = has_bnce and bnce_ctor.new() or {}
+    o.entity = (node_map and node_map[m.entity]) or m.entity
+    local cfg = has_bnce and safe_get(o, "comp") or nil
+    if cfg == nil then
+      if bnc_ctor ~= nil and safe_get(bnc_ctor, "new") ~= nil then
+        local okb, created = pcall(bnc_ctor.new)
+        cfg = okb and created or {}
+      else
+        cfg = {}
+      end
+    end
+    local lcs = {}
+    for j = 1, #(mc.laneConnections or {}) do
+      local src_lc = mc.laneConnections[j]
+      local lc = has_lc and lc_ctor.new() or {}
+      lc.segment0 = (edge_map and edge_map[src_lc.segment0]) or src_lc.segment0
+      lc.lane0 = src_lc.lane0
+      lc.segment1 = (edge_map and edge_map[src_lc.segment1]) or src_lc.segment1
+      lc.lane1 = src_lc.lane1
+      lc.withRoad = src_lc.withRoad == true
+      lc.withTram = src_lc.withTram == true
+      lcs[j] = lc
+    end
+    cfg.laneConnections = lcs
+    cfg.crosswalks = copy_plain(mc.crosswalks) or {}
+    pcall(function()
+      cfg.trafficLightPreference = build_enum_or_int(api, TRAFFIC_LIGHT_PREFS, mc.trafficLightPreference)
+    end)
+    pcall(function() cfg.doubleSlipSwitch = mc.doubleSlipSwitch == true end)
+    pcall(function() cfg.userModifiedLaneConnections = mc.userModifiedLaneConnections == true end)
+    pcall(function() cfg.userModifiedTrafficLightStates = mc.userModifiedTrafficLightStates == true end)
+    if mc.userModifiedTrafficLightStates == true and type(mc.trafficLightConfig) == "table" then
+      pcall(function()
+        local src_tl = mc.trafficLightConfig
+        local tlc_ctor = resolve_path(api.type, "TrafficLightConfig")
+          or (api.engine and resolve_path(api.engine, "Component.TrafficLightConfig") or nil)
+        local tls_ctor = resolve_path(api.type, "TrafficLightState")
+          or (api.engine and resolve_path(api.engine, "Component.TrafficLightState") or nil)
+        if tlc_ctor ~= nil and safe_get(tlc_ctor, "new") ~= nil then
+          local tl = tlc_ctor.new()
+          tl.trafficLightType = src_tl.trafficLightType
+          local states = {}
+          for k = 1, #(src_tl.states or {}) do
+            local ss = src_tl.states[k]
+            local st = (tls_ctor ~= nil and safe_get(tls_ctor, "new") ~= nil) and tls_ctor.new() or {}
+            st.lockedLanes = copy_plain(ss.lockedLanes) or {}
+            st.duration = ss.duration
+            st.minDuration = ss.minDuration
+            st.canSkip = ss.canSkip == true
+            states[k] = st
+          end
+          tl.states = states
+          cfg.trafficLightConfig = tl
+        end
+      end)
+    end
+    o.comp = cfg
+    cfgs[i] = o
+  end
+  return cfgs
+end
+
+-- Adapted from MPFever (a9e75db, mpfever_common.lua:1070-1084): ensure existing BASE_NODE_CONFIG
+-- entries on touched nodes are listed in nodeConfigsToRemove and missing ones are omitted.
+local function apply_node_config_guard(api, add_list, rm_list, gone_nodes)
+  local has_fn = nil
+  local ct = api.type and safe_get(api.type, "ComponentType") or nil
+  local bnc_type = ct ~= nil and safe_get(ct, "BASE_NODE_CONFIG") or nil
+  local get_comp = api.engine and safe_get(api.engine, "getComponent") or nil
+  if bnc_type == nil or type(get_comp) ~= "function" then
+    return rm_list
+  end
+  has_fn = function(ent)
+    local ok, comp = pcall(get_comp, ent, bnc_type)
+    return ok and comp ~= nil
+  end
+  local filtered, seen = {}, {}
+  for i = 1, #(rm_list or {}) do
+    local ent = rm_list[i]
+    if is_int(ent) and ent >= 0 and not seen[ent] and has_fn(ent) then
+      filtered[#filtered + 1] = ent
+      seen[ent] = true
+    end
+  end
+  for i = 1, #(add_list or {}) do
+    local item = add_list[i]
+    local ent = type(item) == "table" and item.entity or safe_get(item, "entity")
+    if is_int(ent) and ent >= 0 and not seen[ent] and not (gone_nodes and gone_nodes[ent]) then
+      if has_fn(ent) then
+        filtered[#filtered + 1] = ent
+        seen[ent] = true
+      end
+    end
+  end
+  return filtered
+end
+
+function M.rebuild_context(api, c, opts)
+  local ctor = resolve_path(api.type, "Context")
+  if ctor == nil or safe_get(ctor, "new") == nil then
+    if c == nil then return nil end
+    error("brak konstruktora api.type.Context")
+  end
+  local ctx = ctor.new()
+  local player
+  if c ~= nil then
+    player = c.player ~= nil and c.player or -1
+    ctx.checkTerrainAlignment = c.checkTerrainAlignment == true
+    ctx.cleanupStreetGraph = c.cleanupStreetGraph == true
+    ctx.gatherBuildings = c.gatherBuildings == true
+    ctx.gatherFields = c.gatherFields == true
+  else
+    -- Native tool defaults from TF3 / MPFever when Context was omitted by capture.
+    local local_p = resolve_local_player(api)
+    if local_p >= 0 then
+      player = local_p
+    elseif opts and is_int(opts.acting_company_id) and opts.acting_company_id >= 0 then
+      player = opts.acting_company_id
+    else
+      player = -1
+    end
+    ctx.checkTerrainAlignment = true
+    ctx.cleanupStreetGraph = false
+    ctx.gatherBuildings = true
+    ctx.gatherFields = true
+  end
+  ctx.player = player
   return ctx
 end
 
-function M.rebuild_args(api, values, opts)
-  local sp = M.rebuild_proposal(api, values.proposal, opts)
-  local ctx = M.rebuild_context(api, values.context)
+local function make_proposal_summary(m, opts)
+  local st = m and m.streetProposal or nil
+  local s1 = st and st.edgesToAdd and st.edgesToAdd[1] or nil
+  local nc1 = st and st.nodeConfigsToAdd and st.nodeConfigsToAdd[1] or nil
+  return {
+    cons = m and #(m.constructionsToAdd or {}) or 0,
+    cons_rm = m and #(m.constructionsToRemove or {}) or 0,
+    nodes = st and #(st.nodesToAdd or {}) or 0,
+    edges = st and #(st.edgesToAdd or {}) or 0,
+    nrm = st and #(st.nodesToRemove or {}) or 0,
+    erm = st and #(st.edgesToRemove or {}) or 0,
+    eoa = st and #(st.edgeObjectsToAdd or {}) or 0,
+    eor = st and #(st.edgeObjectsToRemove or {}) or 0,
+    nca = st and #(st.nodeConfigsToAdd or {}) or 0,
+    ncr = st and #(st.nodeConfigsToRemove or {}) or 0,
+    lc1_src = s1 and #(s1.comp.laneConfigs or {}) or 0,
+    lc1_built = 0,
+    lc1_mode = "none",
+    seg1_type = s1 and s1.type or -9,
+    seg1_rt = s1 and s1.comp.roadType or -9,
+    seg1_tmpl = s1 and s1.comp.roadTemplate or "",
+    nc1_ent = nc1 and nc1.entity or -9,
+    nc1_lc = (nc1 and nc1.comp and nc1.comp.laneConnections) and #nc1.comp.laneConnections or 0,
+    tick = opts and opts.tick or 0,
+  }
+end
+
+function M.rebuild_args_staged(api, values, opts)
+  opts = opts or {}
+  local m = values.proposal
+  local summary = make_proposal_summary(m, opts)
+  local tick = opts.tick or 0
+  local sp = nil
+
+  local ok_c, err_c = pcall(function()
+    sp = new_struct(api, { "SimpleProposal" })
+    local cons = {}
+    for i = 1, #m.constructionsToAdd do
+      local src = m.constructionsToAdd[i]
+      local ce = new_struct(api, { "SimpleProposal.ConstructionEntity" })
+      ce.fileName = src.fileName
+      local params = copy_plain(src.params) or {}
+      if params.seed == nil then
+        params.seed = tick * 1000 + i
+      end
+      ce.params = params
+      if #src.transf == 16 then
+        local m4 = resolve_path(api.type, "Mat4f")
+        local v4 = resolve_path(api.type, "Vec4f")
+        if m4 ~= nil and safe_get(m4, "new") ~= nil and v4 ~= nil and safe_get(v4, "new") ~= nil then
+          local t = src.transf
+          local okm, mat = pcall(
+            m4.new,
+            v4.new(t[1], t[2], t[3], t[4]),
+            v4.new(t[5], t[6], t[7], t[8]),
+            v4.new(t[9], t[10], t[11], t[12]),
+            v4.new(t[13], t[14], t[15], t[16])
+          )
+          ce.transf = okm and mat or copy_plain(src.transf)
+        else
+          ce.transf = copy_plain(src.transf)
+        end
+      else
+        ce.transf = {}
+      end
+      -- Preserve -1 (town / unowned construction) without reassigning to local player.
+      ce.playerEntity = src.playerEntity
+      ce.name = src.name ~= "" and src.name or basename_no_ext(src.fileName)
+      pcall(function() ce.setAsHeadquarterHack = src.setAsHeadquarterHack == true end)
+      cons[i] = ce
+    end
+    sp.constructionsToAdd = cons
+
+    local rm = copy_plain(m.constructionsToRemove) or {}
+    sp.constructionsToRemove = rm
+
+    if #m.old2newByRank > 0 then
+      pcall(function()
+        local o2n = {}
+        for _, pair in ipairs(m.old2newByRank) do
+          local old_ent = rm[pair.key]
+          if old_ent ~= nil then o2n[old_ent] = pair.value end
+        end
+        sp.old2new = o2n
+      end)
+    else
+      pcall(function()
+        local o2n = {}
+        for _, pair in ipairs(m.old2new) do o2n[pair.key] = pair.value end
+        sp.old2new = o2n
+      end)
+    end
+    pcall(function() sp.old2newByRank = copy_plain(m.old2newByRank) end)
+  end)
+  if not ok_c then return nil, "constructions: " .. tostring(err_c), summary end
+
+  if m.streetProposal ~= nil then
+    local src_st = m.streetProposal
+    local node_map, edge_map = renumber_street(src_st)
+    local ssp = nil
+    local edges = {}
+    local gone_nodes = {}
+    for _, ent in ipairs(src_st.nodesToRemove or {}) do gone_nodes[ent] = true end
+
+    local ok_n, err_n = pcall(function()
+      -- Copy-on-read in TF3: read streetProposal, mutate fields, and write back.
+      ssp = safe_get(sp, "streetProposal")
+      if ssp == nil then
+        ssp = new_struct(api, { "SimpleStreetProposal" })
+      end
+      local nodes = {}
+      for i = 1, #src_st.nodesToAdd do
+        local sn = src_st.nodesToAdd[i]
+        local ne = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
+        ne.entity = node_map[sn.entity] or sn.entity
+        local comp = safe_get(ne, "comp")
+        if comp == nil then
+          comp = new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
+        end
+        comp.position = make_vec3(api, sn.comp.position)
+        pcall(function() comp.doubleSlipSwitch = sn.comp.doubleSlipSwitch == true end)
+        pcall(function() comp.trafficLightPreference = sn.comp.trafficLightPreference end)
+        ne.comp = comp
+        nodes[i] = ne
+      end
+      ssp.nodesToAdd = nodes
+      ssp.nodesToRemove = copy_plain(src_st.nodesToRemove) or {}
+    end)
+    if not ok_n then return nil, "nodes: " .. tostring(err_n), summary end
+
+    local ok_s, err_s = pcall(function()
+      for i = 1, #src_st.edgesToAdd do
+        local ss = src_st.edgesToAdd[i]
+        local se = new_struct(api, { "SegmentAndEntity", "Proposal.SegmentAndEntity" })
+        se.entity = edge_map[ss.entity] or ss.entity
+        if ss.type >= 0 then
+          pcall(function() se.type = ss.type end)
+        end
+        local comp = safe_get(se, "comp")
+        if comp == nil then
+          comp = new_struct(api, { "BaseEdge", "api.engine.Component.BaseEdge" })
+        end
+        local sc = ss.comp
+        comp.node0 = node_map[sc.node0] or sc.node0
+        comp.node1 = node_map[sc.node1] or sc.node1
+        comp.tangent0 = make_vec3(api, sc.tangent0)
+        comp.tangent1 = make_vec3(api, sc.tangent1)
+        if sc.position0 ~= nil then
+          pcall(function() comp.position0 = make_vec3(api, sc.position0) end)
+        end
+        if sc.position1 ~= nil then
+          pcall(function() comp.position1 = make_vec3(api, sc.position1) end)
+        end
+        comp.type = build_enum_or_int(api, BASE_EDGE_TYPES, sc.type)
+        comp.typeIndex = sc.typeIndex
+        if sc.roadType >= 0 then
+          pcall(function() comp.roadType = build_enum_or_int(api, ROAD_TYPES, sc.roadType) end)
+        end
+        if sc.roadTemplate ~= "" then
+          pcall(function() comp.roadTemplate = sc.roadTemplate end)
+        end
+        if sc.roadStyle ~= "" then
+          pcall(function() comp.roadStyle = sc.roadStyle end)
+        end
+        pcall(function() comp.roadDevelopmentLocked = sc.roadDevelopmentLocked == true end)
+        if type(sc.distance) == "number" and sc.distance ~= 0 then
+          pcall(function() comp.distance = sc.distance end)
+        end
+        if type(sc.edgeDecorations) == "table" and #sc.edgeDecorations > 0 then
+          local decos = {}
+          for d = 1, #sc.edgeDecorations do
+            decos[d] = { sc.edgeDecorations[d].id, sc.edgeDecorations[d].flag == true }
+          end
+          pcall(function() comp.edgeDecorations = decos end)
+        end
+        local objs = {}
+        for j = 1, #sc.objects do
+          local ref = sc.objects[j]
+          if ref.entity >= 0 or (#src_st.edgeObjectsToAdd == 0 and ref.entity <= -400000000) then
+            objs[#objs + 1] = { ref.entity, build_enum_or_int(api, EDGE_OBJECT_TYPES, ref.side) }
+          end
+        end
+        comp.objects = objs
+        se.comp = comp
+        if ss.precedenceNode0 >= 0 or ss.precedenceNode1 >= 0 then
+          local ste = safe_get(se, "streetEdge")
+          if ste == nil then
+            local ctor = resolve_path(api.type, "BaseEdgeStreet")
+            if ctor ~= nil and safe_get(ctor, "new") ~= nil then
+              local ok_st, res_st = pcall(ctor.new)
+              if ok_st then ste = res_st end
+            end
+          end
+          if ste ~= nil then
+            if ss.precedenceNode0 >= 0 then
+              pcall(function()
+                ste.precedenceNode0 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode0)
+              end)
+            end
+            if ss.precedenceNode1 >= 0 then
+              pcall(function()
+                ste.precedenceNode1 = build_enum_or_int(api, PRECEDENCE_PREFS, ss.precedenceNode1)
+              end)
+            end
+            pcall(function() se.streetEdge = ste end)
+          end
+        end
+        if ss.playerOwned >= 0 then
+          local po = nil
+          local ctor = resolve_path(api.type, "PlayerOwned")
+          if ctor ~= nil and safe_get(ctor, "new") ~= nil then
+            local ok_p, res_p = pcall(ctor.new)
+            if ok_p then po = res_p end
+          end
+          if po ~= nil then
+            po.player = ss.playerOwned
+            pcall(function() se.playerOwned = po end)
+          else
+            pcall(function() se.playerOwned = ss.playerOwned end)
+          end
+        end
+        edges[i] = se
+      end
+      ssp.edgesToRemove = copy_plain(src_st.edgesToRemove) or {}
+    end)
+    if not ok_s then return nil, "segments: " .. tostring(err_s), summary end
+
+    local ok_lc, err_lc = pcall(function()
+      for i = 1, #src_st.edgesToAdd do
+        local ss = src_st.edgesToAdd[i]
+        local sc = ss.comp
+        local se = edges[i]
+        local tl = template_lanes(api, sc.roadTemplate)
+        local captured_lanes = type(sc.laneConfigs) == "table" and sc.laneConfigs or {}
+        local lanes = nil
+        local mode = "none"
+        if tl ~= nil then
+          local match_sig = (#captured_lanes == 0)
+            or (lane_signature(captured_lanes, api) == lane_signature(tl, api))
+          if match_sig then
+            lanes = tl
+            mode = "template"
+          end
+        end
+        if lanes == nil and #captured_lanes > 0 then
+          lanes = rebuild_lanes(api, captured_lanes)
+          mode = "rebuilt"
+        end
+        if lanes ~= nil then
+          local comp = safe_get(se, "comp") or {}
+          comp.laneConfigs = lanes
+          se.comp = comp
+          if i == 1 then
+            summary.lc1_built = list_len(lanes)
+            summary.lc1_mode = mode
+          end
+        else
+          local needs_lanes = (ss.type == 0) or (ss.type < 0 and sc.roadType == 1)
+          if needs_lanes then
+            error("edgesToAdd[" .. i .. "]: empty laneConfigs for street segment (roadTemplate='" ..
+              tostring(sc.roadTemplate) .. "')", 0)
+          end
+        end
+      end
+      ssp.edgesToAdd = edges
+    end)
+    if not ok_lc then return nil, "laneConfigs: " .. tostring(err_lc), summary end
+
+    local ok_eo, err_eo = pcall(function()
+      local eos = {}
+      local edge_objs_updated = false
+      for i = 1, #src_st.edgeObjectsToAdd do
+        local seo = src_st.edgeObjectsToAdd[i]
+        local eo = new_struct(api, { "SimpleStreetProposal.EdgeObject" })
+        local mapped_edge = edge_map[seo.edgeEntity] or seo.edgeEntity
+        eo.edgeEntity = mapped_edge
+        eo.name = seo.name
+        eo.param = seo.param
+        eo.left = seo.left == true
+        eo.playerEntity = seo.playerEntity
+        eo.model = seo.model
+        eos[i] = eo
+
+        local ph_id = -400000000 - (i - 1)
+        for j = 1, #src_st.edgesToAdd do
+          if src_st.edgesToAdd[j].entity == seo.edgeEntity and edges[j] ~= nil then
+            local comp = safe_get(edges[j], "comp")
+            local cur_objs = comp ~= nil and safe_get(comp, "objects") or nil
+            local list = {}
+            local has_ph = false
+            local n_cur = list_len(cur_objs)
+            for q = 1, n_cur do
+              local item = list_at(cur_objs, q)
+              local oid = safe_get(item, 1)
+              local oside = safe_get(item, 2)
+              if oid == ph_id then has_ph = true end
+              list[#list + 1] = { oid, oside }
+            end
+            if not has_ph then
+              -- Infer EdgeObjectType from captured native reference or fallback left/right.
+              local side_idx = seo.left and 0 or 1
+              for _, raw_ref in ipairs(src_st.edgesToAdd[j].comp.objects or {}) do
+                if raw_ref.entity == ph_id then
+                  side_idx = raw_ref.side
+                  break
+                end
+              end
+              list[#list + 1] = { ph_id, build_enum_or_int(api, EDGE_OBJECT_TYPES, side_idx) }
+            end
+            comp.objects = list
+            edges[j].comp = comp
+            edge_objs_updated = true
+          end
+        end
+      end
+      if edge_objs_updated then
+        ssp.edgesToAdd = edges
+      end
+      pcall(function() ssp.edgeObjectsToAdd = eos end)
+      pcall(function() ssp.edgeObjectsToRemove = copy_plain(src_st.edgeObjectsToRemove) or {} end)
+    end)
+    if not ok_eo then return nil, "edgeObjects: " .. tostring(err_eo), summary end
+
+    local ok_nc, err_nc = pcall(function()
+      local built_nc = rebuild_node_configs(api, src_st.nodeConfigsToAdd, node_map, edge_map)
+      local guarded_rm = apply_node_config_guard(
+        api, src_st.nodeConfigsToAdd, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
+      pcall(function() ssp.nodeConfigsToAdd = built_nc end)
+      pcall(function() ssp.nodeConfigsToRemove = guarded_rm end)
+    end)
+    if not ok_nc then return nil, "nodeConfigs: " .. tostring(err_nc), summary end
+
+    local ok_sa, err_sa = pcall(function()
+      local function rebuild_id_map(entries)
+        local mp = {}
+        for _, entry in ipairs(entries) do
+          mp[entry.key] = copy_plain(entry.values) or {}
+        end
+        return mp
+      end
+      for _, k in ipairs({ "new2oldSegments", "old2newSegments", "new2oldNodes", "old2newNodes" }) do
+        pcall(function() ssp[k] = rebuild_id_map(src_st[k]) end)
+      end
+      pcall(function() ssp.frozenNodes = copy_plain(src_st.frozenNodes) or {} end)
+      -- Copy-on-read write-back onto SimpleProposal.
+      sp.streetProposal = ssp
+    end)
+    if not ok_sa then return nil, "streetAssign: " .. tostring(err_sa), summary end
+  end
+
+  local bctx = nil
+  local ok_ctx, err_ctx = pcall(function()
+    bctx = M.rebuild_context(api, values.context, opts)
+  end)
+  if not ok_ctx then return nil, "context: " .. tostring(err_ctx), summary end
+  if bctx ~= nil then
+    pcall(function()
+      summary.ctx_player = safe_get(bctx, "player")
+      summary.ctx_cta = safe_get(bctx, "checkTerrainAlignment") == true
+      summary.ctx_csg = safe_get(bctx, "cleanupStreetGraph") == true
+    end)
+  end
+
   return {
     n = 4,
     sp,
-    ctx,
+    bctx,
     values.ignoreErrors == true,
     values.playerInitiated == true,
-  }
+  }, nil, summary
+end
+
+function M.rebuild_proposal(api, m, opts)
+  local args, err = M.rebuild_args_staged(api, {
+    proposal = m,
+    context = nil,
+    ignoreErrors = false,
+    playerInitiated = true,
+  }, opts)
+  if not args then error(err, 0) end
+  return args[1]
+end
+
+function M.rebuild_args(api, values, opts)
+  local args, err = M.rebuild_args_staged(api, values, opts)
+  if not args then error(err, 0) end
+  return args
+end
+
+-- Dry non-sent single-edge factory probe used only for failure diagnostics on type 52.
+function M.probe_min_edge(api, maker, values, opts)
+  if api == nil or type(maker) ~= "function" then
+    return false, 0, "missing_maker"
+  end
+  local lc_count = 0
+  local ok, res = pcall(function()
+    local src_st = values and values.proposal and values.proposal.streetProposal or nil
+    local src_edge = src_st and src_st.edgesToAdd and src_st.edgesToAdd[1] or nil
+    local tmpl = src_edge and src_edge.comp and src_edge.comp.roadTemplate or ""
+    if type(tmpl) ~= "string" or tmpl == "" then
+      tmpl = "standard/town_small_new.lua"
+    end
+    local src_lanes = src_edge and src_edge.comp and src_edge.comp.laneConfigs or {}
+    local lanes = template_lanes(api, tmpl)
+    if lanes == nil and #src_lanes > 0 then
+      lanes = rebuild_lanes(api, src_lanes)
+    end
+    if lanes == nil then
+      lanes = rebuild_lanes(api, {
+        { speed = 50, width = 4, height = 0.3, forward = false,
+          transportModes = { PERSON = true }, offset = -6 },
+        { speed = 50, width = 4, height = 0.3, forward = false,
+          transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = -2 },
+        { speed = 50, width = 4, height = 0.3, forward = true,
+          transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = 2 },
+        { speed = 50, width = 4, height = 0.3, forward = true,
+          transportModes = { PERSON = true }, offset = 6 },
+      })
+    end
+    lc_count = list_len(lanes)
+
+    local sp = new_struct(api, { "SimpleProposal" })
+    local ssp = safe_get(sp, "streetProposal") or new_struct(api, { "SimpleStreetProposal" })
+    local n1 = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
+    n1.entity = -1
+    local c1 = safe_get(n1, "comp") or new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
+    c1.position = make_vec3(api, { x = 0, y = 0, z = 0 })
+    n1.comp = c1
+
+    local n2 = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
+    n2.entity = -2
+    local c2 = safe_get(n2, "comp") or new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
+    c2.position = make_vec3(api, { x = 10, y = 0, z = 0 })
+    n2.comp = c2
+
+    local se = new_struct(api, { "SegmentAndEntity", "Proposal.SegmentAndEntity" })
+    se.entity = -1
+    pcall(function() se.type = 0 end)
+    local comp = safe_get(se, "comp") or new_struct(api, { "BaseEdge", "api.engine.Component.BaseEdge" })
+    comp.node0 = -1
+    comp.node1 = -2
+    comp.tangent0 = make_vec3(api, { x = 10, y = 0, z = 0 })
+    comp.tangent1 = make_vec3(api, { x = 10, y = 0, z = 0 })
+    comp.type = build_enum_or_int(api, BASE_EDGE_TYPES, 0)
+    comp.typeIndex = -1
+    pcall(function() comp.roadType = build_enum_or_int(api, ROAD_TYPES, 1) end)
+    if tmpl ~= "" then pcall(function() comp.roadTemplate = tmpl end) end
+    comp.laneConfigs = lanes
+    se.comp = comp
+
+    ssp.nodesToAdd = { n1, n2 }
+    ssp.edgesToAdd = { se }
+    sp.streetProposal = ssp
+    local ctx = M.rebuild_context(api, nil, opts)
+    return maker(sp, ctx, false, true)
+  end)
+  return ok and res ~= nil, lc_count, ok and (res ~= nil and "ok" or "nil_cmd") or tostring(res)
 end
 
 return M
