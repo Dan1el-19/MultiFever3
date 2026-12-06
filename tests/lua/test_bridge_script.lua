@@ -105,7 +105,7 @@ return function(t)
 
   test("bridge script: builder.proposalCreate with the 7-argument layout is staged without any pump", function()
     local mod, env = load_script()
-    local veto = mod.gsGuiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
+    local veto = mod.guiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
       { native_road_proposal(), { errorState = { critical = false } } })
     eq(veto, nil)
     eq(#env.staged, 1, "the preview was not staged")
@@ -117,13 +117,13 @@ return function(t)
 
   test("bridge script: the event is found by name when the layout is (id, name, param)", function()
     local mod, env = load_script()
-    mod.gsGuiHandleEvent("streetBuilder", "builder.proposalCreate", { native_road_proposal(), {} })
+    mod.guiHandleEvent("streetBuilder", "builder.proposalCreate", { native_road_proposal(), {} })
     eq(#env.staged, 1)
   end)
 
   test("bridge script: without a bridge nothing is staged and nothing throws", function()
     local mod, env = load_script({ bridge_absent = true })
-    mod.gsGuiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
+    mod.guiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
       { native_road_proposal(), {} })
     eq(#env.staged, 0)
   end)
@@ -131,17 +131,17 @@ return function(t)
   test("bridge script: the first event of each kind leaves a line in the bridge log", function()
     local mod, env = load_script()
     for _ = 1, 5 do
-      mod.gsGuiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
+      mod.guiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate",
         { native_road_proposal(), {} })
     end
-    mod.gsGuiHandleEvent({}, {}, {}, "src", "vehicleStore", "mission.buyVehicle", {})
+    mod.guiHandleEvent({}, {}, {}, "src", "vehicleStore", "mission.buyVehicle", {})
     local function count(list, needle)
       local n = 0
       for _, line in ipairs(list) do if line:find(needle, 1, true) then n = n + 1 end end
       return n
     end
-    eq(count(env.logged, "gsGuiHandleEvent first streetBuilder/builder.proposalCreate"), 1)
-    eq(count(env.logged, "gsGuiHandleEvent first vehicleStore/mission.buyVehicle"), 1)
+    eq(count(env.logged, "guiHandleEvent first streetBuilder/builder.proposalCreate"), 1)
+    eq(count(env.logged, "guiHandleEvent first vehicleStore/mission.buyVehicle"), 1)
     eq(count(env.logged, "build capture: first event id=streetBuilder"), 1)
     eq(count(env.logged, "-> staged"), 1, "outcome logged once, with the proposal shape")
     local shape
@@ -154,49 +154,163 @@ return function(t)
     t.truthy(shape:find("po=16693", 1, true), shape)
   end)
 
-  test("bridge script: gsGuiUpdate subscribes guiState to builder events once", function()
-    local mod, env = load_script()
+  test("bridge script: mf3_bridge.gs.lua binds update, handleEvent, guiUpdate and guiHandleEvent", function()
+    local env_gs = {}
+    local chunk, err = loadfile("mod/mf3_bridge/content/mf3_bridge.gs.lua", "t", env_gs)
+    t.truthy(chunk, "loadfile gs.lua: " .. tostring(err))
+    chunk()
+    local spec = env_gs.data()
+    eq(spec.updateScript.fileName, "mf3_bridge.script@update")
+    eq(spec.handleEventScript.fileName, "mf3_bridge.script@handleEvent")
+    eq(spec.guiUpdateScript.fileName, "mf3_bridge.script@guiUpdate")
+    eq(spec.guiHandleEventScript.fileName, "mf3_bridge.script@guiHandleEvent")
+  end)
+
+  local function count(list, needle)
+    local n = 0
+    for _, line in ipairs(list) do if line:find(needle, 1, true) then n = n + 1 end end
+    return n
+  end
+
+  local function make_tf3_state(opts)
+    opts = opts or {}
     local subs = {}
-    local guiState = {
-      subscribeToEvent = function(_, ev) subs[#subs + 1] = ev end,
+    local all = false
+    local val = opts.value or {}
+    local methods = {
+      hasEventSubscriptions = function() return all or #subs > 0 end,
+      get = function() return val end,
+      set = function(_, v) val = v end,
     }
-    mod.gsGuiUpdate({}, {}, guiState)
-    mod.gsGuiUpdate({}, {}, guiState)
+    if not opts.omit_subscribe_event then
+      methods.subscribeToEvent = function(_, ev)
+        if opts.readonly then
+          error("Cannot subscribe to events in readonly GameScriptStateNotificationHelper")
+        end
+        subs[#subs + 1] = ev
+      end
+    end
+    methods.subscribeToAllEvents = function()
+      if opts.readonly then
+        error("Cannot subscribe to events in readonly GameScriptStateNotificationHelper")
+      end
+      all = true
+      if opts.on_all then opts.on_all() end
+    end
+    methods.subscribeToNoEvents = function()
+      if opts.readonly then
+        error("Cannot subscribe to events in readonly GameScriptStateNotificationHelper")
+      end
+      subs = {}
+      all = false
+    end
+    local mt = {
+      __index = methods,
+      __members = {
+        get_native = true,
+        hasEventSubscriptions = true,
+        set_native = true,
+        subscribeToAllEvents = true,
+        subscribeToEvent = true,
+        subscribeToNoEvents = true,
+      },
+    }
+    local obj = setmetatable({}, mt)
+    return obj, function() return subs, all end
+  end
+
+  local function make_tf3_gui_table(initial)
+    local val = initial or {}
+    local methods = {
+      get = function() return val end,
+      set = function(_, v) val = v end,
+      clone = function() return make_tf3_gui_table(val) end,
+      equals = function() return true end,
+    }
+    return setmetatable({}, {
+      __index = methods,
+      __newindex = function() error("GameScriptTableHelper is not directly assignable") end,
+    })
+  end
+
+  test("bridge script: update subscribes writable state to builder events once", function()
+    local mod, env = load_script()
+    local state, inspect_subs = make_tf3_state()
+    mod.update({}, state, 0.2)
+    mod.update({}, state, 0.2)
+    local subs, all = inspect_subs()
+    eq(all, false)
+    eq(state:hasEventSubscriptions(), true)
     t.deep_eq(subs, {
       "builder.proposalCreate",
       "builder.proposalPrepareForApply",
       "builder.proposalApply",
     })
-    local count = 0
-    for _, line in ipairs(env.logged) do
-      if line:find("gsGuiUpdate subscribed mode=events", 1, true) then count = count + 1 end
-    end
-    eq(count, 1)
+    eq(count(env.logged, "update subscribed mode=events had=false now=true"), 1)
+    eq(count(env.logged, "MF3BRIDGE cb update args argc=3"), 1)
   end)
 
-  test("bridge script: gsGuiUpdate falls back to subscribeToAllEvents when subscribeToEvent fails", function()
+  test("bridge script: update falls back to subscribeToAllEvents when subscribeToEvent fails", function()
     local mod, env = load_script()
     local all_calls = 0
-    local guiState = {
-      subscribeToAllEvents = function() all_calls = all_calls + 1 end,
-    }
-    mod.gsGuiUpdate({}, {}, guiState)
-    mod.gsGuiUpdate({}, {}, guiState)
+    local state = make_tf3_state({
+      omit_subscribe_event = true,
+      on_all = function() all_calls = all_calls + 1 end,
+    })
+    mod.update({}, state, 0.2)
+    mod.update({}, state, 0.2)
     eq(all_calls, 1)
-    local found = false
-    for _, line in ipairs(env.logged) do
-      if line:find("gsGuiUpdate subscribed mode=all", 1, true) then found = true end
-    end
-    t.truthy(found, "no mode=all diagnostic line")
+    eq(count(env.logged, "update subscribed mode=all had=false"), 1)
   end)
 
-  test("bridge script: gsGuiHandleEvent logs unmatched argument layout once", function()
+  test("bridge script: handleEvent subscribes writable state and logs first event + args once", function()
     local mod, env = load_script()
-    mod.gsGuiHandleEvent("x", 123)
-    mod.gsGuiHandleEvent("y", 456)
+    local state, inspect_subs = make_tf3_state()
+    mod.handleEvent({}, state, "", "", "initNewGame", {})
+    mod.handleEvent({}, state, "", "", "initNewGame", {})
+    mod.handleEvent({}, state, "", "", "handleLegacy", {})
+    local subs = inspect_subs()
+    t.deep_eq(subs, {
+      "builder.proposalCreate",
+      "builder.proposalPrepareForApply",
+      "builder.proposalApply",
+    })
+    eq(count(env.logged, "handleEvent subscribed mode=events"), 1)
+    eq(count(env.logged, "handleEvent first /initNewGame src= argc=6"), 1)
+    eq(count(env.logged, "handleEvent first /handleLegacy src= argc=6"), 1)
+    eq(count(env.logged, "MF3BRIDGE cb handleEvent args argc=6"), 1)
+  end)
+
+  test("bridge script: guiUpdate ignores GameScriptTableHelper guiState and readonly state without subscribe errors", function()
+    local mod, env = load_script()
+    local readonly_state = make_tf3_state({ readonly = true })
+    local gui_table = make_tf3_gui_table({ testKey = 1 })
+    mod.guiUpdate({}, readonly_state, gui_table)
+    mod.guiUpdate({}, readonly_state, nil)
+    eq(count(env.logged, "subscribe failed"), 0)
+    eq(count(env.logged, "MF3BRIDGE cb guiUpdate args argc=3"), 1)
+  end)
+
+  test("bridge script: guiHandleEvent works with strict TF3 7-arg GameScriptStateReadOnly and GameScriptTableHelper", function()
+    local mod, env = load_script()
+    local state = make_tf3_state()
+    mod.update({}, state, 0.2)
+    local readonly_state = make_tf3_state({ readonly = true })
+    local gui_table = make_tf3_gui_table()
+    mod.guiHandleEvent({}, readonly_state, gui_table, "", "streetBuilder", "builder.proposalCreate",
+      { native_road_proposal(), {} })
+    eq(#env.staged, 1)
+    eq(count(env.logged, "MF3BRIDGE cb guiHandleEvent args argc=7"), 1)
+    eq(count(env.logged, "guiHandleEvent first streetBuilder/builder.proposalCreate"), 1)
+  end)
+
+  test("bridge script: guiHandleEvent logs unmatched argument layout once", function()
+    local mod, env = load_script()
+    mod.guiHandleEvent("x", 123)
+    mod.guiHandleEvent("y", 456)
     local count = 0
     for _, line in ipairs(env.logged) do
-      if line:find("gsGuiHandleEvent unmatched argc=2 types=string,number", 1, true) then count = count + 1 end
+      if line:find("guiHandleEvent unmatched argc=2 types=string,number", 1, true) then count = count + 1 end
     end
     eq(count, 1)
   end)
@@ -204,7 +318,7 @@ return function(t)
   test("bridge script: an empty preview is reported once with its shape, not silently", function()
     local mod, env = load_script()
     local empty = { toAdd = {}, toRemove = {}, proposal = { addedNodes = {}, addedSegments = {} } }
-    mod.gsGuiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate", { empty, {} })
+    mod.guiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate", { empty, {} })
     eq(#env.staged, 0)
     local found = false
     for _, line in ipairs(env.logged) do
@@ -217,7 +331,7 @@ return function(t)
     local mod, env = load_script()
     local bad = native_road_proposal()
     bad.proposal.addedNodes[1].comp.position = { x = "a", y = 0, z = 0 }
-    mod.gsGuiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate", { bad, {} })
+    mod.guiHandleEvent({}, {}, {}, "src", "streetBuilder", "builder.proposalCreate", { bad, {} })
     eq(#env.staged, 0)
     local found = false
     for _, line in ipairs(env.logged) do

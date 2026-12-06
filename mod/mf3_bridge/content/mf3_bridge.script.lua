@@ -1,5 +1,10 @@
 -- TF3 script entry point for mod/mf3_bridge (clean-room, zero globals except data()).
 -- Protects all require calls under pcall so a missing codec/module never aborts TF3's loader.
+-- Game-script callback layout and sim-side event subscription mirror TF3 base scripts
+-- (mission/mission.gs.lua, mission_sim.script.tl, company.script.tl) and MPFever
+-- (https://github.com/dkdknight/MPFever, commit a9e75db717cdda0b370f1c9bc21fa9490ecdec67,
+-- mod/mpfever_1/content/mpfever.gs.lua and mpfever_bridge.script.lua L3347-3350, L25324-25387,
+-- GPL-3.0-or-later; see THIRD_PARTY_LICENSES.txt); serialization stays MF3 binary type 52 (v3).
 
 local function try_require(...)
   local n = select("#", ...)
@@ -64,51 +69,201 @@ end
 
 local mod = {}
 
-mod.gsUpdate = function()
-  if replay_driver ~= nil then
-    pcall(replay_driver.pump, api, "sim")
+local MAX_INSPECT_KEYS = 16
+local cb_args_logged = {}
+
+local function sorted_keys_safe(tbl, limit)
+  if type(tbl) ~= "table" then
+    return nil
   end
+  local keys = {}
+  local truncated = false
+  local ok = pcall(function()
+    for k, _ in pairs(tbl) do
+      if #keys >= (limit or MAX_INSPECT_KEYS) then
+        truncated = true
+        break
+      end
+      keys[#keys + 1] = tostring(k)
+    end
+  end)
+  if not ok then
+    return "pairs_err"
+  end
+  table.sort(keys)
+  local out = table.concat(keys, ",")
+  if truncated then
+    out = out .. ",..."
+  end
+  return out
 end
 
-local gui_events_subscribed = false
-local gui_subscribe_failed_logged = false
-local gui_unmatched_logged = false
+local function member_type_safe(v, field)
+  local ok, t = pcall(function() return type(v[field]) end)
+  return ok and t or "err"
+end
 
-local function subscribe_gui_events(guiState)
-  if gui_events_subscribed or guiState == nil then
+-- Inspects a callback argument once without mutating native containers (never pairs userdata or
+-- indexes arbitrary keys on unknown userdata; probes state/guiState method names only for arg 2/3).
+local function inspect_arg(v, index)
+  local tv = type(v)
+  if tv == "table" then
+    local parts = { "table{" .. (sorted_keys_safe(v, MAX_INSPECT_KEYS) or "") .. "}" }
+    local ok_mt, mt = pcall(getmetatable, v)
+    if ok_mt and type(mt) == "table" then
+      parts[#parts + 1] = "mt{" .. (sorted_keys_safe(mt, 12) or "") .. "}"
+      if type(mt.__index) == "table" then
+        parts[#parts + 1] = "idx{" .. (sorted_keys_safe(mt.__index, MAX_INSPECT_KEYS) or "") .. "}"
+      end
+    end
+    return table.concat(parts, " ")
+  elseif tv == "userdata" then
+    local parts = { "userdata" }
+    local ok_mt, mt = pcall(getmetatable, v)
+    if ok_mt and type(mt) == "table" then
+      parts[#parts + 1] = "mt{" .. (sorted_keys_safe(mt, 12) or "") .. "}"
+      if type(mt.__index) == "table" then
+        parts[#parts + 1] = "idx{" .. (sorted_keys_safe(mt.__index, MAX_INSPECT_KEYS) or "") .. "}"
+      end
+      if type(mt.__members) == "table" then
+        parts[#parts + 1] = "members{" .. (sorted_keys_safe(mt.__members, MAX_INSPECT_KEYS) or "") .. "}"
+      end
+    elseif ok_mt and mt ~= nil then
+      parts[#parts + 1] = "mt=" .. type(mt) .. ":" .. tostring(mt)
+    end
+    if index == 2 or index == 3 then
+      parts[#parts + 1] = string.format("has=%s,sub=%s,all=%s,get=%s,set=%s",
+        member_type_safe(v, "hasEventSubscriptions"),
+        member_type_safe(v, "subscribeToEvent"),
+        member_type_safe(v, "subscribeToAllEvents"),
+        member_type_safe(v, "get"),
+        member_type_safe(v, "set"))
+    end
+    return table.concat(parts, " ")
+  elseif tv == "string" then
+    if #v > 48 then
+      return "string(" .. tostring(#v) .. ":" .. v:sub(1, 48) .. "...)"
+    end
+    return "string(" .. v .. ")"
+  end
+  return tv
+end
+
+local function log_cb_args_once(cb_name, ...)
+  if deps == nil or cb_args_logged[cb_name] then
     return
   end
+  cb_args_logged[cb_name] = true
+  local argc = select("#", ...)
+  local parts = {}
+  for i = 1, argc do
+    local ok, desc = pcall(inspect_arg, (select(i, ...)), i)
+    parts[#parts + 1] = "[" .. tostring(i) .. "]=" .. (ok and desc or "inspect_err")
+  end
+  deps.diag("MF3BRIDGE cb " .. cb_name .. " args argc=" .. tostring(argc) ..
+    " " .. table.concat(parts, " "))
+end
+
+local sim_events_subscribed = false
+local sim_subscribe_failed_logged = false
+local sim_events_seen = {}
+local sim_events_logged = 0
+local sim_unmatched_logged = false
+local MAX_SIM_EVENT_LOGS = 20
+
+-- TF3 40444 accepts event subscriptions only on the writable GameScriptStateNotificationHelper
+-- passed as arg 2 (`state`) of simulation callbacks (`update` / `handleEvent`); `guiState` (arg 3
+-- of `guiUpdate` / `guiHandleEvent`) is a `GameScriptTableHelper` without subscription methods and
+-- `state` in GUI callbacks is readonly.
+local function subscribe_sim_events(state, source)
+  if sim_events_subscribed or state == nil then
+    return
+  end
+  local ok_has, has_sub = pcall(function()
+    if state.hasEventSubscriptions == nil then return nil end
+    return state:hasEventSubscriptions()
+  end)
   local ok_ev, err_ev = pcall(function()
-    if guiState.subscribeToEvent == nil then error("missing subscribeToEvent") end
-    guiState:subscribeToEvent("builder.proposalCreate")
-    guiState:subscribeToEvent("builder.proposalPrepareForApply")
-    guiState:subscribeToEvent("builder.proposalApply")
+    if state.subscribeToEvent == nil then error("missing subscribeToEvent") end
+    state:subscribeToEvent("builder.proposalCreate")
+    state:subscribeToEvent("builder.proposalPrepareForApply")
+    state:subscribeToEvent("builder.proposalApply")
   end)
   if ok_ev then
-    gui_events_subscribed = true
-    if deps ~= nil then deps.diag("MF3BRIDGE gsGuiUpdate subscribed mode=events") end
+    sim_events_subscribed = true
+    local ok_now, now_sub = pcall(function()
+      if state.hasEventSubscriptions == nil then return nil end
+      return state:hasEventSubscriptions()
+    end)
+    if deps ~= nil then
+      deps.diag("MF3BRIDGE " .. source .. " subscribed mode=events had=" ..
+        (ok_has and tostring(has_sub) or "err") .. " now=" ..
+        (ok_now and tostring(now_sub) or "err"))
+    end
     return
   end
   local ok_all, err_all = pcall(function()
-    if guiState.subscribeToAllEvents == nil then error("missing subscribeToAllEvents") end
-    guiState:subscribeToAllEvents()
+    if state.subscribeToAllEvents == nil then error("missing subscribeToAllEvents") end
+    state:subscribeToAllEvents()
   end)
   if ok_all then
-    gui_events_subscribed = true
-    if deps ~= nil then deps.diag("MF3BRIDGE gsGuiUpdate subscribed mode=all") end
+    sim_events_subscribed = true
+    if deps ~= nil then
+      deps.diag("MF3BRIDGE " .. source .. " subscribed mode=all had=" ..
+        (ok_has and tostring(has_sub) or "err"))
+    end
     return
   end
-  if not gui_subscribe_failed_logged then
-    gui_subscribe_failed_logged = true
+  if not sim_subscribe_failed_logged then
+    sim_subscribe_failed_logged = true
     if deps ~= nil then
-      deps.diag("MF3BRIDGE gsGuiUpdate subscribe failed: events=" .. tostring(err_ev) ..
+      deps.diag("MF3BRIDGE " .. source .. " subscribe failed: events=" .. tostring(err_ev) ..
         " all=" .. tostring(err_all))
     end
   end
 end
 
-mod.gsGuiUpdate = function(_userParams, _state, guiState)
-  subscribe_gui_events(guiState)
+local function arg_types(...)
+  local parts = {}
+  for i = 1, select("#", ...) do
+    parts[#parts + 1] = type((select(i, ...)))
+  end
+  return table.concat(parts, ",")
+end
+
+mod.update = function(...)
+  log_cb_args_once("update", ...)
+  local _userParams, state = ...
+  subscribe_sim_events(state, "update")
+  if replay_driver ~= nil then
+    pcall(replay_driver.pump, api, "sim")
+  end
+end
+
+mod.handleEvent = function(...)
+  log_cb_args_once("handleEvent", ...)
+  local _userParams, state, src, id, name = ...
+  subscribe_sim_events(state, "handleEvent")
+  local argc = select("#", ...)
+  if deps ~= nil and type(name) ~= "string" and not sim_unmatched_logged then
+    sim_unmatched_logged = true
+    deps.diag("MF3BRIDGE handleEvent unmatched argc=" .. tostring(argc) ..
+      " types=" .. arg_types(...))
+  end
+  if deps ~= nil and type(name) == "string" then
+    local key = tostring(id) .. "/" .. name
+    if not sim_events_seen[key] and sim_events_logged < MAX_SIM_EVENT_LOGS then
+      sim_events_seen[key] = true
+      sim_events_logged = sim_events_logged + 1
+      deps.diag("MF3BRIDGE handleEvent first " .. key .. " src=" .. tostring(src) ..
+        " argc=" .. tostring(argc) .. " types=" .. arg_types(...))
+    end
+  end
+  return nil
+end
+
+mod.guiUpdate = function(...)
+  log_cb_args_once("guiUpdate", ...)
   if deps ~= nil then
     -- Ensure api.cmd is wrapped in the GUI game-script state as well as React UI.
     pcall(deps.ui_wrap.install, api, deps)
@@ -119,16 +274,15 @@ mod.gsGuiUpdate = function(_userParams, _state, guiState)
 end
 
 -- The return value is the game's answer to the event. Normally nil (as before). With
--- build_preview_refuse=1 handle_event can return { errorMessages = {...}, skipRender = false } for
--- builder.proposalCreate: the tool then shows the reason in red and does not build [HIPOTEZA, 40444].
+-- build_preview_refuse=1 guiHandleEvent can return { errorMessages = {...}, skipRender = false }
+-- for builder.proposalCreate: the tool then shows the reason in red and does not build
+-- (same shape as MPFever G.streetVeto / company.script.tl).
 --
--- Argument layout: MPFever's game script receives (userParams, state, guiState, src, id, name, param)
--- [ICH KOD]; for a `guiHandleEventScript` entry of a mod the layout was not recorded in the game
--- ([DO WERYFIKACJI]). The event is therefore located by its name (the first string argument that
--- starts with "builder."), with `id` the argument before and `param` the one after it; when no such
--- argument exists, arguments 5..7 are used for the diagnostic line only.
+-- TF3 passes (userParams, state, guiState, src, id, name, param) (7 args); we also keep name
+-- scanning for `builder.*` so unit tests with shorter call shapes work uniformly.
 local gui_events_seen = {}
 local gui_events_logged = 0
+local gui_unmatched_logged = false
 local MAX_GUI_EVENT_LOGS = 30
 
 local function locate_event(...)
@@ -150,19 +304,12 @@ local function locate_event(...)
   return nil, nil, nil, argc
 end
 
-local function arg_types(...)
-  local parts = {}
-  for i = 1, select("#", ...) do
-    parts[#parts + 1] = type((select(i, ...)))
-  end
-  return table.concat(parts, ",")
-end
-
-mod.gsGuiHandleEvent = function(...)
+mod.guiHandleEvent = function(...)
+  log_cb_args_once("guiHandleEvent", ...)
   local id, name, param, argc = locate_event(...)
   if deps ~= nil and type(name) ~= "string" and not gui_unmatched_logged then
     gui_unmatched_logged = true
-    deps.diag("MF3BRIDGE gsGuiHandleEvent unmatched argc=" .. tostring(argc) ..
+    deps.diag("MF3BRIDGE guiHandleEvent unmatched argc=" .. tostring(argc) ..
       " types=" .. arg_types(...))
   end
   if deps ~= nil and type(name) == "string" then
@@ -171,14 +318,14 @@ mod.gsGuiHandleEvent = function(...)
       gui_events_seen[key] = true
       gui_events_logged = gui_events_logged + 1
       -- first time per (id, name): proves the entry point is called, and with which arguments
-      deps.diag("MF3BRIDGE gsGuiHandleEvent first " .. key .. " argc=" .. tostring(argc) ..
+      deps.diag("MF3BRIDGE guiHandleEvent first " .. key .. " argc=" .. tostring(argc) ..
         " types=" .. arg_types(...) .. " capture=" .. tostring(build_capture ~= nil) ..
         " connected=" .. tostring(replay_driver ~= nil and replay_driver.connected))
     end
   end
   if build_capture ~= nil and replay_driver ~= nil and type(name) == "string" then
     -- The capture does not wait for the pump to connect: this entry point can run in another
-    -- script instance than gsGuiUpdate, whose `connected` flag would stay false for ever.
+    -- script instance than guiUpdate, whose `connected` flag would stay false forever.
     local ready = replay_driver.connected
     if not ready and type(replay_driver.ensure_ready) == "function" then
       local ok_r, r = pcall(replay_driver.ensure_ready)
