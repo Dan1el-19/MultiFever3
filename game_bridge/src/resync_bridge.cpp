@@ -13,6 +13,7 @@
 
 #include "mf3/bridge/bcrypt_sha256.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/determinism.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 
 namespace mf3::bridge {
@@ -89,9 +90,8 @@ core::Result<CallSites> activate_resync_bridge(std::span<std::byte> image, LogFn
     }
 
     SaveBridgeChannelConfig ch_cfg;
-    ch_cfg.read_engine_update_count = []() -> std::optional<std::int64_t> {
-      return published_update_count();
-    };
+    ch_cfg.read_engine_update_count = [] { return published_update_count(); };
+    ch_cfg.read_fail_closed_reason = [] { return host_join_block_reason(); };
     auto channel = std::make_unique<SaveBridgeChannel>(std::move(ch_cfg));
 
     SaveProviderConfig cfg;

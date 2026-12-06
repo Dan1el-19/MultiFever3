@@ -275,9 +275,12 @@ bool SyncRuntime::poll_handshake_hashes() {
 
 void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   // The world is there when its simulation counter can be read and, where the update
-  // heartbeat is known, keeps being called: the counter is readable during the load too.
-  if (!env_.update_count()) return;
+  // heartbeat is known (without Method A lifecycle), keeps being called: the counter
+  // is readable during the load too.
   const WorldSnapshot snap = env_.world_snapshot();
+  const auto counter = snap.update_count.has_value() ? snap.update_count : env_.update_count();
+  if (!counter) return;
+  if (snap.has_world_lifecycle && !snap.world_active) return;
   if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) return;
   if (!poll_handshake_hashes()) return;
   say("sync: world found, starting " +
@@ -845,6 +848,24 @@ bool SyncRuntime::check_world_lifecycle(mf3::sync::TimeMs now) {
 
 void SyncRuntime::watch_for_next_world(mf3::sync::TimeMs now) {
   const WorldSnapshot snap = env_.world_snapshot();
+  if (snap.has_world_lifecycle) {
+    if (!world_gone_) {
+      const auto reason = observe_world(now, snap, /*resyncing=*/false);
+      if (!reason) return;
+      world_gone_ = true;
+      start_gate_.reset();
+      say(std::string("sync: the world of the stopped session is gone (") +
+          world_exit_reason_name(*reason) + ")");
+    }
+    const bool new_gen = !stopped_world_generation_.has_value() ||
+                         snap.world_generation != *stopped_world_generation_;
+    const auto counter = snap.update_count.has_value() ? snap.update_count : env_.update_count();
+    if (snap.world_active && new_gen && counter &&
+        (!snap.has_update_calls || start_gate_.observe(now, snap.update_calls))) {
+      rearm();
+    }
+    return;
+  }
   if (!snap.has_update_calls) return;  // one world cannot be told from the next
   if (!world_gone_) {
     // Stopped for another reason: the world of that session is still loaded.
@@ -876,6 +897,7 @@ void SyncRuntime::rearm() {
   clock_.reset();
   world_monitor_.reset();
   world_gone_ = false;
+  stopped_world_generation_.reset();
   local_saves_baseline_ = local_saves_total();
   if (opt_.lua_bridge != nullptr) {
     opt_.lua_bridge->clear_pending();
@@ -897,6 +919,12 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   set_state(RuntimeState::Stopped);
   in_resync_.store(false, std::memory_order_release);
   world_gone_ = world_unloaded;
+  const WorldSnapshot stop_snap = env_.world_snapshot();
+  if (stop_snap.has_world_lifecycle) {
+    stopped_world_generation_ = stop_snap.world_generation;
+  } else {
+    stopped_world_generation_.reset();
+  }
   world_monitor_.reset();
   start_gate_.reset();
   try {

@@ -123,10 +123,22 @@ struct BridgeConfig {
   // probe_gametime=1: PROBE, observes only. Logs how often CGameTime::GameTimeChanged runs, on
   // which threads, and the counter read inside it against the one read in the script update.
   bool probe_gametime = false;
+  // Experimental determinism hooks (PROGRESS.md section 6, all off by default):
+  // - det_script_pool=1: forces GameScriptSystem Pool to 1 worker so scripts run inline.
+  // - det_sim_step=1: hooks GameSim::Step / GetSpeed + StartGameSim / StopGameSim for per-step
+  //   CGameTime counter reads and deterministic world lifecycle boundaries.
+  // - det_free_id_sort=1: sorts each batch range inserted into m_freeIds in EndModification.
+  // - det_getlocaltime=1: redirects api.util.getLocalTime (plus _localtime64 -> _gmtime64) on the
+  //   simulation thread to deterministic game time.
+  bool det_script_pool = false;
+  bool det_sim_step = false;
+  bool det_free_id_sort = false;
+  bool det_getlocaltime = false;
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || probe_alloc || probe_gametime;
+           resync_provider || autosave || probe_alloc || probe_gametime || det_script_pool ||
+           det_sim_step || det_free_id_sort || det_getlocaltime;
   }
 };
 

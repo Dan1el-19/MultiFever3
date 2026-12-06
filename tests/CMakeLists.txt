@@ -35,6 +35,7 @@ add_executable(mf3_bridge_tests
   bridge/test_command_capture.cpp
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
+  bridge/test_determinism_resolver.cpp
   bridge/test_event_queue.cpp
   bridge/test_handshake_hashes.cpp
   bridge/test_mod_collect.cpp
@@ -98,7 +99,8 @@ if(WIN32)
   catch_discover_tests(mf3_proxy_tests)
 
   add_executable(mf3_activate_tests bridge/test_activate.cpp bridge/test_command_log.cpp
-    bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp bridge/test_rotating_log.cpp)
+    bridge/test_determinism_hooks.cpp bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp
+    bridge/test_rotating_log.cpp)
   target_include_directories(mf3_activate_tests PRIVATE support)
   target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
