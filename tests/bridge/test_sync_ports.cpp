@@ -341,3 +341,55 @@ TEST_CASE("strict encoder with stage_match: thread refuses a cross-thread stage,
     CHECK(store.pending() == 1);
   }
 }
+
+TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and exits on stop",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon(WorldLifecycleConfig{
+      .gone_timeout_ms = 600, .max_silent_step_ms = 250, .save_grace_ms = 2000});
+
+  WorldSnapshot s;
+  s.update_count = 100;
+  s.has_world_lifecycle = true;
+  s.world_active = true;
+  s.world_generation = 1;
+  s.world_stop_count = 0;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+
+  // 16 s stall (manual GameSave) must NOT trigger a silence timeout under Method A.
+  for (mf3::sync::TimeMs t = 200; t <= 16'000; t += 200) {
+    CHECK_FALSE(mon.observe(t, s, 0, 0, false, false).has_value());
+  }
+
+  // StopGameSim sets world_active = false and increments world_stop_count -> immediate exit.
+  WorldSnapshot stopped = s;
+  stopped.world_active = false;
+  stopped.world_stop_count = 1;
+  stopped.update_count.reset();
+  CHECK(mon.observe(16'200, stopped, 0, 0, false, false) == WorldExitReason::WorldStopped);
+
+  // Generation change without world_active going false also triggers WorldGenerationChanged.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.world_generation = 2;
+  CHECK(mon.observe(200, s, 0, 0, false, false) == WorldExitReason::WorldGenerationChanged);
+
+  // Resync reload keeps the session alive across StopGameSim -> StartGameSim, then re-baselines.
+  mon.reset();
+  s.world_generation = 1;
+  s.world_stop_count = 0;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  WorldSnapshot reloading;
+  reloading.has_world_lifecycle = true;
+  reloading.world_active = false;
+  reloading.world_generation = 1;
+  reloading.world_stop_count = 1;
+  CHECK_FALSE(mon.observe(200, reloading, 0, 0, false, /*resyncing=*/true).has_value());
+  WorldSnapshot reloaded;
+  reloaded.update_count = 95;
+  reloaded.has_world_lifecycle = true;
+  reloaded.world_active = true;
+  reloaded.world_generation = 2;
+  reloaded.world_stop_count = 1;
+  CHECK_FALSE(mon.observe(400, reloaded, 0, 0, false, /*resyncing=*/true).has_value());
+  CHECK_FALSE(mon.observe(600, reloaded, 0, 0, false, /*resyncing=*/false).has_value());
+}

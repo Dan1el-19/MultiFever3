@@ -142,4 +142,78 @@ struct OsTimeTargets {
 [[nodiscard]] core::Result<OsTimeTargets> resolve_os_time_targets(
     std::span<const std::byte> image, std::uint64_t image_base, const char** failed_step = nullptr);
 
+// Hook 1 (thread_pools_40444.md): GetGameScriptSystemPool and the two
+// `_Thrd_hardware_concurrency` call sites inside it so the script pool is forced
+// to a single worker on first world load.
+struct ScriptPoolTargets {
+  std::uint32_t pool_fn_rva = 0;     // GetGameScriptSystemPool
+  std::uint32_t tp_ctor_rva = 0;     // ThreadPool::ThreadPool
+  std::uint32_t hwc_call_1_rva = 0;  // 1st call to _Thrd_hardware_concurrency
+  std::uint32_t hwc_post_1_rva = 0;  // instruction right after hwc_call_1_rva
+  std::uint32_t hwc_call_2_rva = 0;  // 2nd call to _Thrd_hardware_concurrency
+  std::uint32_t hwc_post_2_rva = 0;  // instruction right after hwc_call_2_rva
+};
+
+// Resolves GetGameScriptSystemPool via "GameScriptSystem Pool", verifies
+// exactly two callers (including `expected_update_rva` when non-zero), locates
+// ThreadPool::ThreadPool and _Thrd_hardware_concurrency, and verifies exact
+// call counts (2 and 1) and non-overlapping hook windows. Errors: BadValue,
+// NotFound, Ambiguous.
+[[nodiscard]] core::Result<ScriptPoolTargets> resolve_script_pool_targets(
+    std::span<const std::byte> image, std::uint32_t expected_update_rva = 0,
+    const char** failed_step = nullptr);
+
+// Hook 2 (loop_state_ptr_40444.md): simulation loop, batch step, zero-offset
+// CGameTime getters, and StartGameSim/StopGameSim world lifecycle boundaries.
+struct SimStepTargets {
+  std::uint32_t sim_loop_rva = 0;          // CGame::RunGameSimLoop
+  std::uint32_t sync_rva = 0;              // CGame::Sync
+  std::uint32_t sim_step_rva = 0;          // GameSim::Step
+  std::uint32_t get_speed_rva = 0;         // CGameTime::GetSpeed
+  std::uint32_t get_speed_call_rva = 0;    // unique CALL GetSpeed inside GameSim::Step
+  std::uint32_t get_update_count_rva = 0;  // CGameTime::GetUpdateCount
+  std::uint32_t get_game_time_rva = 0;     // CGameTime::GetGameTime
+  std::uint32_t replicate_rva = 0;         // GameState::Replicate
+  std::uint32_t start_sim_rva = 0;         // CGame::StartGameSim
+  std::uint32_t stop_sim_rva = 0;          // CGame::StopGameSim
+};
+
+// Resolves all simulation-step and world-lifecycle targets with exact
+// uniqueness (count == 1 at every step). Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<SimStepTargets> resolve_sim_step_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 3 (free_id_queue_40444.md): ecs::Engine free-ID queue bulk insert inside
+// EndModification (`std::deque<int32_t>::insert`, binary-wide caller count == 1).
+struct FreeIdSortTargets {
+  std::uint32_t add_entity_rva = 0;        // ecs::Engine::AddEntity
+  std::uint32_t remove_entity_rva = 0;     // ecs::Engine::RemoveEntity
+  std::uint32_t end_modification_rva = 0;  // ecs::Engine::EndModification
+  std::uint32_t insert_rva = 0;            // std::deque<int32_t>::insert
+  std::uint32_t insert_call_rva = 0;       // unique CALL site inside EndModification
+};
+
+// Resolves AddEntity, RemoveEntity, EndModification, and the unique
+// single-caller bulk-insert helper called inside EndModification. Errors:
+// BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<FreeIdSortTargets> resolve_free_id_sort_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 4 (getlocaltime_40444.md): api.util.getLocalTime implementation and the
+// instruction immediately following CALL _Xtime_get_ticks inside it.
+struct GetLocalTimeTargets {
+  std::uint32_t setup_core_rva = 0;  // SetupCoreInterface
+  std::uint32_t reg_rva = 0;         // LuaBridge registration template for getLocalTime
+  std::uint32_t closure_rva = 0;     // "__call" C closure
+  std::uint32_t impl_rva = 0;        // getLocalTime_impl body
+  std::uint32_t xtime_call_rva = 0;  // CALL _Xtime_get_ticks inside impl_rva
+  std::uint32_t post_call_rva = 0;   // instruction right after xtime_call_rva
+};
+
+// Resolves getLocalTime from SetupCoreInterface through its LuaBridge
+// registration template and __call closure to its _Xtime_get_ticks call site
+// and post-call MidHook site. Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<GetLocalTimeTargets> resolve_get_local_time_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge

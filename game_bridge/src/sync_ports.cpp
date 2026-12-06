@@ -224,6 +224,10 @@ const char* world_exit_reason_name(WorldExitReason reason) noexcept {
       return "counter_unreadable_timeout";
     case WorldExitReason::HeartbeatTimeout:
       return "heartbeat_timeout";
+    case WorldExitReason::WorldStopped:
+      return "world_stopped";
+    case WorldExitReason::WorldGenerationChanged:
+      return "world_generation_changed";
   }
   return "unknown";
 }
@@ -235,6 +239,8 @@ void WorldLifecycleMonitor::reset() noexcept {
   last_tick_count_.reset();
   last_world_entity_.reset();
   last_update_calls_.reset();
+  last_world_generation_.reset();
+  last_world_stop_count_.reset();
   last_gui_heartbeats_ = 0;
   seen_gui_heartbeat_ = false;
   last_local_saves_ = 0;
@@ -261,11 +267,46 @@ std::optional<WorldExitReason> WorldLifecycleMonitor::observe(
     if (snap.has_update_calls) {
       last_update_calls_ = snap.update_calls;
     }
+    if (snap.has_world_lifecycle) {
+      last_world_generation_ = snap.world_generation;
+      last_world_stop_count_ = snap.world_stop_count;
+    }
     last_gui_heartbeats_ = gui_heartbeats;
     last_local_saves_ = local_saves;
     last_update_count_.reset();
     last_tick_count_.reset();
     last_world_entity_.reset();
+    return std::nullopt;
+  }
+
+  if (snap.has_world_lifecycle) {
+    // Method A (loop_state_ptr_40444.md): StartGameSim / StopGameSim lifecycle
+    // signals replace Method B silence timeouts (which falsely trigger on 12-16 s
+    // manual GameSave stalls and world-load gaps).
+    if (!snap.world_active) {
+      return WorldExitReason::WorldStopped;
+    }
+    if (last_world_stop_count_.has_value() && snap.world_stop_count > *last_world_stop_count_) {
+      return WorldExitReason::WorldStopped;
+    }
+    if (last_world_generation_.has_value() && snap.world_generation != *last_world_generation_) {
+      return WorldExitReason::WorldGenerationChanged;
+    }
+    last_world_generation_ = snap.world_generation;
+    last_world_stop_count_ = snap.world_stop_count;
+    if (snap.update_count.has_value() && last_update_count_.has_value() &&
+        *snap.update_count < *last_update_count_) {
+      return WorldExitReason::UpdateCountRewound;
+    }
+    if (snap.update_count.has_value()) {
+      last_update_count_ = snap.update_count;
+    }
+    last_now_ = now;
+    last_local_saves_ = local_saves;
+    last_gui_heartbeats_ = gui_heartbeats;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
     return std::nullopt;
   }
 

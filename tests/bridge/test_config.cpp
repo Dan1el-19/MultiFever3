@@ -280,3 +280,28 @@ TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autos
   // The tag alone switches nothing on.
   CHECK_FALSE(parse_config("autosave_tag=x").any());
 }
+
+TEST_CASE("determinism hook switches are off by default and independent", "[config][determinism]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.det_script_pool);
+  CHECK_FALSE(none.det_sim_step);
+  CHECK_FALSE(none.det_free_id_sort);
+  CHECK_FALSE(none.det_getlocaltime);
+  CHECK_FALSE(none.any());
+
+  for (const char* key :
+       {"det_script_pool", "det_sim_step", "det_free_id_sort", "det_getlocaltime"}) {
+    CAPTURE(key);
+    const BridgeConfig one = parse_config(std::string(key) + "=1\n");
+    CHECK(one.any());
+    CHECK(one.det_script_pool == (std::string_view(key) == "det_script_pool"));
+    CHECK(one.det_sim_step == (std::string_view(key) == "det_sim_step"));
+    CHECK(one.det_free_id_sort == (std::string_view(key) == "det_free_id_sort"));
+    CHECK(one.det_getlocaltime == (std::string_view(key) == "det_getlocaltime"));
+
+    for (const char* bad : {"=0", "=true", "=2", "="}) {
+      const BridgeConfig off = parse_config(std::string(key) + bad);
+      CHECK_FALSE(off.any());
+    }
+  }
+}

@@ -23,6 +23,7 @@
 #include "mf3/bridge/bcrypt_sha256.hpp"
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/determinism.hpp"
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_ipc.hpp"
@@ -123,6 +124,10 @@ class WinEnv final : public ISyncEnv {
         .world_entity = state.world_entity,
         .update_calls = state.update_calls,
         .has_update_calls = state.available,
+        .has_world_lifecycle = state.has_world_lifecycle,
+        .world_active = state.world_active,
+        .world_generation = state.world_generation,
+        .world_stop_count = state.world_stop_count,
     };
   }
   void log(std::string_view line) noexcept override {
@@ -350,6 +355,12 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
   try {
     if (g_runtime.load() != nullptr) return refuse(log, core::Errc::BadValue, "already active");
     if (config.sync == SyncMode::Off) return refuse(log, core::Errc::BadValue, "mode is off");
+    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join) {
+      if (const auto blocked = host_join_block_reason()) {
+        const std::string msg = "Host/Join blocked (fail-closed): " + *blocked;
+        return refuse(log, core::Errc::BadValue, msg.c_str());
+      }
+    }
     // The sizes of Command and std::function and the layout of the control block are hard
     // coded: run only on the build they were read from.
     if (!matches_build(image, kBuild40444)) {
