@@ -38,28 +38,112 @@ function M.new(opts)
     end
   end
 
+  local tf3_enums = {
+    BaseEdgeType = { "NORMAL", "BRIDGE", "TUNNEL" },
+    RoadType = { "TRACK", "STREET" },
+    TrafficLightPreference = { "YES", "NO", "AUTO" },
+    EdgeObjectType = { "STOP_LEFT", "STOP_RIGHT", "SIGNAL" },
+    PrecedencePreference = { "YES", "NO", "AUTO" },
+  }
+  api.type.enum = api.type.enum or {}
+  for ename, names in pairs(tf3_enums) do
+    api.type.enum[ename] = api.type.enum[ename] or {}
+    for _, n in ipairs(names) do
+      local v = { __enum = ename, name = n }
+      api.type.enum[ename][n] = v
+      api.enum_values[v] = n
+    end
+  end
+
+  local strict_allowed = {
+    ProposalNodeComp = { position = true },
+    ProposalEdgeComp = {
+      node0 = true, node1 = true, tangent0 = true, tangent1 = true,
+      type = true, typeIndex = true, roadType = true, roadTemplate = true,
+      roadStyle = true, roadDevelopmentLocked = true, objects = true,
+      position0 = true, position1 = true, distance = true,
+      laneConfigs = true, edgeDecorations = true,
+    },
+    ProposalSegment = {
+      entity = true, type = true, comp = true, streetEdge = true,
+      playerOwned = true, emissionEmitter = true,
+    },
+    LaneConfig = {
+      speed = true, width = true, height = true,
+      forward = true, transportModes = true, offset = true,
+    },
+    LaneConnection = {
+      segment0 = true, lane0 = true, segment1 = true, lane1 = true,
+      withRoad = true, withTram = true,
+    },
+    BaseNodeConfig = {
+      laneConnections = true, crosswalks = true, trafficLightPreference = true,
+      trafficLightConfig = true, doubleSlipSwitch = true,
+      userModifiedLaneConnections = true, userModifiedTrafficLightStates = true,
+    },
+    ProposalNodeConfig = { entity = true, comp = true },
+    TrafficLightState = { lockedLanes = true, duration = true, minDuration = true, canSkip = true },
+    TrafficLightConfig = { trafficLightType = true, states = true },
+    BaseEdgeStreet = { precedenceNode0 = true, precedenceNode1 = true },
+    PlayerOwned = { player = true },
+  }
+
   local function copy_table(src)
-    if type(src) ~= "table" then return src end
+    if type(src) ~= "table" or src.__enum ~= nil then return src end
     local out = {}
     for k, v in pairs(src) do out[k] = copy_table(v) end
     return out
   end
 
-  local function make_copy_on_read_proxy(state, cor_field, sub_struct_name)
-    if sub_struct_name ~= nil then
-      state[cor_field] = { __struct = sub_struct_name }
+  local function make_strict_struct(struct_name, initial)
+    local state = initial or { __struct = struct_name }
+    if not opts.strict_tf3_userdata then
+      return state
+    end
+    local allowed = strict_allowed[struct_name]
+    local proxy = {}
+    setmetatable(proxy, {
+      __index = function(_, k)
+        return state[k]
+      end,
+      __newindex = function(_, k, v)
+        if allowed and not allowed[k] then
+          error("strict TF3 userdata: invalid field " .. tostring(struct_name) .. "." .. tostring(k), 2)
+        end
+        state[k] = v
+      end,
+      __pairs = function()
+        return pairs(state)
+      end,
+    })
+    return proxy
+  end
+
+  local function make_copy_on_read_proxy(state, cor_fields)
+    local cor_set = {}
+    for k, sub in pairs(cor_fields) do
+      cor_set[k] = true
+      if type(sub) == "string" then
+        state[k] = make_strict_struct(sub, { __struct = sub })
+      end
     end
     local proxy = {}
     setmetatable(proxy, {
       __index = function(_, k)
         local v = state[k]
-        if k == cor_field and type(v) == "table" then
+        if cor_set[k] and type(v) == "table" and not opts.strict_tf3_userdata then
           return copy_table(v)
         end
         return v
       end,
       __newindex = function(_, k, v)
-        if k == cor_field and type(v) == "table" then
+        if opts.strict_tf3_userdata then
+          local allowed = strict_allowed[state.__struct]
+          if allowed and not allowed[k] then
+            error("strict TF3 userdata: invalid field " .. tostring(state.__struct) .. "." .. tostring(k), 2)
+          end
+        end
+        if cor_set[k] and type(v) == "table" and not opts.strict_tf3_userdata then
           state[k] = copy_table(v)
         else
           state[k] = v
@@ -85,16 +169,72 @@ function M.new(opts)
           return obj
         end
       elseif name == "SimpleProposal" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "streetProposal", nil) end
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, { streetProposal = false }) end
       elseif name == "ProposalNode" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalNodeComp") end
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, { comp = "ProposalNodeComp" }) end
       elseif name == "ProposalSegment" then
-        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalEdgeComp") end
+        ctor.new = function()
+          return make_copy_on_read_proxy({ __struct = name }, {
+            comp = "ProposalEdgeComp",
+            streetEdge = "BaseEdgeStreet",
+            playerOwned = false,
+          })
+        end
+      elseif name == "ProposalNodeConfig" then
+        ctor.new = function()
+          return make_copy_on_read_proxy({ __struct = name }, { comp = "BaseNodeConfig" })
+        end
+      elseif name == "LaneConfig" then
+        ctor.new = function()
+          local tm_store = {}
+          for j = 0, 15 do tm_store[j] = false end
+          local state = { __struct = name, transportModes = tm_store }
+          if not opts.simulate_transport_modes_shift then
+            return state
+          end
+          local proxy = {}
+          setmetatable(proxy, {
+            __index = function(_, k)
+              if k == "transportModes" then
+                local copy = {}
+                for j = 0, 15 do copy[j] = tm_store[j] == true end
+                return copy
+              end
+              return state[k]
+            end,
+            __newindex = function(_, k, v)
+              if k == "transportModes" and type(v) == "table" then
+                -- Simulate FUN_141a61870 iterating Lua 5.2 table via lua_next (1..15 before 0):
+                -- writing keys 1..16 lands in bits 0..15; writing keys 0..15 shifts bits down by 1.
+                local order = {}
+                for q = 1, 32 do
+                  if v[q] ~= nil then order[#order + 1] = v[q] == true end
+                end
+                if v[0] ~= nil then order[#order + 1] = v[0] == true end
+                local next_store = {}
+                for j = 0, 15 do next_store[j] = order[j + 1] == true end
+                tm_store = next_store
+                return
+              end
+              state[k] = v
+            end,
+            __pairs = function() return pairs(state) end,
+          })
+          return proxy
+        end
+      elseif strict_allowed[name] then
+        ctor.new = function() return make_strict_struct(name) end
       else
         ctor.new = function() return { __struct = name } end
       end
     end
   end
+  api.type.BaseEdgeStreet = {
+    new = function() return make_strict_struct("BaseEdgeStreet") end,
+  }
+  api.type.PlayerOwned = {
+    new = function() return make_strict_struct("PlayerOwned") end,
+  }
   api.type.Vec4f = {
     new = function(x, y, z, w) return { __struct = "Vec4f", x = x, y = y, z = z, w = w } end,
   }
@@ -109,12 +249,89 @@ function M.new(opts)
     end,
   }
 
+  api.type.ComponentType = { BASE_NODE_CONFIG = 17 }
+  api.engine = {
+    util = {
+      getPlayer = function() return opts.player_entity or 27060 end,
+    },
+    getComponent = function(ent, ctype)
+      if ctype == api.type.ComponentType.BASE_NODE_CONFIG and opts.existing_node_configs then
+        return opts.existing_node_configs[ent]
+      end
+      return nil
+    end,
+  }
+
+  local default_lanes = {
+    { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { [0] = true }, offset = -6 },
+    { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { [1] = true, [2] = true, [3] = true, [4] = true }, offset = -2 },
+    { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { [1] = true, [2] = true, [3] = true, [4] = true }, offset = 2 },
+    { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { [0] = true }, offset = 6 },
+  }
+  local template_names = {
+    "standard/town_large_two_lane_old.lua",
+    "standard/town_small_new.lua",
+    "infrastructure/street/country/country_new_small.street_template",
+  }
+  local templates_by_id = {}
+  local templates_by_name = {}
+  if not opts.disable_street_templates then
+    for idx, tname in ipairs(template_names) do
+      local lanes = (opts.templates and opts.templates[tname]) or default_lanes
+      templates_by_id[idx - 1] = { laneConfigs = lanes }
+      templates_by_name[tname] = idx - 1
+    end
+    if opts.templates then
+      for tname, lanes in pairs(opts.templates) do
+        if templates_by_name[tname] == nil then
+          local nid = #template_names
+          template_names[#template_names + 1] = tname
+          templates_by_id[nid] = { laneConfigs = lanes }
+          templates_by_name[tname] = nid
+        end
+      end
+    end
+  end
+  api.res = {
+    streetTemplateRep = {
+      find = function(name) return templates_by_name[name] or -1 end,
+      get = function(idx) return templates_by_id[idx] end,
+    },
+  }
+
   -- fabryki komend
   for _, c in ipairs(schema.commands) do
     if c.maker and not c.unsupported then
       local holder = c.debug and api.cmd.debug or api.cmd
       holder[c.maker] = function(...)
         local n = select("#", ...)
+        if c.id == 52 and (opts.strict_tf3_userdata or opts.strict_tf3_proposals) then
+          local sp = ...
+          local ssp = sp and sp.streetProposal or nil
+          if ssp ~= nil then
+            local nodes = ssp.nodesToAdd or {}
+            local edges = ssp.edgesToAdd or {}
+            for i = 1, #nodes do
+              if type(nodes[i].entity) ~= "number" or (nodes[i].entity < 0 and nodes[i].entity ~= -i) then
+                error("strict TF3 proposal: nodesToAdd entity not renumbered: " .. tostring(nodes[i].entity), 2)
+              end
+            end
+            for i = 1, #edges do
+              local se = edges[i]
+              if type(se.entity) ~= "number" or (se.entity < 0 and se.entity ~= -i) then
+                error("strict TF3 proposal: edgesToAdd entity not renumbered: " .. tostring(se.entity), 2)
+              end
+              if se.type == 0 and (se.comp.laneConfigs == nil or #se.comp.laneConfigs == 0) then
+                error("strict TF3 proposal: StreetGeometry::SidewalkIdx0: Assertion '!laneConfigs.empty()' failed", 2)
+              end
+            end
+            for _, eo in ipairs(ssp.edgeObjectsToAdd or {}) do
+              if type(eo.edgeEntity) == "number" and eo.edgeEntity < 0 and eo.edgeEntity < -#edges then
+                error("strict TF3 proposal: eo.edgeEntity out of range: " .. tostring(eo.edgeEntity), 2)
+              end
+            end
+          end
+        end
         local obj = { __cmd = c.name, args = { n = n, ... } }
         api.made[#api.made + 1] = obj
         return obj

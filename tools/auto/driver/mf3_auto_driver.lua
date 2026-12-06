@@ -376,18 +376,34 @@ local function build(env, sc)
             { entity = -2, comp = { position = b, doubleSlipSwitch = false, trafficLightPreference = 0 } },
           },
           edgesToAdd = {
-            { entity = -3, comp = {
-              node0 = -1, node1 = -2, tangent0 = tangent, tangent1 = tangent,
-              type = 0, typeIndex = tonumber(step.type_index) or 0, hasBus = false, tramTrackType = 0,
-              catenary = false, trackType = -1, streetType = -1, bridgeType = -1, tunnelType = -1,
-              playerOwned = -1, objects = {},
-            } },
+            {
+              entity = -3,
+              type = 0,
+              comp = {
+                node0 = -1, node1 = -2, tangent0 = tangent, tangent1 = tangent,
+                type = 0, typeIndex = tonumber(step.type_index) or -1,
+                roadType = 1,
+                roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+                roadStyle = "",
+                roadDevelopmentLocked = false,
+                objects = {},
+                laneConfigs = {
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { PERSON = true }, offset = -6 },
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = -2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = 2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { PERSON = true }, offset = 6 },
+                },
+              },
+              precedenceNode0 = -1,
+              precedenceNode1 = -1,
+              playerOwned = -1,
+            },
           },
         },
       },
       context = nil,
-      withCostRep = false,
       ignoreErrors = false,
+      playerInitiated = true,
     }
     local oke, bytes, eerr = pcall(codec.encode, 52, data)
     if not oke or type(bytes) ~= "string" then

@@ -60,15 +60,32 @@ local STREET_MEMBERS = { "addedNodes", "addedSegments", "removedNodes", "removed
   "nodesToAdd", "edgesToAdd", "nodesToRemove", "edgesToRemove", "edgeObjectsToAdd",
   "edgeObjectsToRemove", "nodeConfigsToAdd", "nodeConfigsToRemove", "frozenNodes" }
 local NODE_MEMBERS = { "entity", "comp", "position" }
-local SEGMENT_MEMBERS = { "entity", "comp", "streetEdge", "trackEdge", "playerOwned",
-  "node0", "node1", "tangent0", "tangent1", "type", "typeIndex", "streetType", "trackType",
-  "objects" }
+local SEGMENT_MEMBERS = { "entity", "type", "comp", "streetEdge", "trackEdge", "playerOwned",
+  "emissionEmitter", "node0", "node1", "tangent0", "tangent1", "typeIndex", "roadType",
+  "roadTemplate", "roadStyle", "roadDevelopmentLocked", "objects", "laneConfigs",
+  "edgeDecorations", "position0", "position1", "distance", "precedenceNode0",
+  "precedenceNode1", "player" }
+
+local function extract_param_proposal(param)
+  return safe_get(param, 1) or safe_get(param, "proposal")
+end
+
+local function extract_param_data(param)
+  return safe_get(param, 2) or safe_get(param, "data")
+end
 
 local function first_item(list)
   if list == nil then return nil end
   local ok, v = pcall(function() return list[1] end)
   if ok then return v end
   return nil
+end
+
+local function short_val(v)
+  if v == nil then return "nil" end
+  local s = tostring(v)
+  if #s > 48 then s = s:sub(1, 45) .. "..." end
+  return s
 end
 
 local function describe_proposal(p)
@@ -86,8 +103,44 @@ local function describe_proposal(p)
       local s1 = first_item(safe_get(st, "addedSegments") or safe_get(st, "edgesToAdd"))
       if s1 ~= nil then
         local c = safe_get(s1, "comp")
-        parts[#parts + 1] = "seg1=" .. members_of(s1, SEGMENT_MEMBERS) ..
-          (c ~= nil and ("comp" .. members_of(c, SEGMENT_MEMBERS)) or "")
+        local ste = safe_get(s1, "streetEdge")
+        local po = safe_get(s1, "playerOwned")
+        local seg_desc = "seg1=" .. members_of(s1, SEGMENT_MEMBERS)
+        if c ~= nil then seg_desc = seg_desc .. "comp" .. members_of(c, SEGMENT_MEMBERS) end
+        if ste ~= nil then seg_desc = seg_desc .. "streetEdge" .. members_of(ste, SEGMENT_MEMBERS) end
+        if po ~= nil then seg_desc = seg_desc .. "playerOwned" .. members_of(po, SEGMENT_MEMBERS) end
+        parts[#parts + 1] = seg_desc
+        local bc = c or s1
+        local function count_of(v)
+          if v == nil then return 0 end
+          local okc, cnt = pcall(function() return #v end)
+          return okc and cnt or 0
+        end
+        local lcs = safe_get(bc, "laneConfigs") or safe_get(bc, "laneConfig")
+        local ncs = safe_get(st, "nodeConfigsToAdd")
+        local eos = safe_get(st, "edgeObjectsToAdd")
+        local nodes = safe_get(st, "addedNodes") or safe_get(st, "nodesToAdd")
+        local segs = safe_get(st, "addedSegments") or safe_get(st, "edgesToAdd")
+        local val_parts = {
+          "type=" .. short_val(safe_get(s1, "type")),
+          "ct=" .. short_val(safe_get(bc, "type")),
+          "ti=" .. short_val(safe_get(bc, "typeIndex")),
+          "rt=" .. short_val(safe_get(bc, "roadType")),
+          "tmpl=" .. short_val(safe_get(bc, "roadTemplate")),
+          "style=" .. short_val(safe_get(bc, "roadStyle")),
+          "lock=" .. short_val(safe_get(bc, "roadDevelopmentLocked")),
+          "po=" .. short_val(po ~= nil and (safe_get(po, "player") or po) or nil),
+          "p0=" .. short_val(ste ~= nil and safe_get(ste, "precedenceNode0") or nil),
+          "p1=" .. short_val(ste ~= nil and safe_get(ste, "precedenceNode1") or nil),
+          "n=" .. count_of(nodes),
+          "e=" .. count_of(segs),
+          "lc=" .. count_of(lcs),
+          "d=" .. short_val(safe_get(bc, "distance")),
+          "dec=" .. count_of(safe_get(bc, "edgeDecorations")),
+          "nc=" .. count_of(ncs),
+          "eo=" .. count_of(eos),
+        }
+        parts[#parts + 1] = "seg1val{" .. table.concat(val_parts, ",") .. "}"
       end
     end
     return table.concat(parts, " ")
@@ -98,9 +151,12 @@ end
 
 local function describe_param(param)
   local ok, out = pcall(function()
-    if type(param) ~= "table" then return "param=" .. kind_of(param) end
-    return "param=" .. kind_of(param) .. " [1]=" .. kind_of(param[1]) .. " [2]=" .. kind_of(param[2]) ..
-      " .proposal=" .. kind_of(param.proposal)
+    if type(param) ~= "table" and type(param) ~= "userdata" then return "param=" .. kind_of(param) end
+    return "param=" .. kind_of(param) ..
+      " [1]=" .. kind_of(safe_get(param, 1)) ..
+      " [2]=" .. kind_of(safe_get(param, 2)) ..
+      " .proposal=" .. kind_of(safe_get(param, "proposal")) ..
+      " .data=" .. kind_of(safe_get(param, "data"))
   end)
   if ok then return out end
   return "param=describe_failed"
@@ -131,7 +187,7 @@ local function has_proposal_content(p)
 end
 
 local function is_critical_preview(param)
-  local data = type(param) == "table" and (param[2] or param.data) or nil
+  local data = extract_param_data(param)
   if data == nil then return false end
   local ok, crit = pcall(function()
     local es = data.errorState
@@ -224,10 +280,11 @@ function M.new(deps)
     local payload_in = {
       proposal = prop,
       context = nil,
-      withCostRep = false,
       ignoreErrors = false,
+      playerInitiated = true,
     }
-    local ok_enc, bytes, enc_err = pcall(codec.encode, CMD_WORLD_BUILD_PROPOSAL, payload_in)
+    local enc_ctx = type(deps.get_api) == "function" and { api = deps.get_api() } or nil
+    local ok_enc, bytes, enc_err = pcall(codec.encode, CMD_WORLD_BUILD_PROPOSAL, payload_in, enc_ctx)
     if not ok_enc or not bytes then
       self.stats.encode_errors = self.stats.encode_errors + 1
       local why = not ok_enc and tostring(bytes) or tostring(enc_err or "encode_failed")
@@ -299,7 +356,7 @@ function M.new(deps)
       -- (empty, encode error, ...) shows what the game actually handed over
       local key = "res:" .. name .. "/" .. reason
       if not diag_seen[key] and diag_count < MAX_DIAG then
-        local prop = type(param) == "table" and (param[1] or param.proposal) or nil
+        local prop = extract_param_proposal(param)
         diag_once(key, "result id=" .. tostring(id) .. " name=" .. name .. " -> " .. reason ..
           (prop ~= nil and (" " .. describe_proposal(prop)) or ""))
       end
@@ -312,7 +369,7 @@ function M.new(deps)
 
     if name == "builder.proposalPrepareForApply" then
       prepares_by_tool[tool_id] = true
-      local prop = type(param) == "table" and (param[1] or param.proposal) or nil
+      local prop = extract_param_proposal(param)
       if prop == nil then
         return false, "missing_proposal"
       end
@@ -349,7 +406,7 @@ function M.new(deps)
         self.stats.skipped_cooldown = self.stats.skipped_cooldown + 1
         return false, "cooldown"
       end
-      local prop = type(param) == "table" and (param[1] or param.proposal) or nil
+      local prop = extract_param_proposal(param)
       if prop == nil then
         return false, "missing_proposal"
       end
@@ -375,6 +432,10 @@ function M.new(deps)
     end
 
     if name == "builder.proposalApply" then
+      if native ~= nil and type(native.in_replay_scope) == "function" and native.in_replay_scope() then
+        self.stats.skipped_replay = self.stats.skipped_replay + 1
+        return true, "in_replay_scope"
+      end
       if clear_pending_stage() then
         self.stats.cleared_apply = self.stats.cleared_apply + 1
       end

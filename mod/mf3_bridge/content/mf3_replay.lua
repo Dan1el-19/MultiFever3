@@ -177,7 +177,15 @@ function M.new(deps)
         local call_ok, res_or_err, replay_err = pcall(codec.replay, api, job.data, {
           api = api,
           tick = job.tick,
+          acting_company_id = job.company_id,
+          job_id = job.job_id,
+          diag = deps.diag,
         })
+        if job.type_id == 52 and role == "gui" and type(deps.diag) == "function" then
+          local ok_tag = (call_ok and res_or_err == true) and "1" or "0"
+          pcall(deps.diag, "MF3BRIDGE replay_gui job=" .. tostring(job.job_id)
+            .. " tick=" .. tostring(job.tick) .. " ok=" .. ok_tag)
+        end
         if not call_ok then
           detail = "exception:" .. tostring(res_or_err)
         elseif not res_or_err then

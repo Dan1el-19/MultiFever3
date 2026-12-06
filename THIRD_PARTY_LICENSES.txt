@@ -23,6 +23,18 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
   - mod/mf3_resync/content/mf3_resync_core.lua: typowany api.type.SavegameId.new() i app.loadGame(id, false) jak w
     mpfever_menu.lua (loadSave);
   - mod/mf3_bridge/content/mf3_build_capture.lua: reguły kopii budowy (niżej, PR 33).
+  - mod/mf3_bridge/content/mf3_bridge.gs.lua i mod/mf3_bridge.script.lua (PR 66, 2026-12-06, D-101): wzorzec rejestracji
+    callbacków skryptu gry (`update`, `handleEvent`, `guiUpdate`, `guiHandleEvent`), subskrypcji zdarzeń na argumencie
+    `state` w ścieżce symulacji oraz odbioru `builder.*` w `guiHandleEvent`, zaadaptowany z `mod/mpfever_1/content/mpfever.gs.lua`
+    i `mpfever_bridge.script.lua` (linie 3347-3350, 25324-25387, commit `a9e75db`, GPL-3.0-or-later). Serializacja
+    propozycji pozostaje własnym kodekiem binarnym MF3 (`mod/mf3_codec/`, typ 52, `CODEC_VERSION = 4`).
+  - mod/mf3_codec/proposal.lua, mod/mf3_codec/codec.lua, mod/mf3_bridge/content/mf3_replay.lua, game_bridge/src/lua_bridge.cpp
+    (PR 66, 2026-12-06, D-102): reguły odbudowy propozycji TF3 40444 (`streetTemplateRep` + `LaneConfig.new()` dla
+    `BaseEdge.laneConfigs`, sonda `transportModesWriteShift()` dla kolejności `lua_next`, oddzielna numeracja ujemna węzłów
+    i segmentów w `SimpleStreetProposal`, `BaseNodeLaneConnectionAndEntity`/`BaseNodeConfig`/`cfgGuard`, `position0/1`,
+    `distance`, `edgeDecorations`, domyślny `Context.new()` oraz wyłączna ścieżka odtwarzania budowy na Main Thread w `guiUpdate`)
+    zaadaptowane z `mod/mpfever_1/content/mpfever_common.lua` (linie 738-920, 1004-1084, 1545-1695, 2385-2400) i
+    `mpfever_bridge.script.lua` (linia 5919, commit `a9e75db`, GPL-3.0-or-later). Serializacja binarna pozostaje własna MF3.
   Zaadaptowane pomysły i reguły (MF3 pisze własną implementację):
   - zamknięcie sesji po wyjściu do menu: bez zwalniania odroczonych wywołań CommandList::Add po rozładowaniu świata, brak
     wykrywania zniknięcia świata podczas resyncu, który wczytuje zapis (PR 29);

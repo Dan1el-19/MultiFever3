@@ -23,7 +23,7 @@
 
 local M = {}
 
-M.CODEC_VERSION = 2
+M.CODEC_VERSION = 4
 
 -- ------------------------------------------------------------------- enumy
 
@@ -32,6 +32,14 @@ M.enums = {
   LoadMode = {
     path = "Line.LoadMode", -- api.type.Line.LoadMode.<NAZWA> [ścieżka do weryfikacji w grze]
     names = { "LOAD_IF_AVAILABLE", "FULL_LOAD_ANY", "FULL_LOAD_ALL", "LEGACY_UNLOAD_ONLY" },
+  },
+  RoadType = {
+    path = "RoadType", -- [BIN] TF3 40444: TRACK = 0, STREET = 1
+    names = { "TRACK", "STREET" },
+  },
+  TrafficLightPreference = {
+    path = "enum.TrafficLightPreference", -- [BIN] TF3 40444: YES = 0, NO = 1, AUTO = 2
+    names = { "YES", "NO", "AUTO" },
   },
   TransportMode = {
     path = "enum.TransportMode", -- api.type.enum.TransportMode.<NAZWA>
@@ -155,21 +163,48 @@ M.structs = {
     ctor = "NodeAndEntity", verified = false,
     fields = { { "entity", "entity" }, { "comp", S("ProposalNodeComp") } },
   },
+  LaneConfig = {
+    ctor = "LaneConfig", verified = false,
+    fields = {
+      { "speed", "num" },
+      { "width", "num" },
+      { "height", "num" },
+      { "forward", "bool" },
+      { "transportModes", { "flags", "TransportMode" } },
+      { "offset", "num" },
+    },
+  },
+  EdgeDecoration = {
+    ctor = "EdgeDecoration", verified = false,
+    fields = {
+      { "id", "int" },
+      { "flag", "bool" },
+    },
+  },
   ProposalEdgeComp = {
-    ctor = "BaseEdge", verified = false,
+    ctor = "BaseEdge",
     fields = {
       { "node0", "entity" }, { "node1", "entity" },
       { "tangent0", S("Vec3f") }, { "tangent1", S("Vec3f") },
       { "type", "int" }, { "typeIndex", "int" },
-      { "hasBus", "bool" }, { "tramTrackType", "int" }, { "catenary", "bool" },
-      { "trackType", "int" }, { "streetType", "int" },
-      { "bridgeType", "int" }, { "tunnelType", "int" },
-      { "playerOwned", "entity" }, { "objects", L(S("EdgeObjectRef")) },
+      { "roadType", "int" }, { "roadTemplate", "str" }, { "roadStyle", "str" },
+      { "roadDevelopmentLocked", "bool" },
+      { "objects", L(S("EdgeObjectRef")) },
+      { "position0", O(S("Vec3f")) },
+      { "position1", O(S("Vec3f")) },
+      { "distance", "num" },
+      { "laneConfigs", L(S("LaneConfig")) },
+      { "edgeDecorations", L(S("EdgeDecoration")) },
     },
   },
   ProposalSegment = {
-    ctor = "SegmentAndEntity", verified = false,
-    fields = { { "entity", "entity" }, { "comp", S("ProposalEdgeComp") } },
+    ctor = "SegmentAndEntity",
+    fields = {
+      { "entity", "entity" }, { "type", "int" },
+      { "comp", S("ProposalEdgeComp") },
+      { "precedenceNode0", "int" }, { "precedenceNode1", "int" },
+      { "playerOwned", "entity" },
+    },
   },
   ProposalEdgeObject = {
     ctor = "SimpleStreetProposal.EdgeObject", verified = false,
@@ -178,13 +213,59 @@ M.structs = {
       { "left", "bool" }, { "playerEntity", "entity" }, { "model", "str" },
     },
   },
+  LaneConnection = {
+    ctor = "LaneConnection",
+    fields = {
+      { "segment0", "entity" },
+      { "lane0", "int" },
+      { "segment1", "entity" },
+      { "lane1", "int" },
+      { "withRoad", "bool" },
+      { "withTram", "bool" },
+    },
+  },
+  TrafficLightState = {
+    ctor = "TrafficLightState", verified = false,
+    fields = {
+      { "lockedLanes", L("int") },
+      { "duration", "num" },
+      { "minDuration", "num" },
+      { "canSkip", "bool" },
+    },
+  },
+  TrafficLightConfig = {
+    ctor = "TrafficLightConfig", verified = false,
+    fields = {
+      { "trafficLightType", "int" },
+      { "states", L(S("TrafficLightState")) },
+    },
+  },
+  BaseNodeConfig = {
+    ctor = "BaseNodeConfig", verified = false,
+    fields = {
+      { "laneConnections", L(S("LaneConnection")) },
+      { "crosswalks", L("entity") },
+      { "trafficLightPreference", "int" },
+      { "doubleSlipSwitch", "bool" },
+      { "userModifiedLaneConnections", "bool" },
+      { "userModifiedTrafficLightStates", "bool" },
+      { "trafficLightConfig", O(S("TrafficLightConfig")) },
+    },
+  },
+  ProposalNodeConfig = {
+    ctor = "BaseNodeLaneConnectionAndEntity",
+    fields = {
+      { "entity", "entity" },
+      { "comp", S("BaseNodeConfig") },
+    },
+  },
   SimpleStreetProposal = {
     ctor = "SimpleStreetProposal", verified = false,
     fields = {
       { "nodesToAdd", L(S("ProposalNode")) }, { "edgesToAdd", L(S("ProposalSegment")) },
       { "nodesToRemove", L("entity") }, { "edgesToRemove", L("entity") },
       { "edgeObjectsToAdd", L(S("ProposalEdgeObject")) }, { "edgeObjectsToRemove", L("entity") },
-      { "nodeConfigsToAdd", L("any") }, { "nodeConfigsToRemove", L("entity") },
+      { "nodeConfigsToAdd", L(S("ProposalNodeConfig")) }, { "nodeConfigsToRemove", L("entity") },
       { "new2oldSegments", L(S("IdMapEntry")) }, { "old2newSegments", L(S("IdMapEntry")) },
       { "new2oldNodes", L(S("IdMapEntry")) }, { "old2newNodes", L(S("IdMapEntry")) },
       { "frozenNodes", L("int") },
@@ -385,11 +466,11 @@ cmd(51, "VehicleTryToDepart", "makeVehicleTryToDepartCmd", "plausible", { F("veh
 cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "observed", {
   F("proposal", S("SimpleProposal")),
   F("context", O(S("BuildContext"))),
-  F("withCostRep", "bool"),
   F("ignoreErrors", "bool"),
+  F("playerInitiated", "bool"),
 }, {
   custom_proposal = true,
-  note = "ulice i konstrukcje przez mf3_codec.proposal (HIPOTEZA do weryfikacji w grze)",
+  note = "streets and constructions via mf3_codec.proposal (TF3 40444 api/tealdef layout)",
 })
 cmd(53, "WorldChangeWind", "makeWorldChangeWindCmd", "script", {
   F("emissionGridEntity", E), F("wind", S("Vec2f")),
