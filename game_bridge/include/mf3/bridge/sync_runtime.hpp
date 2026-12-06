@@ -220,6 +220,7 @@ class SyncRuntime {
   std::atomic<bool> in_resync_{false};
   bool in_pump_ = false;
   bool world_gone_ = false;  // Stopped: the world of that session has been unloaded
+  std::optional<std::uint64_t> stopped_world_generation_;
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
   bool autosave_silence_warned_ = false;

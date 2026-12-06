@@ -103,6 +103,11 @@ struct PublishedWorldState {
   std::optional<std::int64_t> world_entity;
   std::uint64_t update_calls = 0;
   bool available = false;
+  // Populated when Hook 2 (`det_sim_step=1`) is active (Method A lifecycle).
+  bool has_world_lifecycle = false;
+  bool world_active = false;
+  std::uint64_t world_generation = 0;
+  std::uint64_t world_stop_count = 0;
 };
 
 // Snapshot of the simulation's last published counters and update call count. Safe to call

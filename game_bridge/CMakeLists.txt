@@ -4,6 +4,7 @@ add_library(mf3_resolver STATIC
   src/build_gate.cpp
   src/command_capture.cpp
   src/config.cpp
+  src/determinism.cpp
   src/handshake_hashes.cpp
   src/lua_ipc.cpp
   src/mod_collect.cpp
@@ -44,7 +45,8 @@ if(WIN32)
   target_link_libraries(mf3_bcrypt PUBLIC mf3::resolver bcrypt PRIVATE mf3_warnings)
 
   add_library(mf3_activate STATIC src/activate.cpp src/alloc_probe.cpp src/command_log.cpp
-    src/os_hooks.cpp src/resync_bridge.cpp src/rotating_log.cpp src/sync_hook.cpp)
+    src/determinism_hooks.cpp src/os_hooks.cpp src/resync_bridge.cpp src/rotating_log.cpp
+    src/sync_hook.cpp)
   add_library(mf3::activate ALIAS mf3_activate)
   target_link_libraries(mf3_activate
     PUBLIC mf3::resolver mf3::syncbridge mf3::bcrypt

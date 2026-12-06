@@ -263,6 +263,9 @@ struct SaveBridgeChannelConfig {
   // Optional engine-side GameTime.updateCount reader (wired to published_update_count on Windows).
   // When it returns a value during resync.loaded, C++ cross-checks Lua's reported update_count.
   std::function<std::optional<std::int64_t>()> read_engine_update_count;
+  // Optional process-wide fail-closed block reason (host_join_block_reason on Windows).
+  // Surfaced through `resync.status` when no SyncRuntime is running.
+  std::function<std::optional<std::string>()> read_fail_closed_reason;
 };
 
 struct SaveBridgeStats {

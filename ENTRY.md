@@ -52,7 +52,9 @@ Każdy `*.cpp` z `game_bridge/src`, `sync/src` i `net/src` musi występować w t
 | :--- | :--- |
 | `game_bridge/src/dllmain.cpp` | punkt wejścia `mf3_bridge.dll`: odczyt `config.txt`, start `mf3_activate` |
 | `game_bridge/src/activate.cpp` | aktywacja hooków (`makeseed`, `Add`, skrypty), fail-closed, wycofanie częściowo założonego hooka |
-| `game_bridge/src/config.cpp` | parser `mf3\config.txt` (klucze, walidacja liczb, hostów i ścieżek; brak lub błąd = wyłączone) |
+| `game_bridge/src/config.cpp` | parser `mf3\config.txt` (klucze, w tym flagi determinizmu `det_script_pool`, `det_sim_step`, `det_free_id_sort`, `det_getlocaltime`; walidacja liczb, hostów i ścieżek; brak lub błąd = wyłączone) |
+| `game_bridge/src/determinism.cpp` | portable fail-closed Host/Join block registry (`host_join_block_reason`), free-ID ascending range sort (`sort_free_id_range`), deterministic 100-ns game xtime (`game_xtime_ticks`), and `SimStepWorldState` (D-96..D-100) |
+| `game_bridge/src/determinism_hooks.cpp` | SafetyHook implementations for `det_script_pool=1`, `det_sim_step=1`, `det_free_id_sort=1`, and `det_getlocaltime=1` (D-96..D-100) |
 | `game_bridge/src/build_gate.cpp` | odcisk builda gry z nagłówków PE (bramka wersji 40444; to nie jest budowa torów) |
 | `game_bridge/src/command_capture.cpp` | odczyt bajtów i obiektów komendy `Command` (dane do logu komend i bramki) |
 | `game_bridge/src/reseed.cpp` | eksperymentalny reseed `math.random` per skrypt (D-49) |

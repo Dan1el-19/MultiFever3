@@ -41,6 +41,10 @@ struct Env final : ISyncEnv {
   std::optional<std::int64_t> world_entity;
   std::uint64_t update_calls = 0;
   bool has_update_calls = false;
+  bool has_world_lifecycle = false;
+  bool world_active = false;
+  std::uint64_t world_generation = 0;
+  std::uint64_t world_stop_count = 0;
   std::vector<std::string> lines;
   std::uint64_t nonce = 0;
   std::optional<std::int64_t> update_count() noexcept override { return counter; }
@@ -51,6 +55,10 @@ struct Env final : ISyncEnv {
         .world_entity = world_entity,
         .update_calls = update_calls,
         .has_update_calls = has_update_calls,
+        .has_world_lifecycle = has_world_lifecycle,
+        .world_active = world_active,
+        .world_generation = world_generation,
+        .world_stop_count = world_stop_count,
     };
   }
   void log(std::string_view line) noexcept override { lines.emplace_back(line); }
@@ -1451,4 +1459,77 @@ TEST_CASE("a save that fails on the host shows the reason in both the runtime an
     }
   }
   CHECK(provider_says);
+}
+
+TEST_CASE("SyncRuntime with Method A lifecycle stops on StopGameSim and rearms on StartGameSim",
+          "[runtime][lifecycle]") {
+  Instance inst(loopback());
+  inst.env.has_world_lifecycle = true;
+  inst.env.world_active = true;
+  inst.env.world_generation = 1;
+  inst.env.world_stop_count = 0;
+  inst.env.counter = 500;
+
+  mf3::sync::TimeMs now = 0;
+  run(inst, now, 10);
+  REQUIRE(inst.runtime->status().state == RuntimeState::Running);
+
+  // StopGameSim fires -> world_active=false, world_stop_count=1, counter cleared.
+  inst.env.world_active = false;
+  inst.env.world_stop_count = 1;
+  inst.env.counter.reset();
+  now += 50;
+  inst.runtime->pump(now);
+  CHECK(inst.runtime->status().state == RuntimeState::Stopped);
+  CHECK(inst.env.logged("world_stopped"));
+
+  // StartGameSim for World 2 -> world_generation=2, world_active=true, counter available.
+  inst.env.world_generation = 2;
+  inst.env.world_active = true;
+  inst.env.counter = 200;
+  now += 50;
+  inst.runtime->pump(now);
+  CHECK(inst.env.logged("starting a new session"));
+  run(inst, now, 5);
+  CHECK(inst.runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("Method A lifecycle still honors WorldStartGate across pre-barrier load gap",
+          "[runtime][lifecycle]") {
+  Instance inst(loopback());
+  inst.env.has_world_lifecycle = true;
+  inst.env.world_active = true;
+  inst.env.world_generation = 1;
+  inst.env.world_stop_count = 0;
+  inst.env.counter = 100;
+  inst.env.has_update_calls = true;
+  inst.env.update_calls = 1;  // initial pre-barrier GameSim::Step batch
+
+  mf3::sync::TimeMs now = 0;
+  // Simulate 11.4 s load gap while GameSim::Step stays at 1.
+  for (int i = 0; i < 60; ++i) {
+    now += 200;
+    inst.runtime->pump(now);
+    REQUIRE(inst.runtime->status().state == RuntimeState::WaitingForWorld);
+  }
+
+  // Real stepping resumes at ~5 Hz for >1 s -> WorldStartGate opens cleanly.
+  for (int i = 0; i < 8; ++i) {
+    now += 200;
+    ++inst.env.update_calls;
+    if (inst.env.counter) ++*inst.env.counter;
+    inst.runtime->pump(now);
+  }
+  CHECK(inst.runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("SaveBridgeChannel resync.status reports ERR:fail_closed when blocked",
+          "[save_provider][fail_closed]") {
+  SaveBridgeChannelConfig cfg;
+  cfg.read_fail_closed_reason = []() -> std::optional<std::string> {
+    return std::string("det_sim_step: GameSim::Step (not found)");
+  };
+  SaveBridgeChannel ch(std::move(cfg));
+  CHECK(ch.handle_ipc("resync.status") ==
+        "ERR:fail_closed:det_sim_step: GameSim::Step (not found)");
 }

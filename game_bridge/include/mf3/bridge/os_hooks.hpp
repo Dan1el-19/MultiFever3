@@ -91,4 +91,19 @@ void unregister_os_getenv_ipc_route(std::string_view prefix) noexcept;
 void deactivate_os_time() noexcept;
 void deactivate_os_getenv_ipc() noexcept;
 
+// Thread predicate used by `activate_os_localtime_utc`: returns true on threads
+// where `_localtime64` inside `os.date` should be redirected to `_gmtime64` (UTC).
+using LocalTimeThreadPredicate = bool (*)() noexcept;
+
+// Installs ONLY the `_localtime64 -> _gmtime64` UTC redirect for `os.date` when
+// `predicate()` returns true (used by `det_getlocaltime=1` so `"Local"`
+// time-of-day mode is timezone- and DST-independent even when `reseed=0`). Shares
+// the `kLocal` MidHook(s) cleanly with `activate_os_time` without double-hooking.
+// Fail-closed: unresolved targets, unbound `_gmtime64`, or failed enable leaves
+// nothing hooked.
+[[nodiscard]] core::Result<CallSites> activate_os_localtime_utc(
+    std::span<std::byte> image, LogFn log, LocalTimeThreadPredicate predicate) noexcept;
+
+void deactivate_os_localtime_utc() noexcept;
+
 }  // namespace mf3::bridge

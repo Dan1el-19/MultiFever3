@@ -30,6 +30,11 @@ struct WorldSnapshot {
   std::optional<std::int64_t> world_entity;
   std::uint64_t update_calls = 0;
   bool has_update_calls = false;
+  // Populated when Hook 2 (`det_sim_step=1`) is active (Method A lifecycle).
+  bool has_world_lifecycle = false;
+  bool world_active = false;
+  std::uint64_t world_generation = 0;
+  std::uint64_t world_stop_count = 0;
 };
 
 // What the runtime needs from the process around it.
@@ -191,6 +196,8 @@ enum class WorldExitReason : std::uint8_t {
   WorldEntityChanged,
   CounterUnreadableTimeout,
   HeartbeatTimeout,
+  WorldStopped,
+  WorldGenerationChanged,
 };
 
 [[nodiscard]] const char* world_exit_reason_name(WorldExitReason reason) noexcept;
@@ -245,6 +252,8 @@ class WorldLifecycleMonitor {
   std::optional<std::int64_t> last_tick_count_;
   std::optional<std::int64_t> last_world_entity_;
   std::optional<std::uint64_t> last_update_calls_;
+  std::optional<std::uint64_t> last_world_generation_;
+  std::optional<std::uint64_t> last_world_stop_count_;
   std::uint64_t last_gui_heartbeats_ = 0;
   bool seen_gui_heartbeat_ = false;
   std::uint64_t last_local_saves_ = 0;

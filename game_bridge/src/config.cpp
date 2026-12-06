@@ -147,6 +147,14 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.probe_alloc = on;
     } else if (key == "probe_gametime") {
       config.probe_gametime = on;
+    } else if (key == "det_script_pool") {
+      config.det_script_pool = on;
+    } else if (key == "det_sim_step") {
+      config.det_sim_step = on;
+    } else if (key == "det_free_id_sort") {
+      config.det_free_id_sort = on;
+    } else if (key == "det_getlocaltime") {
+      config.det_getlocaltime = on;
     }
   }
   return config;

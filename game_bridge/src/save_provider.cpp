@@ -1373,6 +1373,11 @@ std::string SaveBridgeChannel::handle_ipc(std::string_view body) noexcept {
     if (body == "resync.status") {
       const std::lock_guard lock(control_mutex_);
       if (!control_handlers_.on_status) {
+        if (cfg_.read_fail_closed_reason) {
+          if (const auto blocked = cfg_.read_fail_closed_reason()) {
+            return "ERR:fail_closed:" + *blocked;
+          }
+        }
         return "ERR:no_sync_runtime";
       }
       return "OK:" + control_handlers_.on_status();

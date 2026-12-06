@@ -168,5 +168,62 @@ int wmain(int argc, wchar_t** argv) {
     print_error("os time", os_time.error(), elapsed_ms(begin));
     status = 1;
   }
+  begin = std::chrono::steady_clock::now();
+  const auto script_pool = mf3::bridge::resolve_script_pool_targets(
+      mapped->image, scripts ? scripts->update_rva : 0U, &step);
+  if (script_pool) {
+    std::printf(
+        "det_script_pool: pool=0x%x tp_ctor=0x%x hwc1=0x%x (post=0x%x) hwc2=0x%x (post=0x%x) "
+        "(%lld ms)\n",
+        script_pool->pool_fn_rva, script_pool->tp_ctor_rva, script_pool->hwc_call_1_rva,
+        script_pool->hwc_post_1_rva, script_pool->hwc_call_2_rva, script_pool->hwc_post_2_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_script_pool failed at: %s\n", step);
+    print_error("det_script_pool", script_pool.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto sim_step = mf3::bridge::resolve_sim_step_targets(mapped->image, &step);
+  if (sim_step) {
+    std::printf(
+        "det_sim_step: start=0x%x stop=0x%x loop=0x%x sync=0x%x step=0x%x get_speed=0x%x "
+        "(call=0x%x) get_update_count=0x%x get_game_time=0x%x replicate=0x%x (%lld ms)\n",
+        sim_step->start_sim_rva, sim_step->stop_sim_rva, sim_step->sim_loop_rva, sim_step->sync_rva,
+        sim_step->sim_step_rva, sim_step->get_speed_rva, sim_step->get_speed_call_rva,
+        sim_step->get_update_count_rva, sim_step->get_game_time_rva, sim_step->replicate_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_sim_step failed at: %s\n", step);
+    print_error("det_sim_step", sim_step.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto free_id_sort = mf3::bridge::resolve_free_id_sort_targets(mapped->image, &step);
+  if (free_id_sort) {
+    std::printf(
+        "det_free_id_sort: add=0x%x remove=0x%x end_mod=0x%x insert=0x%x call=0x%x (%lld ms)\n",
+        free_id_sort->add_entity_rva, free_id_sort->remove_entity_rva,
+        free_id_sort->end_modification_rva, free_id_sort->insert_rva, free_id_sort->insert_call_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_free_id_sort failed at: %s\n", step);
+    print_error("det_free_id_sort", free_id_sort.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto get_local_time = mf3::bridge::resolve_get_local_time_targets(mapped->image, &step);
+  if (get_local_time) {
+    std::printf(
+        "det_getlocaltime: setup=0x%x reg=0x%x closure=0x%x impl=0x%x xtime_call=0x%x "
+        "post_call=0x%x (%lld ms)\n",
+        get_local_time->setup_core_rva, get_local_time->reg_rva, get_local_time->closure_rva,
+        get_local_time->impl_rva, get_local_time->xtime_call_rva, get_local_time->post_call_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_getlocaltime failed at: %s\n", step);
+    print_error("det_getlocaltime", get_local_time.error(), elapsed_ms(begin));
+    status = 1;
+  }
   return status;
 }

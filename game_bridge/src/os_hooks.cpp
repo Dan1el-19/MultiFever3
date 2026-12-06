@@ -40,6 +40,9 @@ struct Shared {
   std::atomic<bool> active{false};         // full os.* determinism active (reseed=1)
   std::atomic<bool> getenv_hooked{false};  // kGetenv call site(s) hooked
   std::atomic<bool> ipc_hook_requested{false};
+  std::atomic<bool> local_hooked{false};  // kLocal call site(s) hooked
+  std::atomic<bool> local_utc_requested{false};
+  std::atomic<LocalTimeThreadPredicate> local_predicate{nullptr};
   LuaIpcDispatcher ipc_dispatcher;
   std::array<std::array<std::uint64_t, kSlots>, kKinds> resume{};  // address after each site
   std::array<std::atomic<std::uint64_t>, kKinds> applied{};
@@ -48,10 +51,12 @@ struct Shared {
   std::atomic<std::uint64_t> ipc{0};
   std::uint64_t gmtime_address = 0;  // the CRT's `_gmtime64`, from its import slot
   CallSites getenv_sites{};
+  CallSites local_sites{};
   std::uint64_t getenv_wrapper = 0;  // what every getenv site calls (read before hooking)
   std::uint64_t cached_image_base = 0;
   std::optional<OsTimeTargets> cached_targets;
-  std::vector<safetyhook::MidHook> os_time_hooks;  // kClock..kLocal (reseed=1 only)
+  std::vector<safetyhook::MidHook> os_time_hooks;  // kClock..kStrftime (reseed=1 only)
+  std::vector<safetyhook::MidHook> local_hooks;    // kLocal (shared by reseed + det_getlocaltime)
   std::vector<safetyhook::MidHook> getenv_hooks;   // kGetenv (shared by reseed + all IPC routes)
 };
 
@@ -327,6 +332,8 @@ void on_site(safetyhook::Context& context) noexcept {
   Shared& shared = *g_shared;
   if constexpr (K == kGetenv) {
     if (!shared.getenv_hooked.load(std::memory_order_acquire)) return;
+  } else if constexpr (K == kLocal) {
+    if (!shared.local_hooked.load(std::memory_order_acquire)) return;
   } else {
     if (!shared.active.load(std::memory_order_acquire)) return;
   }
@@ -356,6 +363,23 @@ void on_site(safetyhook::Context& context) noexcept {
         SetLastError(last_error);
         return;
       }
+    }
+    if constexpr (K == kLocal) {
+      const bool callback_active =
+          shared.active.load(std::memory_order_acquire) && live_counter(context.rsp).has_value();
+      const LocalTimeThreadPredicate pred = shared.local_predicate.load(std::memory_order_acquire);
+      const bool sim_utc_active =
+          shared.local_utc_requested.load(std::memory_order_acquire) && pred != nullptr && pred();
+      if (callback_active || sim_utc_active) {
+        if (apply<kLocal>(context, 0) == Action::Replace) {
+          shared.applied[kLocal].fetch_add(1);
+          context.rip = shared.resume[kLocal][I];
+        }
+      } else {
+        shared.outside.fetch_add(1);
+      }
+      SetLastError(last_error);
+      return;
     }
     if (const auto counter = live_counter(context.rsp)) {
       if (apply<K>(context, *counter) == Action::Replace) {
@@ -396,6 +420,13 @@ Shared& shared_state() {
   return *g_shared;
 }
 
+void maybe_clear_cached_targets_locked(Shared& shared) {
+  if (shared.os_time_hooks.empty() && shared.local_hooks.empty() && shared.getenv_hooks.empty()) {
+    shared.cached_targets.reset();
+    shared.cached_image_base = 0;
+  }
+}
+
 void maybe_release_getenv_hooks_locked(Shared& shared) {
   if (shared.active.load(std::memory_order_acquire) ||
       shared.ipc_hook_requested.load(std::memory_order_acquire) ||
@@ -404,9 +435,20 @@ void maybe_release_getenv_hooks_locked(Shared& shared) {
   }
   shared.getenv_hooked.store(false, std::memory_order_release);
   shared.getenv_hooks.clear();
-  shared.cached_targets.reset();
-  shared.cached_image_base = 0;
   shared.getenv_wrapper = 0;
+  maybe_clear_cached_targets_locked(shared);
+}
+
+void maybe_release_local_hooks_locked(Shared& shared) {
+  if (shared.active.load(std::memory_order_acquire) ||
+      shared.local_utc_requested.load(std::memory_order_acquire)) {
+    return;
+  }
+  shared.local_hooked.store(false, std::memory_order_release);
+  shared.local_hooks.clear();
+  shared.local_sites = {};
+  shared.local_predicate.store(nullptr, std::memory_order_release);
+  maybe_clear_cached_targets_locked(shared);
 }
 
 }  // namespace
@@ -481,8 +523,8 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
     const auto base = reinterpret_cast<std::uint64_t>(image.data());
     const char* step = "image";
     const core::Result<OsTimeTargets> targets =
-        (!shared.getenv_hooks.empty() && shared.cached_targets.has_value() &&
-         shared.cached_image_base == base)
+        ((!shared.getenv_hooks.empty() || !shared.local_hooks.empty()) &&
+         shared.cached_targets.has_value() && shared.cached_image_base == base)
             ? core::Result<OsTimeTargets>(*shared.cached_targets)
             : resolve_os_time_targets(image, base, &step);
     if (!targets) return stop(targets.error(), step);
@@ -494,6 +536,7 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       std::uint64_t resume;
     };
     std::vector<Planned> planned_time;
+    std::vector<Planned> planned_local;
     std::vector<Planned> planned_getenv;
     std::array<std::size_t, kKinds> used{};
     // `direct`: a `call rel32` (5 bytes), otherwise a `call [rip+x]` (6 bytes). The
@@ -516,13 +559,14 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       }
       return true;
     };
+    const bool need_local_hooks = shared.local_hooks.empty();
     const bool need_getenv_hooks = shared.getenv_hooks.empty();
     if (!plan(planned_time, kClock, targets->clock, false) ||
         !plan(planned_time, kTime, targets->time_in_time, false) ||
         !plan(planned_time, kTime, targets->time_in_date, false) ||
         !plan(planned_time, kMktime, targets->mktime, false) ||
         !plan(planned_time, kStrftime, targets->strftime, false) ||
-        !plan(planned_time, kLocal, targets->local, false) ||
+        (need_local_hooks && !plan(planned_local, kLocal, targets->local, false)) ||
         (need_getenv_hooks && !plan(planned_getenv, kGetenv, targets->getenv, true))) {
       return stop(core::Errc::BadValue, "unexpected instruction at a call site");
     }
@@ -546,6 +590,19 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       time_hooks.push_back(std::move(*hook));
     }
 
+    std::vector<safetyhook::MidHook> new_local_hooks;
+    if (need_local_hooks) {
+      new_local_hooks.reserve(planned_local.size());
+      for (const Planned& p : planned_local) {
+        auto hook =
+            safetyhook::MidHook::create(image.data() + p.site, detour_table()[p.kind][p.slot],
+                                        safetyhook::MidHook::StartDisabled);
+        if (!hook) return stop(core::Errc::BadValue, "hook could not be created");
+        shared.resume[p.kind][p.slot] = p.resume;
+        new_local_hooks.push_back(std::move(*hook));
+      }
+    }
+
     std::vector<safetyhook::MidHook> new_getenv_hooks;
     if (need_getenv_hooks) {
       new_getenv_hooks.reserve(planned_getenv.size());
@@ -561,18 +618,28 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
 
     shared.gmtime_address = gmtime;
     shared.getenv_sites = targets->getenv;
+    shared.local_sites = targets->local;
     shared.cached_image_base = base;
     shared.cached_targets = *targets;
     shared.os_time_hooks = std::move(time_hooks);
+    if (need_local_hooks) {
+      shared.local_hooks = std::move(new_local_hooks);
+    }
     if (need_getenv_hooks) {
       shared.getenv_hooks = std::move(new_getenv_hooks);
       shared.getenv_wrapper = new_wrapper;
     }
+    shared.local_hooked.store(true, std::memory_order_release);
     shared.getenv_hooked.store(true, std::memory_order_release);
     shared.active.store(true, std::memory_order_release);  // before the first hook can run
     bool enabled = true;
     for (safetyhook::MidHook& hook : shared.os_time_hooks) {
       enabled = enabled && hook.enable().has_value();
+    }
+    if (need_local_hooks) {
+      for (safetyhook::MidHook& hook : shared.local_hooks) {
+        enabled = enabled && hook.enable().has_value();
+      }
     }
     if (need_getenv_hooks) {
       for (safetyhook::MidHook& hook : shared.getenv_hooks) {
@@ -583,9 +650,11 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
       // All or nothing: no partly deterministic game.
       shared.active.store(false, std::memory_order_release);
       shared.os_time_hooks.clear();
+      maybe_release_local_hooks_locked(shared);
       maybe_release_getenv_hooks_locked(shared);
       return stop(core::Errc::BadValue, "hooks could not be enabled");
     }
+    const std::size_t local_count = need_local_hooks ? used[kLocal] : targets->local.count;
     const std::size_t getenv_count = need_getenv_hooks ? used[kGetenv] : targets->getenv.count;
     std::array<char, 320> line{};
     std::snprintf(line.data(), line.size(),
@@ -594,7 +663,7 @@ core::Result<OsTimeTargets> activate_os_time(std::span<std::byte> image, LogFn l
                   "strftime=%zu local=%zu getenv=%zu",
                   targets->os_clock, targets->os_time, targets->os_date, targets->os_getenv,
                   targets->local_time, used[kClock], used[kTime], used[kMktime], used[kStrftime],
-                  used[kLocal], getenv_count);
+                  local_count, getenv_count);
     log(line.data());
     return *targets;
   } catch (...) {
@@ -630,7 +699,10 @@ core::Result<CallSites> activate_os_getenv_ipc(std::span<std::byte> image, LogFn
       return shared.getenv_sites;
     }
     const char* step = "image";
-    const auto targets = resolve_os_time_targets(image, base, &step);
+    const core::Result<OsTimeTargets> targets =
+        (shared.cached_targets.has_value() && shared.cached_image_base == base)
+            ? core::Result<OsTimeTargets>(*shared.cached_targets)
+            : resolve_os_time_targets(image, base, &step);
     if (!targets) return stop(targets.error(), step);
 
     // Before any hook exists: the hooks change the bytes at the sites.
@@ -684,6 +756,7 @@ void deactivate_os_time() noexcept {
     const std::lock_guard lock(g_shared->lifecycle_mutex);
     g_shared->active.store(false, std::memory_order_release);
     g_shared->os_time_hooks.clear();
+    maybe_release_local_hooks_locked(*g_shared);
     maybe_release_getenv_hooks_locked(*g_shared);
   } catch (...) {  // NOLINT: nothing to do
   }
@@ -708,6 +781,100 @@ void deactivate_os_getenv_ipc() noexcept {
     }
     g_shared->ipc_hook_requested.store(false, std::memory_order_release);
     maybe_release_getenv_hooks_locked(*g_shared);
+  } catch (...) {  // NOLINT: nothing to do
+  }
+}
+
+core::Result<CallSites> activate_os_localtime_utc(std::span<std::byte> image, LogFn log,
+                                                  LocalTimeThreadPredicate predicate) noexcept {
+  const auto stop = [&](core::Errc error, const char* what) {
+    const auto reason = core::to_string(error);
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(), "os._localtime64 UTC DISABLED: %s (%.*s)", what,
+                  static_cast<int>(reason.size()), reason.data());
+    log(line.data());
+    return core::fail(error);
+  };
+  try {
+    if (predicate == nullptr) return stop(core::Errc::BadValue, "null thread predicate");
+    Shared& shared = shared_state();
+    const std::lock_guard lock(shared.lifecycle_mutex);
+    const auto base = reinterpret_cast<std::uint64_t>(image.data());
+    if (!shared.local_hooks.empty()) {
+      if (shared.cached_image_base != base) {
+        return stop(core::Errc::BadValue, "_localtime64 already hooked on another image");
+      }
+      shared.local_predicate.store(predicate, std::memory_order_release);
+      shared.local_utc_requested.store(true, std::memory_order_release);
+      shared.local_hooked.store(true, std::memory_order_release);
+      return shared.local_sites;
+    }
+    const char* step = "image";
+    const core::Result<OsTimeTargets> targets =
+        (shared.cached_targets.has_value() && shared.cached_image_base == base)
+            ? core::Result<OsTimeTargets>(*shared.cached_targets)
+            : resolve_os_time_targets(image, base, &step);
+    if (!targets) return stop(targets.error(), step);
+
+    std::uint64_t gmtime = 0;
+    if (!read_memory(base + targets->gmtime_slot, &gmtime, sizeof gmtime) || gmtime < 0x10000) {
+      return stop(core::Errc::BadValue, "_gmtime64 import is not bound");
+    }
+
+    std::vector<safetyhook::MidHook> hooks;
+    hooks.reserve(targets->local.count);
+    std::size_t slot = 0;
+    for (const std::uint32_t site : targets->local.sites()) {
+      const auto byte = [&](std::uint32_t at) {
+        return at < image.size() ? std::to_integer<std::uint8_t>(image[at]) : std::uint8_t{0};
+      };
+      if (site + 6U > image.size() || byte(site) != kGroup5 || byte(site + 1) != 0x15 ||
+          slot >= kSlots) {
+        return stop(core::Errc::BadValue, "unexpected instruction at _localtime64 call site");
+      }
+      auto hook = safetyhook::MidHook::create(image.data() + site, detour_table()[kLocal][slot],
+                                              safetyhook::MidHook::StartDisabled);
+      if (!hook) return stop(core::Errc::BadValue, "hook could not be created");
+      shared.resume[kLocal][slot] = base + site + 6U;
+      hooks.push_back(std::move(*hook));
+      ++slot;
+    }
+
+    shared.gmtime_address = gmtime;
+    shared.local_sites = targets->local;
+    shared.cached_image_base = base;
+    shared.cached_targets = *targets;
+    shared.local_hooks = std::move(hooks);
+    shared.local_predicate.store(predicate, std::memory_order_release);
+    shared.local_utc_requested.store(true, std::memory_order_release);
+    shared.local_hooked.store(true, std::memory_order_release);
+    bool enabled = true;
+    for (safetyhook::MidHook& hook : shared.local_hooks) {
+      enabled = enabled && hook.enable().has_value();
+    }
+    if (!enabled) {
+      shared.local_utc_requested.store(false, std::memory_order_release);
+      maybe_release_local_hooks_locked(shared);
+      return stop(core::Errc::BadValue, "hooks could not be enabled");
+    }
+    std::array<char, 200> line{};
+    std::snprintf(line.data(), line.size(),
+                  "os._localtime64 UTC ACTIVE: local calendar rva=0x%x sites=%u",
+                  targets->local_time, targets->local.count);
+    log(line.data());
+    return targets->local;
+  } catch (...) {
+    return stop(core::Errc::BadValue, "unexpected exception");
+  }
+}
+
+void deactivate_os_localtime_utc() noexcept {
+  if (g_shared == nullptr) return;
+  try {
+    const std::lock_guard lock(g_shared->lifecycle_mutex);
+    g_shared->local_utc_requested.store(false, std::memory_order_release);
+    g_shared->local_predicate.store(nullptr, std::memory_order_release);
+    maybe_release_local_hooks_locked(*g_shared);
   } catch (...) {  // NOLINT: nothing to do
   }
 }
