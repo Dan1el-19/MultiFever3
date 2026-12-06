@@ -1,6 +1,6 @@
 # PROGRESS
 
-Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-05 (evening)**, after the in-game tests of 2026-12-05 and the integration of PRs 47, 48, 51, 53 and 54 into the PR 37 branch.
+Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-06**, after the in-game tests of 2026-12-05, the integration of PRs 47-59 into the PR 37 branch and the merge of the four reverse-engineering notes (PRs 60-63) into `main`.
 
 Update this file in the same pull request that changes the state (merge, in-game test result, change of the task queue). Technical details live in `docs/STATUS.md`, decisions in `docs/DECISIONS.md`, the module map in `ENTRY.md`, working rules in `AGENTS.md`.
 
@@ -8,7 +8,7 @@ Update this file in the same pull request that changes the state (merge, in-game
 
 Goal of v1: a playable two-player session (shared company, LAN/VPN) for *Transport Fever 3* (build **40444**, GOG, Windows x64) using lockstep over TCP, without Steamworks or a launcher.
 
-Networking, protocol, resync, the C++/Lua command bridge and the in-game test automation are implemented, and parts of them have been verified in the game. **No player action such as building has yet been replicated between two game instances end to end**, and the game is not stepped per network tick, so world state can still diverge. `main` has not changed since PR 34 apart from documentation; all current work is on the branch of **PR 37**.
+Networking, protocol, resync, the C++/Lua command bridge and the in-game test automation are implemented, and parts of them have been verified in the game. **No player action such as building has yet been replicated between two game instances end to end**, and the game is not stepped per network tick, so world state can still diverge. `main` has not changed since PR 34 apart from documentation and reverse-engineering notes; all current code work is on the branch of **PR 37**. The v1 scope and acceptance criteria are in section 5; the determinism hook plan is in section 6.
 
 ## 2. Verified in the game
 
@@ -38,7 +38,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 
 ## 3. Branches and pull requests
 
-`main` is at the PROGRESS/cleanup commits only. The working base is the **PR 37** branch `claude/auto-mods-resync-debug-17964103552979` (base `main`, contains the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54).
+`main` holds documentation only (PROGRESS, cleanup, reverse-engineering notes from PRs 60-63). The working base is the **PR 37** branch `claude/auto-mods-resync-debug-17964103552979` (base `main`, contains the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54).
 
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
@@ -49,7 +49,9 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | 19, 24, 25 | `claude/project-thread-rnqozp`, `feat/save-provider-bridge`, `feat/lua-cmd-bridge` | closed (content is in PR 37) | none |
 | 35, 36, 50 | `docs/testy-w-grze-2026-12-04`, `claude/auto-fixes-...`, `fix/pr37-port-2026-12-05` | closed (content ported by PR 53) | none |
 | 47, 48, 51, 53, 54, 56 | integration PRs (56 = D-92, task 2) | merged into the PR 37 branch | none |
-| 52 | `claude/project-thread-jerhnk` | merged to `main` (this file) | none |
+| 52, 55 | `claude/project-thread-jerhnk` | merged to `main` (this file, language rule) | none |
+| 60, 61, 62, 63 | `re/thread-pools-40444`, `re/loop-state-ptr-40444`, `re/free-id-queue-40444`, `re/getlocaltime-40444` | merged to `main` 2026-12-06 (documentation only: `docs/re_notes/`) | none; basis of the determinism plan (section 6) |
+| 57, 58 | `claude/project-thread-4rmn3s`, `claude/project-thread-paqhf9` | merged into the PR 37 branch (task 7, task 3) | none |
 
 ### Branches pending deletion
 
@@ -64,7 +66,14 @@ git push origin --delete \
   feat/lua-cmd-bridge feat/save-provider-bridge
 ```
 
-Kept: `main`, `claude/auto-mods-resync-debug-17964103552979` (PR 37). `claude/project-thread-myx65o` (PR 49) and `claude/project-thread-lbzemo` (PR 59) can be deleted after the merge. `fix/reseed-second-world` (PR 26, closed) and `claude/project-thread-cm56ui` (PR 56, merged) can be deleted too. The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
+```bash
+git push origin --delete \
+  claude/project-thread-myx65o claude/project-thread-lbzemo claude/project-thread-cm56ui \
+  claude/project-thread-4rmn3s claude/project-thread-paqhf9 fix/reseed-second-world \
+  re/thread-pools-40444 re/loop-state-ptr-40444 re/free-id-queue-40444 re/getlocaltime-40444
+```
+
+The second list covers branches of merged or closed PRs (49, 59, 56, 57, 58, 26 and the four `re/*` note branches). Kept: `main` and `claude/auto-mods-resync-debug-17964103552979` (PR 37). The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
 
 ## 4. Task queue
 
@@ -80,9 +89,59 @@ Each development task is a separate thread and a separate branch from the curren
 | 5 | PR 49: `B_autosave` (file collision, deletion of the player's autosaves by rotation) and `B.rewound` (false PASS: `max: 0` on every unexpected `sync: STOPPED`) | 2, 4 | done: PR 49 merged into the PR 37 branch with `autosave_tag` per slot, `protectSaves`, `A.requests`/`A.silent`, widened `B.rewound`/`R.rewound` (D-93); not run in the game |
 | 6 | Re-test in the game: `B_session`, autosave, manual B3 (both `stage_match` modes); then Lua time (`mf3_ostime`, `reseed=1`), N1 (active mod list and save path), UI part C | 1-5 | owner, one local session |
 | 7 | B3 capture (type 52): entry point independent of the pump and of the argument layout, `builder.*` diagnostics in `bridge.log` (D-95); re-test plan in `docs/testing/b3_retest.md` | 1 | PR open against the PR 37 branch; in-game re-test pending (part of task 6) |
-| parallel | Ghidra sessions (prompts in `docs/testing/prompts/`): stepping (`StepsForBatch`), simulation loop, ID queue, `getLocalTime` | | required for determinism |
+| 8 | Determinism hooks (section 6): single-worker script pool, per-step `CGameTime` plus world start/stop, sorted free-ID insertion, `getLocalTime` time source; each behind its own default-off flag, each with unit tests, delivered as separate implementation threads | RE notes (PRs 60-63) | not started |
+| 9 | Host-to-join mod synchronization (v1 scope, section 5): design first (what is transferred, where mods are stored, whether a game restart is needed; messages in `net/` go to the external agent as a prompt) | D-83 hashes | not started; design needed |
+| 10 | Large-save acceptance measurement (section 5) | 6, 8, 9 | not started |
+| Ghidra | `steps_for_batch` is covered by PR 61 (no further session). `entity_exists` and `terrain_brush_save` are deferred; prompts remain in `docs/testing/prompts/` | | deferred |
 
-## 5. Rules
+## 5. v1 scope and acceptance criteria
+
+**Scope additions.** The host synchronizes its mods to the joining players, as the prior-art mod MPFever does (task 9). Verification only (equal `mod_set_sha256`, D-83) is already implemented; transfer or enforcement of the host's mod set is not.
+
+**Why large saves matter.** Prior art (MPFever) is reported to become unstable in large games: with 40-70 mods and an extensive map, a heavy save, frequent resyncs because the game drifts out of sync, long delays of player actions, a strongly slowing simulation and a large FPS drop ([owner report], not measured by this project). v1 targets exactly this case.
+
+**Acceptance criterion for v1.** A large save with 40-70 mods, played by two instances, with measurements of:
+
+1. delay between a player action and its execution on the other instance;
+2. resyncs per hour;
+3. FPS and simulation speed at 4x;
+4. the same measurements with and without the mod installed (overhead of the mod itself).
+
+The criterion is measured in the single batched in-game session (task 10) once tasks 6, 8 and 9 are done. Until then v1 is not considered complete regardless of the state of the individual features.
+
+## 6. Determinism plan (four hooks)
+
+Basis: the reverse-engineering notes `docs/re_notes/thread_pools_40444.md`, `loop_state_ptr_40444.md`, `free_id_queue_40444.md`, `getlocaltime_40444.md` (statically derived, build 40444; none of this has been run in the game). All hooks use SafetyHook, runtime resolution with exact-count targets, fail-closed behaviour, and are **disabled by default behind a flag** in `config.txt`. No addresses or offsets are stored in code.
+
+| # | Hook | Purpose | Source |
+| :--- | :--- | :--- | :--- |
+| 1 | `GameScriptSystem` pool forced to one worker | script updates and Lua-state initialization run inline on the simulation thread in a fixed order, which removes the non-deterministic parallel script loop. Two hook variants are described (two MidHooks inside the pool factory, recommended by the note; or an inline hook on the factory plus a thread-gated hook on `_Thrd_hardware_concurrency`); the variant is fixed in the implementation task | `thread_pools_40444.md` |
+| 2 | Simulation step: `CGameTime*` captured as the first argument of `CGameTime::GetSpeed` while inside `GameSim::Step`; `CGame::StartGameSim` / `StopGameSim` as world start and end | replaces the workaround of PR 56 (counter read only at the entry of the script update) and gives a per-step hook point for stepping the game under network ticks | `loop_state_ptr_40444.md` |
+| 3 | Sorting of the range inserted into `m_freeIds` at the single bulk-insert site in `EndModification` | canonical entity ID reuse order, so new entity IDs do not diverge after several builds | `free_id_queue_40444.md` |
+| 4 | `getLocalTime`: MidHook right after `_Xtime_get_ticks` inside the implementation, together with the existing `_localtime64` hook (PR 19) | the `"Local"` time-of-day mode no longer depends on the wall clock | `getlocaltime_40444.md` |
+
+Open points: whether hook 2 can drive stepping per network tick (`steps_per_tick_1x` calibration), interaction of hook 1 with simulation speed on large saves (acceptance criterion 3), and the persistence of the single-worker pool across a second world load (analysed statically only).
+
+## 7. Decision numbering
+
+Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). Free numbers: D-96 onwards (D-95 is used by task 7). `tools/check_docs.py` enforces uniqueness in CI.
+
+## 8. Documentation language
+
+Until the migration is complete, older documents are in Polish. Rule: every new or substantially edited document is written in English; no mass translation is done opportunistically inside feature PRs. A dedicated translation task (see `AGENTS.md` section 6) converts the remaining documents, starting with `README.md`, `AGENTS.md`, `ENTRY.md`, `docs/STATUS.md`, `docs/DECISIONS.md`.
+
+## 9. Documents
+
+| Topic | Location |
+| :--- | :--- |
+| Detailed technical status | `docs/STATUS.md` |
+| Decision register | `docs/DECISIONS.md` |
+| Module map | `ENTRY.md` |
+| Rules, clean-room, build | `AGENTS.md` |
+| In-game test plan and automation | `docs/testing/README.md`, `docs/testing/AUTOMATION.md` |
+| Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
+
+## 10. Rules
 
 - **Language and style (public repository).** All repository text is written in English in a neutral, professional tone and does not address individuals: documentation, code comments, commit messages, pull request titles and descriptions, issue and review comments. Pull requests follow the repository template when one exists. Chat with the owner outside the repository is in Polish. See `AGENTS.md` section 6.
 - Merge to `main` only on the owner's explicit instruction; green CI is necessary but not sufficient.
@@ -93,22 +152,3 @@ Each development task is a separate thread and a separate branch from the curren
 - Clean-room: MPFever code may be copied with attribution (D-57); SwiftFever and FeverLink3 may not.
 - Every development task: own thread, own branch, PR with scope, verification and open points; update this file and `docs/STATUS.md` on state changes.
 - Changes to `net/`: prompt for the external agent (template: `docs/reviews/pr16_fix_prompt.md`).
-
-## 6. Decision numbering
-
-Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). Free numbers: D-96 onwards (D-95 is used by task 7). `tools/check_docs.py` enforces uniqueness in CI.
-
-## 7. Documentation language
-
-Until the migration is complete, older documents are in Polish. Rule: every new or substantially edited document is written in English; no mass translation is done opportunistically inside feature PRs. A dedicated translation task (see `AGENTS.md` section 6) converts the remaining documents, starting with `README.md`, `AGENTS.md`, `ENTRY.md`, `docs/STATUS.md`, `docs/DECISIONS.md`.
-
-## 8. Documents
-
-| Topic | Location |
-| :--- | :--- |
-| Detailed technical status | `docs/STATUS.md` |
-| Decision register | `docs/DECISIONS.md` |
-| Module map | `ENTRY.md` |
-| Rules, clean-room, build | `AGENTS.md` |
-| In-game test plan and automation | `docs/testing/README.md`, `docs/testing/AUTOMATION.md` |
-| Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
