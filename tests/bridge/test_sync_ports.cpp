@@ -347,11 +347,12 @@ TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and 
   WorldLifecycleMonitor mon(WorldLifecycleConfig{
       .gone_timeout_ms = 600, .max_silent_step_ms = 250, .save_grace_ms = 2000});
 
-  WorldSnapshot s{.update_count = 100,
-                  .has_world_lifecycle = true,
-                  .world_active = true,
-                  .world_generation = 1,
-                  .world_stop_count = 0};
+  WorldSnapshot s;
+  s.update_count = 100;
+  s.has_world_lifecycle = true;
+  s.world_active = true;
+  s.world_generation = 1;
+  s.world_stop_count = 0;
   CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
 
   // 16 s stall (manual GameSave) must NOT trigger a silence timeout under Method A.
@@ -377,17 +378,18 @@ TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and 
   s.world_generation = 1;
   s.world_stop_count = 0;
   CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
-  WorldSnapshot reloading{.update_count = std::nullopt,
-                          .has_world_lifecycle = true,
-                          .world_active = false,
-                          .world_generation = 1,
-                          .world_stop_count = 1};
+  WorldSnapshot reloading;
+  reloading.has_world_lifecycle = true;
+  reloading.world_active = false;
+  reloading.world_generation = 1;
+  reloading.world_stop_count = 1;
   CHECK_FALSE(mon.observe(200, reloading, 0, 0, false, /*resyncing=*/true).has_value());
-  WorldSnapshot reloaded{.update_count = 95,
-                         .has_world_lifecycle = true,
-                         .world_active = true,
-                         .world_generation = 2,
-                         .world_stop_count = 1};
+  WorldSnapshot reloaded;
+  reloaded.update_count = 95;
+  reloaded.has_world_lifecycle = true;
+  reloaded.world_active = true;
+  reloaded.world_generation = 2;
+  reloaded.world_stop_count = 1;
   CHECK_FALSE(mon.observe(400, reloaded, 0, 0, false, /*resyncing=*/true).has_value());
   CHECK_FALSE(mon.observe(600, reloaded, 0, 0, false, /*resyncing=*/false).has_value());
 }
