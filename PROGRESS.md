@@ -91,7 +91,7 @@ Each development task is a separate thread and a separate branch from the curren
 | 6 | Re-test in the game: `B_session`, autosave, manual B3 (both `stage_match` modes); then Lua time (`mf3_ostime`, `reseed=1`), N1 (active mod list and save path), UI part C | 1-5 | owner, one local session |
 | 7 | B3 capture (type 52): entry point independent of the pump and of the argument layout, `builder.*` diagnostics in `bridge.log` (D-95); re-test plan in `docs/testing/b3_retest.md` | 1 | PR open against the PR 37 branch; in-game re-test pending (part of task 6) |
 | 8 | Determinism hooks (section 6): single-worker script pool, per-step `CGameTime` plus world start/stop, sorted free-ID insertion, `getLocalTime` time source; each behind its own default-off flag, each with unit tests, delivered as separate implementation threads | RE notes (PRs 60-63) | not started |
-| 9 | Host-to-join mod synchronization (v1 scope, section 5): design first (what is transferred, where mods are stored, whether a game restart is needed; messages in `net/` go to the external agent as a prompt) | D-83 hashes; research in PR 67 (`docs/research/mod_sync.md`) | not started; design needed. Runs in the menu page of task 11 (Mod Hub is privileged and menu-only) |
+| 9 | Host-to-join mod synchronization (v1 scope, section 5): specification & build 40444 verification ([`docs/research/mod_sync.md`](docs/research/mod_sync.md)), in-game probe plan ([`docs/testing/mod_sync_probe.md`](docs/testing/mod_sync_probe.md)); implementation design & `net/` agent prompt next | D-83 hashes | research done (`docs/research/mod_sync.md`); runs in the menu page of task 11 (Mod Hub is privileged and menu-only) |
 | 10 | Large-save acceptance measurement (section 5) | 6, 8, 9 | not started |
 | 11 | Own "Multiplayer" tile in the main menu (D-102): lobby, mod check and download, then load and start of the world, no launcher. Research and architecture: `docs/research/menu_tile.md` (requirements for `net/` in §5, probe checklist M1-M10 in §7, slicing in §8). Probes M1-M10 and the `net/` prompt are heavy local work for the external agent | RE of `lua_load` (M2), `net/` lobby phase | research done (PR 68 against `main`); probes, hook and implementation not started; behind `menu_tile=1`, default off |
 | Ghidra | `steps_for_batch` is covered by PR 61 (no further session). `entity_exists` and `terrain_brush_save` are deferred; prompts remain in `docs/testing/prompts/` | | deferred |
@@ -142,6 +142,7 @@ Until the migration is complete, older documents are in Polish. Rule: every new 
 | Rules, clean-room, build | `AGENTS.md` |
 | In-game test plan and automation | `docs/testing/README.md`, `docs/testing/AUTOMATION.md` |
 | Main-menu tile: prior art, architecture, `net/` requirements, probe checklist | `docs/research/menu_tile.md` |
+| Mod synchronization research & probe plan | [`docs/research/mod_sync.md`](docs/research/mod_sync.md), [`docs/testing/mod_sync_probe.md`](docs/testing/mod_sync_probe.md) |
 | Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
 
 ## 10. Rules
