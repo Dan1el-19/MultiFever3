@@ -144,5 +144,86 @@ int wmain(int argc, wchar_t** argv) {
       status = 1;
     }
   }
+  begin = std::chrono::steady_clock::now();
+  const auto os_time = mf3::bridge::resolve_os_time_targets(mapped->image, mapped->base, &step);
+  if (os_time) {
+    std::printf(
+        "os time: os.clock rva=0x%x os.time rva=0x%x os.date rva=0x%x os.getenv rva=0x%x local "
+        "calendar rva=0x%x gmtime slot rva=0x%x (%lld ms)\n",
+        os_time->os_clock, os_time->os_time, os_time->os_date, os_time->os_getenv,
+        os_time->local_time, os_time->gmtime_slot, elapsed_ms(begin));
+    const auto print_sites = [](const char* name, const mf3::bridge::CallSites& sites) {
+      for (const std::uint32_t site : sites.sites())
+        std::printf("  %s site rva=0x%x\n", name, site);
+    };
+    print_sites("clock", os_time->clock);
+    print_sites("_time64 in os.time", os_time->time_in_time);
+    print_sites("_mktime64", os_time->mktime);
+    print_sites("_time64 in os.date", os_time->time_in_date);
+    print_sites("strftime", os_time->strftime);
+    print_sites("_localtime64", os_time->local);
+    print_sites("getenv wrapper", os_time->getenv);
+  } else {
+    std::printf("os time failed at: %s\n", step);
+    print_error("os time", os_time.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto script_pool = mf3::bridge::resolve_script_pool_targets(
+      mapped->image, scripts ? scripts->update_rva : 0U, &step);
+  if (script_pool) {
+    std::printf(
+        "det_script_pool: pool=0x%x tp_ctor=0x%x hwc1=0x%x (post=0x%x) hwc2=0x%x (post=0x%x) "
+        "(%lld ms)\n",
+        script_pool->pool_fn_rva, script_pool->tp_ctor_rva, script_pool->hwc_call_1_rva,
+        script_pool->hwc_post_1_rva, script_pool->hwc_call_2_rva, script_pool->hwc_post_2_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_script_pool failed at: %s\n", step);
+    print_error("det_script_pool", script_pool.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto sim_step = mf3::bridge::resolve_sim_step_targets(mapped->image, &step);
+  if (sim_step) {
+    std::printf(
+        "det_sim_step: start=0x%x stop=0x%x loop=0x%x sync=0x%x step=0x%x get_speed=0x%x "
+        "(call=0x%x) get_update_count=0x%x get_game_time=0x%x replicate=0x%x (%lld ms)\n",
+        sim_step->start_sim_rva, sim_step->stop_sim_rva, sim_step->sim_loop_rva, sim_step->sync_rva,
+        sim_step->sim_step_rva, sim_step->get_speed_rva, sim_step->get_speed_call_rva,
+        sim_step->get_update_count_rva, sim_step->get_game_time_rva, sim_step->replicate_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_sim_step failed at: %s\n", step);
+    print_error("det_sim_step", sim_step.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto free_id_sort = mf3::bridge::resolve_free_id_sort_targets(mapped->image, &step);
+  if (free_id_sort) {
+    std::printf(
+        "det_free_id_sort: add=0x%x remove=0x%x end_mod=0x%x insert=0x%x call=0x%x (%lld ms)\n",
+        free_id_sort->add_entity_rva, free_id_sort->remove_entity_rva,
+        free_id_sort->end_modification_rva, free_id_sort->insert_rva, free_id_sort->insert_call_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_free_id_sort failed at: %s\n", step);
+    print_error("det_free_id_sort", free_id_sort.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  begin = std::chrono::steady_clock::now();
+  const auto get_local_time = mf3::bridge::resolve_get_local_time_targets(mapped->image, &step);
+  if (get_local_time) {
+    std::printf(
+        "det_getlocaltime: setup=0x%x reg=0x%x closure=0x%x impl=0x%x xtime_call=0x%x "
+        "post_call=0x%x (%lld ms)\n",
+        get_local_time->setup_core_rva, get_local_time->reg_rva, get_local_time->closure_rva,
+        get_local_time->impl_rva, get_local_time->xtime_call_rva, get_local_time->post_call_rva,
+        elapsed_ms(begin));
+  } else {
+    std::printf("det_getlocaltime failed at: %s\n", step);
+    print_error("det_getlocaltime", get_local_time.error(), elapsed_ms(begin));
+    status = 1;
+  }
   return status;
 }

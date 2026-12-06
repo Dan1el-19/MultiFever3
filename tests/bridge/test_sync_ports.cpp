@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 
 #include "fake_add.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 
 using namespace mf3::bridge;
@@ -167,4 +169,227 @@ TEST_CASE("the clock reports the session's pause and speed", "[ports][clock]") {
   clock.show_sim_state(false, 4);
   CHECK(clock.speed() == 4);
   CHECK(env.lines.size() == 2);
+}
+
+TEST_CASE("the clock says once that the session start overwrites the game's pause and speed",
+          "[ports][clock][sim_control]") {
+  Env env;
+  LuaBridge bridge;
+  GameClock clock(env, &bridge);
+  const auto overwrites = [&] {
+    return std::count_if(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+      return l.find("session start overwrites") != std::string::npos;
+    });
+  };
+
+  // Not applied to the game (loopback, no intercept): nothing is overwritten, nothing is said.
+  clock.show_sim_state_at(0, false, 1);
+  CHECK(overwrites() == 0);
+
+  clock.set_apply_sim_state(true);
+  clock.show_sim_state_at(1, false, 1);
+  CHECK(overwrites() == 1);
+  CHECK(std::any_of(env.lines.begin(), env.lines.end(), [](const std::string& l) {
+    return l.find("paused=0 speed=1") != std::string::npos &&
+           l.find("session start overwrites") != std::string::npos;
+  }));
+  // Later changes are the players' own: queued for the game, no repeated notice.
+  clock.show_sim_state_at(2, true, 1);
+  clock.show_sim_state_at(3, false, 4);
+  CHECK(overwrites() == 1);
+  CHECK(bridge.poll_replay("sim").has_value());
+}
+
+TEST_CASE("WorldStartGate opens on a steady heartbeat, not on the calls of a loading world",
+          "[ports][exit][load]") {
+  WorldStartGate gate;
+  CHECK_FALSE(gate.observe(0, 0));  // the first value seen is only the baseline
+  CHECK_FALSE(gate.observe(100, 1));
+  CHECK_FALSE(gate.observe(150, 3));     // a burst while loading
+  CHECK_FALSE(gate.observe(11'000, 4));  // after the stall a new streak begins
+  CHECK_FALSE(gate.observe(11'800, 5));
+  CHECK(gate.observe(12'000, 6));  // 1 s of calls without a long gap
+  CHECK(gate.observe(12'200, 6));
+  CHECK_FALSE(gate.observe(13'500, 6));  // the calls stopped
+
+  gate.reset();
+  CHECK_FALSE(gate.observe(14'000, 100));  // an old, published value is not a heartbeat
+  CHECK_FALSE(gate.observe(20'000, 100));
+}
+
+TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon;
+  WorldSnapshot s;
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(50, s, 0, 0, true, false) == WorldExitReason::ExplicitExit);
+
+  s.update_count = 99;
+  CHECK(mon.observe(100, s, 0, 0, false, false) == WorldExitReason::UpdateCountRewound);
+
+  mon.reset();
+  s = WorldSnapshot{};
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.tick_count = 149;
+  CHECK(mon.observe(50, s, 0, 0, false, false) == WorldExitReason::TickCountRewound);
+
+  mon.reset();
+  s = WorldSnapshot{};
+  s.update_count = 100;
+  s.tick_count = 150;
+  s.world_entity = 2;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.world_entity = 7;
+  CHECK(mon.observe(50, s, 0, 0, false, false) == WorldExitReason::WorldEntityChanged);
+}
+
+TEST_CASE("WorldLifecycleMonitor handles timeouts, hitch clamping, save grace, and resync",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon(WorldLifecycleConfig{
+      .gone_timeout_ms = 500, .max_silent_step_ms = 200, .save_grace_ms = 2000});
+  WorldSnapshot s{.update_count = 100,
+                  .tick_count = 120,
+                  .world_entity = 2,
+                  .update_calls = 10,
+                  .has_update_calls = true};
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+
+  // Single 5s hitch is clamped to max_silent_step_ms (200 < 500), so no false exit.
+  s.update_count = std::nullopt;
+  CHECK_FALSE(mon.observe(5000, s, 0, 0, false, false).has_value());
+
+  // Advancing while paused (update_calls increments) stays alive.
+  s.update_count = 100;
+  ++s.update_calls;
+  CHECK_FALSE(mon.observe(5200, s, 0, 0, false, false).has_value());
+
+  // Counter unreadable across enough steps triggers timeout.
+  s.update_count = std::nullopt;
+  CHECK_FALSE(mon.observe(5400, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(5600, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(5800, s, 0, 0, false, false) == WorldExitReason::CounterUnreadableTimeout);
+
+  // Heartbeat stall when exiting to menu triggers HeartbeatTimeout.
+  mon.reset();
+  s = WorldSnapshot{.update_count = 100,
+                    .tick_count = 120,
+                    .world_entity = 2,
+                    .update_calls = 10,
+                    .has_update_calls = true};
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(200, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(400, s, 0, 0, false, false).has_value());
+  CHECK(mon.observe(600, s, 0, 0, false, false) == WorldExitReason::HeartbeatTimeout);
+
+  // Save grace window prevents timeout while autosave stalls engine updates.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  CHECK_FALSE(mon.observe(200, s, 0, 1, false, false).has_value());
+  CHECK_FALSE(mon.observe(1000, s, 0, 1, false, false).has_value());
+  CHECK_FALSE(mon.observe(1500, s, 0, 1, false, false).has_value());
+
+  // Resync suppresses exit even when counters rewind / disappear, then re-baselines cleanly.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.update_count = 5;
+  s.world_entity = 9;
+  CHECK_FALSE(mon.observe(200, s, 0, 0, false, /*resyncing=*/true).has_value());
+  CHECK_FALSE(mon.observe(400, s, 0, 0, false, /*resyncing=*/false).has_value());
+}
+
+TEST_CASE("strict encoder with stage_match: thread refuses a cross-thread stage, latest takes it",
+          "[ports][encoder][stage]") {
+  const mf3::core::Bytes build_payload{0x02, 0x34, 0x00, 0x01};  // codec v2, type 52
+  for (const auto mode : {StageMatch::Thread, StageMatch::Latest}) {
+    CAPTURE(static_cast<int>(mode));
+    FakeOriginal original;
+    DeferredStore store(original, real_read, real_write);
+    LuaBridgeConfig cfg;
+    cfg.stage_match = mode;
+    LuaBridge bridge(cfg);
+    NativeCommandEncoder encoder(store, real_read, EncoderMode::Strict, &bridge, current_thread);
+
+    // The GUI event that stages the proposal runs on thread 5, Add is called on thread 9.
+    REQUIRE(bridge.stage_cmd(5, 52, build_payload).has_value());
+    g_thread = 9;
+    FakeCall build(52);
+    const auto encoded = encoder.encode(build.call(), 52);
+    if (mode == StageMatch::Thread) {
+      REQUIRE_FALSE(encoded.has_value());  // fail-closed: the gate reports encode_failed type=52
+      CHECK(store.pending() == 0);
+      CHECK(bridge.stats().stage_misses == 1);
+      continue;
+    }
+    REQUIRE(encoded.has_value());
+    const auto* command = std::get_if<mf3::sync::EncodedCommand>(&*encoded);
+    REQUIRE(command != nullptr);
+    CHECK(command->kind == mf3::core::CmdKind::ApiCmd);
+    CHECK(command->data == build_payload);
+    CHECK(store.pending() == 1);  // the native command is deferred for the local execution
+    CHECK(bridge.stats().stage_cross_thread == 1);
+
+    // Used up: a second type-52 Add finds nothing and is refused without taking the command.
+    FakeCall again(52);
+    CHECK_FALSE(encoder.encode(again.call(), 52).has_value());
+    CHECK(store.pending() == 1);
+  }
+}
+
+TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and exits on stop",
+          "[ports][lifecycle]") {
+  WorldLifecycleMonitor mon(WorldLifecycleConfig{
+      .gone_timeout_ms = 600, .max_silent_step_ms = 250, .save_grace_ms = 2000});
+
+  WorldSnapshot s;
+  s.update_count = 100;
+  s.has_world_lifecycle = true;
+  s.world_active = true;
+  s.world_generation = 1;
+  s.world_stop_count = 0;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+
+  // 16 s stall (manual GameSave) must NOT trigger a silence timeout under Method A.
+  for (mf3::sync::TimeMs t = 200; t <= 16'000; t += 200) {
+    CHECK_FALSE(mon.observe(t, s, 0, 0, false, false).has_value());
+  }
+
+  // StopGameSim sets world_active = false and increments world_stop_count -> immediate exit.
+  WorldSnapshot stopped = s;
+  stopped.world_active = false;
+  stopped.world_stop_count = 1;
+  stopped.update_count.reset();
+  CHECK(mon.observe(16'200, stopped, 0, 0, false, false) == WorldExitReason::WorldStopped);
+
+  // Generation change without world_active going false also triggers WorldGenerationChanged.
+  mon.reset();
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  s.world_generation = 2;
+  CHECK(mon.observe(200, s, 0, 0, false, false) == WorldExitReason::WorldGenerationChanged);
+
+  // Resync reload keeps the session alive across StopGameSim -> StartGameSim, then re-baselines.
+  mon.reset();
+  s.world_generation = 1;
+  s.world_stop_count = 0;
+  CHECK_FALSE(mon.observe(0, s, 0, 0, false, false).has_value());
+  WorldSnapshot reloading;
+  reloading.has_world_lifecycle = true;
+  reloading.world_active = false;
+  reloading.world_generation = 1;
+  reloading.world_stop_count = 1;
+  CHECK_FALSE(mon.observe(200, reloading, 0, 0, false, /*resyncing=*/true).has_value());
+  WorldSnapshot reloaded;
+  reloaded.update_count = 95;
+  reloaded.has_world_lifecycle = true;
+  reloaded.world_active = true;
+  reloaded.world_generation = 2;
+  reloaded.world_stop_count = 1;
+  CHECK_FALSE(mon.observe(400, reloaded, 0, 0, false, /*resyncing=*/true).has_value());
+  CHECK_FALSE(mon.observe(600, reloaded, 0, 0, false, /*resyncing=*/false).has_value());
 }

@@ -116,6 +116,17 @@ std::uint8_t read_command_type(std::uint64_t command, ReadFn read) noexcept {
   return type;
 }
 
+std::optional<GameSaveFlags> read_game_save_flags(std::uint64_t command, ReadFn read) noexcept {
+  const std::uint64_t data = read_u64(command, read);
+  std::uint8_t autosave = 0xFF;
+  std::uint8_t mapsave = 0xFF;
+  if (data == 0 || !read(data + kGameSaveIsAutosaveOffset, &autosave, 1) ||
+      !read(data + kGameSaveIsMapsaveOffset, &mapsave, 1) || autosave > 1 || mapsave > 1) {
+    return std::nullopt;
+  }
+  return GameSaveFlags{.autosave = autosave == 1, .mapsave = mapsave == 1};
+}
+
 void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
                      ReadFn read) noexcept {
   const AddCall& call = sample.call;

@@ -12,11 +12,34 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
   Licencja: GPL-3.0-or-later dla wersji po 0.4.5 (LICENSE, README, NOTICE.txt); wersje do 0.4.5 włącznie: MIT.
   Autorzy: arthur (dkdknight) i współtwórcy MPFever (SlikerDev, Steelworm i inni, lista w README MPFever).
   Część kodu MPFever pochodzi z TPF3-MP (Julian Cooper, MIT): https://github.com/Juliansgith/Transport-Fever-3-Multiplayer-Mod
-  Stan: na dzień wpisu NIC jeszcze nie skopiowano (analiza: docs/re_notes/mpfever_blockers_40444.md).
+  Stan (2026-12-05, gałąź PR 37): jedyna sekcja MPFever w tym pliku (PR 29, 30, 31, 33 dopisywały osobne kopie; scalone).
+  Dosłownie skopiowanego kodu MPFever nie wpisano: opisy PR 29-33 mówią o adaptacji pomysłów i reguł. Pliki MF3 nie
+  mają nagłówków plik/commit; dosłowne przepisanie nie jest ani potwierdzone, ani wykluczone, bo autora PR 29-33 nie
+  zapytano [DO WERYFIKACJI]. Jeśli któryś fragment okaże się dosłowny, dopisać nagłówek pliku i wiersz tu (D-57).
+  Analiza: docs/re_notes/mpfever_blockers_40444.md.
+  Miejsca w kodzie MF3 odwołujące się do MPFever:
+  - mod/mf3_bridge/content/mf3_ui_wrap.res.lua i mf3_bridge.script.lua: forma wpisu react-replacement-config
+    (filePath "<mod>::/plik.script" + doReplaceFn "doReplace") jak w mpfever_ui.res.lua / mpfever_ui.script.lua;
+  - mod/mf3_resync/content/mf3_resync_core.lua: typowany api.type.SavegameId.new() i app.loadGame(id, false) jak w
+    mpfever_menu.lua (loadSave);
+  - mod/mf3_bridge/content/mf3_build_capture.lua: reguły kopii budowy (niżej, PR 33).
+  Zaadaptowane pomysły i reguły (MF3 pisze własną implementację):
+  - zamknięcie sesji po wyjściu do menu: bez zwalniania odroczonych wywołań CommandList::Add po rozładowaniu świata, brak
+    wykrywania zniknięcia świata podczas resyncu, który wczytuje zapis (PR 29);
+  - łączenie powtórzonych próśb o prędkość gry w oknie 1 s (PR 30);
+  - ręczny resync: tylko host, odmowa w trakcie resyncu, odstęp między resyncami (PR 31);
+  - kopia budowy (typ 52): właściwości copy-on-read w SimpleProposal.streetProposal, NodeAndEntity.comp, SegmentAndEntity.comp;
+    playerEntity == -1 (budynki miasta) i deterministyczny params.seed dla ConstructionEntity; narzędzia konstrukcyjne
+    (builder.proposalPrepareForApply) a uliczne (builder.proposalCreate z errorState.critical, budżet 8 ms i 1 s przerwy) (PR 33).
+  - kształt wywołań API React w stanie UI gry dla okna sesji MF3 (mod/teal/mf3_ui.script.tl, mod/mf3_ui_1/content/mf3_ui.res.lua):
+    RegisterPluginRecipe na ModEntryPointExtension, RegisterWrapperRecipe + builtin.Window, TextView/Button/BoxLayout,
+    addSingletonWindow przez getDefaultWindowContainer, forma filePath "<mod>::/<plik>.script@<Receptura>". Źródło:
+    mod/mpfever_1/content/mpfever_ui.script.lua (linie ok. 2020-2030, 3050-3060, 6310-6360, 7660-7720) i mpfever_bar.res.lua,
+    commit a9e75db. Dosłownie nic nie skopiowano (nazwy funkcji API gry nie są wyrażeniem twórczym); wpis dla przejrzystości.
   Przy każdym skopiowanym fragmencie dopisać tu: plik MF3, plik i commit MPFever, zakres, zmiany; w nagłówku pliku MF3 ta sama informacja.
   Kopiowany kod GPL wiąże repozytorium z GPL-3.0 (D-03, D-57).
 
-Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT).
+Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT), Teal `tl` 0.24.8 (MIT, https://github.com/teal-language/tl; pobierany w CI i lokalnie przez tools/teal/fetch_tl.sh z SHA-256, nie jest w repo; sprawdza i generuje Lua dla mod/teal/).
 Pełne teksty licencji dołączane przy pierwszym użyciu zależności w kodzie.
 Poniżej: zależności linkowane do mf3_core / mf3_bridge.dll.
 

@@ -10,8 +10,20 @@
 -- Kodek nie ma stanu globalnego i nie zakłada niczego o api poza tym, co jest wprost
 -- opisane w tealdef (api.type.*, api.cmd.make*Cmd, api.cmd.sendCommand).
 
-local wire = require("mf3_codec.wire")
-local schema = require("mf3_codec.schema")
+-- Sąsiednie moduły: zwykłe `require` (testy, package.path) albo, w grze, nazwa z identyfikatorem
+-- moda i końcówką .lua (wyszukiwarka z base/init.lua przyjmuje tylko nazwy z .lua lub .tl;
+-- test w grze PR 25, 2026-12-02). Kodek jest dostarczany w modzie mf3_bridge_1.
+local function require_sibling(name)
+  local ok, mod = pcall(require, "mf3_codec." .. name)
+  if ok and type(mod) == "table" then return mod end
+  local ok_game, mod_game = pcall(require, "mf3_bridge_1::/mf3_codec/" .. name .. ".lua")
+  if ok_game and type(mod_game) == "table" then return mod_game end
+  error("mf3_codec." .. name .. " not found: " .. tostring(mod) .. " | " .. tostring(mod_game), 0)
+end
+
+local wire = require_sibling("wire")
+local schema = require_sibling("schema")
+local proposal = require_sibling("proposal")
 
 local M = {}
 
@@ -324,6 +336,14 @@ local function field_raw(c, f, data)
   return v
 end
 
+local function unsupported_reason(c)
+  local where = c.local_only and " (wykonywana lokalnie, nie przesyłana)" or ""
+  return c.name .. " nieobsługiwana" .. where .. ": " .. c.unsupported
+end
+
+--- Rozstrzygnięcie sesji dla typu: "encode" | "local" | "debug" | "unsupported" (nil: nieznany).
+M.disposition = schema.disposition
+
 --- Koduje komendę typu `id` z danych `data` (userdata z getterami albo zwykła tabela).
 --- ctx (opcjonalny): api, list_len(l), list_get(l,i), max_len.
 --- Zwraca bajty albo nil, opis_błędu.
@@ -331,7 +351,12 @@ function M.encode(id, data, ctx)
   ctx = default_ctx(ctx)
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. tostring(id) end
-  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  if c.unsupported then return nil, unsupported_reason(c) end
+  if c.custom_proposal then
+    local norm, nerr = proposal.normalize_command(data, ctx)
+    if not norm then return nil, c.name .. ": " .. tostring(nerr) end
+    data = norm
+  end
   local w = wire.writer()
   w:u8(schema.CODEC_VERSION)
   w:u16(id)
@@ -439,7 +464,7 @@ function M.decode(bytes, ctx)
   if id == nil then return nil, r.err end
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. id end
-  if c.unsupported then return nil, c.name .. " nieobsługiwana: " .. c.unsupported end
+  if c.unsupported then return nil, unsupported_reason(c) end
   local values = {}
   for _, f in ipairs(c.fields) do
     local ok, v = dec(r, f.type, ctx)
@@ -447,6 +472,10 @@ function M.decode(bytes, ctx)
     values[f.name] = v
   end
   if r:remaining() ~= 0 then return nil, c.name .. ": " .. r:remaining() .. " zbędnych bajtów na końcu" end
+  if c.custom_proposal then
+    local okv, verr = proposal.validate_decoded(values)
+    if not okv then return nil, c.name .. ": " .. tostring(verr) end
+  end
   return { id = id, name = c.name, kind = c.kind, values = values }
 end
 
@@ -522,6 +551,9 @@ end
 function M.build_args(api, decoded, ctx)
   ctx = ctx or {}
   local c = schema.by_id[decoded.id]
+  if c.custom_proposal then
+    return proposal.rebuild_args(api, decoded.values, ctx)
+  end
   local order = c.args
   local byname = {}
   for _, f in ipairs(c.fields) do byname[f.name] = f end

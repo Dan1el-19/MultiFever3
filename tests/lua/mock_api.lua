@@ -18,7 +18,14 @@ end
 
 function M.new(opts)
   opts = opts or {}
-  local api = { type = {}, cmd = { debug = {} }, made = {}, sent = {}, enum_values = {} }
+  local api = {
+    type = {},
+    cmd = { debug = {} },
+    engine = { util = { getPlayer = function() return 1 end } },
+    made = {},
+    sent = {},
+    enum_values = {},
+  }
 
   -- enumy: api.type.<path>.<NAZWA> = wartownik
   for name, def in pairs(schema.enums) do
@@ -29,6 +36,40 @@ function M.new(opts)
       holder[last][n] = v
       api.enum_values[v] = n
     end
+  end
+
+  local function copy_table(src)
+    if type(src) ~= "table" then return src end
+    local out = {}
+    for k, v in pairs(src) do out[k] = copy_table(v) end
+    return out
+  end
+
+  local function make_copy_on_read_proxy(state, cor_field, sub_struct_name)
+    if sub_struct_name ~= nil then
+      state[cor_field] = { __struct = sub_struct_name }
+    end
+    local proxy = {}
+    setmetatable(proxy, {
+      __index = function(_, k)
+        local v = state[k]
+        if k == cor_field and type(v) == "table" then
+          return copy_table(v)
+        end
+        return v
+      end,
+      __newindex = function(_, k, v)
+        if k == cor_field and type(v) == "table" then
+          state[k] = copy_table(v)
+        else
+          state[k] = v
+        end
+      end,
+      __pairs = function()
+        return pairs(state)
+      end,
+    })
+    return proxy
   end
 
   -- struktury
@@ -43,11 +84,30 @@ function M.new(opts)
           for i, f in ipairs(def.fields) do obj[f[1]] = (select(i, ...)) end
           return obj
         end
+      elseif name == "SimpleProposal" then
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "streetProposal", nil) end
+      elseif name == "ProposalNode" then
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalNodeComp") end
+      elseif name == "ProposalSegment" then
+        ctor.new = function() return make_copy_on_read_proxy({ __struct = name }, "comp", "ProposalEdgeComp") end
       else
         ctor.new = function() return { __struct = name } end
       end
     end
   end
+  api.type.Vec4f = {
+    new = function(x, y, z, w) return { __struct = "Vec4f", x = x, y = y, z = z, w = w } end,
+  }
+  api.type.Mat4f = {
+    new = function(v1, v2, v3, v4)
+      return {
+        v1.x, v1.y, v1.z, v1.w,
+        v2.x, v2.y, v2.z, v2.w,
+        v3.x, v3.y, v3.z, v3.w,
+        v4.x, v4.y, v4.z, v4.w,
+      }
+    end,
+  }
 
   -- fabryki komend
   for _, c in ipairs(schema.commands) do

@@ -100,7 +100,7 @@ return function(t)
       for j = 1, n do b[j] = string.char(rng.int(0, 255)) end
       local s = table.concat(b)
       if i % 2 == 0 and n >= 3 then
-        s = "\1" .. string.char(rng.int(0, 62), 0) .. s:sub(4)
+        s = string.char(schema.CODEC_VERSION, rng.int(0, 62), 0) .. s:sub(4)
       end
       local ok, d = pcall(codec.decode, s)
       t.truthy(ok, "decode rzucił: " .. tostring(d))
@@ -110,24 +110,25 @@ return function(t)
   end)
 
   test("fuzz: fałszywe count/len nie powodują alokacji ani wyjątku", function()
+    local V = string.char(schema.CODEC_VERSION)
     local huge = "\255\255\255\255"
     -- LineUpdate: lineEntity + count stops = 0xFFFFFFFF
-    local d, err = codec.decode("\1\26\0" .. "\1\0\0\0" .. huge)
+    local d, err = codec.decode(V .. "\26\0" .. "\1\0\0\0" .. huge)
     t.is_nil_err(d, err, "count")
     -- EntitySetName: name len = 0xFFFFFFFF
-    d, err = codec.decode("\1\10\0" .. "\1\0\0\0" .. huge)
+    d, err = codec.decode(V .. "\10\0" .. "\1\0\0\0" .. huge)
     t.is_nil_err(d, err)
     -- TownConnectWithIndustries: lista list z fałszywym count w środku
-    d, err = codec.decode("\1\32\0" .. "\1\0\0\0" .. "\1\0\0\0" .. "\0\0\0\0" .. "\0\0\0\0")
+    d, err = codec.decode(V .. "\32\0" .. "\1\0\0\0" .. "\1\0\0\0" .. "\0\0\0\0" .. "\0\0\0\0")
     t.truthy(d == nil)
     -- count zgodny z długością ładunku, ale elementy większe niż 1 B (list<struct>)
-    d, err = codec.decode("\1\26\0" .. "\1\0\0\0" .. "\200\0\0\0" .. string.rep("\0", 200))
+    d, err = codec.decode(V .. "\26\0" .. "\1\0\0\0" .. "\200\0\0\0" .. string.rep("\0", 200))
     t.is_nil_err(d, err)
   end)
 
   test("fuzz: `any` - głębokie zagnieżdżenie i szerokie tabele odrzucane szybko", function()
     local function any_msg(body) -- ScriptingSendEvent: fileName,id,name puste, param = body
-      return "\1\27\0" .. string.rep("\0\0\0\0", 3) .. body
+      return string.char(schema.CODEC_VERSION) .. "\27\0" .. string.rep("\0\0\0\0", 3) .. body
     end
     local TABLE = "\5"
     -- 1000 zagnieżdżonych tabel jednoelementowych

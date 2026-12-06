@@ -7,6 +7,12 @@
 
 namespace mf3::bridge {
 
+RotatingLog::~RotatingLog() {
+  // The handle is shared for reading and deleting, but a still open file keeps its directory from
+  // being removed on filesystems with legacy delete semantics (libstdc++ remove_all on Windows).
+  if (file_ != nullptr && file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
+}
+
 void RotatingLog::configure(const wchar_t* path, std::uint64_t max_bytes) noexcept {
   path_.fill(L'\0');
   previous_.fill(L'\0');

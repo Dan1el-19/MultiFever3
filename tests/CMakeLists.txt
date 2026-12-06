@@ -2,6 +2,7 @@ find_package(Catch2 3 CONFIG REQUIRED)
 include(Catch)
 
 add_executable(mf3_core_tests
+  core/test_api_cmd.cpp
   core/test_barrier.cpp
   core/test_byte_io.cpp
   core/test_frame.cpp
@@ -10,6 +11,8 @@ add_executable(mf3_core_tests
   core/test_lockstep.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
+  core/test_save_now.cpp
+  core/test_save_provider.cpp
   core/test_sequencer.cpp
   core/test_state_sum.cpp
   core/test_types.cpp
@@ -32,20 +35,30 @@ add_executable(mf3_bridge_tests
   bridge/test_command_capture.cpp
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
+  bridge/test_determinism_resolver.cpp
   bridge/test_event_queue.cpp
+  bridge/test_handshake_hashes.cpp
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
+  bridge/test_os_time.cpp
+  bridge/test_probe_report.cpp
   bridge/test_reseed.cpp
+  bridge/test_save_provider.cpp
   bridge/test_symbol_resolver.cpp)
+target_include_directories(mf3_bridge_tests PRIVATE support)
 target_link_libraries(mf3_bridge_tests PRIVATE mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_bridge_tests)
 
 add_executable(mf3_sync_tests
+  sync/test_autosave.cpp
   sync/test_command_gate.cpp
   sync/test_flight_recorder.cpp
+  sync/test_lua_replay.cpp
   sync/test_pacing.cpp
+  sync/test_resync_driver.cpp
   sync/test_sync_driver.cpp)
-target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3_warnings Catch2::Catch2WithMain)
+target_include_directories(mf3_sync_tests PRIVATE support)
+target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
@@ -86,7 +99,9 @@ if(WIN32)
   catch_discover_tests(mf3_proxy_tests)
 
   add_executable(mf3_activate_tests bridge/test_activate.cpp bridge/test_command_log.cpp
+    bridge/test_determinism_hooks.cpp bridge/test_os_hooks.cpp bridge/test_resync_bridge.cpp
     bridge/test_rotating_log.cpp)
+  target_include_directories(mf3_activate_tests PRIVATE support)
   target_link_libraries(mf3_activate_tests PRIVATE mf3::activate mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_activate_tests PRIVATE -static)
@@ -94,6 +109,7 @@ if(WIN32)
   catch_discover_tests(mf3_activate_tests)
 
   add_executable(mf3_bcrypt_tests bridge/test_bcrypt_sha256.cpp)
+  target_include_directories(mf3_bcrypt_tests PRIVATE support)
   target_link_libraries(mf3_bcrypt_tests PRIVATE mf3::bcrypt mf3_warnings Catch2::Catch2WithMain)
   if(MINGW)
     target_link_options(mf3_bcrypt_tests PRIVATE -static)
@@ -102,8 +118,10 @@ if(WIN32)
 endif()
 
 add_executable(mf3_syncbridge_tests
+  bridge/test_autosave_writer.cpp
   bridge/test_deferred_add.cpp
   bridge/test_flight_dump.cpp
+  bridge/test_lua_bridge.cpp
   bridge/test_sync_ports.cpp
   bridge/test_sync_runtime.cpp)
 target_link_libraries(mf3_syncbridge_tests PRIVATE mf3::syncbridge mf3_warnings

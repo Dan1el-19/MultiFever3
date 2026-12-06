@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Testy tools/mf3_auto.ps1 (Pester 5): generowanie sterownika, ocena logow, scenariusze i przebieg
 # jednego scenariusza z podstawionym startem gry. Nic nie dotyka prawdziwej gry.
 
@@ -7,6 +7,7 @@ BeforeAll {
 
     Mock Write-Host {}
     Mock Get-GameProcess { return @() }
+    Mock Test-AutoOtherGameRunning { return $false }
 
     $script:TemplatePath = Join-Path $PSScriptRoot '../../tools/auto/driver/mf3_auto_driver.lua'
 
@@ -85,6 +86,25 @@ Describe 'New-AutoDriverSource' {
     }
 }
 
+Describe 'Add-AutoAutosaveTag' {
+    It 'gives each slot its own tag when two instances autosave' {
+        $one = @(Add-AutoAutosaveTag -Entry @('sync=host', 'autosave=1') -SlotNumber 1 -SlotCount 2)
+        $two = @(Add-AutoAutosaveTag -Entry @('sync=join', 'autosave=1') -SlotNumber 2 -SlotCount 2)
+        $one | Should -Contain 'autosave_tag=slot1'
+        $two | Should -Contain 'autosave_tag=slot2'
+    }
+    It 'keeps a tag that the scenario sets' {
+        $out = @(Add-AutoAutosaveTag -Entry @('autosave=1', 'autosave_tag=mine') -SlotNumber 1 -SlotCount 2)
+        $out | Should -Contain 'autosave_tag=mine'
+        @($out | Where-Object { $_ -like 'autosave_tag=*' }).Count | Should -Be 1
+    }
+    It 'adds nothing without autosave or with a single instance' {
+        @(Add-AutoAutosaveTag -Entry @('sync=host') -SlotNumber 1 -SlotCount 2).Count | Should -Be 1
+        @(Add-AutoAutosaveTag -Entry @('autosave=1') -SlotNumber 1 -SlotCount 1).Count | Should -Be 1
+        @(Add-AutoAutosaveTag -Entry @('autosave=0') -SlotNumber 1 -SlotCount 2).Count | Should -Be 1
+    }
+}
+
 Describe 'Get-AutoMarkerEvent' {
     It 'parses MF3AUTO lines and ignores the rest' {
         $lines = @(
@@ -101,6 +121,56 @@ Describe 'Get-AutoMarkerEvent' {
         $events[0].Fields['how'] | Should -Be 'last'
         $events[0].Fields['ok'] | Should -Be 'true'
         $events[1].Ev | Should -Be 'START'
+    }
+}
+
+Describe 'Get-AutoLogPath' {
+    It 'bridge.log: rotated generation first, missing files skipped' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log') -Value 'a'
+        Set-Content -LiteralPath (Join-Path $dir 'bridge.log.1') -Value 'b'
+        $paths = @(Get-AutoLogPath -Dir $dir -Name 'bridge.log')
+        $paths.Count | Should -Be 2
+        Split-Path -Leaf $paths[0] | Should -Be 'bridge.log.1'
+        Split-Path -Leaf $paths[1] | Should -Be 'bridge.log'
+    }
+
+    It 'commands.log: one file per pid (and the old name), each with .1 before the current file' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        foreach ($name in @('commands.log', 'commands_100.log', 'commands_100.log.1', 'commands_200.log', 'commands_x.log', 'bridge.log')) {
+            Set-Content -LiteralPath (Join-Path $dir $name) -Value 'x'
+        }
+        $names = @(Get-AutoLogPath -Dir $dir -Name 'commands.log' | ForEach-Object { Split-Path -Leaf $_ })
+        $names | Should -Be @('commands.log', 'commands_100.log.1', 'commands_100.log', 'commands_200.log')
+    }
+
+    It 'returns nothing for a missing folder' {
+        @(Get-AutoLogPath -Dir (Join-Path $TestDrive 'nie_ma') -Name 'commands.log').Count | Should -Be 0
+    }
+}
+
+Describe 'Get-AutoDriverEvent' {
+    It 'merges stdout.txt and bridge.log driver lines, counts a line present in both once, sorts by slot and time' {
+        $logs = @{
+            'stdout.txt' = @('MF3AUTO run=r slot=1 t=1.0 ev=START steps=2', 'MF3AUTO run=r slot=2 t=1.0 ev=START steps=2')
+            'bridge.log' = @(
+                '2026-12-05T08:00:00Z pid=100 auto tid=5: MF3AUTO run=r slot=1 t=1.0 ev=START steps=2',
+                '2026-12-05T08:00:09Z pid=100 auto tid=5: MF3AUTO run=r slot=1 t=9.0 ev=DONE',
+                '2026-12-05T08:00:04Z pid=200 auto tid=5: MF3AUTO run=r slot=2 t=4.0 ev=MARK label=x',
+                '2026-12-05T08:00:05Z pid=200 sync: session running'
+            )
+            'commands.log' = @()
+        }
+        $events = @(Get-AutoDriverEvent -Logs $logs)
+        $events.Count | Should -Be 4
+        ($events | ForEach-Object { "$($_.Slot):$($_.Ev)" }) -join ',' | Should -Be '1:START,1:DONE,2:START,2:MARK'
+        $events[0].Raw | Should -Be 'MF3AUTO run=r slot=1 t=1.0 ev=START steps=2'
+    }
+    It 'works with empty logs' {
+        $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
+        @(Get-AutoDriverEvent -Logs $logs).Count | Should -Be 0
     }
 }
 
@@ -172,6 +242,86 @@ Describe 'Test-AutoCheck' {
     }
 }
 
+Describe 'Test-AutoCheck: common i file' {
+    BeforeAll {
+        $script:Logs2 = @{
+            'stdout.txt' = @()
+            'commands.log' = @()
+            'bridge.log' = @(
+                't pid=100 sync: autosave saved reason=ordered slot=1 seq=3 tick=420 took_ms=2000',
+                't pid=100 sync: autosave saved reason=ordered slot=2 seq=4 tick=900 took_ms=2000',
+                't pid=200 sync: autosave saved reason=ordered slot=1 seq=3 tick=420 took_ms=2500',
+                't pid=200 sync: autosave saved reason=ordered slot=2 seq=4 tick=901 took_ms=2500'
+            )
+        }
+        $script:Pids2 = @{ '1' = '100'; '2' = '200' }
+    }
+
+    It 'common: counts values of the named groups that occur in every instance' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>\d+)' }
+        $r = Test-AutoCheck -Check $check -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'PASS'
+        $r.Count | Should -Be 1
+        $r.Evidence | Should -Be 'seq=3 tick=420'
+    }
+
+    It 'common: fails with a per-instance summary when nothing is shared, honours min' {
+        $none = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>9\d\d)' }
+        $r = Test-AutoCheck -Check $none -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'FAIL'
+        $r.Evidence | Should -BeLike '*0'
+        $two = [pscustomobject]@{ id = 'X'; type = 'common'; file = 'bridge.log'; pattern = 'autosave saved .*seq=(?<seq>\d+) tick=(?<tick>\d+)'; min = 2 }
+        (Test-AutoCheck -Check $two -Logs $script:Logs2 -Pids $script:Pids2 -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+    }
+
+    It 'file: finds non-empty files changed after the start, in a sub folder, recursively' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $mf3 = Join-Path $root 'mf3'
+        $save = Join-Path $root 'save/sub'
+        New-Item -ItemType Directory -Force -Path $mf3, $save | Out-Null
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_1.log') -Value 'x'
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_2.log') -Value 'y'
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_3.log') -Value '' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mf3 'commands_2.log.1') -Value 'z'
+        Set-Content -LiteralPath (Join-Path $save 'mf3_autosave_1.sav') -Value 'sav'
+        $dirs = @{ UserData = $root; Mf3 = $mf3 }
+        $past = (Get-Date).AddMinutes(-5)
+        $logs = @{ 'stdout.txt' = @(); 'bridge.log' = @(); 'commands.log' = @() }
+
+        $files = [pscustomobject]@{ id = 'F'; type = 'file'; dir = 'mf3'; glob = 'commands_*.log'; nonempty = $true; min = 2 }
+        $r = Test-AutoCheck -Check $files -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since $past
+        $r.Status | Should -Be 'PASS'
+        $r.Count | Should -Be 2
+        $r.Evidence | Should -BeLike '*commands_1.log*'
+        (Test-AutoCheck -Check $files -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since (Get-Date).AddMinutes(5)).Status | Should -Be 'FAIL'
+
+        $sav = [pscustomobject]@{ id = 'S'; type = 'file'; dir = 'userdata'; sub = 'save'; recurse = $true; glob = 'mf3_autosave_*.sav'; nonempty = $true }
+        (Test-AutoCheck -Check $sav -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs $dirs -Since $past).Status | Should -Be 'PASS'
+        $gone = Test-AutoCheck -Check $sav -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2 -Dirs @{ UserData = (Join-Path $root 'nie_ma'); Mf3 = $mf3 }
+        $gone.Status | Should -Be 'FAIL'
+        $gone.Evidence | Should -BeLike 'brak folderu*'
+    }
+}
+
+Describe 'Resolve-AutoConfigEntry i Find-AutoSaveFile' {
+    It 'replaces {SAVE_PATH} and drops the entry (with a warning) when there is no save file' {
+        (Resolve-AutoConfigEntry -Entry @('a=1', 'sync_save={SAVE_PATH}') -SavePath 'C:\x y\s.sav') -join '|' | Should -Be 'a=1|sync_save=C:\x y\s.sav'
+        @(Resolve-AutoConfigEntry -Entry @('a=1', 'sync_save={SAVE_PATH}') -SavePath '').Count | Should -Be 1
+    }
+
+    It 'finds the newest <name>.sav under <UserDataDir>/save, with or without the extension' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $sub = Join-Path $root 'save/sub'
+        New-Item -ItemType Directory -Force -Path $sub | Out-Null
+        Set-Content -LiteralPath (Join-Path $sub 'Kopia.sav') -Value 'a'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Kopia' | Should -BeLike '*Kopia.sav'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Kopia.sav' | Should -BeLike '*Kopia.sav'
+        Find-AutoSaveFile -UserDataDir $root -Name 'Inna' | Should -Be ''
+        Find-AutoSaveFile -UserDataDir $root -Name '' | Should -Be ''
+        Find-AutoSaveFile -UserDataDir (Join-Path $root 'nie_ma') -Name 'Kopia' | Should -Be ''
+    }
+}
+
 Describe 'Get-AutoImplicitResult' {
     BeforeAll {
         $script:GoodLines = @(
@@ -219,6 +369,50 @@ Describe 'Get-AutoImplicitResult' {
     }
 }
 
+Describe 'Test-AutoCrashFileName' {
+    It 'ignores stdout.txt and the host startup log' {
+        Test-AutoCrashFileName -Name 'stdout.txt' | Should -BeFalse
+        Test-AutoCrashFileName -Name '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.txt' | Should -BeFalse
+    }
+
+    It 'counts dumps and other files' {
+        Test-AutoCrashFileName -Name 'crash1.dmp' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'report.txt' | Should -BeTrue
+        Test-AutoCrashFileName -Name '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.dmp' | Should -BeTrue
+    }
+}
+
+Describe 'mods w scenariuszu' {
+    It 'reads plain paths and objects with include' {
+        $scenario = '{"mods":["a/b",{"path":"mod/x","include":[{"from":"mod/y","to":"content/y"}]}]}' | ConvertFrom-Json
+        $specs = @(Get-AutoModSpec -Scenario $scenario)
+        $specs.Count | Should -Be 2
+        $specs[0].Path | Should -Be 'a/b'
+        @($specs[0].Include).Count | Should -Be 0
+        $specs[1].Path | Should -Be 'mod/x'
+        $specs[1].Include[0].From | Should -Be 'mod/y'
+        $specs[1].Include[0].To | Should -Be 'content/y'
+        @(Get-AutoModSpec -Scenario ('{"id":"X"}' | ConvertFrom-Json)).Count | Should -Be 0
+    }
+
+    It 'rejects an entry without a path' {
+        $bad = '{"id":"X","slots":[{"steps":[{"op":"mark"}]}],"mods":[{"include":[]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*mods*'
+    }
+
+    It 'every B scenario and A3 install the bridge mod with the codec and check that its Lua side runs' {
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit', 'A3')) {
+            $scenario = Get-Scenario -Id $id
+            $specs = @(Get-AutoModSpec -Scenario $scenario)
+            @($specs | Where-Object { $_.Path -eq 'mod/mf3_bridge' -and @($_.Include | Where-Object { $_.From -eq 'mod/mf3_codec' }).Count -eq 1 }).Count | Should -Be 1
+            @($scenario.checks | Where-Object { $_.id -eq 'L.bridge' }).Count | Should -Be 1
+        }
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit')) {
+            @(Get-AutoModSpec -Scenario (Get-Scenario -Id $id) | Where-Object { $_.Path -eq 'mod/mf3_resync' }).Count | Should -Be 1
+        }
+    }
+}
+
 Describe 'scenarios' {
     It 'all shipped scenarios are valid, with unique ids' {
         $all = @(Get-AutoScenarioList)
@@ -244,11 +438,29 @@ Describe 'scenarios' {
         { Assert-AutoScenario -Scenario $badConfig -Source 't' } | Should -Throw '*config*'
     }
 
+    It 'ships the scenarios for PR 38-45 in group C (group B stays as it was)' {
+        $all = @(Get-AutoScenarioList)
+        $c = @($all | Where-Object { $_.group -eq 'C' } | ForEach-Object { $_.id } | Sort-Object)
+        ($c -join ',') | Should -Be 'B_autosave,B_build,B_hash_mismatch,B_hash_off,B_hash_ok,B_hash_save,B_logs'
+        foreach ($id in $c) { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+        @($all | Where-Object { $_.group -eq 'B' }).Count | Should -Be 4
+    }
+
+    It 'the handshake scenarios take the save path from -Save, and the build scenario uses the build step with stage_match=latest' {
+        foreach ($id in 'B_hash_ok', 'B_hash_mismatch', 'B_hash_save', 'B_hash_off') {
+            ((Get-Scenario -Id $id).slots | ForEach-Object { $_.config }) -join ' ' | Should -BeLike '*sync_save={SAVE_PATH}*'
+        }
+        $build = Get-Scenario -Id 'B_build'
+        (@($build.slots)[0].steps | Where-Object { $_.op -eq 'build' }).Count | Should -BeGreaterThan 0
+        foreach ($slot in @($build.slots)) { @($slot.config) | Should -Contain 'stage_match=latest' }
+    }
+
     It 'selects by id, group and all' {
         $all = @(Get-AutoScenarioList)
         @(Select-AutoScenario -All $all -Name @('A1')).Count | Should -Be 1
         @(Select-AutoScenario -All $all -Name @('A')).Count | Should -Be 3
         @(Select-AutoScenario -All $all -Name @('B')).Count | Should -Be 4
+        @(Select-AutoScenario -All $all -Name @('C')).Count | Should -Be 7
         @(Select-AutoScenario -All $all -Name @('all')).Count | Should -Be $all.Count
         @(Select-AutoScenario -All $all -Name @('A', 'A1')).Count | Should -Be 3
         { Select-AutoScenario -All $all -Name @('nie_ma') } | Should -Throw '*nie_ma*'
@@ -320,6 +532,15 @@ Describe 'Invoke-AutoScenario (podstawiony start gry)' {
             return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
         }
         Mock Wait-AutoRun { return $script:WaitResult }
+        # atrapa korzenia repo z modami (na gałęzi bez PR 24 folderów mod/mf3_bridge i mod/mf3_resync nie ma)
+        $script:FakeRepo = Join-Path $script:Fx.Root 'repo'
+        foreach ($name in @('mf3_bridge', 'mf3_resync')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo "mod/$name/content") | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:FakeRepo "mod/$name/mod.json") -Value '{}' -NoNewline
+        }
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo 'mod/mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:FakeRepo 'mod/mf3_codec/wire.lua') -Value 'wire' -NoNewline
+        Mock Get-AutoRoot { return $script:FakeRepo }
     }
 
     It 'gives PASS for a clean smoke run and writes report, result.json and driver.txt' {
@@ -376,6 +597,81 @@ Describe 'Invoke-AutoScenario (podstawiony start gry)' {
         $host1 = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt'))
         $host1 | Should -BeLike '*sync=host*'
     }
+
+    It 'installs the extra mods with the codec inside mf3_bridge' {
+        $script:StdoutText = @('x')
+        $script:WaitResult = @{ Reason = 'exited'; ElapsedSec = 5; ExitCodes = @{ '1' = 0; '2' = 0 }; Dumps = @() }
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_resync') }
+        $runDir = Join-Path $script:Fx.Root 'out/run4'
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_resync') -Ctx $ctx -Opt $opt -RunDir $runDir -Template $script:Template | Out-Null
+        Join-Path $script:Fx.User 'mods/mf3_bridge/content/mf3_codec/wire.lua' | Should -Exist
+        Join-Path $script:Fx.User 'mods/mf3_resync/mod.json' | Should -Exist
+        Join-Path $script:Fx.User 'mods/mf3_auto_1/content/mf3_auto_s2.lua' | Should -Exist
+    }
+
+    It 'skips a scenario whose mod is missing instead of running it' {
+        $scenario = '{"id":"X","title":"t","slots":[{"steps":[{"op":"mark"}]}],"mods":["no/such/mod"],"checks":[]}' | ConvertFrom-Json
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx
+        $outcome = Invoke-AutoScenario -Scenario $scenario -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/run5') -Template $script:Template
+        $outcome.Verdict | Should -Be 'SKIP'
+        $outcome.Title | Should -BeLike '*no/such/mod*'
+        Should -Invoke Start-AutoInstance -Times 0 -Exactly
+    }
+
+    It 'does not count the host startup log as a crash artifact' {
+        $script:StdoutText = @(
+            'MF3AUTO run=r slot=1 t=0.0 ev=START steps=1 title=x',
+            'MF3AUTO run=r slot=1 t=1.0 ev=DONE result=ok failures=0 steps=1 updates=1'
+        )
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx
+        Mock Start-AutoInstance {
+            $dir = Join-Path $script:AutoFx.User 'crash_dump'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir 'stdout.txt'), (($script:StdoutText -join "`r`n") + "`r`n"))
+            [System.IO.File]::WriteAllText((Join-Path $dir '3f2a9c1e-5b7d-4e8f-9a01-0123456789ab_1000.txt'), 'startup')
+            return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
+        }
+        $outcome = Invoke-AutoScenario -Scenario (Get-Scenario -Id 'smoke') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/run6') -Template $script:Template
+        @($outcome.Result | Where-Object { $_.Id -eq 'G.crashdump' })[0].Status | Should -Be 'PASS'
+    }
+}
+
+Describe 'Invoke-AutoScenario: {SAVE_PATH} i punkty file/common' {
+    BeforeEach {
+        $script:Fx = New-AutoFixture
+        $script:Template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
+        $script:StdoutText = @('x')
+        Mock Start-AutoInstance {
+            $dir = Join-Path $script:AutoFx.User 'crash_dump'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir 'stdout.txt'), (($script:StdoutText -join "`r`n") + "`r`n"))
+            return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
+        }
+        Mock Wait-AutoRun { return @{ Reason = 'exited'; ElapsedSec = 5; ExitCodes = @{ '1' = 0; '2' = 0 }; Dumps = @() } }
+    }
+
+    It 'writes the resolved sync_save into the config of the slot that asks for it' {
+        $saveDir = Join-Path $script:Fx.User 'save'
+        New-Item -ItemType Directory -Force -Path $saveDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $saveDir 'MojaKopia.sav') -Value 'sav'
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_hash_save') }
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_hash_save') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/h1') -Template $script:Template | Out-Null
+        $host1 = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt'))
+        $host1 | Should -BeLike '*sync_save=*MojaKopia.sav*'
+        $join = [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot2.txt'))
+        $join | Should -Not -BeLike '*sync_save*'
+    }
+
+    It 'leaves sync_save out when the save file is not found' {
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Scenario = @('B_hash_ok') }
+        Invoke-AutoScenario -Scenario (Get-Scenario -Id 'B_hash_ok') -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/h2') -Template $script:Template | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $script:Fx.User 'mf3/dev/auto_slot1.txt')) | Should -Not -BeLike '*sync_save*'
+    }
 }
 
 Describe 'Invoke-Mf3Auto' {
@@ -392,5 +688,462 @@ Describe 'Invoke-Mf3Auto' {
         $code | Should -Be 0
         Should -Invoke Start-AutoInstance -Times 0 -Exactly
         Join-Path $fx.User 'mods/mf3_auto_1' | Should -Not -Exist
+    }
+}
+
+Describe 'Test-AutoCrashFileName (nazwy z rundy 2026-12-04)' {
+    It 'ignores every startup/lock log the game wrote during the round, never a real crash trace' {
+        # nazwy: <uuid>_<nr>.txt z folderu crash_dump (tylko kształt, syntetyczne uuid)
+        foreach ($n in @(1000, 2002, 3004, 4006, 5008)) {
+            Test-AutoCrashFileName -Name "aaaaaaaa-0000-4000-8000-000000000001_$n.txt" | Should -BeFalse
+        }
+        Test-AutoCrashFileName -Name 'BBBBBBBB-0000-4000-8000-000000000002_1000.txt' | Should -BeFalse
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001.dmp' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001_5.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'aaaaaaaa-0000-4000-8000-000000000001_1005.json' | Should -BeTrue
+        Test-AutoCrashFileName -Name 'error.json' | Should -BeTrue
+    }
+}
+
+Describe 'Get-AutoMarkerEvent (przeplecione linie wspolnego stdout.txt)' {
+    It 'finds a marker after a cut game line' {
+        $e = @(Get-AutoMarkerEvent -Line @('[2026-12-04 20:51:2MF3AUTO run=r slot=2 t=20.1 ev=HB step=2 updates=560 uc=n/a'))
+        $e.Count | Should -Be 1
+        $e[0].Slot | Should -Be 2
+        $e[0].Ev | Should -Be 'HB'
+        $e[0].Fields['step'] | Should -Be '2'
+    }
+
+    It 'splits a line with two markers and keeps the segments apart' {
+        $e = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=2 t=203.5 ev=MARK label=B2_joiMF3AUTO run=r slot=1 t=212.3 ev=HB step=23 updates=7374'))
+        $e.Count | Should -Be 2
+        $e[0].Slot | Should -Be 2
+        $e[0].Raw | Should -Not -BeLike '*slot=1*'
+        $e[0].Truncated | Should -BeTrue
+        $e[1].Slot | Should -Be 1
+        $e[1].Fields['step'] | Should -Be '23'
+        $e[1].Truncated | Should -BeFalse
+    }
+
+    It 'drops an incomplete head and recovers the whole marker after it' {
+        $e = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=2 t=MF3AUTO run=r slot=1 t=46.9 ev=SPEED speed=2 ok=true err=-'))
+        $e.Count | Should -Be 1
+        $e[0].Slot | Should -Be 1
+        $e[0].Rest | Should -Be 'speed=2 ok=true err=-'
+        @(Get-AutoMarkerEvent -Line @('MF3AUTOMF3AUTO run=r slot=2 t=126.5 ev=HB step=7')).Count | Should -Be 1
+    }
+
+    It 'does not let a slot-2 segment match a pattern that belongs to slot 1' {
+        $lines = @('MF3AUTO run=r slot=2 t=5.0 ev=SPEED speed=1MF3AUTO run=r slot=1 t=6.0 ev=SPEED speed=2 ok=true err=-')
+        $events = @(Get-AutoMarkerEvent -Line $lines)
+        $check = [pscustomobject]@{ id = 'X'; type = 'driver'; ev = 'SPEED'; match = 'ok=true'; slot = 2 }
+        $r = Test-AutoCheck -Check $check -Logs @{ 'stdout.txt' = $lines } -Pids @{} -Events $events -ExitCodes @{} -Instances 1
+        $r.Count | Should -Be 0
+    }
+}
+
+Describe 'Merge-AutoMarkerEvent' {
+    It 'merges captures taken at different moments, prefers the complete segment and orders by time' {
+        $first = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=9.0 ev=SAVE_CB ok=true', 'MF3AUTO run=r slot=1 t=3.0 ev=MARK label=aMF3AUTO run=r slot=2 t=3.5 ev=HB step=1'))
+        $second = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=3.0 ev=MARK label=abc', 'MF3AUTO run=r slot=1 t=9.0 ev=SAVE_CB ok=true'))
+        $m = @(Merge-AutoMarkerEvent -Event ($first + $second))
+        $m.Count | Should -Be 3
+        $m[0].Ev | Should -Be 'MARK'
+        $m[0].Rest | Should -Be 'label=abc'
+        $m[0].Truncated | Should -BeFalse
+        @($m | Where-Object { $_.Ev -eq 'SAVE_CB' }).Count | Should -Be 1
+    }
+
+    It 'Add-AutoMarkerCapture accumulates lines that a later write destroyed' {
+        $path = Join-Path $TestDrive 'stdout_capture.txt'
+        Set-Content -LiteralPath $path -Value 'MF3AUTO run=r slot=1 t=1.0 ev=SPEED speed=2 ok=true err=-'
+        $table = @{}
+        Add-AutoMarkerCapture -Table $table -Path $path
+        Set-Content -LiteralPath $path -Value 'MF3AUTO run=r slot=2 t=1.5 ev=HB step=1'
+        Add-AutoMarkerCapture -Table $table -Path $path
+        $m = @(Merge-AutoMarkerEvent -Event @($table.Values))
+        $m.Count | Should -Be 2
+        @($m | Where-Object { $_.Ev -eq 'SPEED' -and $_.Slot -eq 1 }).Count | Should -Be 1
+    }
+}
+
+Describe 'A3: L.bridge_alive u samotnego hosta' {
+    It 'passes on lines a lone host really writes and the B scenarios still require gui_hb' {
+        $check = @((Get-Scenario -Id 'A3').checks | Where-Object { $_.id -eq 'L.bridge_alive' })[0]
+        $lone = @(
+            '2026-01-01T00:00:00.000Z pid=11 lua bridge ACTIVE: os.getenv IPC sites=1',
+            '2026-01-01T00:00:01.000Z pid=11 sync: host listening on port 27150'
+        )
+        $logs = @{ 'stdout.txt' = @('MF3BRIDGE connected proto=bridge_v1'); 'bridge.log' = $lone; 'commands.log' = @() }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids @{ '1' = '11' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'PASS'
+        $none = @{ 'stdout.txt' = @(); 'bridge.log' = @('2026-01-01T00:00:01.000Z pid=11 sync: host listening on port 27150'); 'commands.log' = @() }
+        (Test-AutoCheck -Check $check -Logs $none -Pids @{ '1' = '11' } -Events @() -ExitCodes @{} -Instances 1).Status | Should -Be 'FAIL'
+        foreach ($id in @('B_session', 'B_resync', 'B_desync', 'B_exit')) {
+            $b = @((Get-Scenario -Id $id).checks | Where-Object { $_.id -eq 'L.bridge_alive' })[0]
+            $b.pattern | Should -BeLike '*gui_hb=*'
+            $b.slot | Should -Be 'all'
+        }
+    }
+}
+
+Describe 'Dowody w raporcie (plik:linia)' {
+    BeforeAll {
+        $script:EvLogs = @{
+            'stdout.txt' = @()
+            'bridge.log' = @(
+                't pid=1 start', 't pid=1 sync: host listening', 't pid=1 sync: STOPPED a', 't pid=1 x',
+                't pid=1 sync: STOPPED b', 't pid=1 sync: STOPPED c', 't pid=1 sync: STOPPED d'
+            )
+            'commands.log' = @()
+        }
+    }
+
+    It 'gives up to three evidence lines with file and line number for a hit' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'STOPPED'; max = 0 }
+        $r = Test-AutoCheck -Check $check -Logs $script:EvLogs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'FAIL'
+        @($r.EvidenceLines).Count | Should -Be 3
+        $r.EvidenceLines[0] | Should -BeLike 'bridge.log:3: *STOPPED a*'
+        $r.EvidenceLines[1] | Should -BeLike 'bridge.log:5: *'
+    }
+
+    It 'says what was searched when nothing matched' {
+        $check = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'nie ma takiej' }
+        $r = Test-AutoCheck -Check $check -Logs $script:EvLogs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1
+        $r.Status | Should -Be 'FAIL'
+        ($r.EvidenceLines -join "`n") | Should -BeLike '*bridge.log*brak trafień*7 linii*'
+    }
+
+    It 'prints an evidence section only for FAIL and WARN' {
+        $scenario = [pscustomobject]@{ id = 'X'; title = 'T' }
+        $result = @(
+            [pscustomobject]@{ Id = 'ok'; Title = 'a'; Status = 'PASS'; Count = 1; Evidence = 'e'; EvidenceLines = @('bridge.log:1: dobre'); Note = '' },
+            [pscustomobject]@{ Id = 'zle'; Title = 'b'; Status = 'FAIL'; Count = 1; Evidence = 'e'; EvidenceLines = @('bridge.log:3: zla linia', 'bridge.log:5: druga'); Note = '' }
+        )
+        $text = Format-AutoReport -Scenario $scenario -Result $result -Wait @{ Reason = 'exited'; ElapsedSec = 1 } -Verdict 'FAIL' -Save '' -Manual @() -Started 's'
+        $text | Should -BeLike '*## Dowody*'
+        $text | Should -BeLike '*bridge.log:3: zla linia*'
+        $text | Should -Not -BeLike '*dobre*'
+    }
+}
+
+Describe 'R.abort_reason' {
+    BeforeAll {
+        $script:AbortCheck = [pscustomobject]@{ id = 'R.abort_reason'; type = 'abort'; title = 'przyczyna przerwania resyncu' }
+        $script:AbortLogs = {
+            param([string[]]$Lines)
+            return @{ 'stdout.txt' = @(); 'bridge.log' = $Lines; 'commands.log' = @() }
+        }
+    }
+
+    It 'is INFO when the log has no abort or provider failure' {
+        $logs = & $script:AbortLogs @('t pid=1 sync: host resync started tid=1')
+        $r = Test-AutoCheck -Check $script:AbortCheck -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'INFO'
+    }
+
+    It 'is WARN with the reason and the provider detail' {
+        $logs = & $script:AbortLogs @(
+            't pid=1 resync provider: poll_capture FAILED tid=3 stage=saving err=bad_value detail=disk_full path=mf3_resync_77_3.sav',
+            't pid=1 sync: host resync ABORTED tid=3 attempt=1 retry=1 reason=ResyncFailed(7)',
+            't pid=1 sync: host resync client failed tid=3 client=2 reason=ResyncTimeout(8)',
+            't pid=2 sync: client resync FAILED tid=3 reason=ResyncHashMismatch(9)'
+        )
+        $r = Test-AutoCheck -Check $script:AbortCheck -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'WARN'
+        $r.Evidence | Should -BeLike '*ResyncFailed*'
+        $r.Evidence | Should -BeLike '*ResyncTimeout*'
+        $r.Evidence | Should -BeLike '*ResyncHashMismatch*'
+        $r.Evidence | Should -BeLike '*poll_capture*detail=disk_full*'
+        @($r.EvidenceLines).Count | Should -Be 4
+        $r.EvidenceLines[0] | Should -BeLike 'bridge.log:1: *poll_capture FAILED*'
+    }
+
+    It 'is declared in B_resync and B_desync and accepted by the scenario validator' {
+        foreach ($id in @('B_resync', 'B_desync')) {
+            @((Get-Scenario -Id $id).checks | Where-Object { $_.id -eq 'R.abort_reason' -and $_.type -eq 'abort' }).Count | Should -Be 1
+        }
+    }
+}
+
+Describe 'Get-AutoCrashReport (przypisanie plików do instancji testowych)' {
+    BeforeAll {
+        $script:TestUuid = 'aaaaaaaa-0000-4000-8000-0000000000a1'
+        $script:OwnUuid = 'bbbbbbbb-0000-4000-8000-0000000000b2'
+        $script:Since = (Get-Date).AddMinutes(-1)
+        function New-CrashDir {
+            $dir = Join-Path $TestDrive ('cd' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            return $dir
+        }
+        # Started: czas startu sesji gry (sessionInfo.started, UTC) względem początku scenariusza
+        function Set-CrashJson {
+            param([string]$Dir, [string]$Name, [string]$Type, [int]$Count, [string]$Uid, [string]$Minidump = '', [int]$StartedMinutesAgo = 0)
+            $started = ''
+            if ($StartedMinutesAgo -ne 0) { $started = '"started": "' + (Get-Date).ToUniversalTime().AddMinutes(-$StartedMinutesAgo).ToString('yyyy-MM-dd HH:mm:ss') + 'Z", ' }
+            $body = '{ "appInfo": { "language": "xx" }, "errorInfo": { "count": ' + $Count + ', "dumpFile": "", "minidumpId": "' + $Minidump +
+                '", "type": "' + $Type + '" }, "gameInfo": { "inGame": false }, "sessionInfo": { ' + $started + '"uid": "' + $Uid + '" } }'
+            [System.IO.File]::WriteAllText((Join-Path $Dir $Name), $body)
+        }
+        function Set-OldFile {
+            param([string]$Dir, [string]$Name)
+            $path = Join-Path $Dir $Name
+            [System.IO.File]::WriteAllText($path, 'x')
+            [System.IO.File]::SetLastWriteTime($path, (Get-Date).AddHours(-5))
+            [System.IO.File]::SetCreationTime($path, (Get-Date).AddHours(-5))
+        }
+        function Get-CrashCtx { param([string]$Dir) return @{ Layout = @{ StdoutPath = (Join-Path $Dir 'stdout.txt') } } }
+    }
+
+    It 'classifies error.json by content: ping with count 0 is not a crash' {
+        $dir = New-CrashDir
+        Set-CrashJson -Dir $dir -Name 'error.json' -Type 'ping' -Count 0 -Uid $script:OwnUuid
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($r.Crash).Count | Should -Be 0
+        @($r.Unattributed).Count | Should -Be 0
+    }
+
+    It 'counts a new crash of an unknown session as a crash when no other game runs (no start-time txt needed)' {
+        $dir = New-CrashDir
+        # w crash_dump jest tylko cudzy log startowy (uuid POPRZEDNIEJ sesji) i json awarii sesji testowej
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:OwnUuid)_1000.txt"), 'start')
+        Set-CrashJson -Dir $dir -Name "$($script:TestUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:TestUuid -StartedMinutesAgo 0
+        Set-CrashJson -Dir $dir -Name 'error.json' -Type 'crash' -Count 1 -Uid $script:TestUuid
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($r.Crash) | Should -Contain "$($script:TestUuid)_3.json"
+        @($r.Crash) | Should -Contain 'error.json'
+        @($r.Unattributed).Count | Should -Be 0
+    }
+
+    It 'with another game running: a session older than the run is foreign, a newer unknown one is a WARN, a known test uuid is a crash' {
+        $dir = New-CrashDir
+        Set-CrashJson -Dir $dir -Name "$($script:OwnUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:OwnUuid -StartedMinutesAgo 120
+        Set-CrashJson -Dir $dir -Name 'cccccccc-0000-4000-8000-0000000000c3_3.json' -Type 'crash' -Count 1 -Uid 'cccccccc-0000-4000-8000-0000000000c3'
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r.Crash).Count | Should -Be 0
+        @($r.Unattributed) | Should -Be @('cccccccc-0000-4000-8000-0000000000c3_3.json')
+        # sesja testowa rozpoznana po własnym <uuid>_<nr>.txt (zapisanym przez obsługę awarii)
+        [System.IO.File]::WriteAllText((Join-Path $dir "$($script:TestUuid)_1003.txt"), 'crash log')
+        Set-CrashJson -Dir $dir -Name "$($script:TestUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:TestUuid
+        $r2 = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r2.Crash) | Should -Be @("$($script:TestUuid)_3.json")
+    }
+
+    It 'with another game running a json without a start time is never ignored' {
+        $dir = New-CrashDir
+        Set-CrashJson -Dir $dir -Name "$($script:OwnUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:OwnUuid
+        $r = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($r.Unattributed) | Should -Be @("$($script:OwnUuid)_3.json")
+    }
+
+    It 'ignores files older than the start of the run' {
+        $dir = New-CrashDir
+        Set-OldFile -Dir $dir -Name "$($script:TestUuid).dmp"
+        (Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false).Crash.Count | Should -Be 0
+    }
+
+    It 'attributes a dmp through the session of the json that names it' {
+        $dir = New-CrashDir
+        $dmp = 'cccccccc-0000-4000-8000-0000000000c3'
+        Set-CrashJson -Dir $dir -Name "$($script:OwnUuid)_3.json" -Type 'crash' -Count 1 -Uid $script:OwnUuid -Minidump $dmp -StartedMinutesAgo 120
+        [System.IO.File]::WriteAllText((Join-Path $dir "$dmp.dmp"), 'dump')
+        $shared = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($shared.Crash).Count | Should -Be 0
+        @($shared.Unattributed).Count | Should -Be 0
+        $alone = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($alone.Crash) | Should -Contain "$dmp.dmp"
+    }
+
+    It 'an unattributable file is a FAIL without another game and a WARN with one' {
+        $dir = New-CrashDir
+        [System.IO.File]::WriteAllText((Join-Path $dir 'dddddddd-0000-4000-8000-0000000000d4.dmp'), 'dump')
+        $alone = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false
+        @($alone.Crash).Count | Should -Be 1
+        @($alone.Unattributed).Count | Should -Be 0
+        $shared = Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true
+        @($shared.Crash).Count | Should -Be 0
+        @($shared.Unattributed).Count | Should -Be 1
+    }
+
+    It 'treats an unparseable error.json as a crash without another game and as unattributable with one' {
+        $dir = New-CrashDir
+        [System.IO.File]::WriteAllText((Join-Path $dir 'error.json'), '{ not json')
+        (Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $false).Crash | Should -Contain 'error.json'
+        (Get-AutoCrashReport -Ctx (Get-CrashCtx $dir) -Since $script:Since -OtherGameRunning $true).Unattributed | Should -Contain 'error.json'
+    }
+It 'G.crashdump: FAIL for a crash, WARN with an explanation for unattributed files, PASS otherwise' {
+        $events = @(Get-AutoMarkerEvent -Line @('MF3AUTO run=r slot=1 t=0.0 ev=START steps=1 title=x', 'MF3AUTO run=r slot=1 t=1.0 ev=DONE result=ok failures=0 steps=1 updates=1'))
+        $ok = @{ Reason = 'exited'; ElapsedSec = 9; ExitCodes = @{ '1' = 0 }; Dumps = @() }
+        $warn = @(Get-AutoImplicitResult -Events $events -Wait $ok -Instances 1 -NewCrashFile @() -UnattributedCrashFile @('x.dmp')) | Where-Object { $_.Id -eq 'G.crashdump' }
+        $warn.Status | Should -Be 'WARN'
+        $warn.Evidence | Should -BeLike '*x.dmp*'
+        $warn.Evidence | Should -BeLike '*inna gra*'
+        $fail = @(Get-AutoImplicitResult -Events $events -Wait $ok -Instances 1 -NewCrashFile @('y.dmp') -UnattributedCrashFile @('x.dmp')) | Where-Object { $_.Id -eq 'G.crashdump' }
+        $fail.Status | Should -Be 'FAIL'
+    }
+}
+
+Describe 'Add-AutoMarkerCapture (przyrostowo)' {
+    It 'reads only appended complete lines, keeps a partial line until it is finished and survives truncation' {
+        $path = Join-Path $TestDrive 'inc.txt'
+        $state = @{}
+        $table = @{}
+        [System.IO.File]::WriteAllText($path, "MF3AUTO run=r slot=1 t=1.0 ev=HB step=1`nMF3AUTO run=r slot=1 t=2.0 ev=HB ste")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        @($table.Values).Count | Should -Be 1
+        $state.Offset | Should -BeGreaterThan 0
+        [System.IO.File]::AppendAllText($path, "p=2`nMF3AUTO run=r slot=2 t=3.0 ev=HB step=3`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        $m = @(Merge-AutoMarkerEvent -Event @($table.Values))
+        $m.Count | Should -Be 3
+        $m[1].Rest | Should -Be 'step=2'
+        # plik skrócony i zapisany od nowa
+        [System.IO.File]::WriteAllText($path, "MF3AUTO run=r slot=1 t=9.0 ev=QUIT reason=x`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state
+        @($table.Values | Where-Object { $_.Ev -eq 'QUIT' }).Count | Should -Be 1
+    }
+}
+Describe 'Przechwyt linii MF3RESYNC/MF3BRIDGE (zadanie 4b)' {
+    It 'keeps whole MF3RESYNC and MF3BRIDGE lines across split reads, without duplicates and in order' {
+        $path = Join-Path $TestDrive 'lua_lines.txt'
+        $state = @{}
+        $table = @{}
+        $lines = New-Object System.Collections.Specialized.OrderedDictionary
+        [System.IO.File]::WriteAllText($path, "noise`nMF3RESYNC connected proto=1`nMF3BRIDGE hel")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC connected proto=1')
+        [System.IO.File]::AppendAllText($path, "lo ok`nother`nMF3RESYNC save cb ok=true`n")
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        # pelny odczyt (FullAt) nie powiela linii
+        $state['FullAt'] = (Get-Date).AddSeconds(-60)
+        Add-AutoMarkerCapture -Table $table -Path $path -State $state -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC connected proto=1', 'MF3BRIDGE hello ok', 'MF3RESYNC save cb ok=true')
+    }
+
+    It 'Read-AutoLogSet adds captured lines to stdout.txt without doubling lines present in the file' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path (Split-Path $ctx.Layout.StdoutPath) | Out-Null
+        [System.IO.File]::WriteAllText($ctx.Layout.StdoutPath, "MF3RESYNC a`nx`n")
+        $logs = Read-AutoLogSet -Ctx $ctx -CapturedLine @('MF3RESYNC a', 'MF3RESYNC connected')
+        @($logs['stdout.txt'] | Where-Object { $_ -match '^MF3RESYNC' }) | Should -Be @('MF3RESYNC a', 'MF3RESYNC connected')
+    }
+
+    It 'a log check on stdout.txt finds a hit that exists only in captured lines' {
+        $logs = @{ 'stdout.txt' = @('x', 'MF3RESYNC connected proto=1'); 'bridge.log' = @(); 'commands.log' = @() }
+        $check = [pscustomobject]@{ id = 'L.resync'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC connected' }
+        (Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'PASS'
+    }
+
+    It 'two instances: missing stdout.txt hit is WARN with the note, but max (forbidden) and bridge.log stay FAIL' {
+        $logs = @{ 'stdout.txt' = @('x'); 'bridge.log' = @(); 'commands.log' = @() }
+        $check = [pscustomobject]@{ id = 'L.resync'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC connected' }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'WARN'
+        $r.Note | Should -BeLike '*mogą być niepełne*'
+        (Test-AutoCheck -Check $check -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 1).Status | Should -Be 'FAIL'
+        $bad = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'stdout.txt'; pattern = 'MF3RESYNC boom'; max = 0 }
+        $logs2 = @{ 'stdout.txt' = @('MF3RESYNC boom'); 'bridge.log' = @(); 'commands.log' = @() }
+        (Test-AutoCheck -Check $bad -Logs $logs2 -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+        $bridge = [pscustomobject]@{ id = 'X'; type = 'log'; file = 'bridge.log'; pattern = 'nope' }
+        (Test-AutoCheck -Check $bridge -Logs $logs -Pids @{} -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+    }
+
+    It 'Read-AutoLogSet merges captured lines and Write-AutoCapturedLine writes logs/stdout_captured.txt' {
+        $fx = New-AutoFixture
+        $script:Fx = $fx
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        $dirOut = Join-Path $fx.Root 'cap'
+        New-Item -ItemType Directory -Force -Path $dirOut | Out-Null
+        $logs = Read-AutoLogSet -Ctx $ctx -CapturedLine @('MF3RESYNC connected')
+        $logs['stdout.txt'] | Should -Contain 'MF3RESYNC connected'
+        (Get-Command Write-AutoCapturedLine -ErrorAction SilentlyContinue) | Should -Not -BeNullOrEmpty
+        Write-AutoCapturedLine -Ctx $ctx -Dir $dirOut -Line @('MF3RESYNC connected', 'MF3BRIDGE x')
+        [System.IO.File]::ReadAllText((Join-Path $dirOut 'logs/stdout_captured.txt')) | Should -BeLike '*MF3RESYNC connected*MF3BRIDGE x*'
+    }
+
+    It 'captures MF3RESYNC/MF3BRIDGE segments that start mid-row and several markers in one row' {
+        $path = Join-Path $TestDrive 'midrow.txt'
+        $lines = New-Object System.Collections.Specialized.OrderedDictionary
+        [System.IO.File]::WriteAllText($path, "[2026-12-04 23:23:21Z - MESSAGE  - SMF3RESYNC loading save=s1 tid=1 role=client`nfoo MF3BRIDGE hello a=1 MF3RESYNC connected proto=1`nMF3AUTO run=r slot=1 t=1.0 ev=HB step=1 MF3BRIDGE tail x`n")
+        Add-AutoMarkerCapture -Table @{} -Path $path -State @{} -LineStore $lines
+        @($lines.Keys) | Should -Be @('MF3RESYNC loading save=s1 tid=1 role=client', 'MF3BRIDGE hello a=1', 'MF3RESYNC connected proto=1', 'MF3BRIDGE tail x')
+    }
+
+    It 'Wait-AutoRun returns CapturedLines from the shared stdout.txt' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path (Split-Path $ctx.Layout.StdoutPath) | Out-Null
+        [System.IO.File]::WriteAllText($ctx.Layout.StdoutPath, "MF3RESYNC connected proto=1`nx`n")
+        $inst = @([pscustomobject]@{ Slot = 1; Process = [pscustomobject]@{ HasExited = $true; ExitCode = 0 } })
+        $w = Wait-AutoRun -Instances $inst -Ctx $ctx -TimeoutSec 5 -StallSec 5 -DumpDir $fx.Root -MakeDump $false -FullDump $false -PollMs 10
+        @($w.CapturedLines) | Should -Be @('MF3RESYNC connected proto=1')
+    }
+}
+
+Describe 'B_autosave on one PC and the checks of the earlier false PASS (D-93)' {
+    It 'gives every instance its own autosave tag and its own file check' {
+        $sc = Get-Scenario -Id 'B_autosave'
+        @($sc.slots)[0].config | Should -Contain 'autosave_tag=slot1'
+        @($sc.slots)[1].config | Should -Contain 'autosave_tag=slot2'
+        $files = @($sc.checks | Where-Object { $_.type -eq 'file' })
+        $files.Count | Should -Be 2
+        ($files | ForEach-Object { $_.glob }) -join ',' | Should -Be 'mf3_autosave_slot1_*.sav,mf3_autosave_slot2_*.sav'
+        @($sc.checks | Where-Object { $_.id -eq 'A.requests' }).Count | Should -Be 1
+        @($sc.checks | Where-Object { $_.id -eq 'A.silent' }).Count | Should -Be 1
+    }
+
+    It 'protects the player autosaves and the pattern list is validated' {
+        @((Get-Scenario -Id 'B_autosave').protectSaves) | Should -Contain 'autosave_*'
+        $bad = '{"id":"X","protectSaves":["..\\x"],"slots":[{"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*protectSaves*'
+    }
+
+    It 'B.rewound and R.rewound catch every way the monitor closes a session before the end' {
+        $lines = @(
+            't pid=1 sync: STOPPED: world changed (the game counter went backwards); pending commands discarded (world unloaded): 0',
+            't pid=1 sync: STOPPED: world changed or exited (counter_unreadable_timeout); pending commands discarded (world unloaded): 0',
+            't pid=1 sync: STOPPED: world changed or exited (world_entity_changed); pending commands discarded (world unloaded): 0',
+            't pid=1 sync: STOPPED: session halted at tick 5 lane Entities; pending commands released: 0')
+        $quiet = @('t pid=1 sync: STOPPED: world changed or exited (explicit_exit); pending commands discarded (world unloaded): 0')
+        foreach ($pair in @(@('B_session', 'B.rewound'), @('B_resync', 'R.rewound'))) {
+            $check = @((Get-Scenario -Id $pair[0]).checks | Where-Object { $_.id -eq $pair[1] })[0]
+            foreach ($line in $lines) {
+                $logs = @{ 'bridge.log' = @($line); 'stdout.txt' = @(); 'commands.log' = @() }
+                $r = Test-AutoCheck -Check $check -Logs $logs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1
+                $r.Status | Should -Be 'FAIL' -Because $line
+            }
+            $logs = @{ 'bridge.log' = $quiet; 'stdout.txt' = @(); 'commands.log' = @() }
+            (Test-AutoCheck -Check $check -Logs $logs -Pids @{ '1' = '1' } -Events @() -ExitCodes @{} -Instances 1).Status | Should -Be 'PASS'
+        }
+    }
+}
+
+Describe 'Protect-AutoPlayerSave and Restore-AutoPlayerSave' {
+    It 'restores the player saves that vanished and leaves the rest alone' {
+        $user = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $saveDir = Join-Path $user 'save'
+        New-Item -ItemType Directory -Force -Path (Join-Path $saveDir 'sub') | Out-Null
+        Set-Content -LiteralPath (Join-Path $saveDir 'autosave_1.sav') -Value 'one' -NoNewline
+        Set-Content -LiteralPath (Join-Path $saveDir 'sub/autosave_2.sav') -Value 'two' -NoNewline
+        Set-Content -LiteralPath (Join-Path $saveDir 'manual.sav') -Value 'm' -NoNewline
+        $backup = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+
+        $kept = @(Protect-AutoPlayerSave -UserDataDir $user -Glob @('autosave_*') -BackupDir $backup)
+        $kept.Count | Should -Be 2
+
+        Remove-Item -LiteralPath (Join-Path $saveDir 'autosave_1.sav')
+        Set-Content -LiteralPath (Join-Path $saveDir 'sub/autosave_2.sav') -Value 'changed' -NoNewline
+        (Restore-AutoPlayerSave -Kept $kept) | Should -Be 1
+        Get-Content -LiteralPath (Join-Path $saveDir 'autosave_1.sav') -Raw | Should -Be 'one'
+        Get-Content -LiteralPath (Join-Path $saveDir 'sub/autosave_2.sav') -Raw | Should -Be 'changed'
+        Test-Path -LiteralPath (Join-Path $saveDir 'manual.sav') | Should -BeTrue
+    }
+
+    It 'does nothing without a save folder' {
+        $kept = @(Protect-AutoPlayerSave -UserDataDir (Join-Path $TestDrive 'nowhere') -Glob @('autosave_*') -BackupDir (Join-Path $TestDrive 'b'))
+        $kept.Count | Should -Be 0
+        (Restore-AutoPlayerSave -Kept @()) | Should -Be 0
     }
 }

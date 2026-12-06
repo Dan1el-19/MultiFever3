@@ -17,10 +17,13 @@
 -- `args` komendy = kolejność pól przekazywanych do fabryki api.cmd.make*Cmd.
 --
 -- `unsupported` = typ jest w tabeli (stabilne id), ale kodek go nie koduje; powód w tekście.
+-- `local_only` = (tylko z `unsupported`) typ NIE idzie siecią z założenia: każdy peer wykonuje
+-- go lokalnie u siebie (natywna bramka daje mu LocalPassThrough, `game_bridge`, typ 13).
+-- Nie wchodzi do odcisku schematu (nie zmienia formatu bajtów).
 
 local M = {}
 
-M.CODEC_VERSION = 1
+M.CODEC_VERSION = 2
 
 -- ------------------------------------------------------------------- enumy
 
@@ -47,6 +50,7 @@ M.enums = {
 
 local function L(t) return { "list", t } end
 local function S(n) return { "struct", n } end
+local function O(t) return { "opt", t } end
 
 M.structs = {
   Vec2f = { ctor = "Vec2f", new = "positional", fields = { { "x", "num" }, { "y", "num" } } },
@@ -122,6 +126,87 @@ M.structs = {
       { "comfortScale", "num" },
     },
   },
+  EntityPair = {
+    ctor = "EntityPair", verified = false,
+    fields = { { "key", "entity" }, { "value", "int" } },
+  },
+  IdMapEntry = {
+    ctor = "IdMapEntry", verified = false,
+    fields = { { "key", "entity" }, { "values", L("entity") } },
+  },
+  EdgeObjectRef = {
+    ctor = "EdgeObjectRef", verified = false,
+    fields = { { "entity", "entity" }, { "side", "int" } },
+  },
+  ProposalConstruction = {
+    ctor = "SimpleProposal.ConstructionEntity", verified = false,
+    fields = {
+      { "fileName", "str" }, { "params", "any" }, { "transf", L("num") },
+      { "playerEntity", "entity" }, { "name", "str" }, { "setAsHeadquarterHack", "bool" },
+    },
+  },
+  ProposalNodeComp = {
+    ctor = "BaseNode", verified = false,
+    fields = {
+      { "position", S("Vec3f") }, { "doubleSlipSwitch", "bool" }, { "trafficLightPreference", "int" },
+    },
+  },
+  ProposalNode = {
+    ctor = "NodeAndEntity", verified = false,
+    fields = { { "entity", "entity" }, { "comp", S("ProposalNodeComp") } },
+  },
+  ProposalEdgeComp = {
+    ctor = "BaseEdge", verified = false,
+    fields = {
+      { "node0", "entity" }, { "node1", "entity" },
+      { "tangent0", S("Vec3f") }, { "tangent1", S("Vec3f") },
+      { "type", "int" }, { "typeIndex", "int" },
+      { "hasBus", "bool" }, { "tramTrackType", "int" }, { "catenary", "bool" },
+      { "trackType", "int" }, { "streetType", "int" },
+      { "bridgeType", "int" }, { "tunnelType", "int" },
+      { "playerOwned", "entity" }, { "objects", L(S("EdgeObjectRef")) },
+    },
+  },
+  ProposalSegment = {
+    ctor = "SegmentAndEntity", verified = false,
+    fields = { { "entity", "entity" }, { "comp", S("ProposalEdgeComp") } },
+  },
+  ProposalEdgeObject = {
+    ctor = "SimpleStreetProposal.EdgeObject", verified = false,
+    fields = {
+      { "edgeEntity", "entity" }, { "name", "str" }, { "param", "num" },
+      { "left", "bool" }, { "playerEntity", "entity" }, { "model", "str" },
+    },
+  },
+  SimpleStreetProposal = {
+    ctor = "SimpleStreetProposal", verified = false,
+    fields = {
+      { "nodesToAdd", L(S("ProposalNode")) }, { "edgesToAdd", L(S("ProposalSegment")) },
+      { "nodesToRemove", L("entity") }, { "edgesToRemove", L("entity") },
+      { "edgeObjectsToAdd", L(S("ProposalEdgeObject")) }, { "edgeObjectsToRemove", L("entity") },
+      { "nodeConfigsToAdd", L("any") }, { "nodeConfigsToRemove", L("entity") },
+      { "new2oldSegments", L(S("IdMapEntry")) }, { "old2newSegments", L(S("IdMapEntry")) },
+      { "new2oldNodes", L(S("IdMapEntry")) }, { "old2newNodes", L(S("IdMapEntry")) },
+      { "frozenNodes", L("int") },
+    },
+  },
+  SimpleProposal = {
+    ctor = "SimpleProposal", verified = false,
+    fields = {
+      { "constructionsToAdd", L(S("ProposalConstruction")) },
+      { "constructionsToRemove", L("entity") },
+      { "old2new", L(S("EntityPair")) }, { "old2newByRank", L(S("EntityPair")) },
+      { "streetProposal", O(S("SimpleStreetProposal")) },
+    },
+  },
+  BuildContext = {
+    ctor = "Context", verified = false,
+    fields = {
+      { "player", "entity" }, { "checkTerrainAlignment", "bool" },
+      { "cleanupStreetGraph", "bool" }, { "gatherBuildings", "bool" },
+      { "gatherFields", "bool" },
+    },
+  },
 }
 
 -- ------------------------------------------------------------------ komendy
@@ -149,6 +234,8 @@ local function cmd(id, name, maker, kind, fields, o)
     c.args = o.args
     c.debug = o.debug
     c.unsupported = o.unsupported
+    c.local_only = o.local_only
+    c.custom_proposal = o.custom_proposal
     c.note = o.note
   end
   C[#C + 1] = c
@@ -190,6 +277,7 @@ cmd(11, "EntitySetPlayer", "makeEntitySetPlayerCmd", "script", { F("entity", E),
 cmd(12, "GameAddPlayer", "makeGameAddPlayerCmd", "script", { F("name", "str"), F("color", S("Vec3f")) })
 cmd(13, "GameSave", nil, "native", nil, {
   unsupported = "brak fabryki make*Cmd; zapis robi host (resync), nie synchronizujemy komendą",
+  local_only = true,
 })
 cmd(14, "GameSetCalendarSpeed", "makeGameSetCalendarSpeedCmd", "plausible", { F("millisPerDay", "int") })
 cmd(15, "GameSetDate", "makeGameSetDateCmd", "script", { F("date", S("Date")) })
@@ -294,8 +382,14 @@ cmd(50, "VehicleSetStoppedByUser", "makeVehicleSetStoppedByUserCmd", "plausible"
   F("vehicleEntity", E), F("userStopped", "bool"),
 })
 cmd(51, "VehicleTryToDepart", "makeVehicleTryToDepartCmd", "plausible", { F("vehicleEntity", E) })
-cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "native", nil, {
-  unsupported = "Proposal: osobna ścieżka (ulice przez Proposal w Lua, konstrukcje przez SimpleProposal)",
+cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "observed", {
+  F("proposal", S("SimpleProposal")),
+  F("context", O(S("BuildContext"))),
+  F("withCostRep", "bool"),
+  F("ignoreErrors", "bool"),
+}, {
+  custom_proposal = true,
+  note = "ulice i konstrukcje przez mf3_codec.proposal (HIPOTEZA do weryfikacji w grze)",
 })
 cmd(53, "WorldChangeWind", "makeWorldChangeWindCmd", "script", {
   F("emissionGridEntity", E), F("wind", S("Vec2f")),
@@ -337,6 +431,20 @@ for i = 1, #C do
   M.by_name[c.name] = c
 end
 M.MAX_ID = 62
+
+--- Co sesja robi z typem komendy `id`:
+---   "encode"      kodek koduje, komenda idzie siecią i jest odtwarzana u pozostałych,
+---   "local"       typ bez kodera z założenia, wykonywany lokalnie u każdego peera (13),
+---   "debug"       komendy debug (kodek je obsługuje, ale sesja ich nie wspiera),
+---   "unsupported" kodek go nie koduje (reszta typów, `unsupported` podaje powód),
+--- albo nil dla nieznanego id.
+function M.disposition(id)
+  local c = M.by_id[id]
+  if not c then return nil end
+  if c.unsupported then return c.local_only and "local" or "unsupported" end
+  if c.debug then return "debug" end
+  return "encode"
+end
 
 -- ------------------------------------------------------- odcisk schematu
 

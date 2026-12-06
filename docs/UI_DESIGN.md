@@ -79,3 +79,22 @@ UWAGA: komendę z UI (typ 27 `mf3_ui`) bridge MUSI zjeść w hooku `Add` (nie pr
 3. Lokalizacja tekstów: v1 po polsku/angielsku na sztywno, bez systemu tłumaczeń gry.
 4. UI w menu głównym niemożliwe, więc nie ma "wczytaj zapis hosta" z poziomu MF3 (v1 i tak zakłada wspólny zapis).
 5. Wszystko tu wymaga potwierdzenia w grze (część C: panel, kliknięcie, typ 27 w `commands.log`, userdata).
+
+## 7. Wersja minimalna w repo (2026-12-05, nietestowana w grze)
+
+Mod `mod/mf3_ui_1` (źródło Teal: `mod/teal/mf3_ui.script.tl`; `tl check` w CI i `lua5.4 tools/teal/tlcheck.lua --gen`). Zakres celowo mniejszy niż §3: **nie ma** Host/Join/lobby (bridge nie ma intentów, tryb wybiera `mf3\config.txt`: `sync=host|join`), jest tylko to, co da się zrobić istniejącym IPC:
+
+- Wtyczka `react-plugin ::ModEntryPointExtension` (`mf3_ui.res.lua`, `filePath = "mf3_ui_1::/mf3_ui.script@MF3Entry"`) otwiera okno `MultiFever3` (singleton `window.mf3.session`) przy pierwszym kroku UI, **tylko gdy most odpowiada** (`resync.status` albo `cmd.status` przez `mf3_native`); bez mostu nic nie robi.
+- Okno (odświeżane co 0,5 s): nagłówek stanu (`Connected: host/client`, `Connecting...`, `Resync in progress`, `Session stopped`, `Sync is off`), rola i stan (`resync.status`), liczniki resyncu, liczniki komend i pauza (`cmd.status`), przycisk `Manual resync` (tylko host w stanie `running`, z `resync_provider=1`, wysyła `resync.trigger:ui`).
+- Teksty po angielsku (nieznane pokrycie czcionki). Okno zamknięte krzyżykiem **nie otwiera się ponownie** do następnego wejścia do gry (część C: brak ikony na pasku).
+- Kształty wywołań API React pochodzą z kodu MPFever (THIRD_PARTY_LICENSES.txt), nie z plików gry: wszystko **[DO WERYFIKACJI W GRZE]**. Deklaracje typów żyją w pliku Teal (rekordy lokalne), więc `tl check` sprawdza tylko spójność z naszymi deklaracjami, nie z grą.
+
+Do sprawdzenia w grze (build z tej gałęzi, mod `mf3_ui_1` razem z `mf3_bridge_1`, `lua_bridge=1`, `resync_provider=1`, `sync=host` albo `join`):
+1. Czy mod się ładuje (brak `ERROR` w `stdout.txt`, linie `MF3UI` po wejściu do gry) i czy folder `mods\mf3_ui_1` jest właściwą nazwą (uwaga niżej).
+2. Czy okno się pokazuje po wczytaniu zapisu, jak wygląda, czy czytelne, czy nie kradnie klawiatury.
+3. Czy status się zmienia: `Waiting for the world` -> `Connecting...` -> `Connected: host/client`; po `force_desync` / ręcznym resyncu `Resync in progress`.
+4. Czy przycisk `Manual resync` jest tylko u hosta i działa (`resync.trigger:ui` w `bridge.log`).
+5. Czy okno da się zamknąć bez błędów i czy po wyjściu do menu i ponownym wejściu pojawia się znowu.
+6. Bez mostu (`lua_bridge=0`): okno się nie pojawia i nic nie loguje błędów.
+
+Uwaga o nazwie folderu moda: `mod/mf3_bridge` i `mod/mf3_resync` mają `modId` `..._1`, ale `tools/mf3_dev.ps1` kopiuje folder pod jego własną nazwą (`mods\mf3_bridge`, `mods\mf3_resync`), a skrypty odwołują się do `mf3_bridge_1::/...`. Dla `mf3_ui_1` folder w repo nazywa się już `mf3_ui_1`. Czy gra identyfikuje mod po nazwie folderu, czy po `modId`, nie ustalono; jeśli po folderze, tamte dwa mody nie ładują się z instalacji `mf3_dev` (możliwa przyczyna "Lua nie żyje" w testach B). Do sprawdzenia przy pierwszym uruchomieniu (`mods\` w `%APPDATA%\Transport Fever 3`, log ładowania modów w `stdout.txt`).

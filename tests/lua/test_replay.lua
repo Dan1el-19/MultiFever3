@@ -32,14 +32,26 @@ return function(t)
           eq(obj.__cmd, c.name)
           local order = order_of(c)
           eq(obj.args.n, #order, c.name .. ": liczba argumentów fabryki")
-          for ai, fname in ipairs(order) do
-            t.deep_eq(mock.flatten(api, obj.args[ai]), values[fname], c.name .. "." .. fname)
+          if c.id == 52 then
+            local sp = obj.args[1]
+            eq(sp.__struct, "SimpleProposal")
+            local re = codec.encode(52, {
+              proposal = obj.args[1],
+              context = obj.args[2],
+              withCostRep = obj.args[3],
+              ignoreErrors = obj.args[4],
+            })
+            eq(re, bytes, c.name .. ": round-trip odbudowanej propozycji")
+          else
+            for ai, fname in ipairs(order) do
+              t.deep_eq(mock.flatten(api, obj.args[ai]), values[fname], c.name .. "." .. fname)
+            end
           end
           count = count + 1
         end
       end
     end
-    eq(count, 51 * 15)
+    eq(count, 52 * 15)
   end)
 
   test("replay: kolejność argumentów LineCreate i VehicleReplace (args)", function()
@@ -121,9 +133,9 @@ return function(t)
 
   test("replay: błędy zwracane, nic nie wysyłane", function()
     local api = mock.new()
-    local ok, err = codec.replay(api, "\1\17\0") -- ucięty
+    local ok, err = codec.replay(api, "\2\17\0") -- ucięty
     t.is_nil_err(ok, err)
-    ok, err = codec.replay(api, "\1\1\0") -- nieobsługiwany
+    ok, err = codec.replay(api, "\2\1\0") -- nieobsługiwany
     t.is_nil_err(ok, err, "nieobsługiwana")
     eq(#api.made, 0)
     eq(#api.sent, 0)

@@ -34,6 +34,19 @@ enum class SyncMode : std::uint8_t {
   Join = 3,
 };
 
+// How an outbound staged ApiCmd (mod/mf3_bridge, `cmd.stage`) is matched with the
+// CommandList::Add call that consumes it (docs/SYNC_DESIGN.md §11).
+enum class StageMatch : std::uint8_t {
+  // The stage and the Add call must come from the same thread (the default, the behaviour
+  // of PR 24..33). A stage made on another thread is never found.
+  Thread = 0,
+  // Thread first; when the calling thread has no stage of the expected type, the newest
+  // stage of that type from ANY thread that is younger than `stage_ttl_ms` is used (the
+  // payload is single-use either way). For the case that the GUI event that stages
+  // WorldBuildProposal (type 52) and the Add call are on different threads [HIPOTEZA].
+  Latest = 1,
+};
+
 struct BridgeConfig {
   bool log_commands = false;  // log_commands=1: hook CommandList::Add, write commands.log
   bool log_scripts = false;   // log_scripts=1: hook the script update, log threads and scripts
@@ -51,11 +64,87 @@ struct BridgeConfig {
   bool sync_intercept = false;
   std::uint32_t sync_steps_per_tick = 1;  // game updates per tick at 1x (to calibrate)
   std::uint32_t sync_input_delay = 2;     // ticks between a command and its execution
+  // Handshake digests (host and join; docs/MOD_SET.md, docs/PROTOCOL.md section 6).
+  // sync_verify=0 switches the check off (all three digests zero on both sides; for tests
+  // only). Anything else, the key missing included, keeps it ON: a session starts only when
+  // hooks, mods and save agree.
+  bool sync_verify = true;
+  // sync_save=<full path of the .sav both players loaded>: hashed (SHA-256, streamed) for
+  // save_sha256. The running game does not tell which file it loaded (not established), so
+  // without it the save is NOT verified (digest zero on both sides).
+  std::string sync_save;
+  // sync_mods=installed|none|<id>,<id>,...: what the mod set covers. The ACTIVE list of the
+  // loaded save cannot be read from the running game yet (N1). Default (installed): every
+  // installed mod sorted by id; a list: exactly those ids, in this load order. Auto-activate
+  // DLC always count.
+  std::string sync_mods;
+  // lua_bridge=1: EXPERIMENTAL. Enables the C++ <-> Lua command bridge over os.getenv IPC
+  // (staging outbound ApiCmd from mod/mf3_bridge and replaying remote ApiCmd via mod/mf3_codec).
+  bool lua_bridge = false;
+  // stage_match=thread|latest (anything else: thread). See StageMatch. Only matters with
+  // lua_bridge=1. stage_ttl_ms=<1..600000>: age limit of a stage that is taken from another
+  // thread in `latest` mode (default 30000; a stage made on the calling thread never expires,
+  // because a preview can be held under the cursor for a long time).
+  StageMatch stage_match = StageMatch::Thread;
+  std::uint32_t stage_ttl_ms = 30'000;
+  // build_preview_refuse=1: EXPERIMENTAL (docs/DECISIONS.md D-94). The Lua side (mf3_build_capture)
+  // answers the game's `builder.proposalCreate` event with { errorMessages = ... } while a session
+  // intercepts commands and the build shape cannot be encoded (or a resync is running), so the
+  // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
+  // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
+  bool build_preview_refuse = false;
+  // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
+  // os.getenv IPC ("resync." route).
+  bool resync_provider = false;
+  // autosave=1: EXPERIMENTAL (docs/AUTOSAVE_DESIGN.md P1). With sync=host|join, sync_intercept=1
+  // and resync_provider=1 (it saves through the same GUI driver): the game's autosave is held back
+  // and replaced by a save that every peer writes at the same tick (files mf3_autosave_1/2).
+  // Switch it on for BOTH peers. Off: autosave (and every other save) runs locally, as before.
+  bool autosave = false;
+  // autosave_interval_min=N (1..240): the interval of the game's autosave timer as the player
+  // set it (the setting is not read); orders closer than half of it to the previous one are
+  // skipped.
+  std::uint32_t autosave_interval_min = 10;
+  // autosave_tag=NAME (D-93): files mf3_autosave_NAME_1/2 instead of mf3_autosave_1/2. Needed
+  // only when two instances share one save folder (two games on one PC): without it they write
+  // the same files and the game fails the save. ASCII letters, digits, '_' or '-', at most 16;
+  // anything else is ignored (no tag). tools/mf3_dev.ps1 and mf3_auto set it per instance.
+  std::string autosave_tag;
+  // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
+  // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
+  // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
+  // resync_provider=1 to be of any use; it switches nothing on by itself.
+  bool resync_debug = false;
+  // probe_alloc=1: PROBE, observes only (docs/testing/probes_alloc_gametime.md). Registers an
+  // IPC route "probe." on os.getenv that answers with long strings, and runs the game's own
+  // getenv wrapper on long variables, to find out whether the game's std::string blocks are
+  // blocks of the process heap (what the HeapAlloc replies of os_hooks.cpp assume).
+  bool probe_alloc = false;
+  // probe_gametime=1: PROBE, observes only. Logs how often CGameTime::GameTimeChanged runs, on
+  // which threads, and the counter read inside it against the one read in the script update.
+  bool probe_gametime = false;
+  // Experimental determinism hooks (PROGRESS.md section 6, all off by default):
+  // - det_script_pool=1: forces GameScriptSystem Pool to 1 worker so scripts run inline.
+  // - det_sim_step=1: hooks GameSim::Step / GetSpeed + StartGameSim / StopGameSim for per-step
+  //   CGameTime counter reads and deterministic world lifecycle boundaries.
+  // - det_free_id_sort=1: sorts each batch range inserted into m_freeIds in EndModification.
+  // - det_getlocaltime=1: redirects api.util.getLocalTime (plus _localtime64 -> _gmtime64) on the
+  //   simulation thread to deterministic game time.
+  bool det_script_pool = false;
+  bool det_sim_step = false;
+  bool det_free_id_sort = false;
+  bool det_getlocaltime = false;
 
   [[nodiscard]] bool any() const noexcept {
-    return log_commands || log_scripts || reseed || sync != SyncMode::Off;
+    return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
+           resync_provider || autosave || probe_alloc || probe_gametime || det_script_pool ||
+           det_sim_step || det_free_id_sort || det_getlocaltime;
   }
 };
+
+// True for an `autosave_tag` value: ASCII letters, digits, '_' or '-', 1 to 16 characters (it
+// becomes a part of a save file name).
+[[nodiscard]] bool is_valid_autosave_tag(std::string_view tag) noexcept;
 
 // All switches off for a text longer than kMaxConfigBytes.
 [[nodiscard]] BridgeConfig parse_config(std::string_view text) noexcept;

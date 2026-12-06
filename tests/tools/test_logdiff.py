@@ -102,9 +102,11 @@ def bridge_log(pid, tickmaps, *, extra=(), minute=0, reseeds=(), counts=None):
     for i, (s, e, o, d) in enumerate(tickmaps):
         lines.append(log_line(f"{minute:02d}:{10 + i:02d}.000", pid,
                               f"tickmap stepped_ticks={s} expected_updates={e} observed_updates={o} drift={d}"))
-    for i, (counter, seed) in enumerate(reseeds):
+    for i, entry in enumerate(reseeds):
+        counter, seed = entry[:2]
+        ref = entry[2] if len(entry) > 2 else "math | random"
         lines.append(log_line(f"{minute:02d}:30.{i:03d}", pid,
-                              f"reseed pending tid=5 counter={counter} seed=0x{seed:08x} ref=math | random"))
+                              f"reseed pending tid=5 counter={counter} seed=0x{seed:08x} ref={ref}"))
     if counts:
         lines.append(log_line(f"{minute:02d}:40.000", pid, "reseed callbacks=%d applied=%d refused=%d explicit=%d unnamed=0 stale=%d nocounter=0" % counts))
     last = tickmaps[-1] if tickmaps else (0, 0, 0, 0)
@@ -410,6 +412,31 @@ class LogCompare(Tmp):
         code, out, _ = self.run_cli(self.write("bridge.log", text))
         self.assertEqual(code, ld.EXIT_OK)
         self.assertIn("sekwencje zgodne (2 zdarzeń)", out)
+
+    def test_reseed_gui_callbacks_are_not_compared(self):
+        ra = [(10, 1), (21, 0x77, "gs_guiUpdate | x"), (30, 2)]
+        rb = [(10, 1), (22, 0x88, "gs_guiUpdate | x"), (30, 2)]
+        text = bridge_log(111, self.maps([0]), minute=1, reseeds=ra) + bridge_log(222, self.maps([0]), minute=2, reseeds=rb)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK)
+        self.assertIn("sekwencje zgodne (2 zdarzeń)", out)
+        self.assertIn("pominięto zdarzenia gs_guiUpdate (A=1, B=1)", out)
+
+    def test_reseed_non_gui_difference_still_detected_next_to_gui(self):
+        ra = [(10, 1), (21, 0x77, "gs_guiUpdate | x"), (30, 2)]
+        rb = [(10, 1), (22, 0x88, "gs_guiUpdate | x"), (30, 9)]
+        text = bridge_log(111, self.maps([0]), minute=1, reseeds=ra) + bridge_log(222, self.maps([0]), minute=2, reseeds=rb)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_DESYNC)
+        self.assertIn("reseed: sekwencja różni się od zdarzenia #2", out)
+
+    def test_rejected_reasons_are_counted(self):
+        extra = ["sync: command rejected token=4 by host host_reason=out_of_order_seq, tool told",
+                 "sync: command rejected token=5 by host host_reason=out_of_order_seq",
+                 "sync: command rejected token=6 locally error=too large, tool told"]
+        text = bridge_log(111, self.maps([0]), minute=1, extra=extra)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertIn("powody odrzucenia: out_of_order_seq=2 too large=1", out)
 
     def test_stats_rejected_events_and_reseed_counters(self):
         extra = ["sync: command rejected token=4 by host", "sync: command suppressed and not sent: encode type=9",

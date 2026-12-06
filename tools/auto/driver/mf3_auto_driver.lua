@@ -79,6 +79,18 @@ local function build(env, sc)
     return s
   end
 
+  --- Ta sama linia do bridge.log tej instancji (ramka "auto.log:" na kanale os.getenv; w bridge.log
+  --- wiersz ma pid, wiec dwie instancje sie nie mieszaja, w odroznieniu od wspolnego stdout.txt).
+  --- Najlepsza proba: bez mostka (os.getenv zwraca nil albo blad) raportowanie sie wylacza,
+  --- a stdout zostaje. Wylacznik: scenariusz "report_ipc": false.
+  local report_on = sc.report_ipc ~= false
+  function D.report_ipc(line)
+    if not report_on or type(os_.getenv) ~= "function" then return end
+    local body = "auto.log:" .. line
+    local ok, reply = pcall(os_.getenv, "__MF3_IPC_v1__:" .. #body .. ":" .. body)
+    if not ok or reply ~= "OK" then report_on = false end
+  end
+
   --- emit("EV", "k1", v1, "k2", v2, ...)
   local function emit(ev, ...)
     local parts = { "MF3AUTO", "run=" .. run_id, "slot=" .. slot, string.format("t=%.1f", now()), "ev=" .. ev }
@@ -87,7 +99,9 @@ local function build(env, sc)
       local k, v = select(i, ...)
       parts[#parts + 1] = clean(k) .. "=" .. clean(v)
     end
-    pcall(print_, table.concat(parts, " "))
+    local line = table.concat(parts, " ")
+    pcall(print_, line)
+    D.report_ipc(line)
   end
 
   -- ---------------------------------------------------------------------------------------------
@@ -315,6 +329,88 @@ local function build(env, sc)
     local ok = table.remove(res, 1)
     emit("NATIVE", "fn", step.fn, "ok", ok, "ret", stringify(unpack_(res)))
     if not ok then return "fail", "native_error" end
+    return "done"
+  end
+
+  --- build: {from={x,y,z}, to={x,y,z}, stage=true, type_index=0}: test PRZEPLYWU budowy (typ 52), bez
+  --- klikania narzedziem. Skladamy kanoniczny SimpleProposal z jednym odcinkiem drogi (dwa wezly),
+  --- kodujemy go kodekiem mf3_codec, wstawiamy do mostka jak mf3_build_capture (cmd.stage, tylko gdy
+  --- stage ~= false) i wysylamy przez codec.replay (api.cmd.sendCommand): komenda przechodzi przez
+  --- CommandList::Add, wiec bridge pobiera etap (config stage_match=latest, bo stan --script ma inny
+  --- watek niz GUI) i wysyla ja siecia. Czy SILNIK przyjmie droge w tym miejscu, nie jest sprawdzane
+  --- (wynik tylko w linii BUILD). Brak kodeka, mostka albo api.type.SimpleProposal*: "unsupported".
+  --- [HIPOTEZA]: stan --script widzi moduly mf3_bridge (require po nazwie albo po URI).
+  local function first_require(names)
+    local last
+    for _, name in ipairs(names) do
+      local ok, mod = pcall(env.require, name)
+      if ok and type(mod) == "table" then return mod end
+      last = mod
+    end
+    return nil, last
+  end
+
+  local function point(v, dx)
+    local t = type(v) == "table" and v or {}
+    return { x = tonumber(t.x or t[1]) or dx, y = tonumber(t.y or t[2]) or 0, z = tonumber(t.z or t[3]) or 0 }
+  end
+
+  function ops.build(step)
+    local codec, cerr = first_require({ "mf3_codec.codec", "mf3_bridge_1::/mf3_codec/codec.lua" })
+    if codec == nil then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "no_codec_" .. clean(cerr))
+      return "unsupported", "no_codec"
+    end
+    local native, nerr = first_require({ "mf3_native", "mf3_bridge_1::/mf3_native.lua" })
+    if native == nil then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "no_native_" .. clean(nerr))
+      return "unsupported", "no_native"
+    end
+    local a, b = point(step.from, 0), point(step.to, 40)
+    local tangent = { x = b.x - a.x, y = b.y - a.y, z = b.z - a.z }
+    local data = {
+      proposal = {
+        streetProposal = {
+          nodesToAdd = {
+            { entity = -1, comp = { position = a, doubleSlipSwitch = false, trafficLightPreference = 0 } },
+            { entity = -2, comp = { position = b, doubleSlipSwitch = false, trafficLightPreference = 0 } },
+          },
+          edgesToAdd = {
+            { entity = -3, comp = {
+              node0 = -1, node1 = -2, tangent0 = tangent, tangent1 = tangent,
+              type = 0, typeIndex = tonumber(step.type_index) or 0, hasBus = false, tramTrackType = 0,
+              catenary = false, trackType = -1, streetType = -1, bridgeType = -1, tunnelType = -1,
+              playerOwned = -1, objects = {},
+            } },
+          },
+        },
+      },
+      context = nil,
+      withCostRep = false,
+      ignoreErrors = false,
+    }
+    local oke, bytes, eerr = pcall(codec.encode, 52, data)
+    if not oke or type(bytes) ~= "string" then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "encode_" .. clean(oke and eerr or bytes))
+      return "fail", "encode_failed"
+    end
+    local staged = "skipped"
+    if step.stage ~= false then
+      local oks, sok, serr = pcall(native.stage_cmd, 52, bytes)
+      if not oks or not sok then
+        staged = "failed_" .. clean(oks and serr or sok)
+        emit("BUILD", "ok", "false", "stage", staged, "bytes", #bytes)
+        return "unsupported", "stage_" .. clean(oks and serr or sok)
+      end
+      staged = "ok"
+    end
+    local okr, sent, rerr = pcall(codec.replay, env.api, bytes, { tick = 0 })
+    if not okr or not sent then
+      if staged == "ok" and type(native.clear_stage) == "function" then pcall(native.clear_stage) end
+      emit("BUILD", "ok", "false", "stage", staged, "bytes", #bytes, "why", "replay_" .. clean(okr and rerr or sent))
+      return "unsupported", "replay"
+    end
+    emit("BUILD", "ok", "true", "stage", staged, "bytes", #bytes, "cmd", clean(rerr))
     return "done"
   end
 

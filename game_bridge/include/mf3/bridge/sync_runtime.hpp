@@ -10,25 +10,39 @@
 // driver included, runs inside `pump` on ONE thread: the UI thread, the one Add must be
 // called from, because executing a command releases the original Add.
 //
-// Lifecycle: WaitingForWorld (until the GameTime counter is readable) -> Connecting (host:
-// waits for the client, join: connects) -> Running -> Stopped. Stopped is final: the gate
-// goes back to pass-through and every pending command is released into the game, so the
-// game goes on as single player.
+// Lifecycle: WaitingForWorld (until the GameTime counter is readable and, where there is an
+// update heartbeat, the world runs) -> Connecting (host: waits for the client, join:
+// connects) -> Running -> Stopped. In Stopped the gate is back in pass-through and every
+// pending command is released into the game (discarded when the world is gone), so the game
+// goes on as single player. One loaded world gets at most one session: Stopped lasts until
+// that world is gone and another one runs, then the lifecycle starts again. Without an
+// update heartbeat worlds cannot be told apart and Stopped is final.
 
+#include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "mf3/bridge/autosave_writer.hpp"
 #include "mf3/bridge/config.hpp"
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/lua_bridge.hpp"
+#include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_ports.hpp"
+#include "mf3/core/hash.hpp"
+#include "mf3/core/sync/save_provider.hpp"
 #include "mf3/net/session.hpp"
 #include "mf3/net/tcp_transport.hpp"
+#include "mf3/sync/autosave.hpp"
 #include "mf3/sync/command_gate.hpp"
 #include "mf3/sync/flight_recorder.hpp"
+#include "mf3/sync/lua_replay.hpp"
 #include "mf3/sync/sync_driver.hpp"
 
 namespace mf3::bridge {
@@ -51,6 +65,38 @@ struct SyncOptions {
   std::size_t max_cmd_data_bytes = 0;  // host policy limit per command; 0: the protocol's
   std::uint32_t game_build = 40444;
   std::uint32_t mf3_version = 0x00000100U;
+  mf3::net::SimControlPolicy sim_control_policy = mf3::net::SimControlPolicy::Anyone;
+  mf3::sync::TimeMs speed_dedupe_ms = 1000;
+  // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
+  LuaBridge* lua_bridge = nullptr;
+  // How long a missing counter or silent heartbeat may persist before treating the world as
+  // unloaded (0 = disabled).
+  mf3::sync::TimeMs world_gone_timeout_ms = 3000;
+  // Optional v1 full-save resync dependencies (non-owning; must outlive SyncRuntime).
+  mf3::core::ISaveProvider* save_provider = nullptr;
+  const mf3::core::ISha256* resync_sha256 = nullptr;
+  SaveBridgeChannel* save_bridge_channel = nullptr;
+  bool auto_resync_on_desync = true;
+  // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
+  bool allow_force_desync = false;
+  mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
+  // Digests of the handshake (host / join). Null: all three are zero on both sides, i.e.
+  // nothing is verified (tests). With a source the session starts only when it is Ready, and
+  // a Failed source stops the session (fail-closed). Non-owning; must outlive SyncRuntime.
+  IHandshakeHashSource* hash_source = nullptr;
+  // Synchronised autosave (docs/AUTOSAVE_DESIGN.md P1). Needs host / join with intercept and
+  // `save_bridge_channel` (it saves through it); otherwise it stays off and says so in the log.
+  bool autosave = false;
+  mf3::sync::AutosaveConfig autosave_config;
+  // File stem tag and save folder of the autosave writer (SaveChannelAutosaveWriter options). An
+  // empty folder switches the check of the written file off (tests with a fake driver).
+  std::string autosave_tag;
+  std::filesystem::path autosave_save_dir;
+  // How long the written file may lag behind the game's "saved" callback (see the writer).
+  std::uint32_t autosave_verify_timeout_ms = 3000;
+  // Network idle timeout while autosave is on: the UI thread is blocked during a save (12-16 s on
+  // a big world), so the default 10 s would drop the peer. 0 keeps the net default.
+  mf3::sync::TimeMs autosave_idle_timeout_ms = 60'000;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
 };
@@ -94,13 +140,23 @@ class SyncRuntime {
   // UI thread only; `now` is a monotonic clock in milliseconds. Never throws.
   void pump(mf3::sync::TimeMs now) noexcept;
 
-  // Ends the session now (UI thread). Pending commands run in the game.
-  void stop(std::string_view reason) noexcept;
+  // Ends the session now (UI thread). Pending commands run in the game unless the world has
+  // already unloaded (`world_unloaded`), in which case they are discarded safely without calling
+  // CommandList::Add.
+  void stop(std::string_view reason, bool world_unloaded = false) noexcept;
+
+  // Thread-safe resync controls (safe from GUI/Lua IPC thread or UI thread).
+  [[nodiscard]] std::string request_manual_resync(std::string_view reason = "manual") noexcept;
+  [[nodiscard]] std::string request_force_desync() noexcept;
+  [[nodiscard]] std::string resync_status() const noexcept;
 
   [[nodiscard]] RuntimeStatus status() const;
   [[nodiscard]] const GameClock& clock() const noexcept { return clock_; }
   [[nodiscard]] const UiThreadClassifier& classifier() const noexcept { return classifier_; }
   [[nodiscard]] const DeferredExecutor& executor() const noexcept { return executor_; }
+  [[nodiscard]] const mf3::sync::HybridCommandExecutor& hybrid_executor() const noexcept {
+    return hybrid_executor_;
+  }
   [[nodiscard]] DeferredStore& store() noexcept { return store_; }
   [[nodiscard]] mf3::sync::CommandGate& gate() noexcept { return gate_; }
   [[nodiscard]] const mf3::sync::FlightRecorder& recorder() const noexcept { return recorder_; }
@@ -109,13 +165,30 @@ class SyncRuntime {
   [[nodiscard]] mf3::net::LockstepClient* client() noexcept { return client_.get(); }
 
  private:
-  void pump_world();
+  [[nodiscard]] mf3::sync::ICommandExecutor& active_executor() noexcept;
+  // Saves of this process that block the UI thread: local ones plus synchronised autosaves.
+  [[nodiscard]] std::uint64_t local_saves_total();
+  [[nodiscard]] bool check_world_lifecycle(mf3::sync::TimeMs now);
+  [[nodiscard]] std::optional<WorldExitReason> observe_world(mf3::sync::TimeMs now,
+                                                             const WorldSnapshot& snap,
+                                                             bool resyncing);
+  void watch_for_next_world(mf3::sync::TimeMs now);
+  void rearm();
+  void install_control_handlers() noexcept;
+  void set_state(RuntimeState next) noexcept;
+  void pump_world(mf3::sync::TimeMs now);
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
+  // Tells the Lua bridge whether builds go through (cmd.refuse, build_preview_refuse).
+  void publish_session_gate(bool resyncing) noexcept;
   void start_loopback();
   void start_host();
   void start_join(mf3::sync::TimeMs now);
   void begin_driver();
+  [[nodiscard]] bool poll_handshake_hashes();
+  void attach_autosave();
+  void log_autosave_status(mf3::sync::TimeMs now);
+  [[nodiscard]] bool autosave_possible() const noexcept;
   void handle(const mf3::sync::SyncEvent& event);
   void log_status(mf3::sync::TimeMs now);
   void dump_flight_periodically();
@@ -128,23 +201,48 @@ class SyncRuntime {
   UiThreadClassifier classifier_;
   NativeCommandEncoder encoder_;
   DeferredExecutor executor_;
+  mf3::sync::HybridCommandExecutor hybrid_executor_;
   GameClock clock_;
+  WorldLifecycleMonitor world_monitor_;
+  WorldStartGate start_gate_;
+  std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
+  std::unique_ptr<SaveChannelAutosaveWriter> autosave_writer_;
+  std::unique_ptr<mf3::sync::AutosaveController> autosave_;
   FlightDumper* dumper_ = nullptr;
+  std::uint32_t session_number_ = 1;  // session in this process, 1-based; rearm() increments
   std::optional<mf3::core::Tick> next_flight_dump_;
+  std::optional<mf3::core::Tick> last_tick_;
 
   RuntimeState state_ = RuntimeState::WaitingForWorld;
+  std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};
+  std::atomic<bool> in_resync_{false};
   bool in_pump_ = false;
+  bool world_gone_ = false;  // Stopped: the world of that session has been unloaded
+  std::optional<std::uint64_t> stopped_world_generation_;
   std::optional<mf3::sync::TimeMs> next_attempt_;
   std::optional<mf3::sync::TimeMs> last_status_;
+  bool autosave_silence_warned_ = false;
   bool begun_ = false;
   std::uint32_t connect_attempts_ = 0;
+
+  mutable std::mutex control_mutex_;
+  bool pending_manual_resync_ = false;
+  std::string pending_manual_resync_reason_;
+  std::optional<mf3::sync::TimeMs> last_resync_completed_ms_;
+  std::optional<mf3::sync::TimeMs> last_pump_ms_;
+  std::uint64_t resync_started_count_ = 0;
+  std::uint64_t resync_completed_count_ = 0;
+  std::uint64_t resync_failed_count_ = 0;
 
   std::unique_ptr<mf3::net::TcpListener> listener_;
   std::unique_ptr<mf3::net::LockstepHost> host_;
   std::unique_ptr<mf3::net::LockstepClient> client_;
   bool client_loaded_ = false;
+  HandshakeHashes hashes_;
+  bool hashes_ready_ = false;
+  bool hashes_wait_logged_ = false;
   std::unique_ptr<mf3::sync::SyncDriver> driver_;
 };
 

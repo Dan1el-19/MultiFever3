@@ -18,7 +18,7 @@ Kod wyjścia: `0` OK, `1` DESYNC, `2` błąd wejścia (zły/obcięty plik, niezn
 | :--- | :--- | :--- |
 | **MF3L v1** (binarny) | `FlightRecorder::serialize()` (`sync/src/flight_recorder.cpp`) | pełne bundle: tick, `granted_tick`, pauza, prędkość, komendy z danymi, sumy per lane, notatka DESYNC, nonce |
 | **zrzut tekstowy** | `FlightRecorder::format_text()` | to samo bez danych komend (długość + FNV-1a) i bez `granted_tick` |
-| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands.log` (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
+| **log mostu** | `%APPDATA%\Transport Fever 3\mf3\bridge.log`, `commands_<pid>.log` (od D-52 jeden na proces; wcześniej `commands.log`) (+ `.1`) | wiersze `<ISO>Z pid=<N> <tekst>`; narzędzie dzieli je na procesy po `pid`; tickmap, status sesji, DESYNC/STOPPED, reseed, liczniki |
 
 Dwie instancje dzielą `%APPDATA%`, więc jeden `bridge.log` zawiera oba `pid`: tryb automatyczny przypisuje je do A i B wg czasu pierwszego wpisu; przy innej liczbie procesów trzeba wskazać `--pid-a`/`--pid-b`.
 
@@ -33,8 +33,8 @@ To są dziś realne formaty z kodu (`main` + PR 14). Parser czyta pary `klucz=wa
 | `sync: session running` | | start sesji (dowód, że sesja ruszyła) |
 | `sync: DESYNC` | `tick lane` | DESYNC |
 | `sync: STOPPED:` | tekst; `session halted at tick N lane L` | halted = DESYNC, inne powody = ostrzeżenie |
-| `sync: command rejected` / `command suppressed` / `exec failed` | | liczniki zdarzeń odrzuconych |
-| `reseed pending` | `counter seed ref` | sekwencja seedów, porównanie A vs B po indeksie |
+| `sync: command rejected` / `command suppressed` / `exec failed` | `host_reason=<powód>` (odrzucone przez hosta, nazwy z `CmdRejectReason`, np. `out_of_order_seq`, `not_ready`, `permission_denied`) albo `error=<Errc>` (lokalnie); przy `suppressed` z `encode_failed` także `error=` | liczniki zdarzeń odrzuconych i rozbicie powodów odrzucenia w statystykach |
+| `reseed pending` | `counter seed ref` | sekwencja seedów, porównanie A vs B po indeksie; **zdarzenia z `ref` zawierającym `gs_guiUpdate` są pominięte** (licznik czytany na wątku GUI w dowolnej fazie względem kroków: ±1 to wyścig, nie rozjazd; losowania GUI nie wpływają na symulację, `re_notes/mpfever_blockers_40444.md` §4), liczba pominiętych jest w statystykach |
 | `reseed nonce=` / `reseed callbacks=` | `applied refused explicit unnamed stale nocounter` | statystyki reseedu |
 | `gametime sample` | `n known tickCount updateCount` | rozjazd `updateCount` względem pierwszej próbki przy równym `n` |
 | `counts total=` + `count caller= type= n=` | `events_dropped` | liczniki typów komend (tylko `sync=off` z `log_commands=1`); `events_dropped>0` = ostrzeżenie |
@@ -59,6 +59,6 @@ Reguły wyniku:
 
 ## 4. Czego brakuje po stronie gry (potrzebne, żeby narzędzie miało sumy)
 
-1. **Zapis rejestratora na dysk.** `FlightRecorder` jest tylko w pamięci (`SyncRuntime::recorder()`); nic nie woła `serialize()`/`format_text()`. Prośba do właściciela `game_bridge`: zapis przy `Halted`/`STOPPED` oraz przy zamknięciu gry, do `%APPDATA%\Transport Fever 3\mf3\flight_<pid>.mf3l` (+ `.txt`), bo dwie instancje dzielą katalog. Do tego czasu narzędzie porównuje tylko logi (bez sum stanu).
+1. **Zapis rejestratora na dysk.** `FlightRecorder` jest tylko w pamięci (`SyncRuntime::recorder()`); nic nie woła `serialize()`/`format_text()`. Prośba do właściciela `game_bridge`: zapis przy `Halted`/`STOPPED` oraz przy zamknięciu gry, do `%APPDATA%\Transport Fever 3\mf3\flight_<pid>_s<N>.mf3l` (+ `.txt`), bo dwie instancje dzielą katalog, a jeden proces może mieć kilka sesji (`N` = numer sesji, 1, 2, ...; nowy świat = nowa sesja, D-85). Zapis jest zrobiony (`SYNC_DESIGN.md` §11.7). Narzędzie dostaje ścieżki jawnie i nie szuka plików wzorcem: porównując dwie instancje, bierz pliki **tej samej sesji** (`flight_<pidA>_s1.mf3l` z `flight_<pidB>_s1.mf3l`; numery sesji obu stron zgadzają się, gdy obie wczytały świat tyle samo razy, w przeciwnym razie dopasuj po wpisach `flight record written ... session=<N>` w `bridge.log`). Do tego czasu narzędzie porównuje tylko logi (bez sum stanu).
 2. **Sumy lane z gry.** Na dziś `sim_tick` to liczba zamówionych kroków (`GameClock::sample`), taka sama u wszystkich z konstrukcji, więc same sumy nie wykryją rozbieżności stanu gry; wykryje je dryf, reseed i `exec_digest`. Prawdziwe sumy (finanse, encje, …) czekają na `IStateSampler` (`SYNC_DESIGN.md` §10 pkt 4).
 3. **Replay.** Nagranie vs odtworzenie = dwa zapisy MF3L tego samego zapisu gry, porównywane tym samym poleceniem (`a.mf3l b.mf3l`).

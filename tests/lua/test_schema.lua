@@ -1,8 +1,10 @@
 local schema = require("mf3_codec.schema")
 
--- command_layer_40444.md, kolumna "W grze": 9 typów; 52 (WorldBuildProposal) ma kind "native"
-local OBSERVED = { 10, 17, 24, 26, 27, 42, 45, 47 }
-local UNSUPPORTED = { 1, 5, 6, 7, 13, 21, 23, 33, 35, 52, 54, 56 }
+-- command_layer_40444.md, kolumna "W grze": 9 typów; 52 (WorldBuildProposal) obsługiwane przez proposal.lua
+local OBSERVED = { 10, 17, 24, 26, 27, 42, 45, 47, 52 }
+local UNSUPPORTED = { 1, 5, 6, 7, 13, 21, 23, 33, 35, 54, 56 }
+-- niekodowane z założenia: każdy peer wykonuje je lokalnie (C++ bramka: kGameSaveType = 13)
+local LOCAL_ONLY = { 13 }
 
 local function collect_refs(spec, out)
   if type(spec) == "string" then return end
@@ -29,7 +31,7 @@ return function(t)
     end
   end)
 
-  test("schemat: dokładnie 51 obsługiwanych, lista nieobsługiwanych zgodna z docs", function()
+  test("schemat: dokładnie 52 obsługiwanych, lista nieobsługiwanych zgodna z docs", function()
     local expected = {}
     for _, id in ipairs(UNSUPPORTED) do expected[id] = true end
     local supported = 0
@@ -42,10 +44,50 @@ return function(t)
         supported = supported + 1
       end
     end
-    eq(supported, 51)
+    eq(supported, 52)
   end)
 
-  test("schemat: klasyfikacja kind, zaobserwowane = 8 typów kodeka (+52 native)", function()
+  test("schemat: disposition rozdziela encode / local / debug / unsupported (13 = local)", function()
+    local local_only = {}
+    for _, id in ipairs(LOCAL_ONLY) do local_only[id] = true end
+    local seen = { encode = 0, ["local"] = 0, debug = 0, unsupported = 0 }
+    for _, c in ipairs(schema.commands) do
+      local d = schema.disposition(c.id)
+      seen[d] = (seen[d] or 0) + 1
+      eq(c.local_only == true, local_only[c.id] == true, c.name .. ": local_only")
+      if c.local_only then
+        t.truthy(c.unsupported ~= nil, c.name .. ": local_only wymaga unsupported (brak kodera)")
+        eq(d, "local")
+      elseif c.unsupported then
+        eq(d, "unsupported")
+      elseif c.debug then
+        eq(d, "debug")
+      else
+        eq(d, "encode")
+      end
+    end
+    eq(schema.disposition(13), "local")
+    eq(schema.disposition(52), "encode") -- budowa idzie siecią (proposal.lua)
+    eq(schema.disposition(10), "encode")
+    eq(schema.disposition(54), "unsupported")
+    eq(schema.disposition(56), "unsupported") -- debug bez kodera
+    eq(schema.disposition(999), nil)
+    eq(seen["local"], #LOCAL_ONLY)
+    eq(seen.unsupported, #UNSUPPORTED - #LOCAL_ONLY)
+    -- 52 obsługiwanych = encode + debug
+    eq(seen.encode + seen.debug, 52)
+  end)
+
+  test("schemat: local_only nie zmienia formatu (odcisk liczony bez tej flagi)", function()
+    local c = schema.by_id[13]
+    local a = schema.fingerprint()
+    c.local_only = nil
+    eq(schema.fingerprint(), a)
+    c.local_only = true
+    eq(schema.fingerprint(), a)
+  end)
+
+  test("schemat: klasyfikacja kind, zaobserwowane = 9 typów kodeka (z 52)", function()
     local seen = {}
     for _, c in ipairs(schema.commands) do
       t.truthy(({ observed = 1, plausible = 1, script = 1, debug = 1, native = 1 })[c.kind], c.name .. " kind=" .. tostring(c.kind))
@@ -141,6 +183,6 @@ return function(t)
   test("odcisk schematu: wartość przypięta (zmiana formatu wymaga świadomego bumpu)", function()
     -- Jeśli ten test padł po zmianie schema.lua: to zmiana formatu na drucie. Podbij
     -- CODEC_VERSION, zaktualizuj docs/CMD_CODEC.md i dopiero wtedy ten wektor.
-    eq(schema.fingerprint(), 1231621680)
+    eq(schema.fingerprint(), 1302974454)
   end)
 end

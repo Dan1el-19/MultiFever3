@@ -7,6 +7,7 @@
 #include <string>
 
 #include "mf3/bridge/bcrypt_sha256.hpp"
+#include "temp_token.hpp"
 
 using namespace mf3::bridge;
 using namespace mf3::core;
@@ -36,7 +37,8 @@ class TempFile {
  public:
   explicit TempFile(const std::string& content) {
     static unsigned counter = 0;
-    path_ = fs::temp_directory_path() / ("mf3_bcrypt_test_" + std::to_string(++counter) + ".bin");
+    path_ = fs::temp_directory_path() / ("mf3_bcrypt_test_" + mf3::test::process_token() + "_" +
+                                         std::to_string(++counter) + ".bin");
     std::ofstream(path_, std::ios::binary)
         .write(content.data(), static_cast<std::streamsize>(content.size()));
   }

@@ -32,7 +32,7 @@ Automatyczne scenariusze (start do zapisu bez klikania, PASS/FAIL, 2 instancje) 
 .\tools\mf3_dev.ps1 install -Mod .\docs\testing\mods\mf3_ostime   # sam mod
 ```
 
-`-Pr` i `-Run` wymagają `gh` (GitHub CLI) z `gh auth login`; `-Repo` zmienia repozytorium (domyślnie `Dan1el-19/MultiFever3`). Dla `-Pr` brany jest najnowszy run głowy PR, który ma jeszcze niewygasły artefakt (także gdy inny job CI padł). Każdy plik: kopia oryginału (jeśli istniał), kopiowanie, weryfikacja SHA-256. Ponowna instalacja tego samego pliku nic nie zmienia. Mod to folder z `mod.json` w korzeniu; trafia do `mods\<nazwa folderu>`, istniejący mod o tej nazwie jest zachowany w kopii.
+`-Pr` i `-Run` wymagają `gh` (GitHub CLI) z `gh auth login`; `-Repo` zmienia repozytorium (domyślnie `Dan1el-19/MultiFever3`). Dla `-Pr` brany jest najnowszy run głowy PR, który ma jeszcze niewygasły artefakt (także gdy inny job CI padł). Każdy plik: kopia oryginału (jeśli istniał), kopiowanie, weryfikacja SHA-256. Ponowna instalacja tego samego pliku nic nie zmienia. Mod to folder z `mod.json` w korzeniu; trafia do `mods\<nazwa folderu>`, istniejący mod o tej nazwie jest zachowany w kopii. Nazwa folderu nie musi mieć sufiksu `_1`: id moda w grze to `modId` z `mod.json` (np. folder `mf3_bridge` z `modId=mf3_bridge_1` ładuje się jako `mf3_bridge_1::`; wiki TF3, D-79). A mod may carry `mf3_include.json` (`{ "include": [ { "from": "../mf3_codec", "to": "content/mf3_codec" } ] }`): `install` then installs a working copy with the listed folders added (`from` relative to the mod folder, `to` relative to the mod root, no `..`), the manifest itself is not copied to the game and the repo folder stays untouched. `mod/mf3_bridge` uses this to get `mod/mf3_codec` on every `install -Mod .\mod\mf3_bridge` (also together with `-Pr`/`-Run`/`-From`); run it from a full repo checkout, otherwise the install stops with a message naming the missing folder. Sama instalacja moda go nie włącza: trzeba go włączyć w zapisie (MODS w grze).
 
 ### config
 
@@ -43,7 +43,7 @@ Automatyczne scenariusze (start do zapisu bez klikania, PASS/FAIL, 2 instancje) 
 .\tools\mf3_dev.ps1 config -Preset host -File C:\Users\Daniel\mf3_re\host.txt   # tylko plik, bez ruszania mf3\config.txt
 ```
 
-Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log_scripts=1`), `reseed` (`log_commands=1`, `log_scripts=1`, `reseed=1`), `loopback`, `host`, `join` (`sync=...`). `-Set` dopisuje lub nadpisuje klucze. Znane klucze: `log_commands`, `log_scripts`, `reseed`, `sync`, `sync_address`, `sync_port`, `sync_intercept`, `sync_steps_per_tick`, `sync_input_delay` (nieznany klucz: ostrzeżenie, mostek go zignoruje). Plik jest zapisywany bez BOM (BOM zepsułby pierwszy klucz), limit 4096 bajtów. Bez `-File` zmienia się `mf3\config.txt`, a oryginał jest zachowany do `restore`.
+Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log_scripts=1`), `reseed` (`log_commands=1`, `log_scripts=1`, `reseed=1`), `loopback`, `host`, `join` (`sync=...`). `-Set` dopisuje lub nadpisuje klucze. Znane klucze: `log_commands`, `log_scripts`, `reseed`, `sync`, `sync_address`, `sync_port`, `sync_intercept`, `sync_steps_per_tick`, `sync_input_delay`, `lua_bridge`, `resync_provider`, `resync_debug`, `probe_alloc`, `probe_gametime`, `sync_verify`, `sync_save`, `sync_mods` (nieznany klucz: ostrzeżenie, mostek go zignoruje). Plik jest zapisywany bez BOM (BOM zepsułby pierwszy klucz), limit 4096 bajtów. Bez `-File` zmienia się `mf3\config.txt`, a oryginał jest zachowany do `restore`.
 
 ### clean-logs, collect
 
@@ -52,7 +52,7 @@ Presety: `off` (pusty plik, wszystko wyłączone), `log` (`log_commands=1`, `log
 .\tools\mf3_dev.ps1 collect -OutDir C:\Users\Daniel\mf3_re\sync_stage_a -Label proba_B
 ```
 
-`clean-logs` usuwa `mf3\*.log`, `mf3\*.log.*` (rotacja `commands.log.1`) i `crash_dump\stdout.txt` (nie rusza `config.txt`). `collect` tworzy folder `<OutDir>\<rrrrMMdd-GGmmss>[-etykieta]` (domyślnie `mf3\dev\collected\`) z: `mf3\` (logi, `config.txt`, pliki `instance*.txt`), `stdout.txt`, `manifest.txt` (SHA-256 exe i DLL, źródło instalacji, PID-y działającej gry) oraz `pid-<PID>\<log>`: te same logi rozdzielone po `pid=` z każdej linii (linie bez `pid=` trafiają do poprzedniego pid). Przy dwóch instancjach `stdout.txt` jest jeden (wspólny `%APPDATA%`), nadpisuje go ostatnio wystartowana gra: dla dwóch instancji polegaj na logach mostka.
+`clean-logs` usuwa `mf3\*.log`, `mf3\*.log.*` (rotacja `commands_<pid>.log.1`; od D-52 `commands_<pid>.log` osobno dla każdego procesu, wcześniej jeden `commands.log`) i `crash_dump\stdout.txt` (nie rusza `config.txt`). `collect` tworzy folder `<OutDir>\<rrrrMMdd-GGmmss>[-etykieta]` (domyślnie `mf3\dev\collected\`) z: `mf3\` (logi, `config.txt`, pliki `instance*.txt`), `stdout.txt`, `manifest.txt` (SHA-256 exe i DLL, źródło instalacji, PID-y działającej gry) oraz `pid-<PID>\<log>`: te same logi rozdzielone po `pid=` z każdej linii (linie bez `pid=` trafiają do poprzedniego pid). Przy dwóch instancjach `stdout.txt` jest jeden (wspólny `%APPDATA%`), nadpisuje go ostatnio wystartowana gra: dla dwóch instancji polegaj na logach mostka.
 
 ### restore
 

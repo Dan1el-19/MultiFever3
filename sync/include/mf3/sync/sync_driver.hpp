@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "mf3/net/session.hpp"
+#include "mf3/sync/autosave.hpp"
 #include "mf3/sync/command_gate.hpp"
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/peer_ports.hpp"
@@ -32,11 +33,14 @@ struct SyncConfig {
   TickMapConfig tick_map;
   // Upper bound of ticks started in one pump (a client catching up must not starve the game).
   std::uint32_t max_ticks_per_pump = 16;
+  // Drops identical repeated speed requests (with local_token == 0) inside this window (0 = off).
+  TimeMs speed_dedupe_ms = 0;
 };
 
 enum class SyncState : std::uint8_t {
   Lobby,  // before begin(): commands are refused, no ticks
   Running,
+  Resyncing,  // resync in progress; poll() keeps running, no ticks until observe(*ResyncCompleted)
   Halted,
 };
 
@@ -72,7 +76,19 @@ struct Halted {
   std::uint16_t lane = 0;    // first diverging lane, 0 if unknown
 };
 
-using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted>;
+struct ResyncStarted {
+  friend bool operator==(const ResyncStarted&, const ResyncStarted&) = default;
+};
+
+struct ResyncCompleted {
+  mf3::core::WorldNonce new_world_session_nonce = 0;
+  mf3::core::Tick new_start_tick = 0;
+
+  friend bool operator==(const ResyncCompleted&, const ResyncCompleted&) = default;
+};
+
+using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted, ResyncStarted,
+                               ResyncCompleted, AutosaveEvent>;
 
 class SyncDriver {
  public:
@@ -81,6 +97,10 @@ class SyncDriver {
              IGameControl& game, IStateSampler& sampler, FlightRecorder* recorder = nullptr,
              SyncConfig config = {});
 
+  // Turns on the synchronised autosave (docs/AUTOSAVE_DESIGN.md P1). Not owned; before begin().
+  // Without it a SaveNow in a bundle is validated and ignored, and an OutboundSave is rejected.
+  void set_autosave(AutosaveController* autosave) noexcept { autosave_ = autosave; }
+
   // Lobby -> Running: the gate starts intercepting, the game is frozen, a host
   // starts emitting ticks. Call once the shared save is loaded.
   void begin();
@@ -88,9 +108,11 @@ class SyncDriver {
   void pump(TimeMs now);
 
   // Net events that the owner of the session object took with take_events():
-  // acks (rejections reach the UI) and desync notices (the lane for the dump).
-  // Loop order: pump(), session take_events() -> observe(), then take_events() here;
-  // the Halted event is built by that last call so that it can name the lane.
+  // acks (rejections reach the UI), desync notices (the lane for the dump), and
+  // resync completion (resumes Running only after the caller applied new_world_session_nonce).
+  // Loop order: pump(), session take_events() -> apply nonce on ResyncCompleted -> observe(),
+  // then take_events() here; the Halted event is built by that last call so that it can name
+  // the lane.
   void observe(const mf3::net::ClientEvent& event);
   void observe(const mf3::net::HostEvent& event);
 
@@ -108,15 +130,24 @@ class SyncDriver {
     bool is_speed = false;
   };
 
-  void send_outbound();
-  void send_one(Outbound& item);
+  void send_outbound(TimeMs now);
+  void send_one(Outbound& item, TimeMs now);
+  void send_save(const OutboundSave& save, TimeMs now);
+  [[nodiscard]] mf3::core::Result<void> handle_save_now(const mf3::core::BundleCmd& cmd,
+                                                        const ExecContext& ctx);
+  void run_steps(std::uint64_t steps);
+  void cancel_autosave();
   void track(std::uint64_t seq, std::uint64_t token, bool is_speed);
   void reject_local(std::uint64_t token, mf3::core::Errc error);
+  void reject_all_pending(mf3::core::Errc error);
   void start_tick(const mf3::core::TickBundle& bundle);
   void finish_tick();
   void execute_bundle(const mf3::core::TickBundle& bundle);
+  void enter_resync();
+  void finish_resync_epoch(mf3::core::WorldNonce new_nonce, mf3::core::Tick new_start_tick);
   void halt(HaltReason reason);
   [[nodiscard]] bool check_halted();
+  [[nodiscard]] bool check_resyncing();
 
   std::unique_ptr<IPeerPort> port_;
   CommandGate& gate_;
@@ -126,11 +157,16 @@ class SyncDriver {
   FlightRecorder* recorder_;
   SyncConfig cfg_;
 
+  AutosaveController* autosave_ = nullptr;
+  bool saving_hold_ = false;  // tick current_tick_ waits for the autosave before it steps
+  std::uint64_t held_steps_ = 0;
+
   SyncState state_ = SyncState::Lobby;
   bool stepping_ = false;
   mf3::core::Tick current_tick_ = 0;
   std::optional<mf3::core::Tick> last_completed_;
   std::optional<std::pair<bool, std::uint8_t>> shown_state_;
+  std::optional<std::pair<SimTarget, TimeMs>> last_speed_req_;
   std::uint64_t exec_digest_ = 14695981039346656037ULL;
   std::optional<DesyncNote> notice_;
   std::optional<Halted> halt_;

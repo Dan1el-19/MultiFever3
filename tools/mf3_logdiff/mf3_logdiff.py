@@ -42,6 +42,8 @@ FNV_OFFSET = 14695981039346656037
 FNV_PRIME = 1099511628211
 MASK64 = 0xFFFFFFFFFFFFFFFF
 
+GUI_REF = "gs_guiUpdate"  # ref zdarzenia reseed z callbacku GUI (poza zakresem determinizmu)
+
 EXIT_OK, EXIT_DESYNC, EXIT_ERROR, EXIT_INCONCLUSIVE = 0, 1, 2, 3
 
 
@@ -340,6 +342,9 @@ def parse_log_text(text: str) -> dict[int, LogInfo]:
                 info.desyncs.append((int(halted[1]), halted[2]))
         elif msg.startswith("sync: command rejected"):
             info.counters["rejected"] += 1
+            why = re.search(r"\b(?:host_reason|error)=([^,]+?)\s*(?:,|$)", msg)
+            key = "rejected:" + (why[1] if why else "?")
+            info.counters[key] = info.counters.get(key, 0) + 1
             info.events.append((ts, "rejected", msg))
         elif msg.startswith("sync: command suppressed"):
             info.counters["suppressed"] += 1
@@ -649,6 +654,7 @@ class LogComparison:
     reseed_b: int = 0
     reseed_first_diff: tuple[int, Any, Any] | None = None  # (indeks, A, B)
     reseed_nonce_diff: bool = False
+    reseed_gui_skipped: tuple[int, int] = (0, 0)  # (A, B) zdarzeń gs_guiUpdate pominiętych
     type_count_diffs: list[tuple[tuple[str, int], int | None, int | None]] = field(default_factory=list)
     last_tick_a: int | None = None
     last_tick_b: int | None = None
@@ -682,8 +688,14 @@ def compare_logs(a: LogInfo, b: LogInfo) -> LogComparison:
         res.sample_delta_max = max(abs((sa[n][3] - base_a) - (sb[n][3] - base_b)) for n in common)
         res.sample_aligned = len(common)
 
-    res.reseed_a, res.reseed_b = len(a.reseed_events), len(b.reseed_events)
-    for i, (ea, eb) in enumerate(zip(a.reseed_events, b.reseed_events)):
+    # Callbacki GUI (gs_guiUpdate) czytają licznik w dowolnej fazie względem kroków symulacji,
+    # więc ±1 między instancjami to wyścig, nie rozjazd (docs/re_notes/mpfever_blockers_40444.md §4;
+    # losowania GUI nie wpływają na symulację). Wyłączone z porównania sekwencji.
+    ev_a = [e for e in a.reseed_events if GUI_REF not in e[2]]
+    ev_b = [e for e in b.reseed_events if GUI_REF not in e[2]]
+    res.reseed_gui_skipped = (len(a.reseed_events) - len(ev_a), len(b.reseed_events) - len(ev_b))
+    res.reseed_a, res.reseed_b = len(ev_a), len(ev_b)
+    for i, (ea, eb) in enumerate(zip(ev_a, ev_b)):
         if ea != eb:
             res.reseed_first_diff = (i, ea, eb)
             break
@@ -931,9 +943,14 @@ def render_text(
             gate = " ".join(f"{k}={last[k]}" for k in ("intercepted", "dropped", "passed_sim", "other_thread", "taken", "released", "pending", "remote_refused") if last.get(k) is not None)
             w(f"   odrzucone/problemy: rejected={lg.counters['rejected']} suppressed={lg.counters['suppressed']} exec_failed={lg.counters['exec_failed']}"
               + (f"; bramka: {gate}" if gate else ""))
+            reasons = {k[9:]: v for k, v in lg.counters.items() if k.startswith("rejected:")}
+            if reasons:
+                w("   powody odrzucenia: " + " ".join(f"{k}={v}" for k, v in sorted(reasons.items())))
         if logs is not None:
             if logs.reseed_first_diff is None and logs.reseed_a and logs.reseed_b:
                 w(f"reseed A vs B: sekwencje zgodne ({min(logs.reseed_a, logs.reseed_b)} zdarzeń)")
+            if any(logs.reseed_gui_skipped):
+                w(f"reseed: pominięto zdarzenia gs_guiUpdate (A={logs.reseed_gui_skipped[0]}, B={logs.reseed_gui_skipped[1]})")
             elif logs.reseed_first_diff is not None:
                 idx, ea, eb = logs.reseed_first_diff
                 w(f"reseed A vs B: różnica w zdarzeniu #{idx + 1}: A counter={ea[0]} seed={ea[1]}; B counter={eb[0]} seed={eb[1]}")
