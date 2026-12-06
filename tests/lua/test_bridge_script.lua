@@ -291,6 +291,21 @@ return function(t)
     eq(count(env.logged, "MF3BRIDGE cb guiUpdate args argc=3"), 1)
   end)
 
+  test("bridge script: cb args inspection handles metatable with throwing __index or __tostring without inspect_err", function()
+    local mod, env = load_script()
+    local bad_mt = setmetatable({}, {
+      __index = function() error("strict metatable rejects missing key") end,
+      __tostring = function() error("strict tostring fails") end,
+    })
+    local weird_state = setmetatable({
+      subscribeToEvent = function() end,
+      hasEventSubscriptions = function() return false end,
+    }, bad_mt)
+    mod.update({}, weird_state, 0.1)
+    eq(count(env.logged, "inspect_err"), 0)
+    eq(count(env.logged, "MF3BRIDGE cb update args argc=3"), 1)
+  end)
+
   test("bridge script: guiHandleEvent works with strict TF3 7-arg GameScriptStateReadOnly and GameScriptTableHelper", function()
     local mod, env = load_script()
     local state = make_tf3_state()

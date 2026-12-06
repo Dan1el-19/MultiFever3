@@ -104,33 +104,46 @@ local function member_type_safe(v, field)
 end
 
 -- Inspects a callback argument once without mutating native containers (never pairs userdata or
--- indexes arbitrary keys on unknown userdata; probes state/guiState method names only for arg 2/3).
+-- indexes arbitrary keys on unknown userdata; probes state/guiState method names only for arg 2/3;
+-- uses rawget/pcall on metatables because LuaBridge class metatables may reject raw metamethod keys).
+local function inspect_mt_parts(parts, v)
+  local ok_mt, mt = pcall(getmetatable, v)
+  if not ok_mt then
+    parts[#parts + 1] = "mt=get_err"
+    return
+  end
+  if mt == nil then
+    return
+  end
+  if type(mt) == "table" then
+    parts[#parts + 1] = "mt{" .. (sorted_keys_safe(mt, 12) or "") .. "}"
+    local ok_idx, idx = pcall(rawget, mt, "__index")
+    if ok_idx and type(idx) == "table" then
+      parts[#parts + 1] = "idx{" .. (sorted_keys_safe(idx, MAX_INSPECT_KEYS) or "") .. "}"
+    elseif ok_idx and idx ~= nil then
+      parts[#parts + 1] = "idx=" .. type(idx)
+    end
+    local ok_mem, mem = pcall(rawget, mt, "__members")
+    if ok_mem and type(mem) == "table" then
+      parts[#parts + 1] = "members{" .. (sorted_keys_safe(mem, MAX_INSPECT_KEYS) or "") .. "}"
+    elseif ok_mem and mem ~= nil then
+      parts[#parts + 1] = "members=" .. type(mem)
+    end
+  else
+    local ok_s, s = pcall(tostring, mt)
+    parts[#parts + 1] = "mt=" .. type(mt) .. (ok_s and (":" .. tostring(s)) or "")
+  end
+end
+
 local function inspect_arg(v, index)
   local tv = type(v)
   if tv == "table" then
     local parts = { "table{" .. (sorted_keys_safe(v, MAX_INSPECT_KEYS) or "") .. "}" }
-    local ok_mt, mt = pcall(getmetatable, v)
-    if ok_mt and type(mt) == "table" then
-      parts[#parts + 1] = "mt{" .. (sorted_keys_safe(mt, 12) or "") .. "}"
-      if type(mt.__index) == "table" then
-        parts[#parts + 1] = "idx{" .. (sorted_keys_safe(mt.__index, MAX_INSPECT_KEYS) or "") .. "}"
-      end
-    end
+    inspect_mt_parts(parts, v)
     return table.concat(parts, " ")
   elseif tv == "userdata" then
     local parts = { "userdata" }
-    local ok_mt, mt = pcall(getmetatable, v)
-    if ok_mt and type(mt) == "table" then
-      parts[#parts + 1] = "mt{" .. (sorted_keys_safe(mt, 12) or "") .. "}"
-      if type(mt.__index) == "table" then
-        parts[#parts + 1] = "idx{" .. (sorted_keys_safe(mt.__index, MAX_INSPECT_KEYS) or "") .. "}"
-      end
-      if type(mt.__members) == "table" then
-        parts[#parts + 1] = "members{" .. (sorted_keys_safe(mt.__members, MAX_INSPECT_KEYS) or "") .. "}"
-      end
-    elseif ok_mt and mt ~= nil then
-      parts[#parts + 1] = "mt=" .. type(mt) .. ":" .. tostring(mt)
-    end
+    inspect_mt_parts(parts, v)
     if index == 2 or index == 3 then
       parts[#parts + 1] = string.format("has=%s,sub=%s,all=%s,get=%s,set=%s",
         member_type_safe(v, "hasEventSubscriptions"),
