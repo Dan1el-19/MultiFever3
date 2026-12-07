@@ -242,6 +242,7 @@ function M.new(deps)
     stats = {
       staged_prepare = 0,
       staged_create = 0,
+      applied = 0,
       cleared_apply = 0,
       skipped_replay = 0,
       skipped_critical = 0,
@@ -291,7 +292,11 @@ function M.new(deps)
       log_fn("MF3BRIDGE build capture encode error (" .. source_tag .. "): " .. why)
       return false, why, "encode"
     end
-    local ok_st, st_ok, st_err = pcall(native.stage_cmd, CMD_WORLD_BUILD_PROPOSAL, bytes)
+    local stage_fn = native.stage_cmd
+    if source_tag == "create" and type(native.stage_preview) == "function" then
+      stage_fn = native.stage_preview
+    end
+    local ok_st, st_ok, st_err = pcall(stage_fn, CMD_WORLD_BUILD_PROPOSAL, bytes)
     if not ok_st or not st_ok then
       if ok_st and st_err == "bridge_absent" then
         return false, "bridge_absent"
@@ -438,6 +443,11 @@ function M.new(deps)
       end
       if clear_pending_stage() then
         self.stats.cleared_apply = self.stats.cleared_apply + 1
+      end
+      self.stats.applied = self.stats.applied + 1
+      if self.stats.applied <= 50 then
+        pcall(diag_fn, "MF3BRIDGE build apply id=" .. tool_id ..
+          " n=" .. tostring(self.stats.applied))
       end
       return true, "applied"
     end

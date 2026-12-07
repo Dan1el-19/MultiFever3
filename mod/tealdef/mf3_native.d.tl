@@ -27,6 +27,10 @@ local record mf3_native
   -- Stages a canonical mf3_codec ApiCmd payload for the current thread's next CommandList::Add.
   stage_cmd: function(type_id: integer, payload: string): boolean, string
 
+  -- Buffers a hover/drag build preview payload for the current thread without incrementing `staged`
+  -- until CommandList::Add actually consumes it (for tools without builder.proposalPrepareForApply).
+  stage_preview: function(type_id: integer, payload: string): boolean, string
+
   -- Clears any staged ApiCmd payload for the current thread.
   clear_stage: function(): boolean, string
 

@@ -168,6 +168,33 @@ core::Result<void> LuaBridge::stage_cmd(std::uint32_t thread_id, std::uint16_t t
   return {};
 }
 
+core::Result<void> LuaBridge::stage_preview(std::uint32_t thread_id, std::uint16_t type_id,
+                                            core::Bytes payload) {
+  const auto header = core::parse_api_cmd_header(payload);
+  if (!header) {
+    return core::fail(header.error());
+  }
+  if (header->type_id != type_id) {
+    return core::fail(core::Errc::BadValue);
+  }
+  const std::uint64_t now = now_ms();
+  const std::lock_guard lock(mutex_);
+  if (cfg_.stage_match == StageMatch::Latest) {
+    purge_expired_stages_locked(now, thread_id);
+  }
+  if (!previews_.contains(thread_id) && previews_.size() >= cfg_.max_staged_threads) {
+    return core::fail(core::Errc::TooLarge);
+  }
+  const std::uint64_t fp = fingerprint_of(payload);
+  previews_[thread_id] = StagedCommand{.type_id = type_id,
+                                       .payload = std::move(payload),
+                                       .seq = ++stage_seq_,
+                                       .staged_at_ms = now,
+                                       .fingerprint = fp};
+  ++preview_count_;
+  return {};
+}
+
 void LuaBridge::purge_expired_stages_locked(std::uint64_t now, std::uint32_t keep_thread) {
   for (auto it = staged_.begin(); it != staged_.end();) {
     const StagedCommand& e = it->second;
@@ -175,6 +202,15 @@ void LuaBridge::purge_expired_stages_locked(std::uint64_t now, std::uint32_t kee
         (now - e.staged_at_ms) > cfg_.stage_ttl_ms) {
       it = staged_.erase(it);
       ++stage_expired_;
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = previews_.begin(); it != previews_.end();) {
+    const StagedCommand& e = it->second;
+    if (it->first != keep_thread && now >= e.staged_at_ms &&
+        (now - e.staged_at_ms) > cfg_.stage_ttl_ms) {
+      it = previews_.erase(it);
     } else {
       ++it;
     }
@@ -190,6 +226,10 @@ std::optional<core::Bytes> LuaBridge::take_staged_cmd(std::uint32_t thread_id,
     StagedCommand entry = std::move(it->second);
     staged_.erase(it);
     if (entry.type_id == expected_type_id) {
+      if (const auto pit = previews_.find(thread_id);
+          pit != previews_.end() && pit->second.type_id == expected_type_id) {
+        previews_.erase(pit);
+      }
       ++stage_consumed_;
       last_taken_thread_ = thread_id;
       last_taken_from_thread_ = thread_id;
@@ -197,6 +237,20 @@ std::optional<core::Bytes> LuaBridge::take_staged_cmd(std::uint32_t thread_id,
       return std::move(entry.payload);
     }
     ++stage_mismatches_;
+  }
+  if (const auto pit = previews_.find(thread_id); pit != previews_.end()) {
+    StagedCommand entry = std::move(pit->second);
+    previews_.erase(pit);
+    if (entry.type_id == expected_type_id) {
+      ++staged_count_;
+      ++stage_consumed_;
+      last_staged_thread_ = thread_id;
+      last_staged_fingerprint_ = entry.fingerprint;
+      last_taken_thread_ = thread_id;
+      last_taken_from_thread_ = thread_id;
+      last_taken_fingerprint_ = entry.fingerprint;
+      return std::move(entry.payload);
+    }
   }
   if (cfg_.stage_match == StageMatch::Latest) {
     purge_expired_stages_locked(now, thread_id);
@@ -220,8 +274,41 @@ std::optional<core::Bytes> LuaBridge::take_staged_cmd(std::uint32_t thread_id,
                   ? staged_.erase(old)
                   : std::next(old);
       }
+      for (auto old = previews_.begin(); old != previews_.end();) {
+        old = (old->second.type_id == expected_type_id && old->second.seq <= entry.seq)
+                  ? previews_.erase(old)
+                  : std::next(old);
+      }
       ++stage_consumed_;
       ++stage_cross_thread_;
+      last_taken_thread_ = thread_id;
+      last_taken_from_thread_ = from;
+      last_taken_fingerprint_ = entry.fingerprint;
+      return std::move(entry.payload);
+    }
+    auto pbest = previews_.end();
+    for (auto cand = previews_.begin(); cand != previews_.end(); ++cand) {
+      if (cand->second.type_id != expected_type_id) {
+        continue;
+      }
+      if (pbest == previews_.end() || cand->second.seq > pbest->second.seq) {
+        pbest = cand;
+      }
+    }
+    if (pbest != previews_.end()) {
+      const std::uint32_t from = pbest->first;
+      StagedCommand entry = std::move(pbest->second);
+      previews_.erase(pbest);
+      for (auto old = previews_.begin(); old != previews_.end();) {
+        old = (old->second.type_id == expected_type_id && old->second.seq < entry.seq)
+                  ? previews_.erase(old)
+                  : std::next(old);
+      }
+      ++staged_count_;
+      ++stage_consumed_;
+      ++stage_cross_thread_;
+      last_staged_thread_ = from;
+      last_staged_fingerprint_ = entry.fingerprint;
       last_taken_thread_ = thread_id;
       last_taken_from_thread_ = from;
       last_taken_fingerprint_ = entry.fingerprint;
@@ -236,6 +323,7 @@ std::optional<core::Bytes> LuaBridge::take_staged_cmd(std::uint32_t thread_id,
 void LuaBridge::clear_stage(std::uint32_t thread_id) {
   const std::lock_guard lock(mutex_);
   staged_.erase(thread_id);
+  previews_.erase(thread_id);
 }
 
 core::Result<std::uint64_t> LuaBridge::enqueue_replay(mf3::sync::ReplayJob job) {
@@ -451,6 +539,28 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     return "OK";
   }
 
+  // cmd.stage_preview:<type_id>:<hex_payload>
+  if (body.starts_with("cmd.stage_preview:")) {
+    const std::string_view rest = body.substr(18U);
+    const std::size_t sep = rest.find(':');
+    if (sep == std::string_view::npos) {
+      return "ERR:bad_stage";
+    }
+    const auto type_id = parse_uint<std::uint16_t>(rest.substr(0, sep));
+    if (!type_id || *type_id > core::kMaxApiCmdTypeId) {
+      return "ERR:bad_type";
+    }
+    auto bytes = core::hex_decode(rest.substr(sep + 1U), core::kMaxCmdData);
+    if (!bytes) {
+      return "ERR:hex:" + std::string(core::to_string(bytes.error()));
+    }
+    const auto res = stage_preview(thread_id, *type_id, std::move(*bytes));
+    if (!res) {
+      return "ERR:stage:" + std::string(core::to_string(res.error()));
+    }
+    return "OK";
+  }
+
   // cmd.clear
   if (body == "cmd.clear") {
     clear_stage(thread_id);
@@ -545,6 +655,7 @@ LuaBridgeStats LuaBridge::stats() const {
   const std::lock_guard lock(mutex_);
   return LuaBridgeStats{
       .staged = staged_count_,
+      .stage_previews = preview_count_,
       .stage_consumed = stage_consumed_,
       .stage_mismatches = stage_mismatches_,
       .stage_cross_thread = stage_cross_thread_,

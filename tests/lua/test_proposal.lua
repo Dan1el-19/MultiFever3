@@ -172,13 +172,16 @@ return function(t)
     eq(args.n, 4)
     local sp = args[1]
     -- Sprawdzenie copy-on-read w mock_api: streetProposal i comp zostały zapisane z powrotem.
+    -- Unified disjoint negative renumbering: edge -3 -> -1, nodes -1/-2 -> -2/-3.
     eq(sp.streetProposal.nodesToAdd[1].comp.position.x, 10.5)
-    eq(sp.streetProposal.edgesToAdd[1].comp.node0, -1)
+    eq(sp.streetProposal.nodesToAdd[1].entity, -2)
+    eq(sp.streetProposal.nodesToAdd[2].entity, -3)
+    eq(sp.streetProposal.edgesToAdd[1].comp.node0, -2)
+    eq(sp.streetProposal.edgesToAdd[1].comp.node1, -3)
     eq(sp.streetProposal.edgesToAdd[1].comp.roadTemplate, "::/infrastructure/street/country/country_new_small.street_template")
     eq(sp.streetProposal.edgesToAdd[1].comp.roadDevelopmentLocked, true)
     eq(sp.streetProposal.edgesToAdd[1].playerOwned.player, 7)
     eq(sp.streetProposal.edgeObjectsToAdd[1].model, "railroad/signal.mdl")
-    -- Independent negative renumbering: node1=-1, node2=-2, segment=-3 -> edgeEntity=-1.
     eq(sp.streetProposal.edgesToAdd[1].entity, -1)
     eq(sp.streetProposal.edgeObjectsToAdd[1].edgeEntity, -1)
     eq(#sp.streetProposal.edgesToAdd[1].comp.laneConfigs, 1)
@@ -189,8 +192,9 @@ return function(t)
     eq(sp.constructionsToAdd[2].params.seed, 77 * 1000 + 2)
     eq(sp.constructionsToAdd[2].name, "bakery")
     eq(args[2].player, 7)
-    eq(args[3], false)
-    eq(args[4], true)
+    -- Combined constructionsToAdd + streetProposal sets ignoreErrors=true, playerInitiated=false.
+    eq(args[3], true)
+    eq(args[4], false)
 
     local ok, rerr = codec.replay(api, bytes, { tick = 77 })
     t.truthy(ok, rerr)
@@ -1131,5 +1135,247 @@ return function(t)
     eq(reason, "in_replay_scope")
     eq(cleared, 0)
     eq(cap.stats.skipped_replay, 1)
+  end)
+
+  test("proposal: 5-node 4-edge road keeps disjoint negative IDs (no CreateShapes pr.second collision)", function()
+    local api = mock.new({ strict_tf3_proposals = true, strict_tf3_userdata = true })
+    -- Reproduces the exact B3 failure shape from 36b154e: 5 added nodes, 4 added segments,
+    -- 5 nodeConfigsToAdd, native shared negative IDs (-1..-9).
+    local nodes, segs, ncs = {}, {}, {}
+    for i = 1, 5 do
+      nodes[i] = { entity = -i, comp = { position = { x = (i - 1) * 20, y = 0, z = 0 } } }
+      local lcs = {}
+      if i > 1 and i < 5 then
+        lcs[1] = { segment0 = -(5 + i - 1), lane0 = 0, segment1 = -(5 + i), lane1 = 0, withRoad = true, withTram = false }
+      end
+      ncs[i] = {
+        entity = -i,
+        comp = {
+          laneConnections = lcs,
+          crosswalks = {},
+          trafficLightPreference = api.type.enum.TrafficLightPreference.AUTO,
+          doubleSlipSwitch = false,
+          userModifiedLaneConnections = false,
+          userModifiedTrafficLightStates = false,
+        },
+      }
+    end
+    for i = 1, 4 do
+      segs[i] = {
+        entity = -(5 + i),
+        type = 0,
+        comp = {
+          node0 = -i,
+          node1 = -(i + 1),
+          tangent0 = { x = 20, y = 0, z = 0 },
+          tangent1 = { x = 20, y = 0, z = 0 },
+          type = 0,
+          typeIndex = -1,
+          roadType = api.type.enum.RoadType.STREET,
+          roadTemplate = "standard/town_small_new.lua",
+          objects = {},
+        },
+      }
+    end
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = {},
+        proposal = {
+          addedNodes = nodes,
+          addedSegments = segs,
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = ncs, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local ok, err = codec.replay(api, bytes, { tick = 635 })
+    t.truthy(ok, err)
+    local ssp = api.made[1].args[1].streetProposal
+    eq(#ssp.edgesToAdd, 4)
+    eq(#ssp.nodesToAdd, 5)
+    eq(#ssp.nodeConfigsToAdd, 5)
+    -- Edges take -1..-4; nodes take -5..-9 (strictly disjoint in CreateShapes boundingVolumes).
+    local seen = {}
+    for i = 1, 4 do
+      eq(ssp.edgesToAdd[i].entity, -i)
+      eq(ssp.edgesToAdd[i].comp.node0, -(4 + i))
+      eq(ssp.edgesToAdd[i].comp.node1, -(4 + i + 1))
+      seen[ssp.edgesToAdd[i].entity] = "edge"
+    end
+    for i = 1, 5 do
+      eq(ssp.nodesToAdd[i].entity, -(4 + i))
+      t.truthy(seen[ssp.nodesToAdd[i].entity] == nil, "node/edge entity collision")
+      eq(ssp.nodeConfigsToAdd[i].entity, -(4 + i))
+    end
+    eq(ssp.nodeConfigsToAdd[2].comp.laneConnections[1].segment0, -1)
+    eq(ssp.nodeConfigsToAdd[2].comp.laneConnections[1].segment1, -2)
+  end)
+
+  test("proposal: standalone station omits generated streetProposal; snapped station drops construction segments", function()
+    local api = mock.new({ strict_tf3_proposals = true })
+    -- Standalone small station: constructionsToAdd + purely negative generated segments.
+    local standalone_bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {
+          { fileName = "station/road/street_station.con", params = { seed = 1 }, transf = {
+              1,0,0,0, 0,1,0,0, 0,0,1,0, 50,60,0,1 }, playerEntity = 16693, name = "Small Bus" },
+        },
+        toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 50, y = 60, z = 0 } } },
+            { entity = -2, comp = { position = { x = 60, y = 60, z = 0 } } },
+          },
+          addedSegments = {
+            {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "::/infrastructure/constructions/station_road.street_template",
+                objects = {},
+              },
+            },
+          },
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local ok1, err1 = codec.replay(api, standalone_bytes, { tick = 10 })
+    t.truthy(ok1, err1)
+    local sp1 = api.made[1].args[1]
+    eq(#sp1.constructionsToAdd, 1)
+    eq(sp1.streetProposal == nil and 0 or #(sp1.streetProposal.nodesToAdd or {}), 0)
+    eq(sp1.streetProposal == nil and 0 or #(sp1.streetProposal.edgesToAdd or {}), 0)
+    eq(api.made[1].args[3], false)
+    eq(api.made[1].args[4], true)
+
+    -- Snapped station: one internal construction segment + one connector segment to existing node 42.
+    local snapped_bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {
+          { fileName = "station/road/street_station.con", params = { seed = 2 }, transf = {
+              1,0,0,0, 0,1,0,0, 0,0,1,0, 50,60,0,1 }, playerEntity = 16693, name = "Snapped Bus" },
+        },
+        toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 50, y = 60, z = 0 } } },
+            { entity = -2, comp = { position = { x = 60, y = 60, z = 0 } } },
+          },
+          addedSegments = {
+            {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "::/infrastructure/constructions/station_road.street_template",
+                objects = {},
+              },
+            },
+            {
+              entity = -4, type = 0,
+              comp = {
+                node0 = -2, node1 = 42,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "standard/town_small_new.lua",
+                objects = {},
+              },
+            },
+          },
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local ok2, err2 = codec.replay(api, snapped_bytes, { tick = 11 })
+    t.truthy(ok2, err2)
+    local sp2 = api.made[2].args[1]
+    eq(#sp2.constructionsToAdd, 1)
+    eq(#sp2.streetProposal.edgesToAdd, 1)
+    eq(sp2.streetProposal.edgesToAdd[1].entity, -1)
+    eq(sp2.streetProposal.edgesToAdd[1].comp.node0, -2)
+    eq(sp2.streetProposal.edgesToAdd[1].comp.node1, 42)
+    eq(#sp2.streetProposal.nodesToAdd, 1)
+    eq(sp2.streetProposal.nodesToAdd[1].entity, -2)
+    eq(api.made[2].args[3], true)
+    eq(api.made[2].args[4], false)
+  end)
+
+  test("mf3_build_capture: proposalCreate routes to stage_preview while proposalPrepareForApply uses stage_cmd", function()
+    local previews, staged, cleared, diags = 0, 0, 0, {}
+    local cap = capture.new({
+      codec = codec,
+      native = {
+        stage_preview = function(tid, bytes)
+          eq(tid, 52)
+          t.truthy(type(bytes) == "string" and #bytes > 4)
+          previews = previews + 1
+          return true
+        end,
+        stage_cmd = function(tid, bytes)
+          eq(tid, 52)
+          t.truthy(type(bytes) == "string" and #bytes > 4)
+          staged = staged + 1
+          return true
+        end,
+        clear_stage = function() cleared = cleared + 1; return true end,
+      },
+      clock = function() return 1.0 end,
+      diag = function(line) diags[#diags + 1] = line end,
+      log = function() end,
+    })
+    local road_prop = {
+      proposal = {
+        addedNodes = {
+          { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+          { entity = -2, comp = { position = { x = 10, y = 0, z = 0 } } },
+        },
+        addedSegments = {
+          {
+            entity = -3, type = 0,
+            comp = {
+              node0 = -1, node1 = -2,
+              tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+              type = 0, typeIndex = -1, roadType = 1,
+              roadTemplate = "standard/town_small_new.lua",
+              objects = {},
+            },
+          },
+        },
+      },
+    }
+    -- 10 hover/drag previews do not call stage_cmd (committed count stays 0).
+    for _ = 1, 10 do
+      local ok = cap.handle_event("streetBuilder", "builder.proposalCreate", { road_prop, {} })
+      eq(ok, true)
+    end
+    eq(previews, 10)
+    eq(staged, 0)
+    local ok_a, why_a = cap.handle_event("streetBuilder", "builder.proposalApply", { road_prop, {}, {} })
+    eq(ok_a, true)
+    eq(why_a, "applied")
+    eq(cleared, 1)
+    eq(cap.stats.applied, 1)
+    local saw_apply_diag = false
+    for _, line in ipairs(diags) do
+      if line:find("MF3BRIDGE build apply id=streetBuilder n=1", 1, true) then saw_apply_diag = true end
+    end
+    t.truthy(saw_apply_diag, "expected build apply diag line for latency measurement")
+
+    -- Construction tool with Prepare commits once via stage_cmd.
+    local ok_p = cap.handle_event("constructionBuilder", "builder.proposalPrepareForApply", { road_prop, {} })
+    eq(ok_p, true)
+    eq(staged, 1)
   end)
 end

@@ -311,23 +311,63 @@ function M.new(opts)
           if ssp ~= nil then
             local nodes = ssp.nodesToAdd or {}
             local edges = ssp.edgesToAdd or {}
+            local bv_entities = {}
+            local node_entities = {}
+            local edge_entities = {}
+            -- [BIN] TF3 40444 street_util::CreateShapes (FUN_14265f4a0, construction_util_street.cpp:1496 & 1502):
+            -- nodeShapes and edgeShapes both emplace into the same boundingVolumes unordered_map
+            -- keyed by ecs::Entity and assert pr.second. Node and edge IDs must be mutually disjoint.
             for i = 1, #nodes do
-              if type(nodes[i].entity) ~= "number" or (nodes[i].entity < 0 and nodes[i].entity ~= -i) then
-                error("strict TF3 proposal: nodesToAdd entity not renumbered: " .. tostring(nodes[i].entity), 2)
+              local ne = nodes[i].entity
+              if type(ne) ~= "number" then
+                error("strict TF3 proposal: nodesToAdd entity not integer: " .. tostring(ne), 2)
               end
+              if bv_entities[ne] then
+                error("strict TF3 proposal: street_util::CreateShapes: Assertion 'pr.second' failed (duplicate node " .. tostring(ne) .. ")", 2)
+              end
+              bv_entities[ne] = "node"
+              node_entities[ne] = true
             end
             for i = 1, #edges do
               local se = edges[i]
-              if type(se.entity) ~= "number" or (se.entity < 0 and se.entity ~= -i) then
-                error("strict TF3 proposal: edgesToAdd entity not renumbered: " .. tostring(se.entity), 2)
+              local ee = se.entity
+              if type(ee) ~= "number" then
+                error("strict TF3 proposal: edgesToAdd entity not integer: " .. tostring(ee), 2)
+              end
+              if bv_entities[ee] then
+                error("strict TF3 proposal: street_util::CreateShapes: Assertion 'pr.second' failed (edge " .. tostring(ee) .. " collides with " .. tostring(bv_entities[ee]) .. ")", 2)
+              end
+              bv_entities[ee] = "edge"
+              edge_entities[ee] = true
+              if type(se.comp.node0) == "number" and se.comp.node0 < 0 and not node_entities[se.comp.node0] then
+                error("strict TF3 proposal: edgesToAdd[" .. i .. "].node0 missing from nodesToAdd: " .. tostring(se.comp.node0), 2)
+              end
+              if type(se.comp.node1) == "number" and se.comp.node1 < 0 and not node_entities[se.comp.node1] then
+                error("strict TF3 proposal: edgesToAdd[" .. i .. "].node1 missing from nodesToAdd: " .. tostring(se.comp.node1), 2)
               end
               if se.type == 0 and (se.comp.laneConfigs == nil or #se.comp.laneConfigs == 0) then
                 error("strict TF3 proposal: StreetGeometry::SidewalkIdx0: Assertion '!laneConfigs.empty()' failed", 2)
               end
             end
+            -- [BIN] TF3 40444 scripting::Convert (FUN_1410d9570, proposal_util.cpp:189):
+            -- eo.edgeEntity.GetId() < 0 && eo.edgeEntity.GetId() >= -(int)addedSegments.size()
             for _, eo in ipairs(ssp.edgeObjectsToAdd or {}) do
-              if type(eo.edgeEntity) == "number" and eo.edgeEntity < 0 and eo.edgeEntity < -#edges then
+              if type(eo.edgeEntity) ~= "number" or eo.edgeEntity >= 0 or eo.edgeEntity < -#edges or not edge_entities[eo.edgeEntity] then
                 error("strict TF3 proposal: eo.edgeEntity out of range: " .. tostring(eo.edgeEntity), 2)
+              end
+            end
+            for _, nc in ipairs(ssp.nodeConfigsToAdd or {}) do
+              if type(nc.entity) == "number" and nc.entity < 0 and not node_entities[nc.entity] then
+                error("strict TF3 proposal: nodeConfigsToAdd negative entity missing from nodesToAdd: " .. tostring(nc.entity), 2)
+              end
+              local lcs = nc.comp and nc.comp.laneConnections or {}
+              for _, lc in ipairs(lcs) do
+                if type(lc.segment0) == "number" and lc.segment0 < 0 and not edge_entities[lc.segment0] then
+                  error("strict TF3 proposal: LaneConnection.segment0 missing from edgesToAdd: " .. tostring(lc.segment0), 2)
+                end
+                if type(lc.segment1) == "number" and lc.segment1 < 0 and not edge_entities[lc.segment1] then
+                  error("strict TF3 proposal: LaneConnection.segment1 missing from edgesToAdd: " .. tostring(lc.segment1), 2)
+                end
               end
             end
           end

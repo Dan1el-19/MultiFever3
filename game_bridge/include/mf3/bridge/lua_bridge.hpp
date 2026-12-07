@@ -64,6 +64,7 @@ struct LuaBridgeConfig {
 
 struct LuaBridgeStats {
   std::uint64_t staged = 0;
+  std::uint64_t stage_previews = 0;
   std::uint64_t stage_consumed = 0;
   std::uint64_t stage_mismatches = 0;
   // Diagnostics of the stage <-> Add matching (to read off a test with two threads in the log).
@@ -113,6 +114,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   [[nodiscard]] core::Result<void> stage_cmd(std::uint32_t thread_id, std::uint16_t type_id,
                                              core::Bytes payload);
+
+  // Buffers a build-tool hover/drag preview payload for `thread_id` without incrementing the
+  // committed `staged` counter. Consumed only if CommandList::Add fires without a committed
+  // stage_cmd entry (tools like streetBuilder that do not emit proposalPrepareForApply); when
+  // consumed, the entry is promoted into both `staged` and `stage_consumed`.
+  [[nodiscard]] core::Result<void> stage_preview(std::uint32_t thread_id, std::uint16_t type_id,
+                                                 core::Bytes payload);
 
   // Consumes the staged payload for `thread_id` if its type_id matches `expected_type_id`.
   // Clears any mismatched stale stage and returns std::nullopt. In StageMatch::Latest mode a
@@ -222,6 +230,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   mutable std::mutex mutex_;
   std::map<std::uint32_t, StagedCommand> staged_;
+  std::map<std::uint32_t, StagedCommand> previews_;
   std::deque<PendingJob> pending_;
   std::map<std::uint64_t, InFlightEntry> in_flight_;
   std::deque<std::uint64_t> timed_out_order_;
@@ -231,6 +240,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   std::string schema_fp_;
 
   std::uint64_t staged_count_ = 0;
+  std::uint64_t preview_count_ = 0;
   std::uint64_t stage_consumed_ = 0;
   std::uint64_t stage_mismatches_ = 0;
   std::uint64_t stage_seq_ = 0;

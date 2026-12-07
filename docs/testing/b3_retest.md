@@ -1,6 +1,6 @@
 # B3 re-test: build capture and Main-Thread replay (type 52)
 
-Purpose: verify road, track, and station capture + join replay (`WorldBuildProposal`, type 52, `CODEC_VERSION = 4`) after `D-101` (`state` subscription) and `D-102` (TF3 build 40444 `BaseEdge.laneConfigs`, `RoadType` `TRACK=0 / STREET=1`, `BaseNodeLaneConnectionAndEntity`, `Context.new()` defaults, independent negative renumbering, exclusive Main-Thread `guiUpdate` routing, and per-stage + 1-edge probe diagnostics).
+Purpose: verify road, track, and small-station capture + join replay (`WorldBuildProposal`, type 52, `CODEC_VERSION = 4`) after `D-101` (`state` subscription), `D-102` (TF3 build 40444 `BaseEdge.laneConfigs`, `RoadType` `TRACK=0 / STREET=1`, `BaseNodeLaneConnectionAndEntity`, `Context.new()` defaults, exclusive Main-Thread `guiUpdate` routing), and `D-103` (unified disjoint negative renumbering for `CreateShapes` `pr.second`, construction-segment filtering, and `cmd.stage_preview` separation so `staged` equals the number of applied builds).
 
 ## History
 
@@ -9,6 +9,7 @@ Purpose: verify road, track, and station capture + join replay (`WorldBuildPropo
 3. `db6c197` (`B3_pr66` run2, PR #66 comment 7460473184): host captured and staged builds (`staged=76, miss=0`), but join failed 3/3 with `Unknown exception` in `makeWorldBuildProposalCmd`:
    - `job=5` (Main Thread): `lane_config_util.cpp:157: Assertion '!laneConfigs.empty()' failed`;
    - inverted `RoadType` (`TRACK=0, STREET=1`), erased `nodeConfigsToAdd` userdata, missing `Context.new()` defaults, and `job=3` off-thread execution on `Sim Pool`.
+4. `36b154e` (`B3_pr66`, PR #66 comment 7473221996): Main-Thread replay ran with 4 lanes (`!laneConfigs.empty()` gone), but crashed join replay on `construction_util_street.cpp:1502: street_util::CreateShapes: Assertion 'pr.second' failed` because independent negative renumbering overlapped nodes (`-1..-5`) and edges (`-1..-4`) in `createShapesResult.boundingVolumes`. Also `staged=10, consumed=1` for 1 road because `proposalCreate` hover previews incremented `staged`. Fixed by `D-103`.
 
 ## Setup
 
@@ -28,7 +29,7 @@ Purpose: verify road, track, and station capture + join replay (`WorldBuildPropo
 
 ## Expected pass markers & diagnostics
 
-- **Host capture (`bridge.log` / `stdout.txt`)**: `staged>0`, `miss=0` (or `latest` fallback), `seg1val{...,rt=1,...,lc>=4,...}` for roads.
+- **Host capture (`bridge.log` / `stdout.txt`)**: `staged == consumed == number_of_applied_builds` (previews buffered via `cmd.stage_preview` without incrementing `staged`), `miss=0`, `MF3BRIDGE build apply id=... n=...` logged on every applied build for latency measurement.
 - **Join replay (`bridge.log`)**:
   - `MF3BRIDGE prop pre n=... e=... lc=.../...:template|rebuilt rt=... p=...`
   - `MF3BRIDGE replay_gui job=... tick=... ok=1` (never dispatched on `Sim Pool` `update`).

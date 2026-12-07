@@ -137,6 +137,20 @@ local function make_client(transport)
     return false, reply
   end
 
+  function client.stage_preview(type_id, payload)
+    if type(type_id) ~= "number" or type(payload) ~= "string" then
+      return false, "bad_args"
+    end
+    local reply, err = send("cmd.stage_preview:" .. tostring(type_id) .. ":" .. hex_encode(payload))
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   function client.clear_stage()
     local reply, err = send("cmd.clear")
     if not reply then

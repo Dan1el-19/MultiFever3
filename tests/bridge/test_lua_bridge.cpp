@@ -627,3 +627,48 @@ TEST_CASE(
   CHECK(bridge.handle_ipc("cmd.poll:sim", 12) == "JOB:3:20:0:2:1:10:040a0005");
   CHECK(bridge.handle_ipc("cmd.ack:3:ok", 12) == "OK");
 }
+
+TEST_CASE("LuaBridge stage_preview keeps staged count equal to applied builds",
+          "[bridge][lua][preview]") {
+  LuaBridge bridge;
+  const std::string build_hex = "04340001";  // codec v4, WorldBuildProposal (type 52)
+  const std::string build_hex_2 = "04340002";
+
+  // Ten hover/drag previews on thread 10 must not increment `staged`.
+  for (int i = 0; i < 10; ++i) {
+    CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  }
+  CHECK(bridge.stats().staged == 0);
+  CHECK(bridge.stats().stage_previews == 10);
+  CHECK(bridge.stats().stage_consumed == 0);
+
+  // Clearing without clicking leaves staged == 0.
+  CHECK(bridge.handle_ipc("cmd.clear", 10) == "OK");
+  CHECK_FALSE(bridge.take_staged_cmd(10, 52).has_value());
+  CHECK(bridge.stats().staged == 0);
+  CHECK(bridge.stats().stage_consumed == 0);
+
+  // One road: 9 previews + click (take_staged_cmd) + 1 post-click preview + proposalApply clear
+  // yields staged == 1, consumed == 1.
+  for (int i = 0; i < 9; ++i) {
+    CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  }
+  const auto taken = bridge.take_staged_cmd(10, 52);
+  REQUIRE(taken.has_value());
+  CHECK(taken->size() == 4);
+  CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex_2, 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.clear", 10) == "OK");
+  CHECK(bridge.stats().staged == 1);
+  CHECK(bridge.stats().stage_consumed == 1);
+
+  // Committed stage_cmd (e.g., proposalPrepareForApply) takes precedence over a preview and clears
+  // the stale preview on consumption.
+  CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + build_hex_2, 10) == "OK");
+  const auto committed = bridge.take_staged_cmd(10, 52);
+  REQUIRE(committed.has_value());
+  CHECK((*committed)[3] == 2);
+  CHECK_FALSE(bridge.take_staged_cmd(10, 52).has_value());
+  CHECK(bridge.stats().staged == 2);
+  CHECK(bridge.stats().stage_consumed == 2);
+}

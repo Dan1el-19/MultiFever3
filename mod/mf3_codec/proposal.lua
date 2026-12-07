@@ -11,7 +11,11 @@
 -- 2385-2400 and mpfever_bridge.script.lua line 5919, GPL-3.0-or-later):
 --   * BaseEdge.laneConfigs lookup via streetTemplateRep and LaneConfig.new() fallback
 --   * transportModesWriteShift() probe for Lua 5.2 lua_next array-vs-0-key ordering
---   * independent negative entity renumbering for addedNodes vs addedSegments
+--   * unified disjoint negative entity renumbering (edges -1..-M, nodes -(M+1)..-(M+N))
+--     satisfying both scripting.Convert (proposal_util.cpp:189) and street_util.CreateShapes
+--     boundingVolumes insertion (construction_util_street.cpp:1496, 1502)
+--   * construction-segment filtering when constructionsToAdd and streetProposal coexist
+--     (adapted from MPFever a9e75db, mpfever_bridge.script.lua:7134-7140, 8640-8660)
 --   * BaseEdge position0/position1/distance/edgeDecorations preservation
 --   * BaseNodeLaneConnectionAndEntity (BaseNodeConfig + LaneConnection) reconstruction
 --   * cfgGuard check before replacing existing BASE_NODE_CONFIG components
@@ -1251,26 +1255,102 @@ local function rebuild_lanes(api, list)
   return out
 end
 
--- Adapted from MPFever (a9e75db, mpfever_common.lua:879-919):
--- Native Proposal shares a single negative entity sequence across nodes, segments, and edgeObjects;
--- script SimpleStreetProposal numbers added nodes (-1..-N) and added segments (-1..-M) separately.
+-- Unified disjoint negative entity renumbering across edges and nodes.
+-- [BIN] TF3 40444:
+--   1. street_util.CreateShapes (FUN_14265f4a0, construction_util_street.cpp:1496 & 1502)
+--      inserts every node in nodeShapes AND every edge in edgeShapes into the same
+--      boundingVolumes unordered_map<ecs.Entity, BoundingVolume> (FUN_142654260) and asserts
+--      `pr.second`. Node and edge entity IDs must therefore be mutually disjoint.
+--   2. scripting.Convert (FUN_1410d9570, proposal_util.cpp:189) asserts for edgeObjectsToAdd:
+--      `eo.edgeEntity.GetId() < 0 && eo.edgeEntity.GetId() >= -(int)addedSegments.size()`.
+-- Numbering added edges first (-1..-M) and added nodes next (-(M+1)..-(M+N)) satisfies both
+-- invariants simultaneously (unlike MPFever's fallback C.renumberStreet which overlapped -1..-N
+-- and -1..-M while its primary REPLAY_FORMS used raw=true to keep native disjoint IDs).
 local function renumber_street(src_st)
   local node_map, edge_map = {}, {}
   local k = 0
-  for _, n in ipairs(src_st.nodesToAdd or {}) do
-    if type(n.entity) == "number" and n.entity < 0 then
-      k = k + 1
-      node_map[n.entity] = -k
-    end
-  end
-  k = 0
   for _, e in ipairs(src_st.edgesToAdd or {}) do
-    if type(e.entity) == "number" and e.entity < 0 then
+    if type(e.entity) == "number" and e.entity < 0 and edge_map[e.entity] == nil then
       k = k + 1
       edge_map[e.entity] = -k
     end
   end
+  for _, n in ipairs(src_st.nodesToAdd or {}) do
+    if type(n.entity) == "number" and n.entity < 0 and node_map[n.entity] == nil then
+      k = k + 1
+      node_map[n.entity] = -k
+    end
+  end
   return node_map, edge_map
+end
+
+-- Adapted from MPFever (a9e75db, mpfever_bridge.script.lua:7134-7140, 8640-8660):
+-- scripting.Convert (FUN_1410d9570) runs MakeProposalAdd on each constructionsToAdd entry,
+-- regenerating the construction's own internal street/track geometry. Passing the native tool's
+-- already-generated construction segments alongside constructionsToAdd duplicates them.
+local function is_construction_segment(sg)
+  local tpl = tostring(sg and sg.comp and sg.comp.roadTemplate or "")
+  return tpl:find("/constructions/", 1, true) ~= nil
+    or tpl:find("/track/simple/simple[%w_]*%.street_template") ~= nil
+    or tpl:find("/street/airport/", 1, true) ~= nil
+    or tpl:find("/rail_depot[%w_]*%.street_template") ~= nil
+end
+
+local function filter_construction_street(m)
+  local st = m.streetProposal
+  if st == nil or #(m.constructionsToAdd or {}) == 0 then
+    return st, false
+  end
+  local has_world_touch = #(m.constructionsToRemove or {}) > 0
+    or #(st.nodesToRemove or {}) > 0
+    or #(st.edgesToRemove or {}) > 0
+    or #(st.edgeObjectsToAdd or {}) > 0
+    or #(st.edgeObjectsToRemove or {}) > 0
+  if not has_world_touch then
+    for _, sg in ipairs(st.edgesToAdd or {}) do
+      local c = sg.comp or {}
+      if (type(c.node0) == "number" and c.node0 >= 0)
+         or (type(c.node1) == "number" and c.node1 >= 0) then
+        has_world_touch = true
+        break
+      end
+    end
+  end
+  if not has_world_touch then
+    -- Standalone new construction (e.g. a small station placed on open terrain):
+    -- omit streetProposal so MakeProposalAdd generates its internal street/track parts once.
+    return nil, false
+  end
+  local keep_edges, dropped = {}, 0
+  for _, sg in ipairs(st.edgesToAdd or {}) do
+    if is_construction_segment(sg) then
+      dropped = dropped + 1
+    else
+      keep_edges[#keep_edges + 1] = sg
+    end
+  end
+  if dropped == 0 then
+    return st, true
+  end
+  local used_nodes = {}
+  for _, sg in ipairs(keep_edges) do
+    local c = sg.comp or {}
+    if c.node0 ~= nil then used_nodes[c.node0] = true end
+    if c.node1 ~= nil then used_nodes[c.node1] = true end
+  end
+  local keep_nodes = {}
+  for _, nd in ipairs(st.nodesToAdd or {}) do
+    if used_nodes[nd.entity] then
+      keep_nodes[#keep_nodes + 1] = nd
+    end
+  end
+  local filtered = {}
+  for k, v in pairs(st) do filtered[k] = v end
+  filtered.edgesToAdd = keep_edges
+  filtered.nodesToAdd = keep_nodes
+  -- Lane connections computed around the construction entrance are left to the engine.
+  filtered.nodeConfigsToAdd = {}
+  return filtered, true
 end
 
 local function rebuild_node_configs(api, list, node_map, edge_map)
@@ -1445,7 +1525,12 @@ end
 function M.rebuild_args_staged(api, values, opts)
   opts = opts or {}
   local m = values.proposal
-  local summary = make_proposal_summary(m, opts)
+  local effective_st, combine_ignore_errors = filter_construction_street(m)
+  local summary = make_proposal_summary({
+    constructionsToAdd = m.constructionsToAdd,
+    constructionsToRemove = m.constructionsToRemove,
+    streetProposal = effective_st,
+  }, opts)
   local tick = opts.tick or 0
   local sp = nil
 
@@ -1511,8 +1596,8 @@ function M.rebuild_args_staged(api, values, opts)
   end)
   if not ok_c then return nil, "constructions: " .. tostring(err_c), summary end
 
-  if m.streetProposal ~= nil then
-    local src_st = m.streetProposal
+  if effective_st ~= nil then
+    local src_st = effective_st
     local node_map, edge_map = renumber_street(src_st)
     local ssp = nil
     local edges = {}
@@ -1748,17 +1833,31 @@ function M.rebuild_args_staged(api, values, opts)
     if not ok_nc then return nil, "nodeConfigs: " .. tostring(err_nc), summary end
 
     local ok_sa, err_sa = pcall(function()
-      local function rebuild_id_map(entries)
+      local function remap_id(id, id_map)
+        if id_map ~= nil and id_map[id] ~= nil then return id_map[id] end
+        return id
+      end
+      local function rebuild_id_map(entries, key_map, val_map)
         local mp = {}
-        for _, entry in ipairs(entries) do
-          mp[entry.key] = copy_plain(entry.values) or {}
+        for _, entry in ipairs(entries or {}) do
+          local rk = remap_id(entry.key, key_map)
+          local rvals = {}
+          for j, v in ipairs(entry.values or {}) do
+            rvals[j] = remap_id(v, val_map)
+          end
+          mp[rk] = rvals
         end
         return mp
       end
-      for _, k in ipairs({ "new2oldSegments", "old2newSegments", "new2oldNodes", "old2newNodes" }) do
-        pcall(function() ssp[k] = rebuild_id_map(src_st[k]) end)
+      pcall(function() ssp.new2oldSegments = rebuild_id_map(src_st.new2oldSegments, edge_map, nil) end)
+      pcall(function() ssp.old2newSegments = rebuild_id_map(src_st.old2newSegments, nil, edge_map) end)
+      pcall(function() ssp.new2oldNodes = rebuild_id_map(src_st.new2oldNodes, node_map, nil) end)
+      pcall(function() ssp.old2newNodes = rebuild_id_map(src_st.old2newNodes, nil, node_map) end)
+      local frozen = {}
+      for i, fn in ipairs(src_st.frozenNodes or {}) do
+        frozen[i] = remap_id(fn, node_map)
       end
-      pcall(function() ssp.frozenNodes = copy_plain(src_st.frozenNodes) or {} end)
+      pcall(function() ssp.frozenNodes = frozen end)
       -- Copy-on-read write-back onto SimpleProposal.
       sp.streetProposal = ssp
     end)
@@ -1778,12 +1877,18 @@ function M.rebuild_args_staged(api, values, opts)
     end)
   end
 
+  local ignore_errors = (values.ignoreErrors == true) or combine_ignore_errors
+  local player_initiated = values.playerInitiated == true
+  if combine_ignore_errors then
+    player_initiated = false
+  end
+
   return {
     n = 4,
     sp,
     bctx,
-    values.ignoreErrors == true,
-    values.playerInitiated == true,
+    ignore_errors,
+    player_initiated,
   }, nil, summary
 end
 
@@ -1839,13 +1944,13 @@ function M.probe_min_edge(api, maker, values, opts)
     local sp = new_struct(api, { "SimpleProposal" })
     local ssp = safe_get(sp, "streetProposal") or new_struct(api, { "SimpleStreetProposal" })
     local n1 = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
-    n1.entity = -1
+    n1.entity = -2
     local c1 = safe_get(n1, "comp") or new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
     c1.position = make_vec3(api, { x = 0, y = 0, z = 0 })
     n1.comp = c1
 
     local n2 = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
-    n2.entity = -2
+    n2.entity = -3
     local c2 = safe_get(n2, "comp") or new_struct(api, { "BaseNode", "api.engine.Component.BaseNode" })
     c2.position = make_vec3(api, { x = 10, y = 0, z = 0 })
     n2.comp = c2
@@ -1854,8 +1959,8 @@ function M.probe_min_edge(api, maker, values, opts)
     se.entity = -1
     pcall(function() se.type = 0 end)
     local comp = safe_get(se, "comp") or new_struct(api, { "BaseEdge", "api.engine.Component.BaseEdge" })
-    comp.node0 = -1
-    comp.node1 = -2
+    comp.node0 = -2
+    comp.node1 = -3
     comp.tangent0 = make_vec3(api, { x = 10, y = 0, z = 0 })
     comp.tangent1 = make_vec3(api, { x = 10, y = 0, z = 0 })
     comp.type = build_enum_or_int(api, BASE_EDGE_TYPES, 0)
