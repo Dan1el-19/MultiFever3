@@ -444,7 +444,13 @@ void SyncRuntime::attach_autosave() {
   say("sync: synchronised autosave ON (the game's autosave is replaced by " +
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
-      number(opt_.autosave_config.min_gap_ms / 1000) + " s)");
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
+      (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
+      ", own timer " +
+      (opt_.autosave_config.own_timer_ms != 0
+           ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
+           : std::string("off")) +
+      ")");
 }
 
 void SyncRuntime::begin_driver() {
@@ -799,14 +805,16 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       last && now >= *last ? number((now - *last) / 1000) + " s" : std::string("-");
   say("autosave status: game_requests=" + number(autosave_->requests()) +
       " saves_started=" + number(autosave_->saves_started()) + " last_request_ago=" + age +
-      " game_saves_released=" + number(autosave_->game_saves_released()) + " game_saves_held=" +
+      " game_saves_released=" + number(autosave_->game_saves_released()) +
+      " game_saves_dropped=" + number(autosave_->game_saves_dropped()) + " game_saves_held=" +
       number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
-  // The game's own GameSave command is released after every synchronised save (D-103). If the
-  // game still stops requesting autosaves, say so once per silence; the host's own timer then
-  // orders the saves (timer_orders).
+  // By default the game's own command is dropped and the game stops ordering (D-104): silence is
+  // expected and the host's timer orders the saves. Only in the experimental release mode
+  // (D-103) is a silent game a finding: say so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
-  const bool silent = last && autosave_->saves_started() != 0 && now >= *last &&
+  const bool silent = opt_.autosave_config.release_game_command && last &&
+                      autosave_->saves_started() != 0 && now >= *last &&
                       now - *last > interval * 3 + kStatusEveryMs;
   if (silent && !autosave_silence_warned_) {
     autosave_silence_warned_ = true;
@@ -814,7 +822,7 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
         number(interval / 1000) +
         " s) although this peer saved and released the game's command: the game's own autosave "
         "may be stuck for another reason; the host's own timer orders the saves "
-        "(docs/AUTOSAVE_DESIGN.md section 8)");
+        "(docs/AUTOSAVE_DESIGN.md section 9)");
   } else if (!silent) {
     autosave_silence_warned_ = false;
   }

@@ -267,6 +267,18 @@ TEST_CASE("cancel and release_game_save", "[autosave][writer]") {
   CHECK(rig.original.calls.size() == 1);
 }
 
+TEST_CASE("drop_game_save forgets the game's command without running it", "[autosave][writer]") {
+  Rig rig;
+  FakeCall call(13, 0);
+  const std::uint64_t token = rig.defer(call);
+  rig.writer.drop_game_save(token);
+  CHECK(rig.store.pending() == 0);
+  CHECK(rig.original.calls.empty());
+  CHECK(rig.store.stats().discarded == 1);
+  rig.writer.drop_game_save(0);  // no-op
+  CHECK(rig.store.stats().discarded == 1);
+}
+
 TEST_CASE("replay_idle follows the callback, and is true without one", "[autosave][writer]") {
   Rig rig;
   CHECK(rig.writer.replay_idle());

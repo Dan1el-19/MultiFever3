@@ -57,6 +57,7 @@ class SaveChannelAutosaveWriter final : public mf3::sync::IAutosaveWriter {
   [[nodiscard]] mf3::sync::SaveProgress poll() override;
   void cancel() noexcept override;
   void release_game_save(std::uint64_t local_token) noexcept override;
+  void drop_game_save(std::uint64_t local_token) noexcept override;
 
   // Transfer ids of autosaves have this bit set, so they never collide with a resync's.
   static constexpr std::uint64_t kTransferIdBit = std::uint64_t{1} << 63;

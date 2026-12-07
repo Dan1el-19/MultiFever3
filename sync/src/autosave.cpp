@@ -118,8 +118,13 @@ void AutosaveController::release_game_save(std::uint64_t token) {
   if (token == 0) {
     return;
   }
-  writer_.release_game_save(token);
-  ++game_released_;
+  if (cfg_.release_game_command) {
+    writer_.release_game_save(token);
+    ++game_released_;
+  } else {
+    writer_.drop_game_save(token);
+    ++game_dropped_;
+  }
 }
 
 void AutosaveController::release_held() {
@@ -135,6 +140,10 @@ void AutosaveController::game_save_unused(TimeMs now, std::uint64_t local_token,
     return;
   }
   now_ = std::max(now_, now);
+  if (!cfg_.release_game_command) {
+    release_game_save(local_token);  // dropped: nothing to wait for
+    return;
+  }
   if (phase_ != Phase::Idle || awaiting_ || wait_for_order) {
     held_.push_back(HeldGameSave{.token = local_token, .since = now_});
     return;

@@ -1,6 +1,6 @@
 # Autozapis w sesji (`sync_intercept=1`): projekt
 
-Stan: 2026-12-06 (sekcja 8: D-103). P0 na gałęzi PR 24 (nietestowane w grze). **P1 zaimplementowane w wariancie z §6 (kod i testy na atrapach, nieuruchomione w grze)**; §3 poniżej to oryginalny projekt, odchylenia opisuje §6. Decyzja właściciela (D-58): **autozapisu nie wyłączamy**; przy crashach gry traci się duży postęp. Znaczniki: **[STAT]**, **[GRA]**, **[ICH KOD]** (MPFever, `docs/re_notes/mpfever_blockers_40444.md`), **[HIPOTEZA]**.
+Stan: 2026-12-07 (sekcje 8 i 9: D-103, D-104). P0 na gałęzi PR 24 (nietestowane w grze). **P1 zaimplementowane w wariancie z §6 (kod i testy na atrapach, nieuruchomione w grze)**; §3 poniżej to oryginalny projekt, odchylenia opisuje §6. Decyzja właściciela (D-58): **autozapisu nie wyłączamy**; przy crashach gry traci się duży postęp. Znaczniki: **[STAT]**, **[GRA]**, **[ICH KOD]** (MPFever, `docs/re_notes/mpfever_blockers_40444.md`), **[HIPOTEZA]**.
 
 ## 1. Fakty
 
@@ -115,3 +115,16 @@ Change (fallback (a) of section 7 plus a watchdog):
 - **Log.** `autosave status:` now prints `game_saves_released`, `game_saves_held` and `timer_orders` next to `game_requests`.
 
 Still open (game test, `docs/testing/autosave_p1.md`): (1) does the released command complete the game's autosave state (indicator disappears, `game_requests` grows every interval), (2) does the native save after ours change the world or the next sums, (3) is the native save acceptable on a large save, (4) behaviour of slot 2, the rotation back to slot 1 and manual saves, which the 2026-12-06 run did not reach.
+
+## 9. The release crashed the host; back to dropping, the host timer carries the saves (2026-12-07, D-104)
+
+Evidence: PR 69 head `f1db7ae`, `B_autosave` (comment on PR 69, 2026-12-07). The first synchronised autosave worked on both peers (`seq=1 tick=280`, `took_ms` 922 and 938). The released `GameSave` command of the host then wrote the game's own `autosave_*.sav` (about 0.7 s), and about one second after our save the host stopped responding: `GameUI.cpp:2511: UI::CGameUI::AutoSave::<lambda_1>::operator (): Assertion 'IsCurrentlySaving()' failed`. The join did not crash.
+
+Reading (a [HIPOTEZA], not verified): the game's `AutoSave` sets a saving state before it queues the command, and the completion lambda of that command asserts that the state is still set and then clears it. Our own save goes through `app.saveGame`, which uses the same facility and clears the state when it ends. When the released command completes afterwards, the state is already false and the assertion fails. With the command dropped (2026-12-06) the lambda never runs, so there is no crash, but the game's scheduler never orders again.
+
+Consequences for the design:
+
+- **Release is not usable** with `app.saveGame` as the save path. It stays as `autosave_release_game_save=1` (diagnosis only).
+- **Default: drop the command, the host's own timer orders the saves** (D-104). The game's own autosave is effectively off for the session, which is what MPFever achieves with its hook on `UI::CGameUI::AutoSave`. The timer starts after the game's first request, fires one interval after the last order (`own_timer_ms` = 2 x `min_gap_ms`), and `no_changes` / `busy` still skip. `autosave_interval_min` therefore sets the cadence.
+- **Open risks of the default** (game test): (1) the dropped command leaves the game's autosave state as it was on 2026-12-06 (indicator visible); whether `app.saveGame` for the second and third slot still works in that state was not exercised, because that run had only one save; (2) whether a manual save or quick save still works; (3) whether the host timer keeps the cadence.
+- **Proper fix**, if (1) or (2) fail: hook `UI::CGameUI::AutoSave` so that the game never creates the command (the fallback (b) of section 7). It needs a target found from the exe: `docs/testing/prompts/ghidra_game_autosave.md`.

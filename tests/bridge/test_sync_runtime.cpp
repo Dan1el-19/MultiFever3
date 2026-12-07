@@ -508,7 +508,8 @@ struct ResyncPair {
 
   explicit ResyncPair(mf3::sync::TimeMs cooldown_ms = 0, bool auto_resync = true,
                       bool autosave = false, std::uint32_t autosave_verify_ms = 100,
-                      mf3::sync::TimeMs autosave_own_timer_ms = 0) {
+                      mf3::sync::TimeMs autosave_own_timer_ms = 0,
+                      bool release_game_command = false) {
     SaveProviderConfig hc;
     hc.save_dir = host_dir.path;
     hc.process_id = 101;
@@ -535,6 +536,7 @@ struct ResyncPair {
     h.autosave = autosave;
     h.autosave_config.min_gap_ms = 1000;
     h.autosave_config.own_timer_ms = autosave_own_timer_ms;
+    h.autosave_config.release_game_command = release_game_command;
     h.autosave_tag = "hostpc";
     h.autosave_save_dir = host_dir.path;
     h.autosave_verify_timeout_ms = autosave_verify_ms;
@@ -549,6 +551,7 @@ struct ResyncPair {
     j.save_bridge_channel = &join_ch;
     j.autosave = autosave;
     j.autosave_config.min_gap_ms = 1000;
+    j.autosave_config.release_game_command = release_game_command;
     j.autosave_tag = "joinpc";
     j.autosave_save_dir = join_dir.path;
     j.autosave_verify_timeout_ms = autosave_verify_ms;
@@ -637,13 +640,12 @@ TEST_CASE("two instances: the game's autosave becomes one save per peer at the s
   CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
   CHECK(pair.join->runtime->on_add(join_save.call()) == Verdict::Suppress);
   CHECK(pair.host->runtime->on_add(manual.call()) == Verdict::PassToGame);
-  CHECK(pair.host->original.calls.empty());  // held back until the synchronised save is over
+  CHECK(pair.host->original.calls.empty());
 
   pair.run(150);
 
-  // Both peers wrote slot 1 and said so. The game's own save commands were held during the
-  // synchronised save and then released, one per game (D-103): dropping them left the game's
-  // autosave busy.
+  // Both peers wrote slot 1 and said so. The game's own save commands are dropped by default and
+  // never run (D-104): running them after our save crashed the host ([GRA] 2026-12-07).
   // Each instance writes under its own tag (D-93), so two games on one PC do not share files.
   CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_hostpc_1.sav"));
   CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_joinpc_1.sav"));
@@ -653,8 +655,9 @@ TEST_CASE("two instances: the game's autosave becomes one save per peer at the s
   CHECK(pair.host->env.logged("autosave saved"));
   CHECK(pair.join->env.logged("autosave saved"));
   CHECK(pair.join->env.logged("autosave skipped reason=client_request"));
-  CHECK(pair.host->original.calls.size() == 1);
-  CHECK(pair.join->original.calls.size() == 1);
+  CHECK(pair.host->original.calls.empty());
+  CHECK(pair.join->original.calls.empty());
+  CHECK(pair.host->env.logged("game command dropped"));
   CHECK(pair.host->runtime->status().pending == 0);
   CHECK(pair.join->runtime->status().pending == 0);
   CHECK(pair.host->runtime->status().state == RuntimeState::Running);
@@ -692,7 +695,11 @@ TEST_CASE("two instances: a save the game reports done without a file is FAILED,
 
 TEST_CASE("two instances: the log says when the game stops ordering autosaves after a save",
           "[runtime][pair][autosave]") {
-  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true);
+  // Experimental release mode: a silent game is a finding there (in the default mode it is
+  // expected and the host's timer carries the saves).
+  ResyncPair pair(/*cooldown_ms=*/0, /*auto_resync=*/true, /*autosave=*/true,
+                  /*autosave_verify_ms=*/100, /*autosave_own_timer_ms=*/0,
+                  /*release_game_command=*/true);
   pair.run(60);
   FakeCall& host_save = pair.host->add(13, 0);
   host_save.data[kGameSaveIsAutosaveOffset] = std::byte{1};
@@ -720,7 +727,7 @@ TEST_CASE("two instances: the host's own timer saves when the game stops orderin
   CHECK(pair.host->runtime->on_add(host_save.call()) == Verdict::Suppress);
   pair.run(150);
   CHECK(pair.host->env.logged("autosave saved reason=none slot=1"));
-  CHECK(pair.host->original.calls.size() == 1);  // the game's own command was released
+  CHECK(pair.host->original.calls.empty());  // the game's own command was dropped
 
   // The game orders nothing more: the host's timer orders slot 2 on both peers.
   pair.run(600);
@@ -728,7 +735,7 @@ TEST_CASE("two instances: the host's own timer saves when the game stops orderin
   CHECK(pair.join->env.logged("autosave saved reason=none slot=2"));
   CHECK(std::filesystem::exists(pair.host_dir.path / "mf3_autosave_hostpc_2.sav"));
   CHECK(std::filesystem::exists(pair.join_dir.path / "mf3_autosave_joinpc_2.sav"));
-  CHECK(pair.host->original.calls.size() == 1);  // no game command behind a timer order
+  CHECK(pair.host->original.calls.empty());  // no game command behind a timer order
   CHECK_FALSE(pair.host->env.logged("DESYNC"));
   CHECK(pair.host->runtime->status().state == RuntimeState::Running);
   CHECK(pair.join->runtime->status().state == RuntimeState::Running);

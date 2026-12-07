@@ -16,14 +16,13 @@
 // A save that fails, times out or is skipped is NOT a desync: the result of on_save_now()
 // depends only on the bundle (it feeds the exec digest), never on the local writer.
 //
-// The game's own GameSave command (the one that triggered the request) is never dropped (D-103):
-// the game keeps its "saving" state until that command completes, and a dropped command left the
-// game's autosave scheduler busy for good ([GRA] 2026-12-06: one autosave, then silence). The
-// controller holds it and RELEASES it (the game then writes its own autosave as well) when the
-// synchronised save is over, whatever its outcome, or at once when no synchronised save is
-// planned. A client's command waits for the host's order (up to `hold_for_order_ms`).
-// Independently, the host orders saves from its own timer once the game has gone silent
-// (`own_timer_ms`).
+// The game's own GameSave command (the one that triggered the request) is DROPPED by default
+// (D-84): the game then stops ordering autosaves ([GRA] 2026-12-06) and the host's own timer
+// (`own_timer_ms`) orders the synchronised saves instead (D-104). Releasing the command instead
+// (`release_game_command`, D-103) makes the game assert `IsCurrentlySaving()` in its completion
+// lambda and crash ([GRA] 2026-12-07), so it stays an experiment. In release mode the controller
+// holds the command and releases it when the synchronised save is over, whatever its outcome (a
+// client's command waits for the host's order, up to `hold_for_order_ms`).
 //
 // Single threaded (the thread that pumps SyncDriver). Portable; the game side is
 // IAutosaveWriter (game_bridge/).
@@ -57,6 +56,9 @@ struct AutosaveConfig {
   // Host: when the game has requested autosaves before but has been silent (and no order was
   // placed) for this long, the host orders a save from its own timer. 0 = off.
   TimeMs own_timer_ms = 0;
+  // Experimental (D-103, crashed the host in the game): run the game's own command after the
+  // synchronised save instead of dropping it. Last member: aggregate initialisers name the others.
+  bool release_game_command = false;
 };
 
 // What a peer has to save. `local_token` is the deferred game command of this peer's own
@@ -88,9 +90,11 @@ class IAutosaveWriter {
   [[nodiscard]] virtual SaveProgress poll() = 0;
   // Gives up the running save (resync, halt, timeout).
   virtual void cancel() noexcept = 0;
-  // Lets the game's own held GameSave command run, so the game's autosave state completes
-  // (D-103). Never called while a save of this writer is running.
+  // Lets the game's own held GameSave command run (D-103, experimental). Never called while a
+  // save of this writer is running.
   virtual void release_game_save(std::uint64_t local_token) noexcept = 0;
+  // Forgets the game's own held GameSave command without running it (the default, D-84).
+  virtual void drop_game_save(std::uint64_t local_token) noexcept = 0;
 };
 
 enum class AutosaveOutcome : std::uint8_t { Skipped, Saved, Failed, TimedOut };
@@ -173,7 +177,8 @@ class AutosaveController {
   // Client: the game asked, the host decides. Reports Skipped(ClientRequest).
   void note_client_request();
   // The game's own command `local_token` is not needed for a synchronised save (the order was
-  // skipped or failed, or this is a client): release it as soon as saving is possible.
+  // skipped or failed, or this is a client). Dropped at once by default; with
+  // `release_game_command` released as soon as saving is possible.
   // `wait_for_order`: keep it until the next save is over (a client waits for the host's order).
   void game_save_unused(TimeMs now, std::uint64_t local_token, bool wait_for_order);
   // Every autosave request of this peer's game (host and client), before it is decided on.
@@ -204,6 +209,7 @@ class AutosaveController {
   [[nodiscard]] std::optional<TimeMs> last_request() const noexcept { return last_request_; }
   [[nodiscard]] std::uint64_t timer_orders() const noexcept { return timer_orders_; }
   [[nodiscard]] std::uint64_t game_saves_released() const noexcept { return game_released_; }
+  [[nodiscard]] std::uint64_t game_saves_dropped() const noexcept { return game_dropped_; }
   [[nodiscard]] std::size_t game_saves_held() const noexcept { return held_.size(); }
 
  private:
@@ -242,6 +248,7 @@ class AutosaveController {
   std::optional<TimeMs> last_request_;
   std::uint64_t timer_orders_ = 0;
   std::uint64_t game_released_ = 0;
+  std::uint64_t game_dropped_ = 0;
   TimeMs now_ = 0;  // last time seen, for held commands noted without a clock
   std::vector<HeldGameSave> held_;
   std::vector<AutosaveEvent> events_;

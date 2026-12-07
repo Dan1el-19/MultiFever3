@@ -123,10 +123,17 @@ void SaveChannelAutosaveWriter::cancel() noexcept {
 }
 
 void SaveChannelAutosaveWriter::release_game_save(std::uint64_t local_token) noexcept {
-  // The game's own GameSave command runs, so its "saving" state completes (D-103). The game
-  // writes its own autosave file as well; releasing is what lets the game order the next one.
+  // Experimental (D-103): the game's own GameSave command runs and writes its own autosave. The
+  // game asserted IsCurrentlySaving() right after it ([GRA] 2026-12-07).
   if (local_token != 0) {
     store_.release(local_token);
+  }
+}
+
+void SaveChannelAutosaveWriter::drop_game_save(std::uint64_t local_token) noexcept {
+  // The default (D-84): our save replaces the game's own; the command is forgotten, never run.
+  if (local_token != 0) {
+    store_.discard(local_token);
   }
 }
 
