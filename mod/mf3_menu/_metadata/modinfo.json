@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Multiplayer Menu",
+    "summary": "Main-menu Multiplayer tile and lobby of MultiFever3 (skeleton, not verified in the game).",
+    "description": "Lua layer of the main-menu Multiplayer tile (D-102): lobby state machine, mod check, start barrier and the page recipes. It is entered from the main menu by a prefix that mf3_bridge.dll injects into gui/menu/main_menu.tl (menu_tile=1, not implemented yet); without that hook the mod does nothing. Not verified in the game.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

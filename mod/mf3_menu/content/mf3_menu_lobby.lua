@@ -1,0 +1,371 @@
+-- mf3_menu_lobby: lobby controller (state machine) of the Multiplayer tile (menu_tile.md §4.3-§4.5).
+--
+-- The lobby state itself lives in the bridge (it survives a menu rebuild, menu_tile.md §4.1). This
+-- controller owns only what is local to the menu: the page and form state, the save selection with its
+-- manifest (host), the mod diff and downloads (join), and the load / start-barrier sequence.
+-- It never touches the game directly: all effects go through `deps` (see M.new), so it runs in tests.
+--
+-- Bridge snapshot (reply of every lobby.* route; docs/research/menu_lobby_lua.md §3):
+--   rev, phase = idle|hosting|connecting|lobby|loading|started|closed, role = host|join,
+--   error{code,detail}, players{ {name, ready, loaded, self} }, save{id,name,match}, manifest{rev,...},
+--   start_requested (LOBBY_START seen), session_start (SESSION_START seen: the barrier is open).
+
+local M = {}
+M.__index = M
+
+M.DEFAULT_PORT = 27150
+M.POLL_ACTIVE_S = 0.2
+M.POLL_IDLE_S = 1.0
+
+local function is_auto_save(name)
+  return name:match("^autosave") ~= nil or name:match("^crash") ~= nil
+end
+
+-- deps: bridge, manifest (mf3_menu_manifest), modcheck (mf3_menu_modcheck), loader, gate,
+--       saves{list(), info(ref, cb)}, lp (local port), hub (hub port), clock(), log(msg),
+--       mp_ids (list of MF3 mod ids), defaults{name, port, address}
+function M.new(deps)
+  local d = deps.defaults or {}
+  return setmetatable({
+    deps = deps,
+    page = "none",
+    form = { name = d.name or "Player", port = d.port or M.DEFAULT_PORT, address = d.address or "" },
+    options = { show_auto = false, autosave = true, auto_resync = true },
+    saves = {}, selected = nil, host_check = nil,
+    snapshot = nil, diff = nil, downloader = nil, download_summary = nil,
+    allow_downloads = false, verified = {},
+    load_state = "idle", message = nil, errors = {},
+    last_poll = nil, poll_failures = 0, manifest_rev = nil, last_status_key = nil,
+    in_session = false,
+  }, M)
+end
+
+function M:_log(msg)
+  if self.deps.log then self.deps.log(msg) end
+end
+
+-- Navigation ----------------------------------------------------------------------------------
+
+local ACTIVE = { hosting = true, connecting = true, lobby = true, loading = true }
+
+function M:open()
+  if self.page ~= "none" then return end
+  if self.in_session then
+    self.page = self.load_state == "idle" and "lobby" or "loading"
+  else
+    self.page = "home"
+  end
+end
+
+function M:close()
+  if self.in_session then return end
+  self.page = "none"
+end
+
+function M:go(page)
+  if self.in_session then return end
+  if page == "host" then self:refresh_saves() end
+  self.page, self.message = page, nil
+end
+
+function M:back()
+  if self.in_session then return self:leave() end
+  if self.page == "home" then self.page = "none" else self.page = "home" end
+  self.message = nil
+end
+
+-- Host ----------------------------------------------------------------------------------------
+
+function M:refresh_saves()
+  local ok, list = pcall(self.deps.saves.list)
+  self.saves = {}
+  if ok and type(list) == "table" then
+    for _, s in ipairs(list) do
+      if self.options.show_auto or not is_auto_save(s.name) then self.saves[#self.saves + 1] = s end
+    end
+  else
+    self.message = "Could not read the save list."
+  end
+  self.selected, self.host_check = nil, nil
+end
+
+function M:select_save(i)
+  local s = self.saves[i]
+  if not s then return end
+  self.selected, self.host_check = i, { pending = true }
+  local ok = pcall(self.deps.saves.info, s.id, function(info, err)
+    if self.selected ~= i then return end -- selection changed while the info was loading
+    if info == nil then
+      self.host_check = { ok = false, code = "SAVE_INFO_FAILED", detail = err }
+      return
+    end
+    local r = self.deps.manifest.build(info, { mp_self = self.deps.mp_self, mp_version = self.deps.mp_version })
+    self.host_check = r
+  end)
+  if not ok then self.host_check = { ok = false, code = "SAVE_INFO_FAILED" } end
+end
+
+function M:can_host()
+  local c = self.host_check
+  return self.selected ~= nil and c ~= nil and c.ok == true and not c.pending
+end
+
+function M:host()
+  if not self:can_host() then return nil, "not_ready" end
+  local s = self.saves[self.selected]
+  local snap, err, detail = self.deps.bridge:host({
+    name = self.form.name, port = self.form.port,
+    save = { name = s.name }, manifest = self.host_check.manifest,
+    options = { autosave = self.options.autosave, auto_resync = self.options.auto_resync },
+  })
+  if not snap then
+    self.message = "Could not open the lobby: " .. tostring(detail and detail.detail or err)
+    return nil, err
+  end
+  self.snapshot, self.in_session, self.page, self.message = snap, true, "lobby", nil
+  self.load_state, self.diff, self.manifest_rev = "idle", nil, nil
+  return true
+end
+
+-- Join ----------------------------------------------------------------------------------------
+
+function M:join()
+  local port = tonumber(self.form.port)
+  if self.form.address == "" or not port or port < 1 or port > 65535 then
+    self.message = "Enter the host address and a port between 1 and 65535."
+    return nil, "bad_form"
+  end
+  local snap, err, detail = self.deps.bridge:join({ name = self.form.name, address = self.form.address, port = port })
+  if not snap then
+    self.message = "Could not connect: " .. tostring(detail and detail.detail or err)
+    return nil, err
+  end
+  self.snapshot, self.in_session, self.page, self.message = snap, true, "lobby", nil
+  self.load_state, self.diff, self.manifest_rev, self.allow_downloads = "idle", nil, nil, false
+  self.downloader, self.download_summary, self.verified = nil, nil, {}
+  return true
+end
+
+function M:allow_download()
+  self.allow_downloads = true
+  self:_maybe_start_downloads()
+end
+
+function M:set_ready(ready)
+  local snap = self.deps.bridge:set_ready(ready)
+  if snap then self.snapshot = snap end
+end
+
+function M:self_ready()
+  for _, p in ipairs(self.snapshot and self.snapshot.players or {}) do
+    if p.self then return p.ready == true end
+  end
+  return false
+end
+
+function M:can_ready()
+  return self.snapshot ~= nil and self.snapshot.role == "join" and self.diff ~= nil and self.diff.ready == true
+end
+
+function M:can_start()
+  local s = self.snapshot
+  if not s or s.role ~= "host" or s.phase ~= "lobby" then return false end
+  if #(s.players or {}) < 2 then return false end
+  for _, p in ipairs(s.players) do
+    if not p.self and not p.ready then return false end
+  end
+  return true
+end
+
+function M:start()
+  if not self:can_start() then return nil, "not_ready" end
+  local snap, err = self.deps.bridge:start()
+  if snap then self.snapshot = snap end
+  return snap and true or nil, err
+end
+
+function M:leave()
+  self.deps.bridge:leave()
+  self:_end_session("You left the lobby.")
+end
+
+function M:_end_session(message)
+  if self.deps.gate then self.deps.gate:uninstall() end
+  self.in_session, self.snapshot, self.diff, self.downloader, self.download_summary = false, nil, nil, nil, nil
+  self.load_state, self.manifest_rev, self.last_status_key, self.allow_downloads = "idle", nil, nil, false
+  self.verified = {}
+  self.page, self.message = "home", message
+end
+
+-- Per-frame work ------------------------------------------------------------------------------
+
+function M:_poll()
+  local now = self.deps.clock()
+  local every = self.in_session and M.POLL_ACTIVE_S or M.POLL_IDLE_S
+  if self.last_poll and now - self.last_poll < every then return false end
+  self.last_poll = now
+  local snap, err = self.deps.bridge:snapshot()
+  if snap then
+    self.poll_failures, self.bridge_error = 0, nil
+    self.snapshot = snap
+  else
+    self.poll_failures = self.poll_failures + 1
+    if self.poll_failures >= 3 then self.bridge_error = err end
+  end
+  return true
+end
+
+function M:_run_diff()
+  local snap = self.snapshot
+  self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified })
+  self.manifest_rev = snap.manifest.rev
+  self:_report_status()
+  self:_maybe_start_downloads()
+end
+
+function M:_maybe_start_downloads()
+  if not (self.allow_downloads and self.diff and #self.diff.downloadable > 0) then return end
+  if self.downloader and self.downloader.state == "running" then return end
+  local dl = self.deps.modcheck.Downloader.new(self.deps.hub, self.deps.lp, self.deps.clock)
+  self.downloader = dl
+  dl:start(self.diff.downloadable)
+  self.download_summary = dl:summary()
+end
+
+-- Tells the host how the local check stands; sent only when it changed.
+function M:_report_status()
+  local diff, dl = self.diff, self.download_summary
+  if not diff then return end
+  local state
+  if dl and dl.state == "running" then
+    state = "DOWNLOADING"
+  elseif diff.pending then
+    state = "CHECKING"
+  elseif diff.ready then
+    state = "READY"
+  else
+    state = "FAILED"
+  end
+  local codes = {}
+  for i, e in ipairs(diff.errors) do codes[i] = e.code end
+  if dl then
+    for _, e in ipairs(dl.errors) do codes[#codes + 1] = e.code end
+  end
+  local key = table.concat({ state, dl and dl.done or 0, dl and dl.total or 0, table.concat(codes, ",") }, "|")
+  if key == self.last_status_key then return end
+  self.last_status_key = key
+  self.deps.bridge:report_mod_status({
+    state = state, completed = dl and dl.done or 0, total = dl and dl.total or 0,
+    active = dl and dl.active or "", errors = codes,
+  })
+end
+
+function M:_tick_downloads()
+  local dl = self.downloader
+  if not dl or dl.state ~= "running" then return end
+  local sum = dl:step()
+  self.download_summary = sum
+  for id, it in pairs(sum.items) do
+    if it.state == "visible" then self.verified[id] = true end
+  end
+  if dl.state ~= "running" then
+    -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY)
+    self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified })
+    if dl.state == "restart_required" then self.restart_required = true end
+  end
+  self:_report_status()
+end
+
+function M:_begin_load()
+  local snap = self.snapshot
+  local save
+  if snap.role == "host" then
+    local s = self.saves[self.selected or 0]
+    save = s and { id = s.id, name = s.name } or { name = snap.save and snap.save.name }
+  else
+    save = { name = snap.save and snap.save.name }
+  end
+  if self.deps.gate then self.deps.gate:install() end
+  local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
+  if ok then
+    self.load_state, self.page = "begun", "loading"
+  else
+    self.load_state = "failed"
+    self.message = "Could not start loading: " .. tostring(err)
+    self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
+  end
+end
+
+function M:step()
+  local polled = self:_poll()
+  local snap = self.snapshot
+  if not snap then return end
+
+  -- the menu state was rebuilt (language change, return from a world) while the bridge kept its session
+  if not self.in_session and ACTIVE[snap.phase] then self.in_session = true end
+
+  if self.in_session and (snap.phase == "idle" or snap.phase == "closed") then
+    local e = snap.error
+    self:_end_session(e and ("Session ended: " .. tostring(e.code) .. (e.detail and (" (" .. tostring(e.detail) .. ")") or ""))
+      or "The session ended.")
+    return
+  end
+  if not self.in_session then return end
+
+  if snap.role == "join" and snap.manifest and snap.manifest.rev ~= self.manifest_rev then
+    self:_run_diff()
+  elseif polled and self.diff and self.diff.pending then
+    self:_run_diff() -- hashes arrive from the bridge's worker thread
+  end
+  self:_tick_downloads()
+
+  if snap.start_requested and self.load_state == "idle" then
+    self:_begin_load()
+  end
+  if self.load_state == "begun" then
+    local status, err = self.deps.loader:poll()
+    if status == "error" then
+      self.load_state, self.message = "failed", "Loading failed: " .. tostring(err)
+      self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
+    elseif status == "ready" then
+      self.load_state = "loaded"
+      self.deps.bridge:report_loaded()
+    end
+  end
+  if self.deps.gate then self.deps.gate:set_open(snap.session_start == true) end
+  if self.load_state == "loaded" and snap.session_start then
+    local ok, err = self.deps.gate:release()
+    if ok then
+      self.load_state, self.page, self.in_session = "released", "none", false
+    else
+      self:_log("startReadyGame failed: " .. tostring(err))
+      self.message = "Could not start the world: " .. tostring(err)
+    end
+  end
+end
+
+-- Single dispatch point for the page: id is a button id of the view model.
+function M:act(id, arg)
+  if id == "open" then self:open()
+  elseif id == "close" then self:close()
+  elseif id == "back" then self:back()
+  elseif id == "go_host" then self:go("host")
+  elseif id == "go_join" then self:go("join")
+  elseif id == "go_options" then self:go("options")
+  elseif id == "select_save" then self:select_save(arg)
+  elseif id == "host" then self:host()
+  elseif id == "join" then self:join()
+  elseif id == "ready" then self:set_ready(true)
+  elseif id == "unready" then self:set_ready(false)
+  elseif id == "start" then self:start()
+  elseif id == "leave" then self:leave()
+  elseif id == "download" then self:allow_download()
+  elseif id == "toggle_show_auto" then self.options.show_auto = not self.options.show_auto; self:refresh_saves()
+  elseif id == "toggle_autosave" then self.options.autosave = not self.options.autosave
+  elseif id == "toggle_auto_resync" then self.options.auto_resync = not self.options.auto_resync
+  elseif id == "set_field" then self.form[arg.name] = arg.value
+  else return nil, "unknown_action" end
+  return true
+end
+
+return M

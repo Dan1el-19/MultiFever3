@@ -1,0 +1,75 @@
+-- mf3_menu: entry of the main-menu Multiplayer tile (D-102). The bridge prefixes gui/menu/main_menu.tl
+-- with `pcall(require, "<modId>::/mf3_menu.lua")` (menu_tile=1, native hook not implemented yet) and the
+-- statement that follows hands the game's menu environment to install().
+--
+-- install(env) never throws. It checks every precondition first and installs nothing unless all hold
+-- (fail closed: the game's own menu stays untouched); the returned report says why.
+--
+-- env (all supplied by the prefix statement or by the tests):
+--   env.load(name)      loads a sibling module of this mod (the prefix builds it from require + "<modId>::/")
+--   env.app, env.api    the menu state's app and api tables
+--   env.detail, env.react, env.ui, env.use_step   see mf3_menu_page
+--   env.transport       function(body) -> reply: the bridge channel (mf3_native IPC), nil = no bridge
+--   env.ui              optional ui adapter; default mf3_menu_ui_game (not written, probe M5)
+--   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7)
+--   env.clock, env.log, env.config  (config.name, port, address defaults)
+
+local M = {}
+
+local pcall = pcall
+
+M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_game" }
+
+function M.install(env)
+  local report = { ok = false, stage = "start" }
+  local ok, err = pcall(function()
+    if type(env) ~= "table" or type(env.load) ~= "function" then report.reason = "no_loader" return end
+    local mods = {}
+    for _, name in ipairs(M.MODULES) do
+      report.stage = "load_" .. name
+      mods[name] = env.load("mf3_menu_" .. name)
+    end
+
+    report.stage = "preconditions"
+    if type(env.transport) ~= "function" then report.reason = "no_bridge" return end
+    if type(env.app) ~= "table" or type(env.api) ~= "table" then report.reason = "no_app_api" return end
+    local ui = env.ui
+    if ui == nil then
+      local built, why = mods.ui_game.build(env)
+      ui = built
+      report.ui_reason = why
+    end
+    if type(ui) ~= "table" then report.reason = "no_ui_adapter" return end
+
+    report.stage = "wire"
+    local log = env.log or function() end
+    local clock = env.clock or function() return os.clock() end
+    local bridge = mods.bridge.new(env.transport, mods.ipc)
+    local hub = mods.ports.hub(env.api, env.app)
+    local mp_ids = {}
+    for id in pairs(mods.manifest.DEFAULT_MP_SELF) do mp_ids[#mp_ids + 1] = id end
+    table.sort(mp_ids)
+    local lp = mods.ports.local_port(env.app, bridge, function() return mp_ids end)
+    local saves = mods.ports.saves(env.app, env.api, env.await_info)
+    local loader = mods.loader.new({ app = env.app, api = env.api, saves = saves, make_mod_id = env.make_mod_id })
+    local gate = mods.gate.new(env.app, log)
+    local ctl = mods.lobby.new({
+      bridge = bridge, manifest = mods.manifest, modcheck = mods.modcheck, loader = loader, gate = gate,
+      saves = saves, lp = lp, hub = hub or { logged_in = function() return false end }, clock = clock, log = log,
+      mp_ids = mp_ids, defaults = env.config,
+    })
+
+    report.stage = "page"
+    local page_env = {
+      detail = env.detail, react = env.react, ui = ui, use_step = env.use_step, log = log, view = mods.view,
+    }
+    local page = mods.page.install(page_env, ctl)
+    report.page = page
+    if not page.ok then report.reason = page.reason return end
+    report.controller, report.ok, report.stage = ctl, true, "done"
+  end)
+  if not ok then report.ok, report.reason = false, "error: " .. tostring(err) end
+  return report
+end
+
+return M
