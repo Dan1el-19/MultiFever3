@@ -1,6 +1,6 @@
 # Menu Multiplayer tile: Lua layer (skeleton)
 
-Status: implemented as a skeleton and tested on fake game environments only (`tests/lua/test_menu.lua`). Nothing here has run in the game. Decision: `D-103` (`docs/DECISIONS.md`); parent decision `D-102`; architecture `docs/research/menu_tile.md`; static findings on the menu sources `docs/re_notes/menu_lua_load_40444.md`; mod-sync specification `docs/research/mod_sync.md`. Task: `PROGRESS.md` §4, task 11.
+Status: implemented as a skeleton and tested on fake game environments only (`tests/lua/test_menu.lua`). Nothing here has run in the game. Decision: `D-105` (`docs/DECISIONS.md`); parent decision `D-102`; architecture `docs/research/menu_tile.md`; static findings on the menu sources `docs/re_notes/menu_lua_load_40444.md`; mod-sync specification `docs/research/mod_sync.md`. Task: `PROGRESS.md` §4, task 11.
 
 Tags as elsewhere: **[STAT]** read in files, **[HYPOTHESIS]** inference, **[TO VERIFY]** needs the game (probes M3-M10 of `menu_tile.md` §7).
 
