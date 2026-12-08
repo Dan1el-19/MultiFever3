@@ -68,3 +68,17 @@ Run `B_autosave` again with `autosave_interval_min=1`, game autosave option 1 mi
 | 7 | manual and quick save | a manual save and a quick save during the session work and do not block the next timer save | report what the game does (indicator, error) |
 
 `deferred_discarded` in `autosave status:` grows by one per request (the dropped command). `autosave WARNING` does not appear in this mode.
+
+## Result 2026-12-09 at `8bfc645` (D-104): PASS
+
+Comment on PR 69, [GRA]: `B_autosave`, about 10 minutes, `autosave_interval_min=1`, two instances on one PC. Automation 23 PASS, 0 FAIL, 0 WARN, cross-checked in `bridge.log`.
+
+- 3a: 9 saves on both peers, slots 1,2,1,2,..., identical `seq` 1-9 and `tick` 287 + 300 n.
+- 3b: host `timer_orders` 0 to 8, one per minute; `game_saves_dropped=1`, `game_saves_released=0`, `game_requests=1`, `deferred_discarded=1`; no `autosave WARNING`.
+- 3c: the indicator stayed visible on the host after the first save (checked for about 3 minutes only); no assertion, crash dialog or minidump.
+- 3d: slot files rewritten each cycle; the game wrote no own `autosave_*` file.
+- 3e: `took_ms` 797-953 on both peers.
+- 7: manual save and quick save (F10) work; the next timer save came on schedule.
+- No `DESYNC`, no `FAILED` / `TIMED OUT`.
+
+Observations: opening the in-game menu on the host stops only the host's game updates (local pause, not synchronised), so `drift` grows (-9 to -82). The join's game requested its own autosave only after the host quit; [HYPOTHESIS] host-ordered saves keep restarting the join game's autosave timer. Open: indicator behaviour over a longer session, and a session longer than 10 minutes with a large save.
