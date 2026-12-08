@@ -1,6 +1,6 @@
 # Mod synchronization: manifest, diff and wire format (core)
 
-Status: implemented in `core/` and tested with mocks only. Nothing here has run in the game, and nothing is wired to the bridge, the menu or `net/` yet. Decision: `D-106` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
+Status: implemented in `core/` and tested with mocks only. Nothing here has run in the game, and nothing is wired to the bridge, the menu or `net/` yet. Decision: `D-107` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
 
 Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference, **[TO VERIFY]** needs the game.
 

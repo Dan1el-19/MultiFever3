@@ -113,7 +113,7 @@ Szybki resync bez przeładowania zapisu, Merkle po ECS, PID pacing / adaptacyjny
 | Zszycie gry z siecią (`sync/`; §11 = bridge, na gałęzi PR 14) | `docs/SYNC_DESIGN.md` |
 | Kodek komend `api.cmd` | `docs/CMD_CODEC.md` |
 | Mody i DLC (`mod_set_sha256` v2) | `docs/MOD_SET.md` |
-| Synchronizacja modów hosta do joinów (manifest, diff, kodek; rdzeń `core/modset`, D-106) | `docs/MOD_SYNC.md` |
+| Synchronizacja modów hosta do joinów (manifest, diff, kodek; rdzeń `core/modset`, D-107) | `docs/MOD_SYNC.md` |
 | UI sesji i API sieci dla UI | `docs/UI_DESIGN.md`, `docs/UI_NET_API.md` |
 | Porównanie logów dwóch instancji | `docs/LOGDIFF.md` |
 | Narzędzie deweloperskie (install/restore/start) | `docs/MF3_DEV.md` |
