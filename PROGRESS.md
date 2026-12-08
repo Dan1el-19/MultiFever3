@@ -149,9 +149,9 @@ Until the migration is complete, older documents are in Polish. Rule: every new 
 | MF3 UI kit (menu tile widgets, ui adapter contract) | `docs/research/menu_ui_kit.md` |
 | Main-menu tile: Lua layer (modules, channel grammar, unverified seams) and prompt for the bridge side | `docs/research/menu_lobby_lua.md`, `docs/testing/prompts/menu_tile_bridge.md` |
 | UI framework probe (native react components, style, images, input; menu and in game) and its prompt | `docs/research/ui_framework_probe.md`, `docs/testing/prompts/ui_probe_m5.md` |
+| Mod synchronization: manifest, diff, wire format (core) | [`docs/MOD_SYNC.md`](docs/MOD_SYNC.md) |
 | Mod UI techniques, menu level vs in-game, pitfalls from other projects (research) | `docs/research/menu_ui_mods.md` |
 | Compatibility policy and list (other multiplayer mods unsupported; list filled after release) | `docs/COMPATIBILITY.md` |
-| Mod synchronization: manifest, diff, wire format (core) | [`docs/MOD_SYNC.md`](docs/MOD_SYNC.md) |
 | Mod synchronization research & probe plan | [`docs/research/mod_sync.md`](docs/research/mod_sync.md), [`docs/testing/mod_sync_probe.md`](docs/testing/mod_sync_probe.md) |
 | Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
 
