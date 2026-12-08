@@ -1,0 +1,51 @@
+-- mf3_menu_bridge: client of the bridge's lobby.* routes, used by the menu page.
+--
+-- `transport(body) -> reply | nil, err` is injected (in the game it is the os.getenv IPC channel of
+-- mf3_native; in tests a fake). `ipc` is the mf3_menu_ipc module. Every method returns
+-- (result_table, err, detail) and never throws: the menu state must survive a missing or
+-- misbehaving bridge (menu_tile.md §6 risk 5). The bridge must answer without blocking; hashing and
+-- network work happen on its own threads.
+--
+-- Routes (contract for game_bridge/, not implemented there yet; docs/research/menu_lobby_lua.md):
+--   lobby.host       {name, port, save{id,name}, manifest{...}, options{...}} -> snapshot
+--   lobby.join       {name, address, port}                                    -> snapshot
+--   lobby.leave      {}                                                       -> snapshot
+--   lobby.snapshot   {}                                                       -> snapshot
+--   lobby.ready      {ready=bool}                                             -> snapshot
+--   lobby.start      {}                                                       -> snapshot
+--   lobby.mod_status {state, completed, total, active, errors{...}}           -> snapshot
+--   lobby.loaded     {}                                                       -> snapshot
+--   lobby.hashes     {mods{...}}  -> {pending=bool, hashes{[mod_id]=hex}, mp_self=hex}
+
+local M = {}
+M.__index = M
+
+local pcall, type = pcall, type
+
+function M.new(transport, ipc)
+  return setmetatable({ transport = transport, ipc = ipc }, M)
+end
+
+function M:call(route, tbl)
+  if type(self.transport) ~= "function" then return nil, "no_transport" end
+  local body, err = self.ipc.encode(route, tbl or {})
+  if not body then return nil, "encode_" .. tostring(err) end
+  local ok, reply, terr = pcall(self.transport, body)
+  if not ok then return nil, "transport_error" end
+  if reply == nil then return nil, terr or "no_reply" end
+  return self.ipc.decode_reply(reply)
+end
+
+function M:host(args) return self:call("lobby.host", args) end
+function M:join(args) return self:call("lobby.join", args) end
+function M:leave() return self:call("lobby.leave") end
+function M:snapshot() return self:call("lobby.snapshot") end
+function M:set_ready(ready) return self:call("lobby.ready", { ready = ready and true or false }) end
+function M:start() return self:call("lobby.start") end
+function M:report_mod_status(status) return self:call("lobby.mod_status", status) end
+function M:report_loaded() return self:call("lobby.loaded") end
+function M:hashes(mod_ids)
+  return self:call("lobby.hashes", { mods = mod_ids })
+end
+
+return M
