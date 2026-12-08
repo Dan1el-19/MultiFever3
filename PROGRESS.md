@@ -129,7 +129,7 @@ Open points: whether hook 2 can drive stepping per network tick (`steps_per_tick
 
 ## 7. Decision numbering
 
-Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). D-96 through D-100 are used by task 8 (determinism hooks, PR 65) and D-101 by PR 66 (both on the PR 37 branch); D-102 is used by task 11 (main-menu tile). D-103 (PR 66) and D-104 (PR 69) are used on their branches; D-105 is used by the Lua layer of the menu tile and D-106 by its UI kit and D-108 by the UI framework probe (task 11); D-107 is used by task 9 (mod synchronization core, PR 72). Free numbers: D-109 onwards (D-95 is used by task 7). `tools/check_docs.py` enforces uniqueness in CI.
+Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix branch (PR 53); D-85 of that branch (shared `commands.log`) was intentionally not ported because it contradicts D-52 (per-process logs). D-88 is reserved by PR 49 and D-94 is used. D-92 is used (task 2). D-93 is used (task 4). D-96 through D-100 are used by task 8 (determinism hooks, PR 65) and D-101 by PR 66 (both on the PR 37 branch); D-102 is used by task 11 (main-menu tile). D-103 (PR 66) and D-104 (PR 69) are used on their branches; D-105 is used by the Lua layer of the menu tile and D-106 by its UI kit and D-108 by the UI framework probe (task 11); D-107 by the mod synchronization core (task 9). Free numbers: D-109 onwards (D-95 is used by task 7). `tools/check_docs.py` enforces uniqueness in CI.
 
 ## 8. Documentation language
 
@@ -145,10 +145,10 @@ Until the migration is complete, older documents are in Polish. Rule: every new 
 | Rules, clean-room, build | `AGENTS.md` |
 | In-game test plan and automation | `docs/testing/README.md`, `docs/testing/AUTOMATION.md` |
 | Main-menu tile: prior art, architecture, `net/` requirements, probe checklist | `docs/research/menu_tile.md` |
-| Mod synchronization: manifest, diff, wire format (core) | [`docs/MOD_SYNC.md`](docs/MOD_SYNC.md) |
 | MF3 UI kit (menu tile widgets, ui adapter contract) | `docs/research/menu_ui_kit.md` |
 | Main-menu tile: Lua layer (modules, channel grammar, unverified seams) and prompt for the bridge side | `docs/research/menu_lobby_lua.md`, `docs/testing/prompts/menu_tile_bridge.md` |
 | UI framework probe (native react components, style, images, input; menu and in game) and its prompt | `docs/research/ui_framework_probe.md`, `docs/testing/prompts/ui_probe_m5.md` |
+| Mod synchronization: manifest, diff, wire format (core) | [`docs/MOD_SYNC.md`](docs/MOD_SYNC.md) |
 | Mod synchronization research & probe plan | [`docs/research/mod_sync.md`](docs/research/mod_sync.md), [`docs/testing/mod_sync_probe.md`](docs/testing/mod_sync_probe.md) |
 | Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
 
