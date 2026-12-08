@@ -7,6 +7,9 @@
 --   env.detail       api.gui.react.detail (makeRecipeId)           [STAT] M1
 --   env.react        _react (recipeReplace, originalRecipeFn)      [STAT] M1; visibility from a required file [TO VERIFY] M4
 --   env.ui           tree builders over the game's primitives (see below)   [TO VERIFY] M5
+--   env.kit          optional UI kit (mf3_menu_ui_kit instance) with env.kit_data = { model, theme }; when
+--                    present the lobby and loading pages draw the session bar, the player list and the
+--                    mod bar through it, otherwise the plain text rendering below is used (D-106)
 --   env.use_step     optional: use_step(fn) registers a per-step callback (engine_react_util.useStepState)
 -- ui interface: floating({ {node=, anchor={x,y}}... }), card_button{title,subtitle,onClick},
 --   panel{title, children, message}, text{text,tone}, button{label,enabled,onClick},
@@ -18,19 +21,31 @@ local M = {}
 
 M.WANTED = { MainPage = true, ProgressPage = true }
 
-local function render_panel(ui, vm, act)
+local function render_panel(ui, vm, act, kit)
   local kids = {}
   local function add(n) kids[#kids + 1] = n end
+  if kit and vm.session then add(kit:session_status_bar({ summary = vm.session })) end
   for _, f in ipairs(vm.fields) do
     add(ui.text_field({ label = f.label, value = f.value, onChange = function(v) act("set_field", { name = f.name, value = v }) end }))
   end
   for _, s in ipairs(vm.saves) do
     add(ui.list_item({ text = s.name, selected = s.selected, onClick = function() act("select_save", s.index) end }))
   end
-  for _, p in ipairs(vm.players) do
-    add(ui.text({ text = (p.self and "> " or "  ") .. p.name .. (p.ready and "  [ready]" or "") .. (p.loaded and "  [loaded]" or ""), tone = "normal" }))
+  if kit and vm.player_rows then
+    add(kit:player_list({ rows = vm.player_rows }))
+  else
+    for _, p in ipairs(vm.players) do
+      add(ui.text({ text = (p.self and "> " or "  ") .. p.name .. (p.ready and "  [ready]" or "") .. (p.loaded and "  [loaded]" or ""), tone = "normal" }))
+    end
   end
-  for _, m in ipairs(vm.mods) do add(ui.text({ text = m.name .. ": " .. m.text, tone = (m.state == "MATCH" or m.state == "DLC_OK") and "normal" or "warn" })) end
+  if kit and vm.mod_summary then add(kit:mod_status_bar({ summary = vm.mod_summary })) end
+  for _, m in ipairs(vm.mods) do
+    local good = m.state == "MATCH" or m.state == "DLC_OK"
+    -- with the kit the bar summarizes the matching mods; only the others are listed
+    if not (kit and vm.mod_summary and good) then
+      add(ui.text({ text = m.name .. ": " .. m.text, tone = good and "normal" or "warn" }))
+    end
+  end
   for _, l in ipairs(vm.lines) do add(ui.text({ text = l.text, tone = l.tone })) end
   for _, b in ipairs(vm.buttons) do
     add(ui.button({ label = b.label, enabled = b.enabled, onClick = function() act(b.id, b.arg) end }))
@@ -42,18 +57,25 @@ end
 function M.render(name, env, ctl, orig_tree)
   local ui = env.ui
   local act = function(id, arg) ctl:act(id, arg) end
-  local vm = env.view.build(ctl)
+  local kit = env.kit
+  local vm = env.view.build(ctl, kit and env.kit_data or nil)
   if name == "MainPage" then
     if vm.page == "none" then
       local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
       return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = card, anchor = { 0.5, 0.95 } } })
     end
-    return ui.floating({ { node = render_panel(ui, vm, act), anchor = { 0.5, 0.5 } } })
+    return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
   end
   -- ProgressPage: draw the game's page; during a session add the barrier banner
   if ctl.in_session or vm.page == "loading" then
     local banner = ui.banner({ text = vm.lines[1] and vm.lines[1].text or "Multiplayer session" })
-    return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = banner, anchor = { 0.5, 0.05 } } })
+    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = banner, anchor = { 0.5, 0.05 } } }
+    if kit and vm.session and vm.player_rows then
+      -- who has finished loading: the barrier waits for every row to read "loaded"
+      local status = kit:column_of({ kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) })
+      parts[#parts + 1] = { node = status, anchor = { 0.5, 0.12 } }
+    end
+    return ui.floating(parts)
   end
   return nil
 end
