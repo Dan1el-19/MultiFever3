@@ -52,6 +52,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | 52, 55 | `claude/project-thread-jerhnk` | merged to `main` (this file, language rule) | none |
 | 68 | `claude/project-thread-lv61df` | open, base `main` (docs only: `docs/research/menu_tile.md`, D-102, task 11) | merge only on the owner's instruction |
 | 70 | `claude/project-thread-tjiaed` | open, base `main` (task 11: Lua layer skeleton of the menu tile, `mod/mf3_menu/`, D-105) | merge only on the owner's instruction |
+| 73 | `claude/project-thread-ipii0u` | open, base the PR 70 branch (task 11: UI framework probe `mod/mf3_ui_probe/`, `tools/ui_inventory_static.py`, D-106) | merge after PR 70 and only on the owner's instruction |
 | 60, 61, 62, 63 | `re/thread-pools-40444`, `re/loop-state-ptr-40444`, `re/free-id-queue-40444`, `re/getlocaltime-40444` | merged to `main` 2026-12-06 (documentation only: `docs/re_notes/`) | none; basis of the determinism plan (section 6) |
 | 57, 58 | `claude/project-thread-4rmn3s`, `claude/project-thread-paqhf9` | merged into the PR 37 branch (task 7, task 3) | none |
 
