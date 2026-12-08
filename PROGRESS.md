@@ -142,6 +142,7 @@ Until the migration is complete, older documents are in Polish. Rule: every new 
 | Rules, clean-room, build | `AGENTS.md` |
 | In-game test plan and automation | `docs/testing/README.md`, `docs/testing/AUTOMATION.md` |
 | Main-menu tile: prior art, architecture, `net/` requirements, probe checklist | `docs/research/menu_tile.md` |
+| Mod UI techniques, menu level vs in-game, pitfalls from other projects (research) | `docs/research/menu_ui_mods.md` |
 | Mod synchronization research & probe plan | [`docs/research/mod_sync.md`](docs/research/mod_sync.md), [`docs/testing/mod_sync_probe.md`](docs/testing/mod_sync_probe.md) |
 | Test results | `docs/testing/wyniki_2026-12-02.md`, `-12-03`, `-12-04`, `-12-05` (PR 37 branch) |
 
