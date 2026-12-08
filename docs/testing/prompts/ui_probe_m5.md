@@ -42,7 +42,7 @@ Write `docs/testing/ui_probe_results_<date>.md`:
 3. A short section "Freedom assessment": what custom widgets can be built from the primitives that work (bars, gauges, badges, panels, tooltips, animations), what cannot (rotation, curves, custom fonts, ...), what is missing for the main-menu tile and the session window, and a recommendation for the `ui` adapter of `mod/mf3_menu`.
 4. Attach the three log files (trim personal paths) and the screenshots under `docs/testing/ui_probe/` only if each file is below 1 MB; otherwise list them with sizes.
 
-Update `PROGRESS.md` (task 11 row), `docs/DECISIONS.md` (D-106 consequence) and `ENTRY.md` if files were added. PR with scope, verification and open points; no merge to `main` without the owner's instruction.
+Update `PROGRESS.md` (task 11 row), `docs/DECISIONS.md` (D-108 consequence) and `ENTRY.md` if files were added. PR with scope, verification and open points; no merge to `main` without the owner's instruction.
 
 ## Constraints
 

@@ -1,7 +1,7 @@
 {
     "name": "MF3 UI Probe",
     "summary": "Read-only probe of the game's UI framework (inventory and component gallery). Development tool, not for players.",
-    "description": "Part of MultiFever3 (D-106). Logs what the game's react UI framework offers (components, layout, styles, images, input, motion) in the main-menu state (through the bridge's menu prefix) and in the game, and can show a gallery page. Changes no game state. Settings: environment variables MF3_UI_PROBE_*, see docs/research/ui_framework_probe.md.",
+    "description": "Part of MultiFever3 (D-108). Logs what the game's react UI framework offers (components, layout, styles, images, input, motion) in the main-menu state (through the bridge's menu prefix) and in the game, and can show a gallery page. Changes no game state. Settings: environment variables MF3_UI_PROBE_*, see docs/research/ui_framework_probe.md.",
     "authors": [
         {
             "name": "MultiFever3",

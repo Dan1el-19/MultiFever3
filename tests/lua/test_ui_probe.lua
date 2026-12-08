@@ -1,4 +1,4 @@
--- Tests of mod/mf3_ui_probe (UI framework probe, D-106) on a fake react/builtin/api. They check the probe's own
+-- Tests of mod/mf3_ui_probe (UI framework probe, D-108) on a fake react/builtin/api. They check the probe's own
 -- logic (output, reflection, stage registry, crash trail, menu replacement, fail-closed behaviour); nothing here
 -- says how the real game's UI behaves, which is what the probe is for.
 local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$")

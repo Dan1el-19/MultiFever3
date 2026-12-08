@@ -1,6 +1,6 @@
 # UI framework probe: what the game's native UI offers for MF3 screens (build 40444)
 
-Status: probe written and tested on a fake game only (`tests/lua/test_ui_probe.lua`, `tests/tools/test_ui_inventory_static.py`); **nothing here has run in the game**. Decision: `D-106` (`docs/DECISIONS.md`). Extends probe `M5` of `docs/research/menu_tile.md` §7. Prompt for the local agent: `docs/testing/prompts/ui_probe_m5.md`.
+Status: probe written and tested on a fake game only (`tests/lua/test_ui_probe.lua`, `tests/tools/test_ui_inventory_static.py`); **nothing here has run in the game**. Decision: `D-108` (`docs/DECISIONS.md`). Extends probe `M5` of `docs/research/menu_tile.md` §7. Prompt for the local agent: `docs/testing/prompts/ui_probe_m5.md`.
 
 Tags as elsewhere: **[STAT]** read in files or source code (for third-party code: what it does at the pinned commit, not that it works on our GOG build 40444), **[GAME]** observed in a running game and recorded in this repository, **[HYPOTHESIS]** inference, **[TO VERIFY]** answered by this probe.
 

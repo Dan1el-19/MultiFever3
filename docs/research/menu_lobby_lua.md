@@ -75,7 +75,7 @@ Limits: 65536 bytes, 4096 lines, depth 8, integers within 2^53, no floats. Route
 | :--- | :--- | :--- | :--- |
 | 1 | The prefix statement hands `app`, `api`, `_react`, `api.gui.react.detail` to `install`; `_react.recipeReplace` is writable from a required file | `mf3_menu.lua` env | M4 |
 | 2 | Calling convention of `_react.originalRecipeFn[id]` (assumed: same arguments as the replacement) and stable recipe identity of the returned tree | `mf3_menu_page.lua` | M5 |
-| 3 | The `ui` adapter: floating layout with anchors, `CardButton`, text field primitive, panel | `mf3_menu_ui_game.lua` (missing) | M5, measured by the UI framework probe (`docs/research/ui_framework_probe.md`, D-106) |
+| 3 | The `ui` adapter: floating layout with anchors, `CardButton`, text field primitive, panel | `mf3_menu_ui_game.lua` (missing) | M5, measured by the UI framework probe (`docs/research/ui_framework_probe.md`, D-108) |
 | 4 | Per-step callback (`engine_react_util.useStepState`) for `step()`; without it the controller steps once per draw | `env.use_step` | M5 |
 | 5 | Shape of `SaveGameData` and `GameModDesc` fields (tolerant readers with several candidate names), asynchronous `getSavegameInfo` | `mf3_menu_manifest.lua`, `mf3_menu_ports.lua` | M7 |
 | 6 | `api.modhub` constructor locations (`SubscribeModRequest`, `ModId` wrapper), enum values of `InstallState`, visibility of new mods in `ModRep` | `mf3_menu_ports.lua`, `Downloader` | M6 |

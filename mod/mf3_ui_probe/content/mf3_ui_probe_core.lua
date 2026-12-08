@@ -1,4 +1,4 @@
--- mf3_ui_probe_core: output sink and read-only reflection helpers of the UI framework probe (M5, D-106).
+-- mf3_ui_probe_core: output sink and read-only reflection helpers of the UI framework probe (M5, D-108).
 --
 -- Everything here is defensive: the game's UI states hand out proxies, userdata and strict tables, and an
 -- error inside the probe must never reach the game. Every access goes through pcall, every walk is bounded.
