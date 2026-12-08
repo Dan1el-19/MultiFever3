@@ -62,7 +62,11 @@ target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3::resolver mf3_warning
 target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
-add_executable(mf3_modset_tests modset/test_mod_manifest.cpp)
+add_executable(mf3_modset_tests
+  modset/test_mod_manifest.cpp
+  modset/test_mod_sync_build.cpp
+  modset/test_mod_sync_codec.cpp
+  modset/test_mod_sync_diff.cpp)
 target_link_libraries(mf3_modset_tests PRIVATE mf3::core mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_modset_tests)
 
