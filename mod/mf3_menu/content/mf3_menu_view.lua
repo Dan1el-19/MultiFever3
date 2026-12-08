@@ -27,14 +27,27 @@ local function btn(id, label, enabled, arg)
   return { id = id, label = label, enabled = enabled ~= false, arg = arg }
 end
 
-local function lobby_page(c, vm)
+-- kit = { model = mf3_menu_ui_model, theme = mf3_menu_ui_theme } (optional): adds the data of the UI
+-- kit components (vm.session, vm.player_rows, vm.mod_summary); without it the view is as before.
+local function kit_data(c, vm, kit, with_mods)
+  if not kit then return end
+  vm.session = kit.model.session_summary(c.snapshot, c.bridge_error)
+  vm.player_rows = kit.model.player_rows(kit.theme, c.snapshot and c.snapshot.players, c.snapshot and c.snapshot.phase)
+  if with_mods and c.snapshot and c.snapshot.role == "join" then
+    vm.mod_summary = kit.model.mod_summary(c.diff, c.download_summary)
+  end
+end
+
+local function lobby_page(c, vm, kit)
   local snap = c.snapshot or {}
   vm.title = snap.role == "host" and "Lobby (host)" or "Lobby"
   for _, p in ipairs(snap.players or {}) do
     vm.players[#vm.players + 1] = {
       name = p.name or "?", ready = p.ready == true, loaded = p.loaded == true, self = p.self == true,
+      ping_ms = p.ping_ms,
     }
   end
+  kit_data(c, vm, kit, true)
   if snap.save then
     vm.lines[#vm.lines + 1] = { text = "Save: " .. tostring(snap.save.name or "?"), tone = "normal" }
     if snap.save.match == "mismatch" then
@@ -75,8 +88,9 @@ local function lobby_page(c, vm)
   vm.buttons[#vm.buttons + 1] = btn("leave", "Leave")
 end
 
--- Returns { page, card, title, lines, buttons, fields, saves, mods, players, message, gate }.
-function M.build(c)
+-- Returns { page, card, title, lines, buttons, fields, saves, mods, players, message, gate }, plus
+-- { session, player_rows, mod_summary } on the lobby and loading pages when `kit` is given.
+function M.build(c, kit)
   local vm = {
     page = c.page, card = { title = "Multiplayer", subtitle = M.card_subtitle(c.snapshot, c.bridge_error) },
     title = "", lines = {}, buttons = {}, fields = {}, saves = {}, mods = {}, players = {},
@@ -128,9 +142,10 @@ function M.build(c)
       btn("toggle_auto_resync", "Toggle automatic resync"), btn("back", "Back"),
     }
   elseif c.page == "lobby" then
-    lobby_page(c, vm)
+    lobby_page(c, vm, kit)
   elseif c.page == "loading" then
     vm.title = "Loading"
+    kit_data(c, vm, kit, false)
     vm.gate = (c.snapshot and c.snapshot.session_start) and "open" or "closed"
     vm.lines[#vm.lines + 1] = {
       text = vm.gate == "open" and "Starting..." or "Waiting for all players to finish loading",

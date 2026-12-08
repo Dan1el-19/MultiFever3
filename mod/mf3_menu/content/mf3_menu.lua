@@ -18,7 +18,7 @@ local M = {}
 
 local pcall = pcall
 
-M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_game" }
+M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game" }
 
 function M.install(env)
   local report = { ok = false, stage = "start" }
@@ -63,6 +63,13 @@ function M.install(env)
     local page_env = {
       detail = env.detail, react = env.react, ui = ui, use_step = env.use_step, log = log, view = mods.view,
     }
+    -- the UI kit is optional: an adapter without the required primitives keeps the plain rendering
+    local kit, kit_reason = mods.ui_kit.new(ui, mods.ui_theme, mods.ui_model)
+    if kit then
+      page_env.kit, page_env.kit_data = kit, { model = mods.ui_model, theme = mods.ui_theme }
+    else
+      report.kit_reason = kit_reason
+    end
     local page = mods.page.install(page_env, ctl)
     report.page = page
     if not page.ok then report.reason = page.reason return end
