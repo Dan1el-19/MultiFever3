@@ -1509,16 +1509,18 @@ core::Result<LuaLoadTargets> resolve_lua_load_targets(std::span<const std::byte>
   }
   if (lea_range_end == 0) return stop(Errc::NotFound, "luaB_load LEA range");
 
-  std::optional<std::pair<std::uint32_t, std::uint32_t>> found_call;
+  std::uint32_t call_site = 0;
+  std::uint32_t lua_load = 0;
+  bool found_call = false;
   for (const auto& [site, callee] : direct_callees_of(image, functions, *lua_b_load)) {
     if (site < *lea_site + 7U || site >= lea_range_end) continue;
     if (site - *lea_site > kMaxCallDistance) break;
-    found_call = {site, callee};
+    call_site = site;
+    lua_load = callee;
+    found_call = true;
     break;
   }
   if (!found_call) return stop(Errc::NotFound, "lua_load call after generic_reader LEA");
-  const std::uint32_t call_site = found_call->first;
-  const std::uint32_t lua_load = found_call->second;
   if (lua_load == *generic_reader || lua_load == *lua_b_load) {
     return stop(Errc::Ambiguous, "lua_load target alias");
   }
