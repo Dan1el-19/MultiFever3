@@ -35,6 +35,8 @@ Punkt wejścia dla agentów i ludzi. Stan: architektura v1 (uproszczone MVP). Mo
 | `net/frame.hpp` | nagłówek 16 B, `encode_frame`, strumieniowy `FrameDecoder` (limity pre-handshake/established) |
 | `net/protocol.hpp` | struktury i kodeki wszystkich wiadomości z `docs/PROTOCOL.md` |
 | `net/handshake.hpp` | `classify_first_frame`, `check_hello`, kanoniczne bajty i skróty zestawu hooków/modów |
+| `modset/mod_manifest.hpp` | kanoniczne bajty i skrót `mod_set_sha256` v2 (`docs/MOD_SET.md`) |
+| `modset/mod_sync.hpp`, `modset/mod_sync_codec.hpp` | manifest synchronizacji modów: budowa po stronie hosta (`IPackageIndex`), diff po stronie joina, mapowanie na status, kodek `MOD_MANIFEST`/`MOD_SYNC_STATUS` (`docs/MOD_SYNC.md`; transport w `net/` jeszcze nie istnieje) |
 | `net/transport.hpp` | `ITransport` (jedno połączenie TCP + pół-zamknięcie `shutdown_write`; implementacje WinSock2/BSD i in-memory w `net/`, loopback w `tests/support/`) |
 | `lockstep/sequencer.hpp` | `Sequencer`: host przyjmuje `CMD_SUBMIT`, planuje tick, emituje `TICK_BUNDLE` |
 | `lockstep/barrier.hpp` | `TickBarrier` (klient: bariera ticków), `HostPacer` (host: limit przewagi nad najwolniejszym klientem) |
@@ -105,6 +107,7 @@ Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji
 | Firmy (Faza 4) | `docs/ARCHITECTURE.md` §3.6 | `core/company/`, `game_bridge/company/` | testy + sesja 2 firm |
 | Kodek komend `api.cmd` (`cmd_data` kategorii API_CMD) | `docs/CMD_CODEC.md`, `docs/re_notes/command_layer_40444.md` | `mod/mf3_codec/`, `tests/lua/` | `lua5.2 tests/lua/run.lua` |
 | UI i skrypty | `docs/ARCHITECTURE.md` §3.7 | `mod/` | `tl check` |
+| Synchronizacja modów hosta do joinów (manifest, diff, kodek) | `docs/MOD_SYNC.md`, `docs/research/mod_sync.md` | `core/{include/mf3/core,src}/modset`; transport w `net/` wg `docs/testing/prompts/mod_sync_net.md` | `mf3_modset_tests "[modsync]"` |
 | Kafelek Multiplayer w menu głównym, lobby (proponowane, D-102) | `docs/research/menu_tile.md`, `docs/research/menu_lobby_lua.md` | warstwa Lua: `mod/mf3_menu/`, testy `tests/lua/test_menu.lua`; docelowo `game_bridge/` (hook, trasy `lobby.*`: prompt `docs/testing/prompts/menu_tile_bridge.md`), wymagania dla `net/` w §5 dokumentu | `lua5.2 tests/lua/run.lua`; sondy M3-M10 w grze |
 | Framework UI gry: sonda i galeria komponentów (D-108) | `docs/research/ui_framework_probe.md`, `docs/testing/prompts/ui_probe_m5.md` | `mod/mf3_ui_probe/`, `tools/ui_inventory_static.py`, testy `tests/lua/test_ui_probe.lua` | `lua5.2 tests/lua/run.lua`, `python3 -I -m unittest discover -s tests/tools`; w grze wg promptu |
 | Test w grze (sesja z lokalnym agentem; B3 ręcznie: `docs/testing/manual_B3_road.md`) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
