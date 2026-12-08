@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_game" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
