@@ -3,11 +3,12 @@
 // IAutosaveWriter on the game's save facility (docs/AUTOSAVE_DESIGN.md P1): every peer writes its
 // autosave through the same path, app.saveGame in the GUI Lua state via IGameSaveDriver (the
 // SaveBridgeChannel of the resync), under the stem mf3_autosave_<slot>. The game's own autosave
-// command of the host, held back by the gate, is dropped (DeferredStore::discard): our save
-// replaces it, so the host and the clients produce their files the same way.
+// command, held back by the gate, is NOT dropped: dropping it left the game's autosave busy
+// ([GRA] 2026-12-06, D-103). The controller releases it (release_game_save) when the synchronised
+// save is over, so the game completes its own autosave and orders the next one.
 //
-// Unverified in the game: that discarding the deferred GameSave leaves the game's autosave state
-// (IsCurrentlySaving, the timer) sane, and that app.saveGame under that stem writes a file.
+// Unverified in the game: that releasing the held GameSave after our save completes the game's
+// autosave state (IsCurrentlySaving, the timer).
 
 #include <chrono>
 #include <cstdint>
@@ -55,7 +56,8 @@ class SaveChannelAutosaveWriter final : public mf3::sync::IAutosaveWriter {
   [[nodiscard]] mf3::core::Result<void> begin(const mf3::sync::AutosaveJob& job) override;
   [[nodiscard]] mf3::sync::SaveProgress poll() override;
   void cancel() noexcept override;
-  void abandon(std::uint64_t local_token) noexcept override;
+  void release_game_save(std::uint64_t local_token) noexcept override;
+  void drop_game_save(std::uint64_t local_token) noexcept override;
 
   // Transfer ids of autosaves have this bit set, so they never collide with a resync's.
   static constexpr std::uint64_t kTransferIdBit = std::uint64_t{1} << 63;

@@ -110,6 +110,11 @@ struct BridgeConfig {
   // the same files and the game fails the save. ASCII letters, digits, '_' or '-', at most 16;
   // anything else is ignored (no tag). tools/mf3_dev.ps1 and mf3_auto set it per instance.
   std::string autosave_tag;
+  // autosave_release_game_save=1 (D-104): after a synchronised save, let the game's own held
+  // GameSave command run instead of dropping it. EXPERIMENTAL and known to crash the host: the
+  // game asserts `IsCurrentlySaving()` in its autosave completion ([GRA] 2026-12-07). Default off:
+  // the command is dropped and the host's own timer orders the saves.
+  bool autosave_release_game_save = false;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
