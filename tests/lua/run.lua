@@ -16,6 +16,9 @@ local files = {
   "test_resync_mod",
   "test_auto_driver",
   "test_ui_mod",
+  "test_menu",
+  "test_menu_ui",
+  "test_ui_probe",
 }
 for _, f in ipairs(files) do
   io.write("== ", f, "\n")
