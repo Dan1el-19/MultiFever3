@@ -17,6 +17,7 @@ local files = {
   "test_auto_driver",
   "test_ui_mod",
   "test_menu",
+  "test_menu_prefix",
   "test_menu_ui",
   "test_ui_probe",
 }

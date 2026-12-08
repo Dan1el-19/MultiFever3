@@ -305,3 +305,32 @@ TEST_CASE("determinism hook switches are off by default and independent", "[conf
     }
   }
 }
+
+TEST_CASE("menu_tile and probe_menu switches are off by default and independent",
+          "[config][menu_tile]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.menu_tile);
+  CHECK_FALSE(none.probe_menu);
+  CHECK_FALSE(none.any());
+
+  const BridgeConfig tile = parse_config("menu_tile=1\n");
+  CHECK(tile.menu_tile);
+  CHECK_FALSE(tile.probe_menu);
+  CHECK(tile.any());
+
+  const BridgeConfig probe = parse_config("probe_menu=1\n");
+  CHECK_FALSE(probe.menu_tile);
+  CHECK(probe.probe_menu);
+  CHECK(probe.any());
+
+  const BridgeConfig both = parse_config("menu_tile=1\nprobe_menu=1\n");
+  CHECK(both.menu_tile);
+  CHECK(both.probe_menu);
+  CHECK(both.any());
+
+  for (const char* bad : {"menu_tile=0", "menu_tile=true", "menu_tile=2", "probe_menu=0",
+                          "probe_menu=yes", "menu_tile_extra=1"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(parse_config(bad).any());
+  }
+}
