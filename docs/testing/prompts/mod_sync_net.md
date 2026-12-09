@@ -1,5 +1,7 @@
 # Prompt for the external agent (Antigravity): `net/` side of mod synchronization
 
+> Status 2026-12-09: implemented without the external agent (D-114, `docs/MOD_SYNC.md` §9), which also lists the departures from this text: `LOBBY_START` became a message, `save_sha256` of a lobby client is not checked at `HELLO_REQ`, a lobby client always receives the manifest. The text below is kept as the original specification.
+
 Context to read first: `PROGRESS.md` (task 9), `docs/MOD_SYNC.md` (the manifest, the diff and the byte format that already exist in `core/`), `docs/research/mod_sync.md` (§4 messages, §5 state machine, §6 errors, §8 impact on `net/`), `docs/research/menu_tile.md` §5 (requirements R1-R9 for the lobby phase), `docs/PROTOCOL.md`, `docs/NET_DESIGN.md`, `AGENTS.md`, template `docs/reviews/pr16_fix_prompt.md`. Base branch: the PR 37 integration branch (`net/` lives there). Scope: `core/net/`, `net/`, `tests/net/`, `docs/PROTOCOL.md`, `docs/NET_DESIGN.md`. Do not touch `game_bridge/`, `sync/`, `mod/`, and do not change the files `core/modset/mod_sync*.hpp/.cpp` (if the model needs a change, report it in the PR description).
 
 ## Task: two messages and a lobby phase

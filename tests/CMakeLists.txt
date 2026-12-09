@@ -9,6 +9,7 @@ add_executable(mf3_core_tests
   core/test_handshake.cpp
   core/test_interfaces.cpp
   core/test_lockstep.cpp
+  core/test_mod_sync_messages.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
   core/test_save_now.cpp
@@ -23,6 +24,7 @@ catch_discover_tests(mf3_core_tests)
 add_executable(mf3_net_tests
   net/test_framed_connection.cpp
   net/test_memory_transport.cpp
+  net/test_mod_sync_lobby.cpp
   net/test_peer_loop.cpp
   net/test_resync.cpp
   net/test_tcp_transport.cpp)

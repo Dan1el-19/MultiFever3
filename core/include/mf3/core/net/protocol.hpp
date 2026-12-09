@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mf3/core/modset/mod_sync.hpp"
 #include "mf3/core/net/byte_io.hpp"
 #include "mf3/core/net/frame.hpp"
 #include "mf3/core/types.hpp"
@@ -199,6 +200,38 @@ struct SessionStart {
   void encode(ByteWriter& w) const;
   static Result<SessionStart> decode(std::span<const std::uint8_t> payload);
   friend bool operator==(const SessionStart&, const SessionStart&) = default;
+};
+
+// ---- Lobby phase (mod synchronization, docs/MOD_SYNC.md) --------------------
+
+// Host to client, once, right after HELLO_ACCEPT of a client that set kCapModhubSync. The payload
+// is exactly encode_manifest() (mod_sync_codec.hpp); decode applies validate_manifest. Legal only
+// after HELLO_ACCEPT, so the 1 MiB established-frame limit applies (kMaxManifestBytes).
+struct ModManifestMsg {
+  static constexpr MsgType kType = MsgType::ModManifest;
+  ModSyncManifest manifest;
+
+  void encode(ByteWriter& w) const;
+  static Result<ModManifestMsg> decode(std::span<const std::uint8_t> payload);
+};
+
+// Client to host, any number of times while in the lobby. The payload is exactly encode_status().
+struct ModSyncStatusMsg {
+  static constexpr MsgType kType = MsgType::ModSyncStatus;
+  ModSyncStatus status;
+
+  void encode(ByteWriter& w) const;
+  static Result<ModSyncStatusMsg> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const ModSyncStatusMsg&, const ModSyncStatusMsg&) = default;
+};
+
+// Host to client: every client reported Ready; load the save and answer with JOIN_READY.
+struct LobbyStart {
+  static constexpr MsgType kType = MsgType::LobbyStart;
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbyStart> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbyStart&, const LobbyStart&) = default;
 };
 
 // ---- Lockstep --------------------------------------------------------------
