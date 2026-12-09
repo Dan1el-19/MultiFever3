@@ -45,6 +45,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
+| **91** | `claude/project-thread-95h2t8` | open, base: PR 37 branch (task 14: world sums read paths, D-118, `world_sums_inventory` diagnostics, negative control `docs/testing/world_sums_retest.md`); CI pending | in-game re-test; merge only after it |
 | **59** | `claude/project-thread-lbzemo` (base: PR 37 branch) | merged into the PR 37 branch (tasks 4 and 5, D-93; contains PR 49) | none |
 | 49 | `claude/project-thread-myx65o` | closed (merged through PR 59) | none |
 | 26 | `fix/reseed-second-world` | closed (superseded by PR 56) | none |
