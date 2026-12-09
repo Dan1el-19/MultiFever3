@@ -24,23 +24,29 @@ local function make_api(world, opts)
   end
   local store = { [COMP.ACCOUNT] = world.accounts, [COMP.BASE_EDGE] = world.edges,
                   [COMP.BASE_NODE] = world.nodes }
+  -- On build 40444 the engine functions are callable tables, not functions (`type()` says
+  -- "table"): the fake does the same unless `opts.plain` asks for plain functions.
+  local function callable(fn)
+    if opts.plain then return fn end
+    return setmetatable({}, { __call = function(_, ...) return fn(...) end })
+  end
   local api = { calls = { enum = {} } }
   api.type = { ComponentType = { ACCOUNT = COMP.ACCOUNT, BASE_EDGE = COMP.BASE_EDGE,
                                  BASE_NODE = COMP.BASE_NODE, GAME_TIME = 3 } }
   api.engine = {
-    forEachEntityWithComponent = function(fn, ctype)
+    forEachEntityWithComponent = callable(function(fn, ctype)
       api.calls.enum[#api.calls.enum + 1] = ctype
       if ctype == COMP.BASE_EDGE or ctype == COMP.BASE_NODE then
         error("Cannot loop over this component type")
       end
       for _, id in ipairs(ids(store[ctype] or {})) do fn(id) end
-    end,
-    getComponent = function(id, ctype)
+    end),
+    getComponent = callable(function(id, ctype)
       local t = store[ctype]
       return t and t[id] or nil
-    end,
-    util = { getPlayer = function() return world.player end },
-    system = { streetSystem = { getNode2SegmentMap = function()
+    end),
+    util = { getPlayer = callable(function() return world.player end) },
+    system = { streetSystem = { getNode2SegmentMap = callable(function()
       local map = {}
       for _, id in ipairs(ids(world.nodes)) do map[id] = {} end
       for _, id in ipairs(ids(world.edges)) do
@@ -51,7 +57,7 @@ local function make_api(world, opts)
         end
       end
       return map
-    end } },
+    end) } },
   }
   if opts.drop then api.engine[opts.drop] = nil end
   if opts.drop_util then api.engine.util[opts.drop_util] = nil end
@@ -207,8 +213,22 @@ return function(t)
   test("world sums: a missing street system leaves the street lanes unread with notes", function()
     local r = sums.collect(make_api(make_world(), { no_street = true }))
     eq(r.edges, "0000000000000000"); eq(r.nodes, "0000000000000000")
-    eq(r.notes[1], "edges:no_streetSystem"); eq(r.notes[2], "nodes:no_streetSystem")
+    eq(r.notes[1], "edges:no_getNode2SegmentMap"); eq(r.notes[2], "nodes:no_getNode2SegmentMap")
     eq(r.money ~= "0000000000000000", true)
+  end)
+
+  test("world sums: engine functions that are callable tables work, plain functions too", function()
+    local game = make_api(make_world())
+    eq(type(game.engine.getComponent), "table", "the fake behaves like the game")
+    local a = sums.collect(game)
+    local b = sums.collect(make_api(make_world(), { plain = true }))
+    eq(#a.notes, 0, "no notes with callable tables")
+    eq(a.money, b.money); eq(a.edges, b.edges); eq(a.nodes, b.nodes)
+    eq(a.accounts, 1); eq(a.edge_count, 2); eq(a.node_count, 3)
+    local lines = sums.inventory(game)
+    local text = table.concat(lines, "\n")
+    eq(text:match("probe street_graph nodes=3 edges=2") ~= nil, true)
+    eq(text:match("probe enumeration ACCOUNT ok=true entities=2") ~= nil, true)
   end)
 
   test("world sums: loan is part of the money lane", function()
@@ -251,12 +271,12 @@ return function(t)
     eq(text:match("ComponentType%(4,pairs%)") ~= nil, true, "key count and method")
     eq(text:match("ACCOUNT,BASE_EDGE,BASE_NODE,GAME_TIME") ~= nil, true, "sorted names")
     eq(text:match("component types ACCOUNT=yes BASE_EDGE=yes BASE_NODE=yes") ~= nil, true)
-    eq(text:match("getNode2SegmentMap=function") ~= nil, true)
+    eq(text:match("getNode2SegmentMap=table") ~= nil, true, "a callable table, as in the game")
     eq(text:match("probe street_graph nodes=3 edges=2") ~= nil, true)
     eq(text:match("probe enumeration BASE_EDGE ok=false") ~= nil, true)
     eq(text:match("Cannot loop over this component type") ~= nil, true)
     eq(text:match("probe enumeration ACCOUNT ok=true entities=2") ~= nil, true)
-    for _, l in ipairs(lines) do eq(#l <= 400, true, "fits one log line") end
+    for _, l in ipairs(lines) do eq(#l <= 200, true, "fits one log line") end
   end)
 
   test("world sums inventory: long key lists are split into log-sized lines", function()
@@ -265,7 +285,7 @@ return function(t)
     local lines = sums.inventory(api)
     local n = 0
     for _, l in ipairs(lines) do
-      eq(#l <= 400, true)
+      eq(#l <= 200, true)
       if l:match("^ComponentType") then n = n + 1 end
     end
     eq(n >= 2, true)

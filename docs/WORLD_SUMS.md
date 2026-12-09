@@ -79,6 +79,14 @@ change.
 
 ## 5. Where the data comes from, and unverified facts
 
+**Callable tables, not functions** (in-game run `1840f2a`, 2026-12-09): the functions of `api.engine`
+(`getComponent`, `forEachEntityWithComponent`, `getEntitiesWithComponent`, `util.getPlayer`,
+`system.streetSystem.getNode2SegmentMap`) report `type() == "table"`. The component types
+(`ACCOUNT`, `BASE_EDGE`, `BASE_NODE`) do exist in `api.type.ComponentType`. The first D-118 code
+tested `type(fn) == "function"` and so still read nothing (`no_streetSystem`, `no_ACCOUNT`); the
+module now tests for presence only and calls under `pcall`. `api.type.ComponentType` is not
+enumerable with `pairs` (it shows `__index`, `__newindex`).
+
 Read paths (D-118), after the in-game run of 2026-12-09 showed `no_ACCOUNT`, `no_BASE_EDGE`,
 `no_BASE_NODE` (the notes of the first version; all from one failed access path):
 
@@ -122,7 +130,7 @@ The step-by-step plan, including the negative control (a deliberate difference t
 `DESYNC`), is [`docs/testing/world_sums_retest.md`](testing/world_sums_retest.md). In short: both
 instances `world_sums=1`, pause, expect `world sums tick=... accounts=1 edges=E nodes=M` with equal
 non-zero counts and no `DESYNC`; then build on one instance only while paused (`sync_intercept=0`
-there) and expect `DESYNC` with lane `road_edges`; unpause for a minute, pause again: `unsampled`
+on both instances: the hook set must match) and expect `DESYNC` with lane `road_edges`; unpause for a minute, pause again: `unsampled`
 while running and no `DESYNC`. `force_desync` (`resync_debug=1`) changes `sim_tick` only and is not
 a test of these lanes.
 

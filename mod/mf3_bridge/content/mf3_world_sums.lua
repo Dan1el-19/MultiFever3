@@ -180,8 +180,12 @@ local function feed_vec3(acc, v)
   acc:feed_quantised(safe_get(v, "z"))
 end
 
+-- The engine functions of build 40444 are not plain Lua functions: `type()` reports "table" for
+-- `getComponent`, `forEachEntityWithComponent`, `getPlayer`, `getNode2SegmentMap` (in-game run of
+-- 2026-12-09, PR 91 `1840f2a`: a `type(fn) == "function"` test made every lane blind). They are
+-- callable objects, so they are only tested for presence and called under `pcall`.
 local function safe_call(fn, ...)
-  if type(fn) ~= "function" then return false, "not_a_function" end
+  if fn == nil then return false, "not_callable" end
   local ok, a = pcall(fn, ...)
   if ok then return true, a end
   return false, "error:" .. tostring(a):sub(1, 80)
@@ -202,10 +206,10 @@ local function each_with(api, component_name, fn)
   if engine == nil then return false, "no_api" end
   local ct = component_type(api, component_name)
   local get = safe_get(engine, "getComponent")
-  if type(get) ~= "function" or ct == nil then return false, "no_" .. component_name end
+  if get == nil or ct == nil then return false, "no_" .. component_name end
   local each = safe_get(engine, "forEachEntityWithComponent")
   local ok, err = false, "no_forEachEntityWithComponent"
-  if type(each) == "function" then
+  if each ~= nil then
     ok, err = safe_call(each, function(entity)
       local comp = get(entity, ct)
       if comp ~= nil then fn(entity, comp) end
@@ -213,7 +217,7 @@ local function each_with(api, component_name, fn)
     if ok then return true end
   end
   local list_fn = safe_get(engine, "getEntitiesWithComponent")
-  if type(list_fn) == "function" then
+  if list_fn ~= nil then
     local lok, list = safe_call(list_fn, ct)
     if lok and type(list) == "table" then
       local iok, ierr = safe_call(function()
@@ -237,7 +241,7 @@ local function street_graph(api)
   local system = engine ~= nil and safe_get(engine, "system") or nil
   local street = system ~= nil and safe_get(system, "streetSystem") or nil
   local getter = street ~= nil and safe_get(street, "getNode2SegmentMap") or nil
-  if type(getter) ~= "function" then return nil, "no_streetSystem" end
+  if getter == nil then return nil, "no_getNode2SegmentMap" end
   local ok, map = safe_call(getter)
   if not ok then return nil, map end
   if map == nil then return nil, "no_map" end
@@ -283,7 +287,7 @@ function M.collect(api)
     local account_ct = component_type(api, "ACCOUNT")
     local acc = new_acc()
     local read_money = false
-    if type(get) == "function" and account_ct ~= nil then
+    if get ~= nil and account_ct ~= nil then
       local util = safe_get(engine, "util")
       local player_fn = util ~= nil and safe_get(util, "getPlayer") or nil
       local pok, player = safe_call(player_fn)
@@ -327,7 +331,7 @@ function M.collect(api)
     local edge_ct = component_type(api, "BASE_EDGE")
     local node_ct = component_type(api, "BASE_NODE")
 
-    if type(get) ~= "function" or edge_ct == nil then
+    if get == nil or edge_ct == nil then
       note("edges:no_BASE_EDGE")
     else
       local eacc = new_acc()
@@ -351,7 +355,7 @@ function M.collect(api)
       report.edges, report.edge_count = eacc:digest(), eacc.count
     end
 
-    if type(get) ~= "function" or node_ct == nil then
+    if get == nil or node_ct == nil then
       note("nodes:no_BASE_NODE")
     else
       local nacc = new_acc()
@@ -376,7 +380,7 @@ function M.collect(api)
 end
 
 -- Diagnostics for a failed or doubtful run: the names the game really offers. Returns a list of
--- text lines (each at most ~380 characters, the limit of one bridge log line). Never throws; every
+-- text lines (each at most ~200 characters, well below the cut of one bridge log line). Never throws; every
 -- native access is protected. Run once per process, whatever the lanes did.
 local function key_list(obj)
   local keys, how = {}, nil
@@ -419,6 +423,10 @@ local function key_list(obj)
   return keys, how or ("none:" .. type(obj))
 end
 
+-- The bridge log cuts a line at about 256 characters in the game (the driver adds a prefix of
+-- about 31), so the payload of one line stays well below that.
+local CHUNK_MAX = 190
+
 local function chunked(prefix, keys, how, out)
   local head = prefix .. "(" .. tostring(#keys) .. "," .. tostring(how) .. ")"
   if #keys == 0 then
@@ -427,7 +435,7 @@ local function chunked(prefix, keys, how, out)
   end
   local line, part = head .. " ", 1
   for i = 1, #keys do
-    if #line + #keys[i] + 1 > 380 then
+    if #line + #keys[i] + 1 > CHUNK_MAX then
       out[#out + 1] = line
       part = part + 1
       line = prefix .. "#" .. tostring(part) .. " "
