@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <set>
 #include <string>
@@ -117,6 +118,29 @@ WorldNonce derive_resync_nonce(WorldNonce old_nonce, std::uint64_t transfer_id) 
   return z;
 }
 
+// Adds the wall-clock time of its scope to an accumulator (resync stage diagnostics).
+class ScopedAccumulate {
+ public:
+  explicit ScopedAccumulate(std::chrono::nanoseconds& total) noexcept
+      : total_(total), start_(std::chrono::steady_clock::now()) {}
+  ScopedAccumulate(const ScopedAccumulate&) = delete;
+  ScopedAccumulate& operator=(const ScopedAccumulate&) = delete;
+  ~ScopedAccumulate() { total_ += std::chrono::steady_clock::now() - start_; }
+
+ private:
+  std::chrono::nanoseconds& total_;
+  std::chrono::steady_clock::time_point start_;
+};
+
+std::uint64_t to_ms(std::chrono::nanoseconds ns) noexcept {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(ns).count());
+}
+
+std::uint64_t elapsed_ms(TimeMs from, TimeMs to) noexcept {
+  return to >= from ? to - from : 0;
+}
+
 }  // namespace
 
 struct LockstepHost::ActiveResyncState {
@@ -155,6 +179,14 @@ struct LockstepHost::ActiveResyncState {
   Stage stage = Stage::Capturing;
   TimeMs started_ms = 0;
   TimeMs transfer_started_ms = 0;
+  // Diagnostics (HostResyncTimings).
+  TimeMs first_started_ms = 0;
+  TimeMs last_stream_end_ms = 0;
+  std::chrono::nanoseconds read_time{0};
+  std::chrono::nanoseconds sha_time{0};
+  std::chrono::nanoseconds compress_time{0};
+  std::uint64_t transfer_polls = 0;
+  std::uint64_t chunks_sent = 0;
   SaveMetadata meta;
   std::uint64_t last_compressed_bytes = 0;
   std::map<ConnectionId, PeerStream> streams;
@@ -172,6 +204,12 @@ struct LockstepClient::ActiveClientResync {
   std::uint64_t decompressed_bytes = 0;
   TimeMs started_ms = 0;
   TimeMs last_progress_ms = 0;
+  // Diagnostics (ClientResyncTimings).
+  TimeMs end_received_ms = 0;
+  std::chrono::nanoseconds decompress_time{0};
+  std::chrono::nanoseconds sha_time{0};
+  std::chrono::nanoseconds write_time{0};
+  std::uint64_t chunks_received = 0;
   std::unique_ptr<ZstdStreamDecompressor> decompressor;
   std::unique_ptr<ISha256Stream> sha256_stream;
   std::unique_ptr<ISaveWriter> writer;
@@ -900,6 +938,7 @@ Result<std::uint64_t> LockstepHost::start_resync(TimeMs now_ms) {
   sequencer_.set_resync_in_progress(true);
 
   auto state = std::make_unique<ActiveResyncState>();
+  state->first_started_ms = now_ms;
   state->old_nonce = old_nonce;
   // The nonce is derived from the first transfer id of this resync; retries keep it.
   state->new_nonce = derive_resync_nonce(old_nonce, next_transfer_id_);
@@ -928,6 +967,12 @@ Result<void> LockstepHost::begin_resync_attempt(TimeMs now_ms) {
   st.reported_failures.clear();
   st.clients_notified = false;
   st.sha_assigned = false;
+  st.last_stream_end_ms = 0;
+  st.read_time = std::chrono::nanoseconds{0};
+  st.sha_time = std::chrono::nanoseconds{0};
+  st.compress_time = std::chrono::nanoseconds{0};
+  st.transfer_polls = 0;
+  st.chunks_sent = 0;
 
   for (auto& entry : peers_) {
     if (entry.second.phase == PeerPhase::Running) {
@@ -1156,6 +1201,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
     return;
   }
 
+  ++active_resync_->transfer_polls;
   std::vector<ConnectionId> streaming_ids;
   for (const auto& entry : active_resync_->streams) {
     streaming_ids.push_back(entry.first);
@@ -1189,7 +1235,10 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
 
       while (chunk_filled < cfg_.resync_chunk_bytes) {
         if (ps.read_pos >= ps.read_len && !ps.reader_eof) {
-          const auto read_res = ps.reader->read(ps.read_buf);
+          const auto read_res = [&] {
+            const ScopedAccumulate timer(active_resync_->read_time);
+            return ps.reader->read(ps.read_buf);
+          }();
           if (!read_res) {
             // A snapshot that cannot be read to the end is the host's fault, not the client's.
             peer_failed = true;
@@ -1207,6 +1256,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
               fail_text = "save reader ended before declared size";
               break;
             }
+            const ScopedAccumulate sha_timer(active_resync_->sha_time);
             if (ps.sha != nullptr && ps.sha->finalize() != active_resync_->meta.save_sha256) {
               // The snapshot itself is bad: every client would receive the same bytes.
               // Checked before the compressor is flushed, so no RESYNC_END is sent.
@@ -1218,6 +1268,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
             }
           } else {
             if (ps.sha != nullptr) {
+              const ScopedAccumulate sha_timer(active_resync_->sha_time);
               ps.sha->update(std::span<const std::uint8_t>(ps.read_buf).first(*read_res));
             }
             ps.read_pos = 0;
@@ -1239,7 +1290,10 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
                                 .subspan(ps.read_pos, ps.read_len - ps.read_pos);
         const auto out_span = std::span<std::uint8_t>(ps.chunk_buf).subspan(chunk_filled);
         std::size_t consumed = 0;
-        const auto step = ps.compressor->compress(in_span, consumed, out_span, ps.reader_eof);
+        const auto step = [&] {
+          const ScopedAccumulate timer(active_resync_->compress_time);
+          return ps.compressor->compress(in_span, consumed, out_span, ps.reader_eof);
+        }();
         if (!step) {
           peer_failed = true;
           fail_reason = DisconnectReason::ResyncFailed;
@@ -1283,6 +1337,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
         ps.compressed_sent += chunk_filled;
         ps.last_progress_ms = now_ms;
         ++chunks_emitted;
+        ++active_resync_->chunks_sent;
         // Drain the socket so the byte budget (high-water) is re-evaluated against what the
         // peer actually accepted: a fast reader gets up to resync_max_chunks_per_poll chunks.
         (void)slot.conn.flush(now_ms);
@@ -1298,6 +1353,7 @@ void LockstepHost::pump_resync(TimeMs now_ms) {
         (void)slot.conn.flush(now_ms);
         slot.phase = PeerPhase::ResyncAwaitingReady;
         slot.phase_entered_ms = now_ms;
+        active_resync_->last_stream_end_ms = now_ms;
         active_resync_->streams.erase(conn_id);
         break;
       }
@@ -1487,6 +1543,25 @@ void LockstepHost::finish_resync(TimeMs now_ms) {
   const SaveMetadata meta = active_resync_->meta;
   const std::uint64_t compressed_bytes = active_resync_->last_compressed_bytes;
 
+  HostResyncTimings timings;
+  {
+    const ActiveResyncState& st = *active_resync_;
+    timings.capture_ms = elapsed_ms(st.started_ms, st.transfer_started_ms);
+    timings.transfer_ms = st.last_stream_end_ms != 0
+                              ? elapsed_ms(st.transfer_started_ms, st.last_stream_end_ms)
+                              : 0;
+    timings.await_ready_ms = st.last_stream_end_ms != 0
+                                 ? elapsed_ms(st.last_stream_end_ms, st.host_load_started_ms)
+                                 : 0;
+    timings.host_load_ms = elapsed_ms(st.host_load_started_ms, now_ms);
+    timings.total_ms = elapsed_ms(st.first_started_ms, now_ms);
+    timings.read_ms = to_ms(st.read_time);
+    timings.sha_ms = to_ms(st.sha_time);
+    timings.compress_ms = to_ms(st.compress_time);
+    timings.transfer_polls = st.transfer_polls;
+    timings.chunks_sent = st.chunks_sent;
+  }
+
   // Accepted but not yet emitted commands vanish with the reset.
   const std::size_t dropped_commands = sequencer_.pending_command_count();
 
@@ -1537,6 +1612,7 @@ void LockstepHost::finish_resync(TimeMs now_ms) {
       .compressed_bytes = compressed_bytes,
       .ready_clients = ready_clients,
       .dropped_commands = dropped_commands,
+      .timings = timings,
   });
 }
 
@@ -2165,12 +2241,16 @@ void LockstepClient::handle_session_start(const SessionStart& msg, TimeMs now_ms
       .sim_speed = sim_speed_,
   });
   if (from_resync) {
+    ClientResyncTimings timings = completed_resync_timings_;
+    timings.wait_start_ms = elapsed_ms(completed_resync_ready_ms_, now_ms);
+    timings.total_ms = elapsed_ms(resync_started_ms_, now_ms);
     events_.emplace_back(ClientResyncCompleted{
         .transfer_id = completed_resync_transfer_id_,
         .new_world_session_nonce = nonce_,
         .new_start_tick = msg.start_tick,
         .save_sha256 = expected_save_sha256_,
         .compressed_bytes = completed_resync_compressed_bytes_,
+        .timings = timings,
     });
   }
 }
@@ -2288,7 +2368,10 @@ void LockstepClient::handle_resync_chunk(const ResyncChunk& msg, TimeMs now_ms) 
   while (in_pos < msg.data.size() || !resync_->decompressor->frame_finished()) {
     const auto in_span = std::span<const std::uint8_t>(msg.data).subspan(in_pos);
     std::size_t consumed = 0;
-    const auto step = resync_->decompressor->decompress(in_span, consumed, out_buf);
+    const auto step = [&] {
+      const ScopedAccumulate timer(resync_->decompress_time);
+      return resync_->decompressor->decompress(in_span, consumed, out_buf);
+    }();
     if (!step) {
       const DisconnectReason reason = step.error() == Errc::TooLarge
                                           ? DisconnectReason::ResyncTooLarge
@@ -2299,8 +2382,15 @@ void LockstepClient::handle_resync_chunk(const ResyncChunk& msg, TimeMs now_ms) 
     in_pos += consumed;
     if (step->bytes_written > 0) {
       const auto plain = std::span<const std::uint8_t>(out_buf).first(step->bytes_written);
-      resync_->sha256_stream->update(plain);
-      if (const auto wres = resync_->writer->write(plain); !wres) {
+      {
+        const ScopedAccumulate timer(resync_->sha_time);
+        resync_->sha256_stream->update(plain);
+      }
+      const auto wres = [&] {
+        const ScopedAccumulate timer(resync_->write_time);
+        return resync_->writer->write(plain);
+      }();
+      if (!wres) {
         abort_resync(resync_->transfer_id, DisconnectReason::ResyncFailed, "save writer failed",
                      now_ms);
         return;
@@ -2316,6 +2406,7 @@ void LockstepClient::handle_resync_chunk(const ResyncChunk& msg, TimeMs now_ms) 
   }
 
   resync_->received_compressed_bytes += msg.data.size();
+  ++resync_->chunks_received;
   resync_->last_progress_ms = now_ms;
 }
 
@@ -2359,6 +2450,7 @@ void LockstepClient::handle_resync_end(const ResyncEnd& msg, TimeMs now_ms) {
     return;
   }
 
+  resync_->end_received_ms = now_ms;
   state_ = ClientState::ResyncLoading;
   phase_entered_ms_ = now_ms;
   pump_resync_loading(now_ms);
@@ -2406,6 +2498,15 @@ void LockstepClient::pump_resync_loading(TimeMs now_ms) {
   completed_resync_start_tick_ = resync_->new_start_tick;
   completed_resync_compressed_bytes_ = resync_->received_compressed_bytes;
   resync_started_ms_ = resync_->started_ms;
+  completed_resync_ready_ms_ = now_ms;
+  completed_resync_timings_ = ClientResyncTimings{
+      .receive_ms = elapsed_ms(resync_->started_ms, resync_->end_received_ms),
+      .load_ms = elapsed_ms(resync_->end_received_ms, now_ms),
+      .decompress_ms = to_ms(resync_->decompress_time),
+      .sha_ms = to_ms(resync_->sha_time),
+      .write_ms = to_ms(resync_->write_time),
+      .chunks_received = resync_->chunks_received,
+  };
   resync_waiting_session_start_ = true;
   resync_.reset();
 

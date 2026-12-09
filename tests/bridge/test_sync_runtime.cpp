@@ -1569,3 +1569,55 @@ TEST_CASE("SaveBridgeChannel resync.status reports ERR:fail_closed when blocked"
   CHECK(ch.handle_ipc("resync.status") ==
         "ERR:fail_closed:det_sim_step: GameSim::Step (not found)");
 }
+
+TEST_CASE("resync summaries list every stage as key=value", "[bridge][sync_runtime][resync]") {
+  mf3::net::HostResyncCompleted host_done;
+  host_done.transfer_id = 7;
+  host_done.compressed_bytes = 4'000'000;
+  host_done.ready_clients = 1;
+  host_done.timings = {.capture_ms = 3000,
+                       .transfer_ms = 2000,
+                       .await_ready_ms = 12000,
+                       .host_load_ms = 9000,
+                       .total_ms = 26000,
+                       .read_ms = 40,
+                       .sha_ms = 60,
+                       .compress_ms = 900,
+                       .transfer_polls = 40,
+                       .chunks_sent = 31};
+  const std::string host_line = format_host_resync_summary(host_done, 18'900'000);
+  for (const char* part :
+       {"sync: host resync SUMMARY tid=7", "total_ms=26000", "capture_ms=3000",
+        "transfer_ms=2000", "await_ready_ms=12000", "host_load_ms=9000", "read_ms=40",
+        "sha_ms=60", "compress_ms=900", "polls=40", "chunks=31", "bytes=18900000",
+        "compressed=4000000", "send_Bps=2000000", "polls_per_s=20", "ready=1"}) {
+    INFO(part << " in: " << host_line);
+    CHECK(host_line.find(part) != std::string::npos);
+  }
+
+  mf3::net::ClientResyncCompleted client_done;
+  client_done.transfer_id = 7;
+  client_done.compressed_bytes = 4'000'000;
+  client_done.timings = {.receive_ms = 2500,
+                         .load_ms = 11000,
+                         .wait_start_ms = 9500,
+                         .total_ms = 23000,
+                         .decompress_ms = 120,
+                         .sha_ms = 60,
+                         .write_ms = 80,
+                         .chunks_received = 31};
+  const std::string client_line = format_client_resync_summary(client_done, 18'900'000);
+  for (const char* part :
+       {"sync: client resync SUMMARY tid=7", "total_ms=23000", "receive_ms=2500",
+        "load_ms=11000", "wait_start_ms=9500", "decompress_ms=120", "sha_ms=60", "write_ms=80",
+        "chunks=31", "bytes=18900000", "compressed=4000000", "recv_Bps=1600000"}) {
+    INFO(part << " in: " << client_line);
+    CHECK(client_line.find(part) != std::string::npos);
+  }
+
+  // A stage under 1 ms gives rate 0, not a division by zero.
+  mf3::net::HostResyncCompleted instant;
+  instant.compressed_bytes = 10;
+  CHECK(format_host_resync_summary(instant, 10).find("send_Bps=0 polls_per_s=0") !=
+        std::string::npos);
+}

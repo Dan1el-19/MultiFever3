@@ -97,7 +97,38 @@ const char* reject_name(mf3::core::RejectReason reason) noexcept {
   return "?";
 }
 
+std::string rate_per_s(std::uint64_t bytes, std::uint64_t ms) {
+  return number(ms == 0 ? 0 : bytes * 1000 / ms);
+}
+
 }  // namespace
+
+std::string format_host_resync_summary(const mf3::net::HostResyncCompleted& done,
+                                       std::uint64_t uncompressed_bytes) {
+  const auto& t = done.timings;
+  return "sync: host resync SUMMARY tid=" + number(done.transfer_id) +
+         " total_ms=" + number(t.total_ms) + " capture_ms=" + number(t.capture_ms) +
+         " transfer_ms=" + number(t.transfer_ms) + " await_ready_ms=" + number(t.await_ready_ms) +
+         " host_load_ms=" + number(t.host_load_ms) + " read_ms=" + number(t.read_ms) +
+         " sha_ms=" + number(t.sha_ms) + " compress_ms=" + number(t.compress_ms) +
+         " polls=" + number(t.transfer_polls) + " chunks=" + number(t.chunks_sent) +
+         " bytes=" + number(uncompressed_bytes) + " compressed=" + number(done.compressed_bytes) +
+         " send_Bps=" + rate_per_s(done.compressed_bytes, t.transfer_ms) +
+         " polls_per_s=" + rate_per_s(t.transfer_polls, t.transfer_ms) +
+         " ready=" + number(done.ready_clients);
+}
+
+std::string format_client_resync_summary(const mf3::net::ClientResyncCompleted& done,
+                                         std::uint64_t uncompressed_bytes) {
+  const auto& t = done.timings;
+  return "sync: client resync SUMMARY tid=" + number(done.transfer_id) +
+         " total_ms=" + number(t.total_ms) + " receive_ms=" + number(t.receive_ms) +
+         " load_ms=" + number(t.load_ms) + " wait_start_ms=" + number(t.wait_start_ms) +
+         " decompress_ms=" + number(t.decompress_ms) + " sha_ms=" + number(t.sha_ms) +
+         " write_ms=" + number(t.write_ms) + " chunks=" + number(t.chunks_received) +
+         " bytes=" + number(uncompressed_bytes) + " compressed=" + number(done.compressed_bytes) +
+         " recv_Bps=" + rate_per_s(done.compressed_bytes, t.receive_ms);
+}
 
 SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& original, ReadFn read,
                          WriteFn write, CurrentThreadFn current_thread)
@@ -597,6 +628,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           const std::lock_guard lock(control_mutex_);
           ++resync_started_count_;
         }
+        resync_uncompressed_bytes_ = started->uncompressed_bytes;
         say("sync: host resync STARTED tid=" + number(started->transfer_id) + " start_tick=" +
             number(started->new_start_tick) + " bytes=" + number(started->uncompressed_bytes) +
             " peers=" + number(started->peer_count));
@@ -619,6 +651,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
             number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick) +
             " ready=" + number(done->ready_clients) +
             " dropped_cmds=" + number(done->dropped_commands));
+        say(format_host_resync_summary(*done, resync_uncompressed_bytes_));
       } else if (const auto* aborted = std::get_if<mf3::net::HostResyncAborted>(&ev)) {
         driver_->observe(ev);
         if (!aborted->will_retry) {
@@ -656,6 +689,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           const std::lock_guard lock(control_mutex_);
           ++resync_started_count_;
         }
+        resync_uncompressed_bytes_ = started->uncompressed_bytes;
         say("sync: client resync STARTED tid=" + number(started->transfer_id) +
             " start_tick=" + number(started->new_start_tick));
         driver_->observe(ev);
@@ -675,6 +709,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
         }
         say("sync: client resync COMPLETED tid=" + number(done->transfer_id) + " nonce=" +
             number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick));
+        say(format_client_resync_summary(*done, resync_uncompressed_bytes_));
       } else if (const auto* failed = std::get_if<mf3::net::ClientResyncFailed>(&ev)) {
         driver_->observe(ev);
         in_resync_.store(false, std::memory_order_release);

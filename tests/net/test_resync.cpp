@@ -669,6 +669,12 @@ TEST_CASE("two-peer and three-peer desync triggers full-save resync (1 KB) and r
           REQUIRE(done->new_world_session_nonce == host.nonce());
           REQUIRE(done->new_start_tick == host.start_tick());
           REQUIRE(done->ready_clients == num_clients);
+          // Stage timings: the stages are contiguous, so without retries they add up to the total.
+          const HostResyncTimings& t = done->timings;
+          REQUIRE(t.total_ms > 0);
+          REQUIRE(t.capture_ms + t.transfer_ms + t.await_ready_ms + t.host_load_ms == t.total_ms);
+          REQUIRE(t.chunks_sent > 0);
+          REQUIRE(t.transfer_polls > 0);
           saw_host_completed = true;
         }
       }
@@ -687,6 +693,10 @@ TEST_CASE("two-peer and three-peer desync triggers full-save resync (1 KB) and r
           if (const auto* done = std::get_if<ClientResyncCompleted>(&ev)) {
             REQUIRE(done->new_world_session_nonce == host.nonce());
             REQUIRE(done->new_start_tick == host.start_tick());
+            const ClientResyncTimings& t = done->timings;
+            REQUIRE(t.total_ms > 0);
+            REQUIRE(t.receive_ms + t.load_ms + t.wait_start_ms == t.total_ms);
+            REQUIRE(t.chunks_received > 0);
             saw_client_completed = true;
           }
         }
@@ -1825,6 +1835,9 @@ TEST_CASE("host loads the snapshot into its own game before SESSION_START", "[ne
   REQUIRE(done[0].transfer_id == *tid);
   REQUIRE(done[0].new_world_session_nonce == rig.host->nonce());
   REQUIRE(done[0].ready_clients == 1);
+  // 60 polls at 10 ms steps: the host load stage is visible in the timings.
+  REQUIRE(done[0].timings.host_load_ms >= 500);
+  REQUIRE(done[0].timings.total_ms >= done[0].timings.host_load_ms);
   REQUIRE(rig.events_of<HostResyncAborted>().empty());
   REQUIRE(rig.host_provider->release_count == 1);
 }
@@ -1977,6 +1990,12 @@ TEST_CASE("host capture failure is retried once, then clients get ResyncFailed a
     REQUIRE(aborted[0].will_retry);
     REQUIRE(aborted[0].reason == DisconnectReason::ResyncFailed);
     REQUIRE(rig.events_of<HostResyncCompleted>().size() == 1);
+    {
+      // total_ms is counted from the first attempt, so it also covers the retry delay.
+      const HostResyncTimings& t = rig.events_of<HostResyncCompleted>()[0].timings;
+      REQUIRE(t.total_ms >= t.capture_ms + t.transfer_ms + t.await_ready_ms + t.host_load_ms);
+      REQUIRE(t.total_ms >= make_fast_host_config().resync_retry_delay_ms);
+    }
     REQUIRE(rig.host_provider->release_count == 2);  // failed snapshot + the final one
   }
 
