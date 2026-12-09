@@ -131,9 +131,22 @@ menu_tile ACTIVE (inject): lua_load=0x303d320 luaB_load=0x304cad0 generic_reader
 - `[HYPOTHESIS]` The menu state survives while a world is loaded, which would explain why neither the stub nor the cached module ran again. The run cannot exclude a cached load under another chunk name that does not execute the prefix: `probe_menu` was off.
 - Not performed: the language change. The top-bar icon buttons of the main menu did not react to synthetic clicks (also seen in M3, without any injection), so the UI rebuild path is open.
 
+### 3.3a M9 re-run after the stub exclusion (2026-12-09, `[GRA]`)
+
+CI artifact of head `f4df98c` (run `48195949319`), GOG build 40444, `mod/mf3_menu` installed and not enabled in any save, one instance, save copy, exit without saving, `tools/mf3_dev.ps1 restore` afterwards. Run B was driven by `tools/mf3_auto.ps1` (load save copy, `app.stopGame`, wait 30 s, quit). Run C (bytecode cache, language change) was not performed.
+
+| Criterion | Run A (`menu_tile=1`, `probe_menu=1`) | Run B (`menu_tile=1`) |
+| :--- | :--- | :--- |
+| Hits per menu creation | 2 (`#1` stub `skipped_stub`, `#2` module `injected_m4`) | 2 (`#1` stub `skipped_stub`, `#2` module `injected`); none after the return from the world |
+| Prefix executions | one `M4 env:` block | one `menu_tile install` line, none after the return |
+| `ERROR` lines in `stdout.txt` | 0 | 0 (one unrelated `WARNING` about PDX SDK session tokens) |
+| Shutdown | `Normal shutdown. Bye!` | `Normal shutdown. Bye!`, exit code 0, no crash dump |
+
+- Result: **PASS** for one prefix execution per menu creation. The game reported `Main menu is ready` twice in run B and produced no further `lua_load` hit, consistent with the menu Lua state surviving a world load `[HYPOTHESIS]`. The bytecode-cache path (`first=0x1b`) and the UI language change remain unverified.
+
 ### 3.4 Follow-up
 
-- Status: the stub exclusion is implemented (`kLoaderStubStart` in `game_bridge/include/mf3/bridge/menu_tile.hpp`, `PrefixReaderState::skipped_stub`, log action `skipped_stub`, counter `MenuTileStats::skipped_stub`) with unit cases in `tests/bridge/test_menu_tile.cpp` and `tests/bridge/test_menu_tile_hook.cpp`. Not yet run in the game. The re-run plan for M9 is `docs/testing/prompts/menu_tile_m9_retest.md`. `Get-KnownConfigKey` now lists `menu_tile` and `probe_menu`.
+- Status: the stub exclusion is implemented (`kLoaderStubStart` in `game_bridge/include/mf3/bridge/menu_tile.hpp`, `PrefixReaderState::skipped_stub`, log action `skipped_stub`, counter `MenuTileStats::skipped_stub`) with unit cases in `tests/bridge/test_menu_tile.cpp` and `tests/bridge/test_menu_tile_hook.cpp`. Re-run result: section 3.3a (PASS). The re-run plan for M9 is `docs/testing/prompts/menu_tile_m9_retest.md`. `Get-KnownConfigKey` now lists `menu_tile` and `probe_menu`.
 - Root cause of the double install `[STAT]` + `[GRA]`: the stub (79 bytes, hit `#1`, `mode=<null>`) is the outer chunk; running it calls `require`, which loads the 29061-byte module (hit `#2`, `mode=t`) under the same chunk name. Both received the prefix.
 
 - Exclude the Loader stub from injection. Preferred: `menu_prefix_reader` passes a first block that starts with `local temp = require "` through unchanged (unit case in `tests/bridge/test_menu_tile.cpp`); the module chunk alone then carries the prefix, and M4 shows that every symbol it needs is available there. Alternative: make `mf3_menu.install` idempotent, which relies on both calls receiving the same module table (`[HYPOTHESIS]`, not checked).
