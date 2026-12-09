@@ -50,6 +50,8 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
   // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
   bool build_preview_refuse = false;
+  // `build_wire` of config.txt: reported to the Lua side by `cmd.build_wire` (D-113).
+  bool build_wire = false;
 };
 
 // The bridge settings that mf3\config.txt carries (stage_match, stage_ttl_ms,
@@ -59,6 +61,7 @@ struct LuaBridgeConfig {
   out.stage_match = config.stage_match;
   out.stage_ttl_ms = config.stage_ttl_ms;
   out.build_preview_refuse = config.build_preview_refuse;
+  out.build_wire = config.build_wire;
   return out;
 }
 

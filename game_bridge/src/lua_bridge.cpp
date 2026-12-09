@@ -636,6 +636,11 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     return std::string("OK:") + (cfg_.build_preview_refuse ? "1" : "0") + ":" + name;
   }
 
+  // cmd.build_wire -> OK:<0|1> (config `build_wire`, tree mode of type 52, D-113)
+  if (body == "cmd.build_wire") {
+    return cfg_.build_wire ? "OK:1" : "OK:0";
+  }
+
   // cmd.status
   if (body == "cmd.status") {
     static_cast<void>(reap_timed_out_in_flight());

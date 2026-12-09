@@ -43,7 +43,7 @@ Limity i ochrona dekodera (każda naruszona = błąd, nigdy wyjątek ani duża a
 ## 3. Wersjonowanie schematu
 
 - `CODEC_VERSION` (bajt 0 ładunku): zmiana = nowy format; dekoder odrzuca inną wersję.
-- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **3895253043**. Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
+- `schema.fingerprint()`: FNV-1a 32-bit z `schema.canonical_text()` (wersja, enumy, struktury, wszystkie komendy z polami i flagą `!` dla nieobsługiwanych). Obecna wartość: **58489932** (od 2026-12-09 zawiera znacznik trybu drzewa, D-113; schemat bez zmian). Docelowo do handshake (zestaw modów), żeby dwa klienty z różnym schematem nie weszły do jednej sesji. Test `test_schema` przypina wartość: każda zmiana kolejności lub typu pola, enuma, struktury albo zakresu obsługiwanych typów wymaga świadomego podbicia `CODEC_VERSION` i aktualizacji tego dokumentu.
 - Zmiana kolejności nazw enuma lub pól łamie format bez zmiany `type_id`, dlatego odcisk obejmuje wszystko, nie tylko listę typów.
 
 ## 4. Klasyfikacja komend
@@ -209,3 +209,23 @@ Konstruktor: `api.type.<ścieżka>`. `new(pola po kolei)` = fabryka z argumentam
 | `test_fuzz.lua` | każdy prefiks jest błędem, mutacje (zmiana, usunięcie, wstawienie, 0xFF) nie rzucają, losowe bajty, fałszywe `count`/`len`, `any` głębokie i szerokie |
 
 Atrapa `api` implementuje tylko to, co kodek wywołuje, na podstawie tealdef, więc zielone testy nie dowodzą zgodności z grą (§7).
+
+## 9. Tree mode of type 52 (D-113, `build_wire=1`)
+
+The text of this section is English (repository rule, `AGENTS.md` §6); the rest of the file is still Polish.
+
+`WorldBuildProposal` can be sent as a complete reflective dump instead of the schema fields of section 2. The schema path stays the default and stays decodable; the receiving side tells the two apart without a switch.
+
+Payload: `u8 CODEC_VERSION`, `u16 type 52` (the header `core/` validates), the 4 bytes `MF3T` (`schema.TREE_MAGIC`; in a schema payload the next 4 bytes are the count of `constructionsToAdd`, at most 64, so the magic never occurs there), then the tree body of `mod/mf3_codec/tree.lua`:
+
+- `varint definition_count`, then `definition_count` times `varint id, varint byte_len, bytes` (session string dictionary);
+- one value: tag `1` false, `2` true, `3` int (zigzag varint, `|v| < 2^52`, not `-0`), `4` f64 (8 raw bytes, canonical NaN), `5` string (`varint id`), `6` array (`varint n`, values), `7` map (`varint n`, then key and value; keys are ints ascending, then strings in byte order, strictly increasing, so equal trees give equal bytes).
+
+Limits (every violation is an error, never an exception or a large allocation): depth 32, 400000 nodes, strings 4096 B, dictionary 262144 entries, `count` checked against the remaining bytes, whole payload `<= MAX_CMD_DATA`.
+
+Dictionary: a sender message defines every string it uses that is not *committed*; `build_wire:commit(info)` marks the strings of a message as known and is called when the build was really executed (`builder.proposalApply` in `mf3_build_capture`). The receiver registry accepts definitions idempotently (last writer wins) and rejects a reference to an unknown id. A restarted receiver therefore fails loudly (`unknown dictionary id`) instead of building something wrong. State is per Lua VM (sender dictionary in the capturing VM, receiver registry in the replaying VM).
+
+Sender: `reflect.dump` (member lists from `__members`, per-class cache of data members, methods and failing members, native maps only by `pairs`) -> validation with the existing extraction on the plain tree -> `tree` encoding. Receiver: `tree` decoding -> existing normalization (`proposal.normalize_command`, `validate_decoded`) -> unchanged `rebuild_args_staged`. The fingerprint (`schema.fingerprint()`) folds in the marker, so peers without the tree mode do not pair.
+
+Measurements per build are logged (`MF3BRIDGE build wire apply:` / `build wire replay:`, see D-113). Tests: `tests/lua/test_build_wire.lua`.
+

@@ -1,0 +1,52 @@
+# Prompt for the external agent: type 52 "tree mode" probe and B3 re-test with measurements
+
+State: 2026-12-09. Task for a local session on Windows with the game (build 40444, GOG, copy of a save), the repository on branch `claude/project-thread-tvzgg5` (base: `fix/b3-gui-subscribe-tf3-proposal`, PR 66). Design and rationale: `docs/DECISIONS.md` D-113, wire format: `docs/CMD_CODEC.md` §9. Nothing of tree mode has run in the game yet. `net/` is not touched by this work.
+
+## Background (do not re-derive)
+
+Type 52 (`WorldBuildProposal`) used to be captured by a hand-written, field-by-field extraction, and every B3 run exposed one more missing field. Tree mode (`build_wire=1`, default off) instead:
+
+1. reads every data member of the native proposal through `__members` (`mod/mf3_codec/reflect.lua`), with a RAM cache per native class (member list, methods, members whose read threw), filled by the first real build;
+2. sends the result as a binary value tree with a session string dictionary (`tree.lua`, `build_wire.lua`): the first use of a name sends the text and a number, later uses only the number;
+3. on the join decodes the tree and feeds the existing rebuild (`SimpleProposal` / engine helpers).
+
+Open questions that only the game can answer: does `__members` exist and list the complete fields for the road, track and station proposals; do member reads throw; does the rebuilt command execute; what do the builds cost.
+
+## Setup
+
+- Install the build of the branch above with `tools\mf3_dev.ps1 install -Ref claude/project-thread-tvzgg5` (CI must be green on that commit), copy of a save, exit the game without saving, restore with `tools\mf3_dev.ps1 restore`. Never touch `F:\`.
+- `config.txt` on both instances: `lua_bridge=1`, `sync=host`/`sync=join`, `sync_intercept=1`, `build_wire=1`, plus what `docs/testing/b3_retest.md` lists for B3 (keep `stage_match=thread`). Run the session the same way as the previous B3 runs.
+- Make sure the log line `MF3BRIDGE build wire: tree mode on (D-113)` appears on the host in `bridge.log`. If it does not, the switch did not reach the Lua side (`cmd.build_wire`): stop and report.
+
+## Part 1: probe of what the game reports (host, no join needed)
+
+Build once each, on the host: a short road (2 nodes), a track, a small station (construction with approach). For each, collect the lines from `bridge.log` / `stdout.txt`:
+
+- `MF3BRIDGE build wire class N/M: ...` (one line per learned native class: `struct{members...} methods=... bad=...`, `list`, `matrix`, `map`, `opaque`). Report the full list per tool and whether the classes cover: the proposal, the street proposal, nodes, segments (`comp`, `streetEdge`, `playerOwned`), lane configs, edge objects, node configs, constructions, `Vec3f`, the 16 element matrix, the context.
+- `MF3BRIDGE build wire opaque: <paths>` (objects the reflection could not read). Any path listed is a gap to explain.
+- `badreads=` in the summary (members whose read threw; each is remembered per class and read once). Report their names (`bad=` in the class lines).
+- `MF3BRIDGE build wire apply: ... encode failed` or `build capture encode error` lines (what the sender-side validation rejected and why).
+
+Questions to answer in the report: (a) does every class that matters expose `__members` (struct kind), or are some classified as `map`/`opaque` because the metatable has no `__members`; (b) is the member list complete compared with `api/tealdef` for the same type; (c) are there members of kind method that look like data (so the cache would wrongly skip them); (d) does reading a native list by `#` and index 1..n work for every list.
+
+If `__members` is absent in this game build, say so with the metatable keys (`MF3BRIDGE cb ... mt{...}` lines from the existing diagnostics show them) and stop: the fallback (a fixed candidate list per role) needs a new design step.
+
+## Part 2: B3 re-test with measurements (host + join)
+
+Same scenario as `docs/testing/b3_retest.md` (steps A road, B track, C small station), with tree mode on. For every executed build record from the logs:
+
+- host: `MF3BRIDGE build wire apply: via= bytes= nodes= defs= strings= committed= reflect_ms= validate_ms= encode_ms=` and the delay between `build apply` on the host and `replay_gui ... ok=` on the join (`docs/testing/b3_retest.md` markers);
+- join: `MF3BRIDGE build wire replay: bytes= | enc=... dec=... decode_ms=...`, `MF3BRIDGE prop pre ...`, `replay_gui job=... ok=1`;
+- the second and third build of the same kind: `defs=` should drop to 0 or near 0 and `bytes` fall (dictionary), `probes=` in the summary must not grow (class cache);
+- hover/drag previews: whether the 8 ms budget cooldown (`build preview ... took ...ms (>8ms)`) fires more or less often than with the schema path (run the same road once with `build_wire=0` for the comparison and report both).
+
+Pass criteria: road, track and station appear on both instances, zero `replay failed` / `Unknown exception` / `unknown dictionary id`, `staged == consumed == applied`, no desync. Failure modes to report precisely: `stage_fail`, `factory_fail`, `min_edge_probe` lines (existing diagnostics), decode errors, `dict` errors after a world reload.
+
+## Part 3: dictionary and class-cache edge cases (short)
+
+- Build, then host resync (manual `resync.trigger`) or world reload on both, then build again: expect no `unknown dictionary id` (both VMs restart together). If a one-sided restart is possible in the test setup, try it and report the error text.
+- Build while a preview was shown but not clicked (move the cursor, then click elsewhere): the executed build must replay (previews do not commit dictionary entries).
+
+## Deliverable
+
+A results file in `docs/testing/` named wyniki_2026-12-09_build_wire.md, in English, with the tables of Part 1 (per tool: classes, members, opaque paths, bad reads), Part 2 (per build: bytes, ms, delay) and the verdict per question (a) to (d), the log excerpts quoted verbatim, and the commit under test. Open a PR with only that file. Do not change code in the same PR; list suspected code changes as open points.

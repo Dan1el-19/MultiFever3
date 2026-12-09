@@ -36,3 +36,7 @@ Purpose: verify road, track, and small-station capture + join replay (`WorldBuil
   - Zero `replay failed` / `Unknown exception` errors; zero desyncs.
 - **If a factory failure still happens**: inspect `MF3BRIDGE prop stage_fail ...`, `MF3BRIDGE prop factory_fail ...`, and `MF3BRIDGE prop min_edge_probe ok=... lc=... err=...`.
 - **`staged>0` but `encode_failed type=52` or `cmd.ping` version mismatch**: stale DLL (`kApiCmdCodecVersion != 4`) or `stage_match=thread` cross-thread drop (D-82).
+
+## Tree mode (D-113, `build_wire=1`)
+
+A second way to run this re-test: add `build_wire=1` to `config.txt` of both instances (default off, schema path). The sender then reads every member of the proposal through `__members` and sends a binary value tree with a session string dictionary; the join rebuilds from the same tree. The probe of what the game reports and the measurements of size, time and delay are in `docs/testing/prompts/build_wire_probe.md`. Additional markers: `MF3BRIDGE build wire apply: ...` on the host (bytes, nodes, dictionary definitions, reflect/validate/encode ms, cache statistics), `MF3BRIDGE build wire class ...` (learned native classes), `MF3BRIDGE build wire replay: ...` on the join. An `unknown dictionary id` decode error means the receiver lost its dictionary (restart on one side only).

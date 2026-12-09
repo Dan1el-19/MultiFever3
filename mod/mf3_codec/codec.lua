@@ -24,6 +24,7 @@ end
 local wire = require_sibling("wire")
 local schema = require_sibling("schema")
 local proposal = require_sibling("proposal")
+local build_wire = require_sibling("build_wire")
 
 local M = {}
 
@@ -352,6 +353,11 @@ function M.encode(id, data, ctx)
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. tostring(id) end
   if c.unsupported then return nil, unsupported_reason(c) end
+  if c.custom_proposal and ctx.build_wire then
+    -- tree mode (D-113): complete reflective dump, session dictionary; `ctx.build_wire` is a
+    -- build_wire session (build_wire.shared() or build_wire.new())
+    return ctx.build_wire:encode(data, ctx)
+  end
   if c.custom_proposal then
     local norm, nerr = proposal.normalize_command(data, ctx)
     if not norm then return nil, c.name .. ": " .. tostring(nerr) end
@@ -466,6 +472,10 @@ function M.decode(bytes, ctx)
   local c = schema.by_id[id]
   if not c then return nil, "nieznany typ komendy " .. id end
   if c.unsupported then return nil, unsupported_reason(c) end
+  if c.custom_proposal and bytes:sub(r.pos, r.pos + #build_wire.MAGIC - 1) == build_wire.MAGIC then
+    -- tree mode (D-113): complete reflective dump with a session dictionary
+    return (ctx.build_wire or build_wire.shared()):decode(bytes, ctx)
+  end
   local values = {}
   for _, f in ipairs(c.fields) do
     local ok, v = dec(r, f.type, ctx)
@@ -610,6 +620,11 @@ function M.replay(api, bytes, ctx)
   ctx = default_ctx(ctx)
   local d, err = M.decode(bytes, ctx)
   if not d then return nil, err end
+  if d.tree ~= nil then
+    -- tree mode (D-113): size and decode cost of every received build, next to the replay stages
+    local bw = ctx.build_wire or build_wire.shared()
+    emit_prop_diag(ctx, "MF3BRIDGE build wire replay: bytes=" .. #bytes .. " | " .. bw:summary())
+  end
   local c = schema.by_id[d.id]
   local args, e2, prop_summary
   if c.custom_proposal then

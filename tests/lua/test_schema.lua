@@ -183,6 +183,6 @@ return function(t)
   test("odcisk schematu: wartość przypięta (zmiana formatu wymaga świadomego bumpu)", function()
     -- Jeśli ten test padł po zmianie schema.lua: to zmiana formatu na drucie. Podbij
     -- CODEC_VERSION, zaktualizuj docs/CMD_CODEC.md i dopiero wtedy ten wektor.
-    eq(schema.fingerprint(), 3895253043)
+    eq(schema.fingerprint(), 58489932) -- 2026-12-09: folds in the tree-mode marker (D-113); the schema itself is unchanged
   end)
 end

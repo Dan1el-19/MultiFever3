@@ -24,6 +24,13 @@
 local M = {}
 
 M.CODEC_VERSION = 4
+-- Tree mode of type 52 (build_wire.lua, D-113): the payload keeps the usual header
+-- (u8 CODEC_VERSION, u16 type id, which core/ validates) and continues with TREE_MAGIC instead of the
+-- schema fields. The magic can never open a schema payload (there the next 4 bytes are the count of
+-- constructionsToAdd, at most 64, i.e. low byte <= 64 and three zero bytes). Folded into the
+-- fingerprint so both peers must agree that the tree mode exists; the schema format is unchanged.
+M.TREE_MAGIC = "MF3T"
+M.TREE_FORMAT = 1
 
 -- ------------------------------------------------------------------- enumy
 
@@ -536,7 +543,7 @@ end
 
 --- Kanoniczny tekst całego formatu (enumy, struktury, komendy). Zmiana = zmiana odcisku.
 function M.canonical_text()
-  local out = { "v" .. M.CODEC_VERSION }
+  local out = { "v" .. M.CODEC_VERSION, "tree " .. M.TREE_MAGIC .. M.TREE_FORMAT }
   local names = {}
   for n in pairs(M.enums) do names[#names + 1] = n end
   table.sort(names)

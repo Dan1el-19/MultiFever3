@@ -425,6 +425,20 @@ TEST_CASE("cmd.refuse reports the config switch and the session gate (build_prev
   CHECK(on.handle_ipc("cmd.status", 1).find("refuse") == std::string::npos);
 }
 
+TEST_CASE("cmd.build_wire reports the config switch (build_wire, D-113)",
+          "[bridge][lua_bridge][wire]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.build_wire", 1) == "OK:0");
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_wire);
+  cfg.build_wire = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.build_wire", 1) == "OK:1");
+  // The refuse reply and the status line are unchanged (their parsers must not meet a new field).
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+  CHECK(on.handle_ipc("cmd.status", 1).find("wire") == std::string::npos);
+}
+
 TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",
           "[bridge][lua_ipc]") {
   LuaIpcDispatcher disp;
