@@ -18,6 +18,9 @@ bool is_known_msg_type(std::uint16_t raw) noexcept {
     case MsgType::PeerLeft:
     case MsgType::JoinReady:
     case MsgType::SessionStart:
+    case MsgType::ModManifest:
+    case MsgType::ModSyncStatus:
+    case MsgType::LobbyStart:
     case MsgType::CmdSubmit:
     case MsgType::CmdAck:
     case MsgType::TickBundle:
