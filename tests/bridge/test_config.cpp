@@ -218,7 +218,8 @@ TEST_CASE("build_preview_refuse is off by default and on only for a true value",
   CHECK_FALSE(parse_config("build_preview_refuse=1").any());
 }
 
-TEST_CASE("build_wire is off by default and on only for a true value", "[config][lua_bridge][wire]") {
+TEST_CASE("build_wire is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
   CHECK_FALSE(parse_config("").build_wire);
   CHECK(parse_config("build_wire=1").build_wire);
   CHECK(parse_config(" build_wire = 1 \n").build_wire);

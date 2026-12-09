@@ -95,9 +95,9 @@ struct BridgeConfig {
   bool build_preview_refuse = false;
   // build_wire=1: EXPERIMENTAL (docs/DECISIONS.md D-113). Type 52 is captured by a complete
   // reflective dump (cached member lists) and sent as a binary value tree with a session string
-  // dictionary instead of the hand-written schema. The Lua side asks for it through `cmd.build_wire`;
-  // the receiving side decodes both formats without the switch. Needs lua_bridge=1; it switches
-  // nothing on by itself.
+  // dictionary instead of the hand-written schema. The Lua side asks for it through
+  // `cmd.build_wire`; the receiving side decodes both formats without the switch. Needs
+  // lua_bridge=1; it switches nothing on by itself.
   bool build_wire = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
