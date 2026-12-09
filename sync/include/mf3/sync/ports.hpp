@@ -111,7 +111,7 @@ inline constexpr std::uint16_t kLaneVehicles = 4;
 inline constexpr std::uint16_t kLaneLines = 5;
 inline constexpr std::uint16_t kLaneConstruction = 6;
 inline constexpr std::uint16_t kLaneLua = 7;
-// World lanes read by the Lua side while the game is paused and settled (world_sums.hpp, D-111).
+// World lanes read by the Lua side while the game is paused and settled (world_sums.hpp, D-112).
 // kLaneFinance carries the balances of all accounts when world sums are on. A lane the peer could
 // not sample carries mf3::core::kSumUnsampled and is skipped by the desync detector.
 inline constexpr std::uint16_t kLaneRoadEdges = 8;

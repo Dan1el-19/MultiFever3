@@ -1,4 +1,4 @@
--- mf3_world_sums: reads the world sums of the desync check (D-111) and hands them to the bridge.
+-- mf3_world_sums: reads the world sums of the desync check (D-112) and hands them to the bridge.
 -- Clean-room, zero global variables (AGENTS.md section 2.6), Lua 5.2 (bit32).
 --
 -- Three lanes, each an order-independent digest (the sum of one well mixed 32-bit word per entity,

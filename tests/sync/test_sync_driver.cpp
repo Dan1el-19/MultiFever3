@@ -551,7 +551,7 @@ TEST_CASE("SyncDriver calls show_sim_state_at with bundle tick and coalesces dup
   CHECK(game.shown_at[2].paused);
 }
 
-// ---- world sums (D-111): road network and balances, with the real book, executor and sampler ----
+// ---- world sums (D-112): road network and balances, with the real book, executor and sampler ----
 
 namespace {
 

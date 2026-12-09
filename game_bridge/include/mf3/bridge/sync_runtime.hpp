@@ -203,7 +203,7 @@ class SyncRuntime {
   NativeCommandEncoder encoder_;
   DeferredExecutor executor_;
   mf3::sync::HybridCommandExecutor hybrid_executor_;
-  // World sums on (D-111): every executed command counts as activity for the report book.
+  // World sums on (D-112): every executed command counts as activity for the report book.
   std::optional<mf3::sync::ActivityExecutor> activity_executor_;
   GameClock clock_;
   mf3::sync::WorldSumSampler sampler_;

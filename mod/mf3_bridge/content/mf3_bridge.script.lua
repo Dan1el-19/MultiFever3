@@ -83,7 +83,7 @@ mod.gsGuiUpdate = function()
   if replay_driver ~= nil then
     pcall(replay_driver.pump, api, "gui")
   end
-  -- World sums (config world_sums=1, D-111): read only when the bridge says the game is paused
+  -- World sums (config world_sums=1, D-112): read only when the bridge says the game is paused
   -- and settled, after the replay queue has been drained.
   if world_sums ~= nil and replay_driver ~= nil and replay_driver.connected then
     pcall(world_sums.pump, api)

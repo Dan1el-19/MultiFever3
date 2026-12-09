@@ -1,4 +1,4 @@
--- Tests for mod/mf3_bridge/content/mf3_world_sums.lua (D-111, Lua 5.2): the digests of the
+-- Tests for mod/mf3_bridge/content/mf3_world_sums.lua (D-112, Lua 5.2): the digests of the
 -- balances, edges and nodes, and the driver that answers the bridge's `state_want`.
 
 local sums = require("mf3_bridge.content.mf3_world_sums")

@@ -93,7 +93,7 @@ struct BridgeConfig {
   // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
   // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
   bool build_preview_refuse = false;
-  // world_sums=1: EXPERIMENTAL (D-111). The Lua side reads the balances of the accounts and the
+  // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
   // build or a balance that differs between the peers). Needs lua_bridge=1 and a session

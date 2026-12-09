@@ -1,6 +1,6 @@
 # Mod synchronization: manifest, diff and wire format (core)
 
-Status: implemented in `core/` and tested with mocks only. Nothing here has run in the game, and nothing is wired to the bridge, the menu or `net/` yet. Decision: `D-107` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
+Status: implemented in `core/` and, for the bridge side, in `game_bridge/` (§8), tested with mocks and temporary directories only. Nothing here has run in the game, and nothing is wired to the IPC channel, the game or `net/` yet. Decisions: `D-107` and `D-111` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
 
 Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference, **[TO VERIFY]** needs the game.
 
@@ -75,9 +75,11 @@ Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference,
 
 The state and issue names are the same strings (`to_string`). Known differences to close when the Lua side is wired to the bridge:
 
-1. Built-in mods: the Lua diff checks existence only; this diff also compares the content hash (a different game build or a modified built-in mod is a real mismatch and is already inside `mod_set_sha256`).
+1. Built-in mods: closed (D-111). The Lua diff now compares the content hash of a built-in mod when the host sent one (`compare_hash`: `PENDING` while the bridge has not hashed it, `HASH_MISMATCH` on a difference, `MATCH` with detail `unverified` when the host sent none). A built-in mismatch is not downloadable; the message says to update the game.
 2. DLC: the Lua manifest lists names; the manifest here also carries the revision (informational, not compared).
-3. Hashes are 32 bytes here and lower-case hex strings in Lua (`lobby.hashes`); the bridge converts. `mp_self.content_hash` is `mp_digest`, `mp_self.version` is `mp_version`.
+3. Hashes are 32 bytes here and lower-case hex strings in Lua (`lobby.hashes`); `to_hex`/`from_hex` and `to_menu_manifest` (§8) convert. `mp_self.content_hash` is `mp_digest`, `mp_self.version` is `mp_version`.
+3a. The MF3 digest covers the host's `MpSelf` entries. The Lua diff therefore asks the bridge for the digest of exactly the ids of the manifest's `mp_self` entries (`lp.mp_hash(ids)`, request field `mp_mods`), not of every MF3 mod installed locally; a join with one MF3 mod more than the host's save lists would otherwise never match. A manifest that carries a digest but no `mp_self` entry is blocked (`MP_MOD_MISMATCH`, detail `no_mp_mods`), never left pending.
+3b. `mp_version` is compared by this diff and not yet by the Lua diff (the revision of every MF3 package is inside the digest, so a different build still mismatches). Open.
 4. Lua `order` is the position in `mods`; Lua `modhub_mod_id` is the decimal string of the `u64`.
 5. The Lua downloader (`Downloader`) is the only download logic: `api.modhub` is privileged and reachable only from the menu state (`mod_sync.md` §7.1). This module has no downloader; its `DownloadRequest` list and `status_for` are the contract with it.
 
@@ -93,10 +95,24 @@ Decoders bound every count by the remaining bytes before allocating, reject trai
 ## 6. Not done
 
 - `net/`: the two message types, a lobby phase before the world, heartbeat tolerance during downloads, gating `SESSION_START` on every client's `Ready` (prompt for the external agent).
-- Bridge: the `IPackageIndex` implementation (hashing worker, Mod Hub directory scan, reading the active list and `modParams` of the host's save, which is N1 of `docs/MOD_SET.md`), the `lobby.*` routes that carry the manifest and `lobby.hashes` (prompt `menu_tile_bridge.md`, task B), conversion between this model and the menu's text channel.
-- Lua: aligning `mf3_menu_modcheck.lua` with §4.1 (hash comparison of built-in mods).
+- Bridge, done in §8: the `IPackageIndex` implementation (hashing worker, Mod Hub directory scan), the `lobby.hashes` handler and the conversions between this model and the menu's tables.
+- Bridge, still open: the text codec of the channel and the route dispatch (`menu_tile_bridge.md` task B), the Windows glue (`BcryptSha256` streaming hasher in `IndexWorker`, the Mod Hub directory from the Windows public folder, `refresh()` after a download), reading the active list and `modParams` of the host's save inside the running game (N1 of `docs/MOD_SET.md`; the menu's own read of `app.getSavegameInfo` is probe M7), carrying `MenuManifest` and the status between the menu and `net/`. Prompt: `docs/testing/prompts/mod_sync_bridge.md`.
+- Lua: closed except 3b above.
 - Game: every `[TO VERIFY]` item of `mod_sync.md` §7.3 (probe plan `docs/testing/mod_sync_probe.md`), in particular whether a downloaded mod appears in `ModRep` without a restart, and the volatility of the two excluded cache files.
 
 ## 7. Tests
 
 `mf3_modset_tests` (`build/tests/mf3_modset_tests "[modsync]"`, also part of `ctest`): content hash invariants (file order, content, size, rename, id and revision excluded, invalid and duplicate paths), Mod Hub id parsing, host build (load order, canonical order, local mod blocks, all blockers reported, invalid input, pending, zero hash, `validate_manifest` rules), MF3 digest, the diff table row by row, the status mapping, a host to bytes to join path, codec round trip, frozen layout, truncation at every length, byte mutation, hostile counts, structural rules enforced by the decoder, size of a 70-mod manifest.
+
+## 8. Bridge side (`game_bridge/`, portable, D-111)
+
+| Piece | File | Role |
+| :--- | :--- | :--- |
+| `HashingPackageIndex` | `game_bridge/{include/mf3/bridge,src}/package_index.*` | the production `IPackageIndex`: scans `<game>/mods/release`, `<game>/dlcs`, `<user>/mods` and the Mod Hub directory (`discover_installed(roots, modhub_dir)`, source `ModHub`), then hashes one package per `pump()` with `hash_package_files` and `summarize_package`. `lookup(id, kind)` selects the root by kind (MpSelf and Local: user mods; BuiltIn; ModHub; Dlc) and never blocks: `Pending` until the scan and the hash are done, `Missing` when the id is absent, installed twice in that root or unreadable (reported in `problems()`). `lookup_any(id)` serves the route that has no kind and flags an id installed in several roots as `ambiguous` instead of guessing the game's precedence. `refresh()` drops the scan and every hash (call it after a download or `app.refreshMods`); a result computed before a refresh is discarded. `IndexWorker` runs `pump()` on a thread |
+| `handle_lobby_hashes` | `menu_mod_sync.*` | answers the typed request `{mods, mp_mods}` with `{pending, hashes, mp_self, unavailable}`: ready hashes are returned even while others are pending; `mp_self` is the `mp_self_digest` of the `mp_mods` ids and stays empty until all are ready or when one is unavailable |
+| `to_host_request`, `to_menu_manifest` | same | the menu's manifest table (`mf3_menu_manifest.lua`) to `HostManifestRequest` (unknown kind, empty id, `dlc` kind or a repeated parameter key is `BadValue`), and the built `ModSyncManifest` back to the table with hex hashes, decimal Mod Hub ids, `revision`, `size` and `file_count` |
+| `to_sync_status` | same | the menu's `lobby.mod_status` payload to `ModSyncStatus`; error names map through `to_string(SyncError)`; menu-only codes such as `LOAD_FAILED` are returned in `unmapped` (state `FAILED` carries no issue then) |
+
+Tests: `mf3_bridge_tests "[pkgindex]"` (pending, scan and hash, kind selection, equality with `summarize_package`, refresh, ambiguity, unreadable packages, worker thread) and `"[menumodsync]"` (hex, route answers, the MF3 digest equal to the host's manifest digest, conversions both ways, status mapping for every `SyncError`). Lua: `tests/lua/test_menu.lua` (built-in hash comparison, `mp_self` ids, ports and client for `lobby.hashes`).
+
+Limits, all **[TO VERIFY]** in the game: the Mod Hub path on a real install, the volatility of the two excluded cache files (`mod_sync_probe.md`), how the game orders duplicate ids across roots (the reason for `ambiguous`), and the time to hash 40-70 packages on a real disk (the worker keeps the menu responsive; the figure belongs in acceptance task 10).

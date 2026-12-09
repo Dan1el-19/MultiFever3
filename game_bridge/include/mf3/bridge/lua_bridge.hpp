@@ -51,7 +51,7 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
   // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
   bool build_preview_refuse = false;
-  // `world_sums` of config.txt (D-111): the Lua side reads the world sums (`state.want`,
+  // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
   // The world must be quiet (no command executed, no replay acknowledged) this long before the
@@ -182,7 +182,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   }
 
   // Pushes / pops / force-resets mf3::sync::ReplayScope on the CURRENT thread (GUI replay).
-  // ---- World sums (D-111) -----------------------------------------------------
+  // ---- World sums (D-112) -----------------------------------------------------
 
   // The book that decides when the Lua side reads the world and keeps what it read; always
   // present, but `state.want` answers OFF unless config `world_sums=1`.

@@ -1,6 +1,6 @@
 #pragma once
 
-// World state sums for the desync detector (D-111): the balances of the accounts, the edges and
+// World state sums for the desync detector (D-112): the balances of the accounts, the edges and
 // the nodes of the road and rail network. The game is not stepped per tick yet, so the values can
 // only be compared while it stands still: the Lua side (mod/mf3_bridge/content/mf3_world_sums.lua)
 // reads them while the session is paused and the replay queue is idle and has been quiet for a

@@ -1,4 +1,4 @@
-# World sums (D-111)
+# World sums (D-112)
 
 Desync detection for the parts of the world that the earlier lanes did not cover: the balances of
 the accounts and the road and rail network (edges and nodes). Motivation: in the in-game test of

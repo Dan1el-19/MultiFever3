@@ -314,7 +314,7 @@ TEST_CASE("determinism hook switches are off by default and independent", "[conf
   }
 }
 
-TEST_CASE("world_sums is an opt-in experiment (D-111)", "[config][world_sums]") {
+TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") {
   CHECK_FALSE(parse_config("").world_sums);
   CHECK_FALSE(parse_config("lua_bridge=1").world_sums);
   CHECK(parse_config("world_sums=1").world_sums);

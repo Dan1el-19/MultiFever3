@@ -83,7 +83,7 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
   int polls_per_step = 0;  // steps_finished() answers false this many times per request
   bool frozen = false;
   bool corrupt = false;  // skews the balance on every command (to provoke a desync)
-  // Road network (D-111): command 6 builds road `cmd_data[1]` and pays for it. With
+  // Road network (D-112): command 6 builds road `cmd_data[1]` and pays for it. With
   // `drop_roads` the command succeeds, is charged, but the road never appears (B3 in the game:
   // the replay failed on the joiner, the executor had reported success).
   std::set<std::uint8_t> roads;
