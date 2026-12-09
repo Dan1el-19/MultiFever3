@@ -26,6 +26,7 @@ enum class PackageSource : std::uint8_t {
   BuiltIn,  // <game>/mods/release/<folder>
   User,     // <user>/mods/<folder>   (user = %APPDATA%\Transport Fever 3 for GOG/Epic)
   Dlc,      // <game>/dlcs/<folder>
+  ModHub,   // <modhub_dir>/<mod.io id> (C:\Users\Public\mod.io\10640\mods on build 40444)
 };
 
 struct ModRoots {
@@ -52,6 +53,12 @@ struct Installed {
 // problem. A folder without mod.json is skipped silently (e.g. the shared texture_cache);
 // an unreadable or invalid mod.json is listed in `problems` and the folder is skipped.
 [[nodiscard]] Installed discover_installed(const ModRoots& roots);
+
+// The same plus the Mod Hub (mod.io) install directory, whose packages get PackageSource::ModHub
+// (C:\Users\Public\mod.io\10640\mods on build 40444, [STAT] docs/research/mod_sync.md). The
+// overload above leaves it out: handshake hashing (mod_set_sha256) keeps its three roots.
+[[nodiscard]] Installed discover_installed(const ModRoots& roots,
+                                           const std::filesystem::path& modhub_dir);
 
 // An active mod as the loaded save lists it. `params` is the serialized parameters of the
 // mod from the save (modParams), opaque to this code; empty means no parameters.
