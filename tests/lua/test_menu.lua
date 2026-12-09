@@ -273,6 +273,28 @@ return function(t)
     t.eq(#d2.downloadable, 0)
   end)
 
+  t.test("modcheck: a different MF3 version blocks, an unknown local version is not compared", function()
+    local m = { rev = 1, dlcs = {}, mp_self = { version = "0.2", content_hash = "mphash" }, mods = {
+      { mod_id = "mf3_ui_1", kind = "mp_self" } } }
+    local lp = local_port({ mp = "mphash", installed = { mf3_ui_1 = {} } })
+    local same = M.modcheck.diff(m, lp, { mp_version = "0.2" })
+    t.eq(same.ready, true)
+    local other = M.modcheck.diff(m, lp, { mp_version = "0.3" })
+    t.eq(other.ready, false)
+    t.eq(other.entries[1].state, "MP_MOD_MISMATCH")
+    t.eq(other.entries[1].detail, "version")
+    t.eq(other.errors[1].code, "MP_MOD_MISMATCH")
+    -- the hash is not asked for once the version already differs
+    local seen = {}
+    M.modcheck.diff(m, local_port({ mp = "mphash", mp_seen = seen, installed = { mf3_ui_1 = {} } }), { mp_version = "0.3" })
+    t.eq(#seen, 0)
+    -- nothing to compare with: the digest decides
+    t.eq(M.modcheck.diff(m, lp).ready, true)
+    t.eq(M.modcheck.diff(m, lp, { mp_version = "" }).ready, true)
+    local no_host_version = { rev = 1, dlcs = {}, mp_self = { content_hash = "mphash" }, mods = m.mods }
+    t.eq(M.modcheck.diff(no_host_version, lp, { mp_version = "0.3" }).ready, true)
+  end)
+
   t.test("modcheck: the MF3 digest is asked for the ids of the manifest's mp_self entries", function()
     local seen = {}
     local m = { rev = 1, dlcs = {}, mp_self = { content_hash = "mphash" }, mods = {
@@ -906,10 +928,11 @@ return function(t)
   end)
 
   t.test("entry: the compatibility list is wired; a broken list does not stop the tile", function()
-    local rep = entry.install(entry_env({ game_build = 40444 }))
+    local rep = entry.install(entry_env({ game_build = 40444, mp_version = "0.2" }))
     t.eq(rep.ok, true)
     t.truthy(rep.controller.deps.compat)
     t.eq(rep.controller.deps.game_build, 40444)
+    t.eq(rep.controller.deps.mp_version, "0.2")
     t.eq(rep.compat_reason, nil)
     local bad = entry.install(entry_env({ load = function(n)
       if n == "mf3_menu_compat_data" then return { schema = 99 } end
