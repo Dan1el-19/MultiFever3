@@ -28,6 +28,7 @@ Out (separate threads, prompts in `docs/testing/prompts/`): the native `lua_load
 | `mf3_menu_page.lua` | recipe replacement and rendering over a `ui` adapter | `env.detail`, `env.react`, `env.ui` |
 | `mf3_menu_ports.lua` | first-draft adapters for `api.modhub`, `ModRep`, save list | `app`, `api` |
 | `mf3_menu_ui_theme.lua`, `mf3_menu_ui_model.lua`, `mf3_menu_ui_kit.lua` | UI kit: tokens, pure view data, four components over the `ui` adapter (D-106, `docs/research/menu_ui_kit.md`) | via `ui` only |
+| `mf3_menu_compat.lua`, `mf3_menu_compat_data.lua` | statuses of detected mods (compatible / untested / broken) and detection of other multiplayer mods; the data file is generated from `docs/compat/compatibility.json` (D-110, `docs/COMPATIBILITY.md`) | none |
 | `mf3_menu_ui_game.lua` | binding of the `ui` adapter to the game's react helpers: **not written** (probe M5); reports `adapter_not_implemented` | none |
 
 Rules kept: no globals (a test loads every file in a strict environment), no floats on the channel, every call from the page into the bridge is non-blocking and wrapped in `pcall`, a failure inside a replacement returns the game's original page.

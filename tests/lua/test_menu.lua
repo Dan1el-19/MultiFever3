@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -903,6 +903,22 @@ return function(t)
     t.truthy(rep.controller)
     local id = env.detail.makeRecipeId("MainPage")
     t.truthy(env.react.recipeReplace[id])
+  end)
+
+  t.test("entry: the compatibility list is wired; a broken list does not stop the tile", function()
+    local rep = entry.install(entry_env({ game_build = 40444 }))
+    t.eq(rep.ok, true)
+    t.truthy(rep.controller.deps.compat)
+    t.eq(rep.controller.deps.game_build, 40444)
+    t.eq(rep.compat_reason, nil)
+    local bad = entry.install(entry_env({ load = function(n)
+      if n == "mf3_menu_compat_data" then return { schema = 99 } end
+      return load_module(n)
+    end }))
+    t.eq(bad.ok, true)
+    t.eq(bad.compat_reason, "bad_data")
+    t.eq(bad.controller.deps.compat, nil)
+    t.eq(bad.controller:compat_report(), nil)
   end)
 
   t.test("entry: without a bridge or a ui adapter nothing is installed", function()

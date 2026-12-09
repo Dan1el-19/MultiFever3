@@ -70,6 +70,29 @@ function M.local_port(app, bridge, mod_ids_provider)
     local ok, v = pcall(r.getModSource, r, id)
     return ok and v or nil
   end
+  -- ids of every installed mod (ModRep:getInstalledMods, api/type.d.tl: {Mod.ModId}); nil when the call
+  -- is unavailable. An id is a string or a record with `name` [TO VERIFY] M6. Used by the detected-mods
+  -- screen to find other multiplayer mods (D-110); the caller caches the result.
+  function lp.installed()
+    local r = rep()
+    if not r then return nil end
+    local ok, list = pcall(r.getInstalledMods, r)
+    if not ok or type(list) ~= "table" then return nil end
+    local out = {}
+    local okn, n = pcall(function() return list.n or #list end)
+    if not okn or type(n) ~= "number" then return nil end
+    for i = 1, n do
+      local okv, v = pcall(function() return list[i] end)
+      if okv then
+        if type(v) == "table" then
+          local okk, name = pcall(function() return v.name or v.modId or v.id end)
+          v = okk and name or nil
+        end
+        if type(v) == "string" then out[#out + 1] = v end
+      end
+    end
+    return out
+  end
   local cache = {}
   local function listed(res, id)
     for _, u in ipairs(res.unavailable or {}) do
