@@ -21,18 +21,17 @@ Read `bridge.log` of each instance:
 
 If a lane is still blind, the inventory lines are the result of the run: send them back together with the first `world sums` line of both instances. They list the names the game offers, so the next change can use the right ones without another guess.
 
-## Part 2: negative control (a deliberate difference, expected `DESYNC`)
+## Part 2: negative control (a real difference between the two worlds, expected `DESYNC`)
 
-The earlier plan (`force_desync`) changes only `sim_tick`, so it does not test these lanes. Make the two worlds differ on purpose while the session is paused:
+The earlier plan (`force_desync`) changes only `sim_tick`, so it does not test these lanes. The plan with `sync_intercept=0` cannot work: the hook set differs between the peers if only one has it off (handshake rejected, `reason=3`), and with it off on both the session never sees the pause (`LuaBridge::paused` is fed by the commands the intercept observes), so the lanes are never sampled (in-game run of 2026-12-09, `0655580`). Keep `sync_intercept=1` and make the worlds differ before the session starts instead:
 
-1. Set `sync_intercept=0` in `config.txt` of **both** instances. The intercept hook is part of the hook set hashed in the handshake: a different value on the two sides is rejected (`client rejected, reason=3 (hook set differs)`, in-game run of 2026-12-09, `1840f2a`). With the intercept off on both, a command executed on one instance is neither held nor sent.
-2. Host and join, pause both, wait for one `world sums tick=... accounts=1 edges=E nodes=M` line on both with equal non-zero counts.
-3. While the session is paused, build one short road segment on **one** instance only (a purchase or a building placed there alone is a valid variant for the `finance` lane). The automation step that replays a build (`replay_WorldBuildProposal`) failed in that run (`proposal.lua:834`), so build by hand.
-4. Wait for the next quiet pause (about 5 seconds without any command).
+1. Prepare a second save copy: load `MF3_TEST_B` alone (no session), build one short road segment, save it as `MF3_TEST_B_PLUS`, exit without further saves. Both copies need the same mods.
+2. Start the session with the host on `MF3_TEST_B` and the join on `MF3_TEST_B_PLUS` (the handshake does not compare the saves while `sync_save` is not set). All options as in Part 1, `sync_intercept=1` on both.
+3. Pause both and wait for the first quiet pause (about 5 seconds without any command).
 
-Expected: both instances log `DESYNC` naming the lowest differing lane: `lane road_edges` (or `finance` when only a payment was made), and the flight record shows `sum 8(road_edges)=...` different on the two sides. The `world sums` counts of the instance that built are larger (`edges`, `nodes`). If no `DESYNC` appears and the counts are equal, the lanes still cannot see the change: report the counts and the inventory.
+Expected: `DESYNC` on both instances at the first sampled sum tick, naming the lowest differing lane: `road_edges` (or `finance` if the road cost money; the save may also differ in time and money in other ways, so a `sim_tick` or `exec_digest` difference is not expected but check the lane named). The `world sums` counts differ (the join has one more edge and at least one more node than the host: `edges=457 nodes=450` on `MF3_TEST_B` in the run of 2026-12-09). The flight record shows `sum 8(road_edges)=...` different on the two sides. The automatic resync that follows is not part of this check. If no `DESYNC` appears while the counts differ, the lane comparison has a defect; if the counts are equal, the second save does not differ from the first.
 
-Cleanup: exit both without saving; restore `sync_intercept=1`.
+Cleanup: exit both without saving; delete `MF3_TEST_B_PLUS`.
 
 ## Report
 

@@ -6,7 +6,7 @@ build capture (B3, PR 66 `340c2d4`) the road was not built on the joiner, the ba
 48 081 and no `DESYNC` was raised, because the only lane sampled in the game was `sim_tick` (the
 number of steps the session ordered, equal on every peer by construction).
 
-Status: implemented and unit-tested. The first in-game run (`c444ae3`, 2026-12-09) showed the
+Status: **Part 1 verified in the game** (`0655580`, 2026-12-09: `accounts=1 edges=457 nodes=450` equal on both instances at every quiet pause, no `DESYNC`, no notes). The negative control (a real difference) is still open, see `docs/testing/world_sums_retest.md` Part 2. History: the first in-game run (`c444ae3`, 2026-12-09) showed the
 plumbing works but **all three lanes were blind** (`accounts=0 edges=0 nodes=0`): the first version
 enumerated entities with `engine.forEachEntityWithComponent`, which does not work for these
 components on build 40444 (D-118 fixes the access paths; the fix is **not yet run in the game**,
@@ -129,12 +129,14 @@ Still unverified on build 40444 (the reason the run of `world_sums_retest.md` ex
 The step-by-step plan, including the negative control (a deliberate difference that must raise
 `DESYNC`), is [`docs/testing/world_sums_retest.md`](testing/world_sums_retest.md). In short: both
 instances `world_sums=1`, pause, expect `world sums tick=... accounts=1 edges=E nodes=M` with equal
-non-zero counts and no `DESYNC`; then build on one instance only while paused (`sync_intercept=0`
-on both instances: the hook set must match) and expect `DESYNC` with lane `road_edges`; unpause for a minute, pause again: `unsampled`
+non-zero counts and no `DESYNC`; then start the join from a save copy that has one more road (the worlds differ from the start) and expect `DESYNC` with lane `road_edges`; unpause for a minute, pause again: `unsampled`
 while running and no `DESYNC`. `force_desync` (`resync_debug=1`) changes `sim_tick` only and is not
 a test of these lanes.
 
 ## 7. Inventory (diagnostics)
+
+Verified output of the run on `0655580`: `ComponentType(2,pairs)` shows only `__index,__newindex` (not enumerable), `api.engine` has `forEachEntity`, `forEachEntityWithComponent`, `getComponent`, `getEntitiesWithComponent`, `entityExists`, `system`, `util`, and `probe enumeration ACCOUNT|BASE_EDGE|BASE_NODE` answers `Cannot loop over this component type` (the enumeration works for none of the three), while `probe street_graph nodes=450 edges=457` works.
+
 
 On the first read of every process the Lua module logs `MF3BRIDGE world_sums_inventory ...` lines,
 whatever the lanes did, so that a failed run still shows what the game offers: the key lists of
