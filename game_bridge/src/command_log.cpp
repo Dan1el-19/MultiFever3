@@ -20,6 +20,7 @@
 #include "mf3/bridge/determinism_hooks.hpp"
 #include "mf3/bridge/event_queue.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/menu_tile_hook.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/probe_report.hpp"
 #include "mf3/bridge/reseed.hpp"
@@ -1166,6 +1167,8 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   };
 
   const auto rollback_det_fail_closed = [&] {
+    deactivate_menu_tile_hook();
+    deactivate_os_getenv_ipc();
     deactivate_get_local_time_hook();
     deactivate_free_id_sort_hook();
     deactivate_sim_step_hook();
@@ -1193,6 +1196,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   };
 
   bool det_failed = false;
+  bool menu_tile_ok = false;
   bool det_script_pool_ok = false;
   bool det_sim_step_ok = false;
   bool det_free_id_sort_ok = false;
@@ -1200,6 +1204,26 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   bool script_update_ok = false;
   bool reseed_ok = false;
   bool game_time_counter_ok = false;
+
+  if (config.menu_tile || config.probe_menu) {
+    const MenuTileHookMode mode = config.menu_tile ? (config.probe_menu ? MenuTileHookMode::ProbeM4
+                                                                        : MenuTileHookMode::Inject)
+                                                   : MenuTileHookMode::ProbeM3;
+    const bool strict_menu = mode == MenuTileHookMode::Inject;
+    const auto ipc_res = activate_os_getenv_ipc(image, log, kBuild40444);
+    if (!ipc_res && strict_menu) {
+      fail_det("menu_tile", "os_getenv_ipc", ipc_res.error());
+      det_failed = true;
+    } else {
+      const char* step = "image";
+      if (const auto res = activate_menu_tile_hook(image, log, mode, &step)) {
+        if (strict_menu) menu_tile_ok = true;
+      } else if (strict_menu) {
+        fail_det("menu_tile", step, res.error());
+        det_failed = true;
+      }
+    }
+  }
 
   if (config.det_script_pool) {
     const char* step = "image";
@@ -1277,6 +1301,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
               activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
         }
       }
+      if (menu_tile_ok) note_active_hook("menu_tile");
       if (det_script_pool_ok) note_active_hook("det_script_pool");
       if (det_sim_step_ok) note_active_hook("det_sim_step");
       if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");
@@ -1308,6 +1333,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
 
   // The hook ids of the handshake (hook_set_sha256): registered only after all requested hooks
   // succeed so failed fail-closed attempts never leave partial entries.
+  if (menu_tile_ok) note_active_hook("menu_tile");
   if (det_script_pool_ok) note_active_hook("det_script_pool");
   if (det_sim_step_ok) note_active_hook("det_sim_step");
   if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");

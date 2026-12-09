@@ -147,11 +147,21 @@ struct BridgeConfig {
   bool det_sim_step = false;
   bool det_free_id_sort = false;
   bool det_getlocaltime = false;
+  // menu_tile=1: EXPERIMENTAL (D-102, docs/research/menu_tile.md). Hooks Lua 5.2 `lua_load`
+  // and prefixes `gui/menu/main_menu.tl` with a one-line loader for `mf3_menu_1::/mf3_menu.lua`.
+  // Default off.
+  bool menu_tile = false;
+  // probe_menu=1: PROBE, observes only (probes M3/M4 of docs/research/menu_tile.md §7).
+  // Standalone (menu_tile=0): logs lua_load chunk names, states, thread ids and timings without
+  // modifying any chunk (probe M3). Combined with menu_tile=1: injects a log-only one-line M4
+  // probe prefix that reports menu globals/IPC/require visibility without installing the tile.
+  bool probe_menu = false;
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
            resync_provider || autosave || world_sums || probe_alloc || probe_gametime ||
-           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime;
+           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime || menu_tile ||
+           probe_menu;
   }
 };
 
