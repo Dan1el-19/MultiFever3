@@ -1,6 +1,6 @@
 # Mod synchronization: manifest, diff and wire format (core)
 
-Status: implemented in `core/` and, for the bridge side, in `game_bridge/` (§8), tested with mocks and temporary directories only. Nothing here has run in the game, and nothing is wired to the IPC channel, the game or `net/` yet. Decisions: `D-107` and `D-111` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
+Status: implemented in `core/`, in `net/` (§9: messages and the lobby phase) and, for the bridge side, in `game_bridge/` (§8), tested with mocks, temporary directories and the in-memory transport only. Nothing here has run in the game, and nothing is wired to the IPC channel or the game yet. Decisions: `D-107`, `D-111` and `D-114` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
 
 Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference, **[TO VERIFY]** needs the game.
 
@@ -11,7 +11,9 @@ Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference,
 | Model, host build, join diff, status mapping | `core/include/mf3/core/modset/mod_sync.hpp`, `core/src/mod_sync.cpp` | pure logic; the disk and the game are reached through `IPackageIndex` (host) and `LocalInventory` (join) |
 | Byte format of the two messages | `core/include/mf3/core/modset/mod_sync_codec.hpp`, `core/src/mod_sync_codec.cpp` | `encode_manifest`/`decode_manifest`, `encode_status`/`decode_status` |
 | Tests | `tests/modset/test_mod_sync_build.cpp`, `test_mod_sync_diff.cpp`, `test_mod_sync_codec.cpp`, fixtures in `mod_sync_fixture.hpp` | target `mf3_modset_tests`; fake SHA-256 and a map-backed `IPackageIndex` |
-| Prompt for the `net/` agent | `docs/testing/prompts/mod_sync_net.md` | message types, lobby phase, timeouts |
+| Messages and lobby phase | `core/include/mf3/core/net/protocol.hpp`, `net/include/mf3/net/session.hpp`, `net/src/session.cpp` | `MOD_MANIFEST`, `MOD_SYNC_STATUS`, `LOBBY_START`, the lobby phase of `LockstepHost`/`LockstepClient` (§9) |
+| Lobby tests | `tests/net/test_mod_sync_lobby.cpp`, `tests/core/test_mod_sync_messages.cpp` | in-memory transport, no game |
+| Prompt for the `net/` agent | `docs/testing/prompts/mod_sync_net.md` | the original specification of §9 (the cloud implementation followed it) |
 
 `mod_set_sha256` of the handshake (`docs/MOD_SET.md`) is unchanged. It stays the cheap equality check; this module answers the question it cannot answer, which is what differs and what can be fetched.
 
@@ -90,11 +92,11 @@ Little-endian, fixed width, no floats; strings are `u16` length plus UTF-8. Layo
 - **MOD_MANIFEST** (host to join): protocol, capabilities, MF3 version, `mp_digest`, DLCs, mods in load order (`id`, kind, Mod Hub id, revision, total size, file count, content hash), `modParams`. About 15 KB for 70 mods; it does not fit the 4 KiB pre-handshake frame limit, so it is sent after `HELLO_ACCEPT` (1 MiB limit), `kMaxManifestBytes` is 1 MiB.
 - **MOD_SYNC_STATUS** (join to host): state (`Checking`, `Downloading`, `Verifying`, `Ready`, `Failed`), completed/total, active mod id, issues `{code, mod_id, count}`.
 
-Decoders bound every count by the remaining bytes before allocating, reject trailing bytes, reject non-canonical order and apply `validate_manifest`; a test truncates at every length and flips bytes. Message type numbers, framing and the lobby state machine are `net/` work (`docs/testing/prompts/mod_sync_net.md`); `0x03xx` stays reserved for v2.
+Decoders bound every count by the remaining bytes before allocating, reject trailing bytes, reject non-canonical order and apply `validate_manifest`; a test truncates at every length and flips bytes. Message type numbers, framing and the lobby state machine are in §9; `0x03xx` stays reserved for v2.
 
 ## 6. Not done
 
-- `net/`: the two message types, a lobby phase before the world, heartbeat tolerance during downloads, gating `SESSION_START` on every client's `Ready` (prompt for the external agent).
+- `net/`, done in §9 and unit-tested on the in-memory transport: the message types, the lobby phase, heartbeat tolerance during downloads and gating the start on every client's `Ready`. Open: driving the host and the client without a running world (R4 of `menu_tile.md` §5: the bridge must call `poll()` from the menu), the lobby messages beyond mod status (`LOBBY_STATE`, ready marks, save selection: R3), the save transfer in the lobby (R6), real TCP runs.
 - Bridge, done in §8: the `IPackageIndex` implementation (hashing worker, Mod Hub directory scan), the `lobby.hashes` handler and the conversions between this model and the menu's tables.
 - Bridge, still open: the text codec of the channel and the route dispatch (`menu_tile_bridge.md` task B), the Windows glue (`BcryptSha256` streaming hasher in `IndexWorker`, the Mod Hub directory from the Windows public folder, `refresh()` after a download), reading the active list and `modParams` of the host's save inside the running game (N1 of `docs/MOD_SET.md`; the menu's own read of `app.getSavegameInfo` is probe M7), carrying `MenuManifest` and the status between the menu and `net/`. Prompt: `docs/testing/prompts/mod_sync_bridge.md`.
 - Lua: closed except 3b above.
@@ -116,3 +118,27 @@ Decoders bound every count by the remaining bytes before allocating, reject trai
 Tests: `mf3_bridge_tests "[pkgindex]"` (pending, scan and hash, kind selection, equality with `summarize_package`, refresh, ambiguity, unreadable packages, worker thread) and `"[menumodsync]"` (hex, route answers, the MF3 digest equal to the host's manifest digest, conversions both ways, status mapping for every `SyncError`). Lua: `tests/lua/test_menu.lua` (built-in hash comparison, `mp_self` ids, ports and client for `lobby.hashes`).
 
 Limits, all **[TO VERIFY]** in the game: the Mod Hub path on a real install, the volatility of the two excluded cache files (`mod_sync_probe.md`), how the game orders duplicate ids across roots (the reason for `ambiguous`), and the time to hash 40-70 packages on a real disk (the worker keeps the menu responsive; the figure belongs in acceptance task 10).
+
+## 9. Transport in `net/` (lobby phase, D-114)
+
+Specification: `docs/testing/prompts/mod_sync_net.md`. Message layouts and numbers: `docs/PROTOCOL.md` §3.1. This section records what the implementation does and where it departs from the prompt.
+
+**Messages** (`core/include/mf3/core/net/protocol.hpp`): `MOD_MANIFEST` `0x000B` (host to client, payload exactly `encode_manifest`), `MOD_SYNC_STATUS` `0x000C` (client to host, payload exactly `encode_status`), `LOBBY_START` `0x000D` (host to client, empty payload). `LOBBY_START` is a message, unlike the prompt's "API call only": without it a client in the lobby cannot know when to load the save. All three are legal only after `HELLO_ACCEPT`. A payload that does not decode is `DISCONNECT(PROTO_ERROR)`.
+
+**Entering the lobby.** `HELLO_REQ.client_caps` bit 0 is `kCapModhubSync` (`mod_sync.hpp`). With a manifest set on the host (`LockstepHost::set_mod_manifest`, which fails on a non-canonical or oversized manifest) a client that sets the bit is accepted after the checks up to the hook set (`PROTO`, name, session in progress, server full, game build, hook set); its `mod_set_sha256` and `save_sha256` are not compared. The host answers `HELLO_ACCEPT` followed by `MOD_MANIFEST` and the peer is in the **Lobby** phase. The decision does not depend on whether the mod hashes happen to be equal: a lobby client always gets the manifest, so the client never has to guess whether one is coming (the diff gives `Ready` at once when nothing differs). Rules around it:
+
+- No bit: nothing changes (`MOD_MISMATCH`, `SAVE_MISMATCH`, no manifest).
+- Bit set, host without a manifest: `HELLO_REJECT(FAIL_CLOSED)`. A lobby client is always a build with the same hook set, so it never meets a host that predates the lobby.
+- Bit set after `lobby_start()`: `HELLO_REJECT(SESSION_IN_PROGRESS)`.
+- `save_sha256` is not checked at `HELLO_REQ` because the join may not have the save yet. It is still verified by `JOIN_READY.loaded_save_sha256` against the host's hash (wrong hash: `ResyncFailed`, as for any client).
+- `world_session_nonce` and `start_tick` are still assigned at `HELLO_ACCEPT` (R1 of `menu_tile.md` §5 wanted them at `SESSION_START`; the nonce is a per-process value that does not need a world, so this was left alone).
+
+**Lobby.** The host keeps the last `ModSyncStatus` per lobby client (`Checking` until the first report) and emits `HostClientSyncStatus` for every message. `lobby_ready()` is true when every lobby client is `Ready` (vacuously without lobby clients). `lobby_start(now_ms)` fails with `OutOfOrder` unless `lobby_ready()`; on success it sends `LOBBY_START` to every lobby client and moves them to the loading phase (`loading_timeout_ms` applies), where the existing `JOIN_READY` and `SESSION_START` path runs. A `Failed` client stays in the lobby and may report again; only a disconnect or the idle timeout removes it. A lobby client that disconnects leaves no `PEER_LEFT` (it never was a session peer) but does raise `HostClientDisconnected`.
+
+**Client.** `ClientState::Lobby` after `HELLO_ACCEPT` when the bit was set. Events `ClientModManifest` (once per connection, a second one is a protocol error) and `ClientLobbyStarted` (state becomes `LoadingSave`, so `notify_save_loaded` is allowed only after it). `send_mod_status` is legal only in the lobby and after the manifest. `JOIN_READY` from a lobby peer, `MOD_SYNC_STATUS` from any peer that is not in the lobby, and `MOD_MANIFEST` or `LOBBY_START` from a client are protocol errors.
+
+**Timeouts and rate.** Lobby peers are pinged like running ones. The host drops a lobby client after `HostConfig::lobby_idle_timeout_ms` (default 60 s) without any frame: a pong and a `MOD_SYNC_STATUS` both count, so a download that lasts minutes survives on heartbeats alone, while a silent client does not. The client drops the host after `ClientConfig::lobby_idle_timeout_ms` (default 60 s). A client that sends more than `HostConfig::lobby_max_status_per_second` (default 100) statuses within one second is dropped with `PROTO_ERROR`; a bridge reporting at 20 Hz stays far below it. The 4 KiB pre-handshake limit is untouched; the manifest travels under the 1 MiB established limit.
+
+**Resync and rejoin.** A resync takes in only running peers, so a peer in the lobby (any status) never receives `RESYNC_START`; a peer reaches the running phase only through `JOIN_READY`, which it can send only after `LOBBY_START`, i.e. after every lobby client reported `Ready`. This replaces the per-resync `mod_set_sha256` comparison for lobby clients: their hash in `HELLO_REQ` is the pre-download one and is meaningless after a sync. Clients without the bit are still compared at `HELLO_REQ`. A rejoin after a world change is a new connection and runs the lobby again; `RESTART_REQUIRED` (`pending_join`) is the bridge's business: it reconnects and reports `Checking`.
+
+**Not done here.** The pump without a world (the bridge must call `poll()` from the menu at 20 Hz or more during transfers, `menu_tile.md` §5 R4); `LOBBY_STATE`, ready marks and a save selection message (R3); the save transfer in the lobby (R6); a host-initiated removal of a lobby client (`kick` works on session peers only); runs over TCP and in the game.
