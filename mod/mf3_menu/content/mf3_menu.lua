@@ -14,6 +14,8 @@
 --   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7)
 --   env.clock, env.log, env.config  (config.name, port, address defaults)
 --   env.game_build      optional integer: the game build the compatibility list is matched against
+--   env.mp_version      optional string: version of the local MF3 mods; the host puts it in its manifest and a
+--                       joining player compares it with the host's (MP_MOD_MISMATCH, detail "version")
 
 local M = {}
 
@@ -60,7 +62,7 @@ function M.install(env)
     local ctl = mods.lobby.new({
       bridge = bridge, manifest = mods.manifest, modcheck = mods.modcheck, loader = loader, gate = gate,
       saves = saves, lp = lp, hub = hub or { logged_in = function() return false end }, clock = clock, log = log,
-      mp_ids = mp_ids, defaults = env.config, compat = compat, game_build = env.game_build,
+      mp_ids = mp_ids, defaults = env.config, compat = compat, game_build = env.game_build, mp_version = env.mp_version,
     })
 
     report.stage = "page"

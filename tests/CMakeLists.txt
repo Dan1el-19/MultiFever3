@@ -35,7 +35,9 @@ add_executable(mf3_bridge_tests
   bridge/test_command_resolver.cpp
   bridge/test_config.cpp
   bridge/test_event_queue.cpp
+  bridge/test_menu_ipc.cpp
   bridge/test_menu_mod_sync.cpp
+  bridge/test_menu_routes.cpp
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
   bridge/test_package_index.cpp

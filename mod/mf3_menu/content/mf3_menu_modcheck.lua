@@ -58,6 +58,7 @@ function M.compare_hash(want, have, downloaded)
   return downloaded and "HOST_OUTDATED_MOD" or "HASH_MISMATCH"
 end
 
+-- opts.mp_version: version string of the local MF3 mods, compared with manifest.mp_self.version.
 -- opts.verified: set of mod ids that were installed by the downloader in this lobby; a hash mismatch
 -- on those means the host's copy is older than Mod Hub's (HOST_OUTDATED_MOD).
 -- Returns { entries, errors, ready, pending, downloadable, counts }.
@@ -83,8 +84,15 @@ function M.diff(manifest, lp, opts)
 
   -- MF3's own mods first: a different build cannot play together. The digest covers the mods the host
   -- lists as mp_self, so the local side hashes exactly those ids.
+  -- The version string is compared first (opts.mp_version, when the local build knows its own): a
+  -- different version cannot play together even if the digests happened to agree, and it is the
+  -- clearer message.
   local want = manifest.mp_self and manifest.mp_self.content_hash
-  if want and want ~= "" then
+  local want_version = manifest.mp_self and manifest.mp_self.version
+  if want_version and want_version ~= "" and opts.mp_version and opts.mp_version ~= ""
+      and want_version ~= opts.mp_version then
+    add({ mod_id = "mf3", kind = "mp_self", state = "MP_MOD_MISMATCH", detail = "version" })
+  elseif want and want ~= "" then
     local mp_ids = {}
     for _, m in ipairs(manifest.mods or {}) do
       if m.kind == "mp_self" then mp_ids[#mp_ids + 1] = m.mod_id end

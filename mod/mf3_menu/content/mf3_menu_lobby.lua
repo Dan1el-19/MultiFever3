@@ -308,7 +308,7 @@ end
 
 function M:_run_diff()
   local snap = self.snapshot
-  self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified })
+  self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
   self.manifest_rev = snap.manifest.rev
   self:_report_status()
   self:_maybe_start_downloads()
@@ -361,7 +361,7 @@ function M:_tick_downloads()
   end
   if dl.state ~= "running" then
     -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY)
-    self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified })
+    self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
     if dl.state == "restart_required" then self.restart_required = true end
   end
   self:_report_status()
