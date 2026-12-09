@@ -1,6 +1,6 @@
 # PROGRESS
 
-Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-08**, after the in-game tests of 2026-12-05, the integration of PRs 47-59 into the PR 37 branch, the merge of the reverse-engineering notes (PRs 60-63) into `main` and the merge of PRs 67, 68 and 70-74 (mod synchronization core, menu tile Lua layer, UI kit, UI framework probe, UI research) into `main`.
+Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-09**, after the in-game tests of 2026-12-05, the integration of PRs 47-59 into the PR 37 branch, the merge of the reverse-engineering notes (PRs 60-63) into `main` and the merge of PRs 67, 68 and 70-74 (mod synchronization core, menu tile Lua layer, UI kit, UI framework probe, UI research) into `main`.
 
 Update this file in the same pull request that changes the state (merge, in-game test result, change of the task queue). Technical details live in `docs/STATUS.md`, decisions in `docs/DECISIONS.md`, the module map in `ENTRY.md`, working rules in `AGENTS.md`.
 
@@ -38,11 +38,18 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 
 ## 3. Branches and pull requests
 
-`main` holds documentation only (PROGRESS, cleanup, reverse-engineering notes from PRs 60-63). The working base is the **PR 37** branch `claude/auto-mods-resync-debug-17964103552979` (base `main`, contains the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54).
+`main` holds documentation and the portable, unit-tested code that does not need an in-game run (reverse-engineering notes from PRs 60-63, mod synchronization core, `net/` lobby phase, menu channel codec and router, menu tile Lua layer, UI kit and probes). The working base is the **PR 37** branch `claude/auto-mods-resync-debug-17964103552979` (base `main`, contains the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54).
 
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
-| **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
+| **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch (contains PRs 65, 69, 82, 84 and `main`) | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
+| **66** | `fix/b3-gui-subscribe-tf3-proposal` | open, base: PR 37 branch (task 7, B3 build capture and replay, D-101, D-116, D-117, `CODEC_VERSION 4`); synchronized with the PR 37 branch 2026-12-09 (its former decisions D-103 and D-104 were renumbered to D-116 and D-117 because they collided with the autosave decisions); CI green | in-game re-test (`docs/testing/b3_retest.md`) |
+| **83** | `claude/project-thread-tvzgg5` | open, base: PR 66 branch (tree mode of type 52, `build_wire=1`, D-113); CI green | in-game probe and re-test; follows PR 66 |
+| **76** | `feat/menu-tile-lua-load` | open, base: PR 37 branch (task 11, Task A: `lua_load` hook and one-line prefix, D-109; contains PR 78); synchronized with the PR 37 branch 2026-12-09; CI green | in-game probes M5-M8 |
+| 77 | `claude/project-thread-d0bcyy` | closed 2026-12-09, superseded by PR 83 | none |
+| 78 | `claude/project-thread-a9c3oy` | merged into the PR 76 branch 2026-12-09 (skip the Loader require stub, M9) | none |
+| 65, 69, 82, 84 | `feat/determinism-hooks`, `claude/project-thread-deibcg`, `-aqe70x`, `-r6x44u` | merged into the PR 37 branch (determinism hooks D-96..D-100; autosave D-103/D-104; world sums D-112; resync stage timings) | none |
+| 64, 67, 75, 80, 81, 87, 88 | docs and progress threads | merged to `main` (PROGRESS updates, `docs/research/mod_sync.md`, mod sync package index D-111) | none |
 | **59** | `claude/project-thread-lbzemo` (base: PR 37 branch) | merged into the PR 37 branch (tasks 4 and 5, D-93; contains PR 49) | none |
 | 49 | `claude/project-thread-myx65o` | closed (merged through PR 59) | none |
 | 26 | `fix/reseed-second-world` | closed (superseded by PR 56) | none |
@@ -62,25 +69,19 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 
 ### Branches pending deletion
 
-The automation proxy used by the agents refuses ref deletion, so these must be deleted by the repository owner. All content is already in `main` or in the PR 37 branch (or intentionally dropped).
+The automation proxy used by the agents refuses ref deletion, so these must be deleted by the repository owner. Every listed branch belongs to a merged or closed PR whose content is in `main`, in the PR 37 branch or in the PR 76 branch (PR 78), or was intentionally dropped (PR 77, superseded by PR 83). The branches deleted earlier (2026-12-05/06 lists) are no longer present on the remote.
 
 ```bash
 git push origin --delete \
-  fix/pr37-stack-2026-12-04 fix/pr37-port-2026-12-05 claude/port-pr50-to-pr37 \
-  claude/auto-fixes-179639156119774 claude/mod-ids-check claude/project-thread-50f48u \
-  claude/project-thread-jerhnk claude/project-thread-rnqozp \
-  docs/testy-w-grze-2026-12-04 docs/testy-w-grze-2026-12-02 docs/porzadek \
-  feat/lua-cmd-bridge feat/save-provider-bridge
+  claude/project-thread-72abts claude/project-thread-a9c3oy claude/project-thread-adtw61 \
+  claude/project-thread-aqe70x claude/project-thread-d0bcyy claude/project-thread-deibcg \
+  claude/project-thread-g5sm46 claude/project-thread-ipii0u claude/project-thread-jy8he5 \
+  claude/project-thread-jy8he5-progress claude/project-thread-l4s29k claude/project-thread-lv61df \
+  claude/project-thread-n2eeif claude/project-thread-r6x44u claude/project-thread-tcaedn \
+  claude/project-thread-tjiaed claude/project-thread-x5uoap docs/mod-sync-spec
 ```
 
-```bash
-git push origin --delete \
-  claude/project-thread-myx65o claude/project-thread-lbzemo claude/project-thread-cm56ui \
-  claude/project-thread-4rmn3s claude/project-thread-paqhf9 fix/reseed-second-world \
-  re/thread-pools-40444 re/loop-state-ptr-40444 re/free-id-queue-40444 re/getlocaltime-40444
-```
-
-The second list covers branches of merged or closed PRs (49, 59, 56, 57, 58, 26 and the four `re/*` note branches). Kept: `main` and `claude/auto-mods-resync-debug-17964103552979` (PR 37). The 2026-12-02/03 test results from `docs/testy-w-grze-2026-12-02` are preserved in `docs/testing/`.
+Kept: `main`, the PR 37 branch `claude/auto-mods-resync-debug-17964103552979`, and the branches of the open PRs 66, 76 and 83 (`fix/b3-gui-subscribe-tf3-proposal`, `feat/menu-tile-lua-load`, `claude/project-thread-tvzgg5`). The 2026-12-02/03 test results are preserved in `docs/testing/`.
 
 ## 4. Task queue
 
