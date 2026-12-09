@@ -55,6 +55,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | 72 | `claude/project-thread-g5sm46` | merged to `main` 2026-12-08 (task 9: mod synchronization core `core/modset`, D-107) | none |
 | 74 | `claude/project-thread-n2eeif` | merged to `main` 2026-12-08 (docs only: `docs/research/menu_ui_mods.md`, `docs/COMPATIBILITY.md`) | none |
 | 85 | `claude/project-thread-adtw61` | merged to `main` 2026-12-09 (task 9: `net/` lobby phase and mod manifest exchange, D-114) | none |
+| 86 | `claude/project-thread-jy8he5` | merged to `main` 2026-12-09 (task 9: menu channel codec `menu_ipc`, router `MenuRoutes`, interface `IMenuLobbyNet`, MF3 version comparison in Lua, `IndexStats`, D-115) | none |
 | 79 | `claude/project-thread-tcaedn` | merged to `main` 2026-12-09 (task 12: detected-mods screen, compatibility data and generator, D-110) | none |
 | 60, 61, 62, 63 | `re/thread-pools-40444`, `re/loop-state-ptr-40444`, `re/free-id-queue-40444`, `re/getlocaltime-40444` | merged to `main` 2026-12-06 (documentation only: `docs/re_notes/`) | none; basis of the determinism plan (section 6) |
 | 57, 58 | `claude/project-thread-4rmn3s`, `claude/project-thread-paqhf9` | merged into the PR 37 branch (task 7, task 3) | none |
