@@ -5,7 +5,9 @@ add_library(mf3_resolver STATIC
   src/config.cpp
   src/mod_collect.cpp
   src/mod_json.cpp
+  src/menu_ipc.cpp
   src/menu_mod_sync.cpp
+  src/menu_routes.cpp
   src/package_index.cpp
   src/reseed.cpp
   src/symbol_resolver.cpp)

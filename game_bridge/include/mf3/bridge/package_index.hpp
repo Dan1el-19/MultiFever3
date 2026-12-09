@@ -38,6 +38,22 @@ struct AnyLookup {
   bool ambiguous = false;
 };
 
+// Work done by the worker since the index was created (not reset by refresh()): the figures the
+// acceptance measurement of a large save needs (time to hash 40-70 packages, docs/MOD_SYNC.md §8).
+struct IndexStats {
+  std::uint64_t scans = 0;
+  std::int64_t scan_us = 0;
+  std::uint64_t packages = 0;  // packages hashed successfully
+  std::uint64_t failed = 0;    // packages whose files could not be read or summarized
+  std::uint64_t bytes = 0;     // bytes of the hashed files of those packages
+  std::int64_t hash_us = 0;    // wall time of hashing them (worker thread, no queueing)
+};
+
+// The Mod Hub directory below the Windows public folder: <public>/mod.io/10640/mods ([STAT]
+// docs/research/mod_sync.md §8; 10640 is the game id on mod.io). Empty when `public_dir` is empty:
+// the caller obtains the public folder from the system and must not guess a drive.
+[[nodiscard]] std::filesystem::path modhub_mods_dir(const std::filesystem::path& public_dir);
+
 class HashingPackageIndex final : public mf3::core::IPackageIndex {
  public:
   // `sha` and `hasher` must outlive the index.
@@ -65,6 +81,8 @@ class HashingPackageIndex final : public mf3::core::IPackageIndex {
 
   // Problems found so far (unreadable mod.json, a package whose files could not be hashed).
   [[nodiscard]] std::vector<std::string> problems() const;
+
+  [[nodiscard]] IndexStats stats() const;
 
  private:
   struct Candidate {
@@ -97,6 +115,7 @@ class HashingPackageIndex final : public mf3::core::IPackageIndex {
   mutable std::set<std::string> queued_;
   mutable std::vector<Candidate> queue_;
   std::vector<std::string> problems_;
+  IndexStats stats_;
 };
 
 // Runs HashingPackageIndex::pump() on its own thread until destroyed.

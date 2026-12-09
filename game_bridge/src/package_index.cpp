@@ -116,6 +116,18 @@ std::vector<std::string> HashingPackageIndex::problems() const {
   return problems_;
 }
 
+IndexStats HashingPackageIndex::stats() const {
+  const std::lock_guard lock(mutex_);
+  return stats_;
+}
+
+std::filesystem::path modhub_mods_dir(const std::filesystem::path& public_dir) {
+  if (public_dir.empty()) {
+    return {};
+  }
+  return public_dir / "mod.io" / "10640" / "mods";
+}
+
 bool HashingPackageIndex::pump() {
   std::uint64_t generation = 0;
   bool scan = false;
@@ -135,8 +147,13 @@ bool HashingPackageIndex::pump() {
   }
 
   if (scan) {
+    const auto started = std::chrono::steady_clock::now();
     Installed found = discover_installed(roots_, modhub_dir_);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - started);
     const std::lock_guard lock(mutex_);
+    ++stats_.scans;
+    stats_.scan_us += elapsed.count();
     if (generation == generation_) {
       installed_ = std::move(found);
       problems_ = installed_.problems;
@@ -150,13 +167,18 @@ bool HashingPackageIndex::pump() {
     return true;
   }
 
+  const auto hash_started = std::chrono::steady_clock::now();
   Cached result;
   mf3::core::PackageEntry entry;
   std::string problem;
+  std::uint64_t hashed_bytes = 0;
   if (auto files = hash_package_files(job.dir, hasher_)) {
     entry.id = job.id;
     entry.revision = job.revision;
     entry.files = std::move(*files);
+    for (const auto& f : entry.files) {
+      hashed_bytes += f.size;
+    }
     if (auto summary = mf3::core::summarize_package(sha_, entry)) {
       result.slot = Slot::Ready;
       result.summary = *summary;
@@ -167,7 +189,16 @@ bool HashingPackageIndex::pump() {
     problem = "cannot hash files of: " + job.id;
   }
 
+  const auto hash_elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - hash_started);
   const std::lock_guard lock(mutex_);
+  if (result.slot == Slot::Ready) {
+    ++stats_.packages;
+    stats_.bytes += hashed_bytes;
+  } else {
+    ++stats_.failed;
+  }
+  stats_.hash_us += hash_elapsed.count();
   if (generation == generation_) {
     cache_[key_of(job.dir)] = result;
     if (!problem.empty()) {

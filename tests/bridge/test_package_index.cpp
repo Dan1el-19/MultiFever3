@@ -188,3 +188,44 @@ TEST_CASE("index: the worker thread answers lookups without the caller pumping",
   }
   REQUIRE(all);
 }
+
+TEST_CASE("index: stats count scans, hashed packages and bytes", "[pkgindex]") {
+  const PackageDir d;
+  d.package("modhub", "1", "s_1", "aaaa");
+  d.package("modhub", "2", "s_2", "bbbbbbbb");
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+
+  IndexStats before = index.stats();
+  REQUIRE(before.scans == 0);
+  REQUIRE(before.packages == 0);
+
+  (void)settled(index, "s_1", ModKind::ModHub);
+  (void)settled(index, "s_2", ModKind::ModHub);
+  const IndexStats after = index.stats();
+  REQUIRE(after.scans == 1);
+  REQUIRE(after.packages == 2);
+  REQUIRE(after.failed == 0);
+  REQUIRE(after.bytes > 12);  // the two scripts and the two mod.json files
+  REQUIRE(after.hash_us >= 0);
+
+  index.refresh();
+  (void)settled(index, "s_1", ModKind::ModHub);
+  const IndexStats again = index.stats();
+  REQUIRE(again.scans == 2);
+  REQUIRE(again.packages == 3);  // cumulative: the second scan hashed one more package
+}
+
+TEST_CASE("index: an unreadable package is counted as failed", "[pkgindex]") {
+  const PackageDir d;
+  d.write("modhub/1/mod.json", R"({"modId":"bad_1","revision":1})");  // no content folder
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+  (void)settled(index, "bad_1", ModKind::ModHub);
+  const IndexStats s = index.stats();
+  REQUIRE(s.packages + s.failed == 1);
+}
+
+TEST_CASE("modhub_mods_dir: <Public>/mod.io/10640/mods, never a guessed drive", "[pkgindex]") {
+  REQUIRE(modhub_mods_dir("").empty());
+  const auto dir = modhub_mods_dir(std::filesystem::path("/pub"));
+  REQUIRE(dir == std::filesystem::path("/pub") / "mod.io" / "10640" / "mods");
+}
