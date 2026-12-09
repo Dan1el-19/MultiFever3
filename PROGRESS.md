@@ -43,9 +43,9 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch (contains PRs 65, 69, 82, 84 and `main`) | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
-| **66** | `fix/b3-gui-subscribe-tf3-proposal` | open, base: PR 37 branch (task 7, B3 build capture and replay, D-101, `CODEC_VERSION 4`); behind the PR 37 branch with merge conflicts, decision ids D-103 and D-104 of this branch collide with the autosave decisions and are to be renumbered to D-116 and D-117 | in-game re-test (`docs/testing/b3_retest.md`); sync with the PR 37 branch |
+| **66** | `fix/b3-gui-subscribe-tf3-proposal` | open, base: PR 37 branch (task 7, B3 build capture and replay, D-101, D-116, D-117, `CODEC_VERSION 4`); synchronized with the PR 37 branch 2026-12-09 (its former decisions D-103 and D-104 were renumbered to D-116 and D-117 because they collided with the autosave decisions); CI green | in-game re-test (`docs/testing/b3_retest.md`) |
 | **83** | `claude/project-thread-tvzgg5` | open, base: PR 66 branch (tree mode of type 52, `build_wire=1`, D-113); CI green | in-game probe and re-test; follows PR 66 |
-| **76** | `feat/menu-tile-lua-load` | open, base: PR 37 branch (task 11, Task A: `lua_load` hook and one-line prefix, D-109; contains PR 78); behind the PR 37 branch with merge conflicts | in-game probes M5-M8; sync with the PR 37 branch |
+| **76** | `feat/menu-tile-lua-load` | open, base: PR 37 branch (task 11, Task A: `lua_load` hook and one-line prefix, D-109; contains PR 78); synchronized with the PR 37 branch 2026-12-09; CI green | in-game probes M5-M8 |
 | 77 | `claude/project-thread-d0bcyy` | closed 2026-12-09, superseded by PR 83 | none |
 | 78 | `claude/project-thread-a9c3oy` | merged into the PR 76 branch 2026-12-09 (skip the Loader require stub, M9) | none |
 | 65, 69, 82, 84 | `feat/determinism-hooks`, `claude/project-thread-deibcg`, `-aqe70x`, `-r6x44u` | merged into the PR 37 branch (determinism hooks D-96..D-100; autosave D-103/D-104; world sums D-112; resync stage timings) | none |
