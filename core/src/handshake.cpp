@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "mf3/core/modset/mod_sync.hpp"
+
 namespace mf3::core {
 namespace {
 
@@ -47,6 +49,13 @@ std::optional<RejectReason> check_hello(const HelloReq& req, const HostHandshake
   }
   if (req.hook_set_sha256 != cfg.hook_set_sha256) {
     return RejectReason::HookHashMismatch;
+  }
+  if ((req.client_caps & kCapModhubSync) != 0) {
+    if (!cfg.lobby_available) {
+      return RejectReason::FailClosed;
+    }
+    return cfg.lobby_closed ? std::optional<RejectReason>{RejectReason::SessionInProgress}
+                            : std::nullopt;
   }
   if (req.mod_set_sha256 != cfg.mod_set_sha256) {
     return RejectReason::ModMismatch;

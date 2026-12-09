@@ -56,8 +56,11 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | `0x0008` | `PEER_LEFT` | H→C | `u32 client_id`, `u16 reason_code` (jak `DISCONNECT`), `u64 leave_tick` |
 | `0x0009` | `JOIN_READY` | C→H | `u64 world_session_nonce`, `u8 loaded_save_sha256[32]`, `u8 ok` |
 | `0x000A` | `SESSION_START` | H→C | `u64 world_session_nonce`, `u64 start_tick`, `u8 paused`, `u8 sim_speed` |
+| `0x000B` | `MOD_MANIFEST` | H→C | bajty `encode_manifest` (`core/include/mf3/core/modset/mod_sync_codec.hpp`, układ w `docs/MOD_SYNC.md` §5); tylko po `HELLO_ACCEPT`, raz na połączenie, do 1 MiB |
+| `0x000C` | `MOD_SYNC_STATUS` | C→H | bajty `encode_status` (stan, postęp, aktywny mod, lista problemów); tylko w fazie lobby |
+| `0x000D` | `LOBBY_START` | H→C | pusty ładunek: wszyscy klienci lobby zgłosili `READY`, wczytaj zapis i odpowiedz `JOIN_READY` |
 
-- `client_caps`: maska bitowa. W v1 wszystkie bity zarezerwowane, wysyłać `0`, nieznane bity ignorować.
+- `client_caps`: maska bitowa. Bit 0 = `kCapModhubSync` (faza lobby i synchronizacja modów, `docs/MOD_SYNC.md` §9, D-114): host z manifestem przyjmuje takiego klienta bez porównywania `mod_set_sha256` i `save_sha256`, odpowiada `HELLO_ACCEPT` i `MOD_MANIFEST` i nie daje mu `SESSION_START`, dopóki każdy klient lobby nie zgłosi `READY` i host nie wyśle `LOBBY_START`; host bez manifestu odrzuca go kodem `FAIL_CLOSED`, a po `LOBBY_START` kodem `SESSION_IN_PROGRESS`. Pozostałe bity zarezerwowane, wysyłać `0`, nieznane bity ignorować.
 - `lua_seed`: w protokole `u64`; Lua 5.2 oczekuje `unsigned int` w `luai_makeseed`, więc hook używa dolnych 32 bitów (potwierdzone dla builda 40444 w `docs/spike_40444.md`).
 - `assigned_company_id`: w v1 (wspólna firma) wszyscy dostają ten sam identyfikator. Pole istnieje od początku pod Separate Companies.
 - `world_session_nonce`: licznik generacji sesji świata. Zmienia się przy każdym załadowaniu save'a (start, resync). Jest też nonce'em reseedu `math.random` w `game_bridge` (`set_reseed_world_nonce`): warstwa sesji ustawia go z `HELLO_ACCEPT`/`SESSION_START`/`RESYNC_START` przed symulacją po każdym wczytaniu świata, więc u wszystkich peerów jest równy.
@@ -126,7 +129,7 @@ Limity zawartości (naruszenie = błąd dekodowania, `DISCONNECT(PROTO_ERROR)`):
 | `0x0206` | `RESYNC_READY` | C→H | `u64 transfer_id`, `u8 status` (`1 = LOADED_OK`, `0 = LOAD_FAILED`), `u8 loaded_save_sha256[32]` |
 | `0x0207` | `RESYNC_ABORT` | H↔C | `u64 transfer_id`, `u16 reason_code` (jak `DISCONNECT`) |
 
-- `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`, `4 = vehicles`, `5 = lines`, `6 = construction`, `7 = lua`, `0x100 = exec_digest` (skrót wykonanych komend, liczony przez `sync/`; `docs/SYNC_DESIGN.md` §7). Zmiana tylko wartości `sum_id`, format ramki bez zmian.
+- `STATE_SUM`: tanie sumy stanu odczytywane z API Lua co `state_sum_interval_ticks` (z `HELLO_ACCEPT`). Host porównuje własne sumy z sumami klientów dla tego samego ticku. Lista `sum_id` i źródła w API gry: **[DO WERYFIKACJI w spike'u, pkt A.4]**. Wstępnie: `1 = company_money`, `2 = entity_count`, `3 = sim_tick`, `4 = vehicles`, `5 = lines`, `6 = construction`, `7 = lua`, `0x100 = exec_digest` (skrót wykonanych komend, liczony przez `sync/`; `docs/SYNC_DESIGN.md` §7). Od D-112 (za `world_sums=1`, `docs/WORLD_SUMS.md`) dochodzą `8 = road_edges` i `9 = road_nodes`, a `1` niesie salda kont. Wartość `0xFFFFFFFFFFFFFFFF` (`kSumUnsampled`) oznacza „linia nie próbkowana w tym ticku”: host pomija taką linię przy porównaniu (po dowolnej stronie), a brak linii po jednej stronie nadal jest rozbieżnością. Zmiana tylko wartości `sum_id`, format ramki bez zmian.
 - Rozbieżność ⇒ host wysyła `DESYNC_NOTICE`, zatrzymuje emisję kolejnych ticków (`resync_in_progress`), zapisuje diagnostykę (dziennik komend i sum, `ARCHITECTURE.md` §5.3) i startuje resync całej sesji przez `ISaveProvider` (sekcja 6), jeśli provider jest podpięty.
 - Zakres `0x03xx` zarezerwowany na v2 (Merkle), `0x0105` na v2 (PID).
 

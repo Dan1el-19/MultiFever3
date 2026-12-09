@@ -70,22 +70,57 @@ function M.local_port(app, bridge, mod_ids_provider)
     local ok, v = pcall(r.getModSource, r, id)
     return ok and v or nil
   end
+  -- ids of every installed mod (ModRep:getInstalledMods, api/type.d.tl: {Mod.ModId}); nil when the call
+  -- is unavailable. An id is a string or a record with `name` [TO VERIFY] M6. Used by the detected-mods
+  -- screen to find other multiplayer mods (D-110); the caller caches the result.
+  function lp.installed()
+    local r = rep()
+    if not r then return nil end
+    local ok, list = pcall(r.getInstalledMods, r)
+    if not ok or type(list) ~= "table" then return nil end
+    local out = {}
+    local okn, n = pcall(function() return list.n or #list end)
+    if not okn or type(n) ~= "number" then return nil end
+    for i = 1, n do
+      local okv, v = pcall(function() return list[i] end)
+      if okv then
+        if type(v) == "table" then
+          local okk, name = pcall(function() return v.name or v.modId or v.id end)
+          v = okk and name or nil
+        end
+        if type(v) == "string" then out[#out + 1] = v end
+      end
+    end
+    return out
+  end
   local cache = {}
+  local function listed(res, id)
+    for _, u in ipairs(res.unavailable or {}) do
+      if u == id then return true end
+    end
+    return false
+  end
   function lp.content_hash(id)
     local hit = cache[id]
     if hit then return hit end
     local res = bridge:hashes({ id })
     if not res then return nil end
-    if res.pending then return "pending" end
     local h = res.hashes and res.hashes[id]
-    if h then cache[id] = h end
-    return h
+    if h and h ~= "" then
+      cache[id] = h
+      return h
+    end
+    if listed(res, id) then return "unavailable" end
+    return "pending"
   end
-  function lp.mp_hash()
-    local res = bridge:hashes(mod_ids_provider and mod_ids_provider() or {})
+  -- Aggregate digest of the MF3 mods `ids` (the manifest's mp_self entries). Not cached: it is cheap
+  -- once the bridge has hashed the packages.
+  function lp.mp_hash(ids)
+    local res = bridge:hashes({}, ids or (mod_ids_provider and mod_ids_provider()) or {})
     if not res then return nil end
-    if res.pending then return "pending" end
-    return res.mp_self
+    if res.mp_self and res.mp_self ~= "" then return res.mp_self end
+    if res.unavailable and #res.unavailable > 0 then return "unavailable" end
+    return "pending"
   end
   return lp
 end

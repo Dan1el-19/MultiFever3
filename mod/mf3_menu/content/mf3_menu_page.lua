@@ -39,11 +39,15 @@ local function render_panel(ui, vm, act, kit)
     end
   end
   if kit and vm.mod_summary then add(kit:mod_status_bar({ summary = vm.mod_summary })) end
-  for _, m in ipairs(vm.mods) do
-    local good = m.state == "MATCH" or m.state == "DLC_OK"
-    -- with the kit the bar summarizes the matching mods; only the others are listed
-    if not (kit and vm.mod_summary and good) then
-      add(ui.text({ text = m.name .. ": " .. m.text, tone = good and "normal" or "warn" }))
+  if kit and vm.compat_view then
+    add(kit:compat_list({ view = vm.compat_view }))
+  else
+    for _, m in ipairs(vm.mods) do
+      local good = m.state == "MATCH" or m.state == "DLC_OK"
+      -- with the kit the bar summarizes the matching mods; only the others are listed
+      if not (kit and vm.mod_summary and good) then
+        add(ui.text({ text = m.name .. ": " .. m.text, tone = m.tone or (good and "normal" or "warn") }))
+      end
     end
   end
   for _, l in ipairs(vm.lines) do add(ui.text({ text = l.text, tone = l.tone })) end

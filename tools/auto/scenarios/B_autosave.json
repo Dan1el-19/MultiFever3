@@ -2,7 +2,7 @@
   "id": "B_autosave",
   "group": "C",
   "instances": 2,
-  "title": "Autozapis zsynchronizowany P1 w sesji 2 instancji na jednym PC (PR 45, D-84, D-93)",
+  "title": "Autozapis zsynchronizowany P1 w sesji 2 instancji na jednym PC (PR 45, D-84, D-93, D-104)",
   "description": "Kryteria 1-7 z docs/testing/autosave_p1.md. Autozapis wyzwala sama gra (opcja gracza), więc w grze musi być ustawiony autozapis co 1 minutę; sesja trwa ok. 7 minut, żeby zdążyły 2-3 zapisy. Dwie instancje jednego PC dzielą folder zapisów: każda ma własny autosave_tag (pliki mf3_autosave_slot1_N.sav i mf3_autosave_slot2_N.sav), inaczej piszą te same pliki i gra zawodzi przy zapisie (wynik 2026-12-05). Pliki gracza autosave_* są przed startem kopiowane i po teście przywracane (protectSaves).",
   "needs": [
     "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45 i D-93)",
@@ -163,8 +163,34 @@
       "file": "bridge.log",
       "pattern": "sync: autosave saved .*slot=2 ",
       "slot": 1,
-      "level": "warn",
-      "title": "kryt. 3: kolejny autozapis idzie do slotu 2"
+      "title": "kryt. 3: kolejny autozapis idzie do slotu 2",
+      "note": "D-104: the host's own timer orders it; failed on 90f268b (the game stopped ordering after the first save)"
+    },
+    {
+      "id": "A.three",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved ",
+      "slot": "all",
+      "min": 3,
+      "title": "kryt. 3a: at least three synchronised autosaves on each peer (slot 1, slot 2, slot 1)",
+      "note": "D-104: the session lasts 7 min at a 1 min interval, so 3 or more saves are expected on both peers (slot 1, slot 2, slot 1)"
+    },
+    {
+      "id": "A.timer",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave status: .*timer_orders=([1-9]|[1-9]\\d+) ",
+      "slot": 1,
+      "title": "kryt. 3b: the host's own timer ordered synchronised saves (D-104)"
+    },
+    {
+      "id": "A.not_released",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "autosave status: .*game_saves_released=[1-9]",
+      "max": 0,
+      "title": "kryt. 3b: the game's own command is not run (release mode crashed the host, D-104)"
     },
     {
       "id": "A.requests",
@@ -172,7 +198,8 @@
       "file": "bridge.log",
       "pattern": "autosave status: game_requests=([2-9]|[1-9]\\d+) ",
       "slot": 1,
-      "title": "kryt. 3: gra hosta zamówiła autozapis więcej niż raz (porzucona komenda GameSave nie blokuje następnych)",
+      "level": "info",
+      "title": "kryt. 3b: requests of the host's game (D-104: the dropped GameSave command stops the game's own orders, expected 1)",
       "note": "FAIL = gra nie zamawia kolejnych autozapisów po pierwszym (albo sesja trwała za krótko); linia 'autosave status' idzie co 30 s. Zob. docs/AUTOSAVE_DESIGN.md sekcja 7, warianty awaryjne"
     },
     {
@@ -181,7 +208,7 @@
       "file": "bridge.log",
       "pattern": "autosave WARNING: the game has not requested an autosave",
       "max": 0,
-      "title": "kryt. 3: brak ostrzeżenia, że gra przestała zamawiać autozapisy"
+      "title": "kryt. 3: no 'game stopped ordering' warning (only emitted in the experimental release mode)"
     },
     {
       "id": "A.failed",
@@ -250,7 +277,8 @@
     }
   ],
   "manual": [
-    "Kryt. 3: gra po zapisie nie wisi, UI zapisu wraca do normy (G.process łapie tylko zawieszenie całej gry); najważniejsze ryzyko to porzucona komenda GameSave hosta (A.requests, A.silent sprawdzają, czy gra zamawia dalej).",
+    "Kryt. 3: gra po zapisie nie wisi, UI zapisu wraca do normy (G.process łapie tylko zawieszenie całej gry); note whether the autosave indicator stays visible after the first save (D-104: the game's own command is dropped, so it probably does) and that no assertion or crash dialog appears; A.three and A.timer check that the host's own timer keeps the cadence.",
+    "D-104: the game writes no autosave_* file of its own during the session; the player's own autosave_* files are not refreshed. Note the freeze per cycle (took_ms).",
     "Kryt. 7: zapis ręczny gracza i szybki zapis działają lokalnie (passed_local rośnie, plik gracza powstaje).",
     "Awaria ok. 3,5 min po zapisie z 2026-12-05 (json::type_error): jeśli się powtórzy mimo osobnych plików, zachować minidumpy (G.crashdump) i dołączyć do wyniku.",
     "Bez krokowania pod tick 'ten sam tick' znaczy ten sam tick sieci, nie ten sam updateCount (docs/testing/autosave_p1.md)."

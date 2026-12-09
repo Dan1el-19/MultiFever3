@@ -11,6 +11,7 @@ Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lok
 | 5 | [`ghidra_terrain_brush_save.md`](ghidra_terrain_brush_save.md) | Wywołanie czyszczenia `TerrainTileBrush` w obsłudze zapisu | `terrain_brush_save_40444.md` | potrzebne dla P0/zapisu ręcznego (`docs/AUTOSAVE_DESIGN.md`) |
 | 6 | [`ghidra_entity_exists.md`](ghidra_entity_exists.md) | `EntityExists`/`HasComponent` (asercja `ModuleBuilder.cpp:268`) i cienki getter `GameTime` | `entity_exists_40444.md` | niezależny, mały |
 | 7 | [`ghidra_getlocaltime.md`](ghidra_getlocaltime.md) | Źródło czasu w `api.util.getLocalTime` (nie objęte hookami PR 19) | `getlocaltime_40444.md` | niezależny, mały |
+| 8 | [`ghidra_game_autosave.md`](ghidra_game_autosave.md) | `UI::CGameUI::AutoSave`: stan zapisu `IsCurrentlySaving`, lambda ukończenia, cel hooka, który wyłącza autozapis gry (D-104) | `game_autosave_40444.md` | niezależny, mały; zastępuje timer hosta z D-104 |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 

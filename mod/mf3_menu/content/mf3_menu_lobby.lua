@@ -23,7 +23,9 @@ end
 
 -- deps: bridge, manifest (mf3_menu_manifest), modcheck (mf3_menu_modcheck), loader, gate,
 --       saves{list(), info(ref, cb)}, lp (local port), hub (hub port), clock(), log(msg),
---       mp_ids (list of MF3 mod ids), defaults{name, port, address}
+--       mp_ids (list of MF3 mod ids), defaults{name, port, address},
+--       compat (mf3_menu_compat list object, optional: statuses of detected mods, D-110),
+--       game_build (integer, optional: build the compatibility entries are matched against)
 function M.new(deps)
   local d = deps.defaults or {}
   return setmetatable({
@@ -37,6 +39,7 @@ function M.new(deps)
     load_state = "idle", message = nil, errors = {},
     last_poll = nil, poll_failures = 0, manifest_rev = nil, last_status_key = nil,
     in_session = false,
+    mods_from = "home", scan = nil, compat_cache = nil, last_mp_logged = "",
   }, M)
 end
 
@@ -69,6 +72,10 @@ function M:go(page)
 end
 
 function M:back()
+  if self.page == "mods" then
+    self.page, self.message = self.mods_from or "home", nil
+    return
+  end
   if self.in_session then return self:leave() end
   if self.page == "home" then self.page = "none" else self.page = "home" end
   self.message = nil
@@ -197,6 +204,90 @@ function M:_end_session(message)
   self.page, self.message = "home", message
 end
 
+-- Detected mods (D-110) -------------------------------------------------------------------------
+
+M.SCAN_TTL_S = 10
+
+-- Installed mods that are another multiplayer mod. The installed list comes from lp.installed() (a port
+-- that is optional: [TO VERIFY] M6) and is cached, because ModRep can hold hundreds of mods.
+function M:_scan_installed()
+  local compat, lp = self.deps.compat, self.deps.lp
+  if not compat or type(lp) ~= "table" or type(lp.installed) ~= "function" then return {} end
+  local now = self.deps.clock()
+  if self.scan and now - self.scan.at < M.SCAN_TTL_S then return self.scan.list end
+  local found = {}
+  local ok, ids = pcall(lp.installed)
+  if ok and type(ids) == "table" then
+    for _, id in ipairs(ids) do
+      local mp, info = compat:is_multiplayer(id)
+      if mp then found[#found + 1] = { mod_id = id, name = info.name, kind = nil, where = "installed" } end
+    end
+  end
+  self.scan = { at = now, list = found, stamp = (self.scan and self.scan.stamp or 0) + 1 }
+  return found
+end
+
+-- The mod list of the save in play: the host's manifest in a joined lobby, the checked save on the host page.
+function M:_session_manifest()
+  local snap = self.snapshot
+  if self.in_session and snap and type(snap.manifest) == "table" then return snap.manifest end
+  local chk = self.host_check
+  if chk and chk.manifest and (self.page == "host" or self.page == "mods" or self.in_session) then return chk.manifest end
+  return nil
+end
+
+-- Report of mf3_menu_compat over the session's mods and the installed multiplayer mods; nil without
+-- a compatibility list. Cached until the manifest, the scan or the build changes.
+function M:compat_report()
+  local compat = self.deps.compat
+  if not compat then return nil end
+  local manifest = self:_session_manifest()
+  local installed = self:_scan_installed()
+  local key_a, key_b = manifest, self.scan and self.scan.stamp
+  local c = self.compat_cache
+  if c and c.manifest == key_a and c.stamp == key_b and c.rev == (manifest and manifest.rev) then return c.report end
+  local cands, have = {}, {}
+  if manifest then
+    for _, m in ipairs(manifest.mods or {}) do
+      if type(m) == "table" and type(m.mod_id) == "string" then
+        cands[#cands + 1] = { mod_id = m.mod_id, name = m.name, kind = m.kind, where = "save" }
+        have[m.mod_id] = true
+      end
+    end
+    for _, d in ipairs(manifest.dlcs or {}) do
+      if type(d) == "string" then cands[#cands + 1] = { mod_id = d, kind = "dlc", where = "save" } end
+    end
+  end
+  for _, m in ipairs(installed) do
+    if not have[m.mod_id] then cands[#cands + 1] = m end
+  end
+  local report = compat:report(cands, { build = self.deps.game_build })
+  report.has_manifest = manifest ~= nil
+  self.compat_cache = { manifest = key_a, stamp = key_b, rev = manifest and manifest.rev, report = report }
+  local names = compat.multiplayer_names(report)
+  if names ~= self.last_mp_logged then
+    self.last_mp_logged = names
+    if names ~= "" then self:_log("other multiplayer mod detected: " .. names) end
+  end
+  return report
+end
+
+-- "MPFever, TPF3-MP" when another multiplayer mod is installed or in the save, else "".
+function M:multiplayer_names()
+  local rep = self:compat_report()
+  if not rep then return "" end
+  return self.deps.compat.multiplayer_names(rep)
+end
+
+function M:show_mods()
+  if not self.deps.compat then
+    self.message = self.deps.compat_message or "The compatibility list is unavailable."
+    return
+  end
+  if self.page == "mods" then return end
+  self.mods_from, self.page, self.message = self.page, "mods", nil
+end
+
 -- Per-frame work ------------------------------------------------------------------------------
 
 function M:_poll()
@@ -217,7 +308,7 @@ end
 
 function M:_run_diff()
   local snap = self.snapshot
-  self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified })
+  self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
   self.manifest_rev = snap.manifest.rev
   self:_report_status()
   self:_maybe_start_downloads()
@@ -270,7 +361,7 @@ function M:_tick_downloads()
   end
   if dl.state ~= "running" then
     -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY)
-    self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified })
+    self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
     if dl.state == "restart_required" then self.restart_required = true end
   end
   self:_report_status()
@@ -360,6 +451,7 @@ function M:act(id, arg)
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()
+  elseif id == "go_mods" then self:show_mods()
   elseif id == "toggle_show_auto" then self.options.show_auto = not self.options.show_auto; self:refresh_saves()
   elseif id == "toggle_autosave" then self.options.autosave = not self.options.autosave
   elseif id == "toggle_auto_resync" then self.options.auto_resync = not self.options.auto_resync

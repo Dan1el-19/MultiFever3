@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -189,12 +189,13 @@ return function(t)
       exists = function(id) return (st.installed or {})[id] ~= nil end,
       source = function(id) return (st.installed or {})[id] and st.installed[id].source or nil end,
       content_hash = function(id) return st.hashes and st.hashes[id] or (st.installed or {})[id] and st.installed[id].hash end,
-      mp_hash = function() return st.mp end,
+      mp_hash = function(ids) if st.mp_seen then st.mp_seen[#st.mp_seen + 1] = ids end return st.mp end,
     }
   end
   local manifest = {
     rev = 1, mp_self = { content_hash = "mphash" }, dlcs = { "dlc_a" },
     mods = {
+      { mod_id = "mf3_ui_1", kind = "mp_self" },
       { mod_id = "b_1", kind = "builtin" },
       { mod_id = "h_1", kind = "modhub", modhub_mod_id = "11", content_hash = "H1" },
       { mod_id = "h_2", kind = "modhub", modhub_mod_id = "12", content_hash = "H2" },
@@ -203,12 +204,12 @@ return function(t)
 
   t.test("modcheck: everything present and equal is ready", function()
     local lp = local_port({ mp = "mphash", installed = {
-      dlc_a = { source = "DLC" }, b_1 = { source = "BuiltInMods" },
+      dlc_a = { source = "DLC" }, mf3_ui_1 = { source = "UserMods" }, b_1 = { source = "BuiltInMods" },
       h_1 = { source = "mod.io", hash = "H1" }, h_2 = { source = "mod.io", hash = "H2" } } })
     local d = M.modcheck.diff(manifest, lp)
     t.eq(d.ready, true)
     t.eq(#d.errors, 0)
-    t.eq(d.counts.MATCH, 4)
+    t.eq(d.counts.MATCH, 5)
   end)
 
   t.test("modcheck: missing, overridden, differing and pending are told apart", function()
@@ -240,6 +241,121 @@ return function(t)
     local d = M.modcheck.diff(m, local_port({ installed = { h_1 = { source = "mod.io", hash = "any" } } }))
     t.eq(d.ready, true)
     t.eq(d.entries[1].detail, "unverified")
+  end)
+
+  t.test("modcheck: built-in mods are compared by content hash", function()
+    local m = { rev = 1, dlcs = {}, mods = {
+      { mod_id = "b_1", kind = "builtin", content_hash = "B1" },
+      { mod_id = "b_2", kind = "builtin", content_hash = "B2" },
+      { mod_id = "b_3", kind = "builtin", content_hash = "B3" },
+      { mod_id = "b_4", kind = "builtin", content_hash = "B4" },
+      { mod_id = "b_5", kind = "builtin" } } }
+    local lp = local_port({ installed = {
+      b_1 = { source = "BuiltInMods", hash = "B1" }, b_2 = { source = "BuiltInMods", hash = "other" },
+      b_3 = { source = "BuiltInMods", hash = "pending" }, b_4 = { source = "BuiltInMods", hash = "unavailable" },
+      b_5 = { source = "BuiltInMods", hash = "never asked" } } })
+    local d = M.modcheck.diff(m, lp)
+    local by = {}
+    for _, e in ipairs(d.entries) do by[e.mod_id] = e end
+    t.eq(by.b_1.state, "MATCH")
+    t.eq(by.b_2.state, "HASH_MISMATCH")
+    t.eq(by.b_3.state, "PENDING")
+    t.eq(by.b_4.state, "HASH_MISMATCH")
+    t.eq(by.b_4.detail, "unavailable")
+    t.eq(by.b_5.state, "MATCH")
+    t.eq(by.b_5.detail, "unverified")
+    t.eq(d.ready, false)
+    t.eq(d.pending, true)
+    -- a built-in mod that is missing is still told apart from one that differs
+    local d2 = M.modcheck.diff(m, local_port({ installed = {} }))
+    t.eq(d2.counts.MISSING_BUILTIN, 5)
+    -- and a built-in mod is never offered for download
+    t.eq(#d2.downloadable, 0)
+  end)
+
+  t.test("modcheck: a different MF3 version blocks, an unknown local version is not compared", function()
+    local m = { rev = 1, dlcs = {}, mp_self = { version = "0.2", content_hash = "mphash" }, mods = {
+      { mod_id = "mf3_ui_1", kind = "mp_self" } } }
+    local lp = local_port({ mp = "mphash", installed = { mf3_ui_1 = {} } })
+    local same = M.modcheck.diff(m, lp, { mp_version = "0.2" })
+    t.eq(same.ready, true)
+    local other = M.modcheck.diff(m, lp, { mp_version = "0.3" })
+    t.eq(other.ready, false)
+    t.eq(other.entries[1].state, "MP_MOD_MISMATCH")
+    t.eq(other.entries[1].detail, "version")
+    t.eq(other.errors[1].code, "MP_MOD_MISMATCH")
+    -- the hash is not asked for once the version already differs
+    local seen = {}
+    M.modcheck.diff(m, local_port({ mp = "mphash", mp_seen = seen, installed = { mf3_ui_1 = {} } }), { mp_version = "0.3" })
+    t.eq(#seen, 0)
+    -- nothing to compare with: the digest decides
+    t.eq(M.modcheck.diff(m, lp).ready, true)
+    t.eq(M.modcheck.diff(m, lp, { mp_version = "" }).ready, true)
+    local no_host_version = { rev = 1, dlcs = {}, mp_self = { content_hash = "mphash" }, mods = m.mods }
+    t.eq(M.modcheck.diff(no_host_version, lp, { mp_version = "0.3" }).ready, true)
+  end)
+
+  t.test("modcheck: the MF3 digest is asked for the ids of the manifest's mp_self entries", function()
+    local seen = {}
+    local m = { rev = 1, dlcs = {}, mp_self = { content_hash = "mphash" }, mods = {
+      { mod_id = "b_1", kind = "builtin" }, { mod_id = "mf3_ui_1", kind = "mp_self" },
+      { mod_id = "mf3_bridge_1", kind = "mp_self" } } }
+    local lp = local_port({ mp = "mphash", mp_seen = seen, installed = { b_1 = {}, mf3_ui_1 = {}, mf3_bridge_1 = {} } })
+    local d = M.modcheck.diff(m, lp)
+    t.eq(d.ready, true)
+    t.deep_eq(seen[1], { "mf3_ui_1", "mf3_bridge_1" })
+    -- a digest the bridge cannot compute (an MF3 mod is installed twice) blocks like a mismatch
+    local d2 = M.modcheck.diff(m, local_port({ mp = "unavailable", installed = { b_1 = {}, mf3_ui_1 = {}, mf3_bridge_1 = {} } }))
+    local mf3
+    for _, e in ipairs(d2.entries) do if e.mod_id == "mf3" then mf3 = e end end
+    t.eq(mf3.state, "MP_MOD_MISMATCH")
+    t.eq(mf3.detail, "unavailable")
+    -- a host that sends a digest but lists no MF3 mod cannot be verified: blocked, never "pending"
+    local m2 = { rev = 1, dlcs = {}, mp_self = { content_hash = "mphash" }, mods = {} }
+    local d3 = M.modcheck.diff(m2, local_port({ mp = "mphash" }))
+    t.eq(d3.pending, false)
+    t.eq(d3.entries[1].state, "MP_MOD_MISMATCH")
+    t.eq(d3.entries[1].detail, "no_mp_mods")
+  end)
+
+  t.test("ports: content_hash and mp_hash read the lobby.hashes reply", function()
+    local calls, reply = {}, nil
+    local bridge = { hashes = function(_, mods, mp) calls[#calls + 1] = { mods = mods, mp = mp } return reply end }
+    local lp = M.ports.local_port({}, bridge, function() return { "fallback_1" } end)
+    reply = { pending = true, hashes = {}, unavailable = {} }
+    t.eq(lp.content_hash("a_1"), "pending")
+    reply = { pending = true, hashes = { a_1 = "AA" } } -- ready ids are used even while others are pending
+    t.eq(lp.content_hash("a_1"), "AA")
+    reply = nil
+    t.eq(lp.content_hash("a_1"), "AA") -- cached
+    t.eq(lp.content_hash("b_1"), nil)  -- no reply from the bridge
+    reply = { pending = false, hashes = {}, unavailable = { "c_1" } }
+    t.eq(lp.content_hash("c_1"), "unavailable")
+    reply = { pending = true, hashes = {}, mp_self = "" }
+    t.eq(lp.mp_hash({ "mf3_ui_1" }), "pending")
+    reply = { pending = false, hashes = {}, mp_self = "ff00", unavailable = {} }
+    t.eq(lp.mp_hash({ "mf3_ui_1", "mf3_bridge_1" }), "ff00")
+    t.deep_eq(calls[#calls].mods, {})
+    t.deep_eq(calls[#calls].mp, { "mf3_ui_1", "mf3_bridge_1" })
+    reply = { pending = false, hashes = {}, unavailable = { "mf3_ui_1" } }
+    t.eq(lp.mp_hash({ "mf3_ui_1" }), "unavailable")
+    reply = { pending = true, hashes = {} }
+    lp.mp_hash() -- without ids it falls back to the provider
+    t.deep_eq(calls[#calls].mp, { "fallback_1" })
+  end)
+
+  t.test("bridge client: lobby.hashes carries both lists through the codec", function()
+    local sent
+    local client = M.bridge.new(function(body) sent = body return "ok\npending=b:false\nmp_self=s:ab" end, ipc)
+    local res = client:hashes({ "a_1" }, { "mf3_ui_1" })
+    t.eq(res.mp_self, "ab")
+    local route, body = ipc.decode(sent)
+    t.eq(route, "lobby.hashes")
+    t.eq(body.mods[1], "a_1")
+    t.eq(body.mp_mods[1], "mf3_ui_1")
+    client:hashes({ "a_1" })
+    local _, body2 = ipc.decode(sent)
+    t.deep_eq(body2.mp_mods, {})
   end)
 
   t.test("modcheck: messages", function()
@@ -531,7 +647,7 @@ return function(t)
   end)
 
   t.test("lobby: join flow, mod check, download consent, ready", function()
-    local ctl, h = make_ctl({ installed = { dlc_a = {}, b_1 = {} } })
+    local ctl, h = make_ctl({ installed = { dlc_a = {}, b_1 = {}, mf3_ui_1 = {} } })
     ctl:act("go_join")
     ctl.form.address = ""
     t.eq(select(2, ctl:join()), "bad_form")
@@ -539,7 +655,8 @@ return function(t)
     t.truthy(ctl:join())
     t.eq(h.fb.calls[#h.fb.calls].arg.port, 27150)
     local man = { rev = 1, mp_self = { content_hash = "mphash" }, dlcs = { "dlc_a" },
-      mods = { { mod_id = "b_1", kind = "builtin" }, { mod_id = "h_1", kind = "modhub", modhub_mod_id = "11", content_hash = "H1" } } }
+      mods = { { mod_id = "mf3_ui_1", kind = "mp_self" }, { mod_id = "b_1", kind = "builtin" },
+        { mod_id = "h_1", kind = "modhub", modhub_mod_id = "11", content_hash = "H1" } } }
     h.fb.snap = { phase = "lobby", role = "join", manifest = man, save = { name = "Alpha" }, players = { { name = "Host", ready = true }, { name = "Me", self = true } } }
     h.now(1); ctl:step()
     t.eq(ctl.diff.ready, false)
@@ -808,6 +925,23 @@ return function(t)
     t.truthy(rep.controller)
     local id = env.detail.makeRecipeId("MainPage")
     t.truthy(env.react.recipeReplace[id])
+  end)
+
+  t.test("entry: the compatibility list is wired; a broken list does not stop the tile", function()
+    local rep = entry.install(entry_env({ game_build = 40444, mp_version = "0.2" }))
+    t.eq(rep.ok, true)
+    t.truthy(rep.controller.deps.compat)
+    t.eq(rep.controller.deps.game_build, 40444)
+    t.eq(rep.controller.deps.mp_version, "0.2")
+    t.eq(rep.compat_reason, nil)
+    local bad = entry.install(entry_env({ load = function(n)
+      if n == "mf3_menu_compat_data" then return { schema = 99 } end
+      return load_module(n)
+    end }))
+    t.eq(bad.ok, true)
+    t.eq(bad.compat_reason, "bad_data")
+    t.eq(bad.controller.deps.compat, nil)
+    t.eq(bad.controller:compat_report(), nil)
   end)
 
   t.test("entry: without a bridge or a ui adapter nothing is installed", function()

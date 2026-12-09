@@ -450,7 +450,8 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
                  std::filesystem::path final_path, SaveMetadata expected_meta,
                  std::unique_ptr<ISha256Stream> sha_stream, IGameSaveDriver& driver,
                  std::shared_ptr<HashWorker> worker, std::uint64_t max_save_bytes,
-                 std::function<void(WorldNonce)> on_world_nonce)
+                 std::function<void(WorldNonce)> on_world_nonce,
+                 std::function<void(std::string_view)> log)
       : transfer_id_(transfer_id),
         save_name_(std::move(save_name)),
         tmp_path_(std::move(tmp_path)),
@@ -461,6 +462,7 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
         worker_(std::move(worker)),
         max_save_bytes_(max_save_bytes),
         on_world_nonce_(std::move(on_world_nonce)),
+        log_(std::move(log)),
         tmp_stream_(tmp_path_, std::ios::binary | std::ios::trunc) {}
 
   ~FileSaveWriter() override { cleanup(); }
@@ -493,6 +495,7 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
     if (aborted_ || load_started_) {
       return fail(Errc::OutOfOrder);
     }
+    const auto prepare_started = std::chrono::steady_clock::now();
     tmp_stream_.flush();
     const bool ok = tmp_stream_.good();
     tmp_stream_.close();
@@ -527,6 +530,8 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
     }
     load_meta_ = meta;
     load_started_ = true;
+    load_started_at_ = std::chrono::steady_clock::now();
+    prepare_ms_ = ms_between(prepare_started, load_started_at_);
     return {};
   }
 
@@ -546,6 +551,7 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
         return fail(Errc::BadValue);
       }
       verify_job_ = worker_->submit(final_path_, max_save_bytes_);
+      game_done_at_ = std::chrono::steady_clock::now();
     }
     if (!verify_job_->done.load(std::memory_order_acquire)) {
       return std::optional<Hash256>{std::nullopt};
@@ -557,6 +563,14 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
     if (verify_job_->result->size != load_meta_.uncompressed_bytes) {
       return fail(Errc::BadValue);
     }
+    if (!load_logged_) {
+      load_logged_ = true;
+      say("resync provider: client load done tid=" + std::to_string(transfer_id_) +
+          " prepare_ms=" + std::to_string(prepare_ms_) +
+          " game_load_ms=" + std::to_string(ms_between(load_started_at_, game_done_at_)) +
+          " verify_hash_ms=" + std::to_string(verify_job_->elapsed_ms) + " since_begin_ms=" +
+          std::to_string(ms_between(load_started_at_, std::chrono::steady_clock::now())));
+    }
     return std::optional<Hash256>{verify_job_->result->sha256};
   }
 
@@ -566,6 +580,21 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
   }
 
  private:
+  using Clock = std::chrono::steady_clock;
+
+  static std::int64_t ms_between(Clock::time_point from, Clock::time_point to) noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+  }
+
+  void say(std::string_view line) const noexcept {
+    try {
+      if (log_) {
+        log_(line);
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch): logging never fails a resync
+    }
+  }
+
   void cleanup() noexcept {
     if (tmp_stream_.is_open()) {
       tmp_stream_.close();
@@ -592,6 +621,11 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
   std::shared_ptr<HashWorker> worker_;
   std::uint64_t max_save_bytes_ = 0;
   std::function<void(WorldNonce)> on_world_nonce_;
+  std::function<void(std::string_view)> log_;
+  Clock::time_point load_started_at_;
+  Clock::time_point game_done_at_;
+  std::int64_t prepare_ms_ = 0;
+  bool load_logged_ = false;
   std::ofstream tmp_stream_;
   std::uint64_t bytes_written_ = 0;
   std::shared_ptr<HashJob> verify_job_;
@@ -769,6 +803,7 @@ Result<void> GameSaveProvider::begin_capture(std::uint64_t transfer_id, Tick sug
     entry.save_name = stem;
     entry.snapshot = std::make_shared<SnapshotFile>(save_path);
     entry.stage = CaptureStage::Saving;
+    entry.op_started = std::chrono::steady_clock::now();
     captures_.emplace(transfer_id, std::move(entry));
   }
 
@@ -797,6 +832,7 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
   std::shared_ptr<HashJob> hash_job;
   SaveMetadata ready_meta;
   Errc failed_err = Errc::BadValue;
+  std::chrono::steady_clock::time_point op_started{};
 
   {
     const std::lock_guard lock(mutex_);
@@ -805,6 +841,7 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
       log_failure("poll_capture", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
+    op_started = it->second.op_started;
     stage = it->second.stage;
     snapshot = it->second.snapshot;
     hash_job = it->second.hash_job;
@@ -853,7 +890,10 @@ Result<std::optional<SaveMetadata>> GameSaveProvider::poll_capture(std::uint64_t
 
     const std::string file_state = describe_file(snapshot->path);
     say("resync provider: save reported ok by Lua tid=" + std::to_string(transfer_id) + " " +
-        file_state);
+        file_state + " game_save_ms=" +
+        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - op_started)
+                           .count()));
     auto job = worker_->submit(snapshot->path, cfg_.max_save_bytes, snapshot);
     say("resync provider: hash started tid=" + std::to_string(transfer_id) + " " + file_state);
     const std::lock_guard lock(mutex_);
@@ -944,6 +984,7 @@ Result<void> GameSaveProvider::begin_host_load(std::uint64_t transfer_id, const 
       return fail(Errc::OutOfOrder);
     }
     it->second.stage = CaptureStage::HostLoading;
+    it->second.op_started = std::chrono::steady_clock::now();
     it->second.load_meta = meta;
     it->second.host_verify_job.reset();
     it->second.verify_logged = false;
@@ -989,6 +1030,7 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
   std::shared_ptr<SnapshotFile> snapshot;
   std::shared_ptr<HashJob> verify_job;
   Errc failed_err = Errc::BadValue;
+  std::chrono::steady_clock::time_point op_started{};
 
   {
     const std::lock_guard lock(mutex_);
@@ -997,6 +1039,7 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
       log_failure("poll_host_load", transfer_id, "none", Errc::NotFound, {"unknown_tid"});
       return fail(Errc::NotFound);
     }
+    op_started = it->second.op_started;
     if (it->second.load_meta != meta) {
       log_failure("poll_host_load", transfer_id, stage_name(it->second.stage), Errc::BadValue,
                   {"meta_mismatch"});
@@ -1046,7 +1089,10 @@ Result<std::optional<Hash256>> GameSaveProvider::poll_host_load(std::uint64_t tr
 
     const std::string file_state = describe_file(snapshot->path);
     say("resync provider: host load reported ok by Lua tid=" + std::to_string(transfer_id) + " " +
-        file_state);
+        file_state + " game_load_ms=" +
+        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - op_started)
+                           .count()));
     auto job = worker_->submit(snapshot->path, cfg_.max_save_bytes, snapshot);
     say("resync provider: host verify hash started tid=" + std::to_string(transfer_id) + " " +
         file_state);
@@ -1202,9 +1248,9 @@ Result<std::unique_ptr<ISaveWriter>> GameSaveProvider::begin_receive(
     return fail(Errc::BadValue);
   }
 
-  auto writer = std::make_unique<FileSaveWriter>(transfer_id, stem, tmp_path, final_path,
-                                                 expected_meta, std::move(sha_stream), driver_,
-                                                 worker_, cfg_.max_save_bytes, cfg_.on_world_nonce);
+  auto writer = std::make_unique<FileSaveWriter>(
+      transfer_id, stem, tmp_path, final_path, expected_meta, std::move(sha_stream), driver_,
+      worker_, cfg_.max_save_bytes, cfg_.on_world_nonce, cfg_.log);
   if (!writer->open_ok()) {
     return fail(Errc::BadValue);
   }
