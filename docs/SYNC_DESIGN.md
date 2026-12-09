@@ -60,7 +60,7 @@ Fail-closed: w trybie `Intercept` komenda gracza, której nie da się zakodować
 
 ## 7. Sumy per podsystem i czarna skrzynka (decyzja 3)
 
-Lane to `sum_id` w istniejącym `STATE_SUM` (bez zmiany formatu): 1 finanse, 2 encje, 3 tick symulacji (jak w `PROTOCOL.md` §3.3), 4 pojazdy, 5 linie, 6 budowa, 7 Lua; 0x100 `exec_digest` dodaje sterownik. `IStateSampler` zwraca lane po `Tick`; `DesyncDetector` wskazuje pierwszy rozbieżny `sum_id`, który trafia do `Halted.lane` i zrzutu. **[DO WERYFIKACJI]**: skąd brać poszczególne sumy z API Lua (poza licznikami `GameTime` nic nie sprawdzono; saldo wymaga zwykłej gry).
+Lane to `sum_id` w istniejącym `STATE_SUM` (bez zmiany formatu): 1 finanse, 2 encje, 3 tick symulacji (jak w `PROTOCOL.md` §3.3), 4 pojazdy, 5 linie, 6 budowa, 7 Lua; 0x100 `exec_digest` dodaje sterownik. Linie świata (1 salda, 8 krawędzie, 9 węzły) czyta strona Lua tylko przy spauzowanej, ustabilizowanej grze i bez nich w pozostałych tickach (`kSumUnsampled`): `docs/WORLD_SUMS.md`, D-111. `IStateSampler` zwraca lane po `Tick`; `DesyncDetector` wskazuje pierwszy rozbieżny `sum_id`, który trafia do `Halted.lane` i zrzutu. **[DO WERYFIKACJI]**: skąd brać poszczególne sumy z API Lua (poza licznikami `GameTime` nic nie sprawdzono; saldo wymaga zwykłej gry).
 
 `FlightRecorder(capacity N)` trzyma ostatnie N ticków (bundle + sumy). Przy `Halted` właściciel zapisuje `serialize()` (do ponownego odtworzenia) i `format_text()` (do zgłoszenia błędu) w `%APPDATA%\Transport Fever 3\mf3\`. Komendy w zrzucie tekstowym to długość i FNV-1a danych.
 

@@ -2,6 +2,7 @@
 // network, each with its own fake game; a single host with record / replay.
 
 #include <catch2/catch_test_macros.hpp>
+#include <functional>
 #include <memory>
 
 #include "fakes.hpp"
@@ -11,6 +12,7 @@
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/peer_ports.hpp"
 #include "mf3/sync/sync_driver.hpp"
+#include "mf3/sync/world_sums.hpp"
 
 using namespace mf3::sync;
 using namespace mf3::sync::test;
@@ -64,6 +66,8 @@ struct Side {
   FakeEncoder encoder;
   CommandGate gate{encoder, nullptr};
   FlightRecorder recorder{77, 0};
+  ICommandExecutor* executor = nullptr;  // default: `game`
+  IStateSampler* sampler = nullptr;      // default: `game`
   std::unique_ptr<SyncDriver> driver;
   std::vector<SyncEvent> events;
   std::uint64_t next_addr = 0x10000;
@@ -118,19 +122,27 @@ struct Rig {
   Side c;
   bool with_client;
 
-  explicit Rig(HostConfig hc = host_cfg(), bool with_client_ = true) : with_client(with_client_) {
+  explicit Rig(HostConfig hc = host_cfg(), bool with_client_ = true,
+               const std::function<void(Side&, Side&)>& configure = {})
+      : with_client(with_client_) {
+    if (configure) {
+      configure(h, c);
+    }
     host = std::make_unique<LockstepHost>(hc);
     h.driver = std::make_unique<SyncDriver>(
         std::make_unique<HostPort>(*host, hc.default_company_id, hc.tick_rate_hz,
                                    hc.state_sum_interval_ticks),
-        h.gate, h.game, h.game, h.game, &h.recorder);
+        h.gate, h.executor != nullptr ? *h.executor : h.game, h.game,
+        h.sampler != nullptr ? *h.sampler : h.game, &h.recorder);
     if (with_client) {
       auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 20});
       client = std::make_unique<LockstepClient>(std::move(cs), client_cfg());
       REQUIRE(host->accept_connection(std::move(hs), net.now_ms()).has_value());
       REQUIRE(client->start(net.now_ms()).has_value());
-      c.driver = std::make_unique<SyncDriver>(std::make_unique<ClientPort>(*client), c.gate, c.game,
-                                              c.game, c.game, &c.recorder);
+      c.driver =
+          std::make_unique<SyncDriver>(std::make_unique<ClientPort>(*client), c.gate,
+                                       c.executor != nullptr ? *c.executor : c.game, c.game,
+                                       c.sampler != nullptr ? *c.sampler : c.game, &c.recorder);
       for (int i = 0; i < 50 && client->state() != ClientState::LoadingSave; ++i) {
         step(10, false);
       }
@@ -537,4 +549,180 @@ TEST_CASE("SyncDriver calls show_sim_state_at with bundle tick and coalesces dup
   CHECK(game.shown_at[1].speed == 2);
   CHECK(game.shown_at[2].tick == 2);
   CHECK(game.shown_at[2].paused);
+}
+
+// ---- world sums (D-111): road network and balances, with the real book, executor and sampler ----
+
+namespace {
+
+std::uint64_t digest_of(const std::vector<std::uint64_t>& words) {
+  std::uint64_t h = 14695981039346656037ULL;
+  for (const std::uint64_t w : words) {
+    h = (h ^ w) * 1099511628211ULL;
+  }
+  return h == 0 ? 1 : h;
+}
+
+// What the Lua side would read from a fake game.
+WorldReport read_world(const FakeGame& g) {
+  std::vector<std::uint64_t> edges{g.roads.size()};
+  std::vector<std::uint64_t> nodes{g.roads.size() + 1};
+  for (const std::uint8_t r : g.roads) {
+    edges.push_back(r);
+    nodes.push_back(r * 2U);
+    nodes.push_back(r * 2U + 1U);
+  }
+  // The fake's income per simulated step is left out: a paused game earns nothing, and the
+  // reader runs at different moments on the two peers.
+  const std::int64_t balance = g.balance - static_cast<std::int64_t>(g.sim_steps) * 10;
+  return WorldReport{.money = digest_of({static_cast<std::uint64_t>(balance)}),
+                     .edges = digest_of(edges),
+                     .nodes = digest_of(nodes),
+                     .accounts = 1,
+                     .edge_count = static_cast<std::uint32_t>(g.roads.size()),
+                     .node_count = static_cast<std::uint32_t>(g.roads.size() * 2 + 1)};
+}
+
+// The sim-tick lane only: the fake game's own finance lane would hide the world lanes.
+struct SimTickOnly final : IStateSampler {
+  explicit SimTickOnly(FakeGame& g) : game(g) {}
+  FakeGame& game;
+  std::vector<mf3::core::SumEntry> sample(Tick) override {
+    return {{.sum_id = kLaneSimTick, .value = game.sim_steps}};
+  }
+};
+
+// One peer's world-sum wiring: book + activity executor + sampler around its fake game.
+struct WorldWiring {
+  explicit WorldWiring(Side& side, bool& paused, mf3::sync::TimeMs& now)
+      : book([&paused,
+              &now]() { return WorldSettle{.paused = paused, .queue_idle = true, .now = now}; },
+             30),
+        activity(side.game, book, [&now]() { return now; }),
+        inner(side.game),
+        sampler(inner, &book, [this](std::string_view line) { log.emplace_back(line); }) {
+    side.executor = &activity;
+    side.sampler = &sampler;
+  }
+  // What mf3_world_sums.lua does when the bridge asks.
+  void read(const FakeGame& g) {
+    if (const auto epoch = book.want()) {
+      auto report = read_world(g);
+      report.epoch = *epoch;
+      static_cast<void>(book.accept(report));
+    }
+  }
+  WorldReportBook book;
+  ActivityExecutor activity;
+  SimTickOnly inner;
+  WorldSumSampler sampler;
+  std::vector<std::string> log;
+};
+
+struct WorldRig {
+  bool paused = true;
+  mf3::sync::TimeMs now = 0;
+  bool h_paused = true;
+  bool c_paused = true;
+  std::unique_ptr<WorldWiring> hw;
+  std::unique_ptr<WorldWiring> cw;
+  Rig rig;
+
+  WorldRig()
+      : rig(host_cfg(), true, [this](Side& h, Side& c) {
+          hw = std::make_unique<WorldWiring>(h, h_paused, now);
+          cw = std::make_unique<WorldWiring>(c, c_paused, now);
+        }) {}
+
+  void run(int steps) {
+    for (int i = 0; i < steps; ++i) {
+      rig.step(10);
+      now = rig.net.now_ms();
+      hw->read(rig.h.game);
+      cw->read(rig.c.game);
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("world sums: equal worlds after a build on one side raise no desync", "[sync][world]") {
+  WorldRig w;
+  w.run(20);
+  CHECK(w.rig.h.build(1, 0) == Verdict::Suppress);
+  w.rig.h.player_action(
+      24, EncodedCommand{.kind = CmdKind::ApiCmd, .data = {6, 7}, .bbox = {}, .local_token = 0});
+  w.run(900);
+  CHECK(w.rig.h.find<Halted>() == nullptr);
+  CHECK(w.rig.c.find<Halted>() == nullptr);
+  CHECK(w.rig.h.game.roads == std::set<std::uint8_t>{7});
+  CHECK(w.rig.c.game.roads == std::set<std::uint8_t>{7});
+  CHECK(w.hw->sampler.sampled_ticks() > 3);
+  CHECK(w.rig.h.driver->state() == SyncState::Running);
+}
+
+TEST_CASE("world sums: a road the joiner did not build is a desync on road_edges",
+          "[sync][world]") {
+  WorldRig w;
+  w.run(20);
+  w.rig.c.game.drop_roads = true;  // the replay failed on the joiner, success was reported
+  w.rig.h.player_action(
+      24, EncodedCommand{.kind = CmdKind::ApiCmd, .data = {6, 7}, .bbox = {}, .local_token = 0});
+  w.run(900);
+  const auto* h = w.rig.h.find<Halted>();
+  REQUIRE(h != nullptr);
+  CHECK(h->reason == HaltReason::Desync);
+  // The balances differ too (the host paid, so did the joiner); the lowest diverging lane is
+  // named, and here only the network differs.
+  CHECK(h->lane == kLaneRoadEdges);
+  CHECK(std::string(lane_name(h->lane)) == "road_edges");
+  REQUIRE(w.rig.h.recorder.desync().has_value());
+}
+
+TEST_CASE("world sums: a balance that differs on one side is a desync on finance",
+          "[sync][world]") {
+  WorldRig w;
+  w.run(20);
+  w.rig.c.game.skew = 48081;
+  w.rig.h.player_action(
+      24, EncodedCommand{.kind = CmdKind::ApiCmd, .data = {6, 7}, .bbox = {}, .local_token = 0});
+  w.run(900);
+  const auto* h = w.rig.h.find<Halted>();
+  REQUIRE(h != nullptr);
+  CHECK(h->reason == HaltReason::Desync);
+  CHECK(h->lane == kLaneFinance);
+}
+
+TEST_CASE("world sums: while the game runs the lanes are skipped and nothing is flagged",
+          "[sync][world]") {
+  WorldRig w;
+  w.h_paused = false;
+  w.c_paused = false;
+  w.run(20);
+  w.rig.c.game.drop_roads = true;
+  w.rig.h.player_action(
+      24, EncodedCommand{.kind = CmdKind::ApiCmd, .data = {6, 7}, .bbox = {}, .local_token = 0});
+  w.run(600);
+  CHECK(w.rig.h.find<Halted>() == nullptr);
+  CHECK(w.hw->sampler.sampled_ticks() == 0);
+  CHECK(w.hw->sampler.unsampled_ticks() > 3);
+  // Paused and settled again: the difference is found.
+  w.h_paused = true;
+  w.c_paused = true;
+  w.run(900);
+  const auto* h = w.rig.h.find<Halted>();
+  REQUIRE(h != nullptr);
+  CHECK(h->lane == kLaneRoadEdges);
+}
+
+TEST_CASE("world sums: a peer that is not settled does not cause a false desync", "[sync][world]") {
+  WorldRig w;
+  w.run(20);
+  w.c_paused = false;  // the joiner has not paused yet: it reports the lanes as unsampled
+  w.rig.h.player_action(
+      24, EncodedCommand{.kind = CmdKind::ApiCmd, .data = {6, 7}, .bbox = {}, .local_token = 0});
+  w.rig.c.game.drop_roads = true;
+  w.run(600);
+  CHECK(w.rig.h.find<Halted>() == nullptr);
+  CHECK(w.rig.c.find<Halted>() == nullptr);
 }

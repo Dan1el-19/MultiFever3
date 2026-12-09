@@ -82,7 +82,12 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
   // knobs
   int polls_per_step = 0;  // steps_finished() answers false this many times per request
   bool frozen = false;
-  bool corrupt = false;   // skews the balance on every command (to provoke a desync)
+  bool corrupt = false;  // skews the balance on every command (to provoke a desync)
+  // Road network (D-111): command 6 builds road `cmd_data[1]` and pays for it. With
+  // `drop_roads` the command succeeds, is charged, but the road never appears (B3 in the game:
+  // the replay failed on the joiner, the executor had reported success).
+  std::set<std::uint8_t> roads;
+  bool drop_roads = false;
   std::int64_t skew = 0;  // applied once, at the first command
   std::vector<std::pair<bool, std::uint8_t>> shown;
   struct ShownAt {
@@ -113,6 +118,12 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
       case 2:
         balance += 100;
         --entities;
+        break;
+      case 6:
+        balance -= 4000;
+        if (!drop_roads && cmd.cmd_data.size() > 1) {
+          roads.insert(cmd.cmd_data[1]);
+        }
         break;
       case 9:
         return mf3::core::fail(mf3::core::Errc::NotFound);  // "factory missing"
@@ -170,7 +181,7 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
 
   [[nodiscard]] bool same_world_as(const FakeGame& o) const {
     return sim_steps == o.sim_steps && balance == o.balance && entities == o.entities &&
-           cmd_hash == o.cmd_hash;
+           cmd_hash == o.cmd_hash && roads == o.roads;
   }
 };
 

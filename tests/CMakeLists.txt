@@ -56,7 +56,8 @@ add_executable(mf3_sync_tests
   sync/test_lua_replay.cpp
   sync/test_pacing.cpp
   sync/test_resync_driver.cpp
-  sync/test_sync_driver.cpp)
+  sync/test_sync_driver.cpp
+  sync/test_world_sums.cpp)
 target_include_directories(mf3_sync_tests PRIVATE support)
 target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
