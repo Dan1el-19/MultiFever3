@@ -48,6 +48,15 @@
 
 namespace mf3::bridge {
 
+// One-line stage summaries of a finished resync for bridge.log (one per side, same `tid`).
+// `uncompressed_bytes` is the save size announced in RESYNC_START. Fields are `key=value`
+// pairs; *_ms are wall-clock stage durations, the rate fields are derived (bytes per second of
+// the stage they belong to, 0 when the stage took under 1 ms).
+[[nodiscard]] std::string format_host_resync_summary(const mf3::net::HostResyncCompleted& done,
+                                                     std::uint64_t uncompressed_bytes);
+[[nodiscard]] std::string format_client_resync_summary(const mf3::net::ClientResyncCompleted& done,
+                                                       std::uint64_t uncompressed_bytes);
+
 struct SyncOptions {
   SyncMode mode = SyncMode::Loopback;
   std::string address = "127.0.0.1";
@@ -239,6 +248,8 @@ class SyncRuntime {
   std::uint64_t resync_started_count_ = 0;
   std::uint64_t resync_completed_count_ = 0;
   std::uint64_t resync_failed_count_ = 0;
+  // Pump thread only: size announced by the RESYNC_START of the resync in progress (log).
+  std::uint64_t resync_uncompressed_bytes_ = 0;
 
   std::unique_ptr<mf3::net::TcpListener> listener_;
   std::unique_ptr<mf3::net::LockstepHost> host_;

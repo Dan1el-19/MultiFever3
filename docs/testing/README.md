@@ -2,6 +2,8 @@
 
 **Ostatnie wyniki: [`wyniki_2026-12-05.md`](wyniki_2026-12-05.md)** (PR 37; sesja, resync, wyjście do menu, pauza, autozapis). Plan poniżej jest starszy niż te wyniki.
 
+Pomiar czasów etapów resyncu (linie `resync SUMMARY` w `bridge.log`, bez flagi): [`resync_timing.md`](resync_timing.md); wystarczy przy dowolnym teście resyncu.
+
 Testów w uruchomionej grze nie da się zrobić w chmurze: robi je Daniel na swoim PC (Windows, GOG, build 40444), a przy nim lokalny agent Claude Code, który prowadzi kroki, zbiera logi i pisze raport. Wszystkie oczekujące testy są złożone w **jedną sesję**, żeby nie uruchamiać gry kilka razy.
 
 - **Automatyzacja: [`AUTOMATION.md`](AUTOMATION.md)** (`tools/mf3_auto.ps1`): jedno polecenie uruchamia grę (1 albo 2 instancje) ze scenariuszem, sama wczytuje zapis, zbiera logi i wypisuje PASS/FAIL. Pokrywa sondy PR 32 i testy PR 29/30/31/33 (grupy `A`, `B`) oraz funkcje z PR 38-45 (grupa `C`: autozapis, hashe handshake'u, przepływ budowy, osobne `commands_<pid>.log`); ręcznie zostaje budowa narzędziem z interfejsu, UI i interpretacja. Grupa `C` jest nieuruchomiona w grze. Sprawdzone w grze 2026-12-04 (`discover`, `smoke`): wyniki i znane błędy w [`wyniki_2026-12-04.md`](wyniki_2026-12-04.md).
