@@ -1992,7 +1992,8 @@ TEST_CASE("host capture failure is retried once, then clients get ResyncFailed a
     REQUIRE(rig.events_of<HostResyncCompleted>().size() == 1);
     {
       // total_ms is counted from the first attempt, so it also covers the retry delay.
-      const HostResyncTimings& t = rig.events_of<HostResyncCompleted>()[0].timings;
+      const auto completed = rig.events_of<HostResyncCompleted>();
+      const HostResyncTimings& t = completed[0].timings;
       REQUIRE(t.total_ms >= t.capture_ms + t.transfer_ms + t.await_ready_ms + t.host_load_ms);
       REQUIRE(t.total_ms >= make_fast_host_config().resync_retry_delay_ms);
     }
