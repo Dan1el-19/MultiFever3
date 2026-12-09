@@ -335,6 +335,14 @@ function M.new(deps)
       self.stats.encode_errors = self.stats.encode_errors + 1
       local why = not ok_enc and tostring(bytes) or tostring(enc_err or "encode_failed")
       log_fn("MF3BRIDGE build capture encode error (" .. source_tag .. "): " .. why)
+      if wsess ~= nil then
+        local okc, classes = pcall(function() return wsess.reflector.describe(16) end)
+        if okc and type(classes) == "table" then
+          for i = 1, #classes do pcall(diag_fn, "MF3BRIDGE build wire class (after failure) " .. i .. "/" .. #classes .. ": " .. classes[i]) end
+        end
+        local oks, sum = pcall(function() return wsess:summary() end)
+        if oks then pcall(diag_fn, "MF3BRIDGE build wire failure summary: " .. tostring(sum)) end
+      end
       return false, why, "encode"
     end
     local stage_fn = native.stage_cmd
@@ -397,6 +405,7 @@ function M.new(deps)
     self.stats.events = self.stats.events + 1
     local is_builder = name:find("^builder%.") ~= nil
     if is_builder then
+      wire_session() -- asks the bridge switch at the first builder event, so the log shows the mode
       self.stats.builder_events = self.stats.builder_events + 1
       diag_once("ev:" .. tostring(id) .. "/" .. name,
         "first event id=" .. tostring(id) .. " name=" .. name .. " " .. describe_param(param))

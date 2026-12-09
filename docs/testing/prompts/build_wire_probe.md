@@ -1,6 +1,6 @@
 # Prompt for the external agent: type 52 "tree mode" probe and B3 re-test with measurements
 
-State: 2026-12-09. Task for a local session on Windows with the game (build 40444, GOG, copy of a save), the repository on branch `claude/project-thread-tvzgg5` (base: `fix/b3-gui-subscribe-tf3-proposal`, PR 66). Design and rationale: `docs/DECISIONS.md` D-113, wire format: `docs/CMD_CODEC.md` §9. Nothing of tree mode has run in the game yet. `net/` is not touched by this work.
+State: 2026-12-09 (second round after the first in-game run failed at the first native class: no `__members` on the metatable). Task for a local session on Windows with the game (build 40444, GOG, copy of a save), the repository on branch `claude/project-thread-tvzgg5` (base: `fix/b3-gui-subscribe-tf3-proposal`, PR 66). Design and rationale: `docs/DECISIONS.md` D-113, wire format: `docs/CMD_CODEC.md` §9. Nothing of tree mode has run in the game yet. `net/` is not touched by this work.
 
 ## Background (do not re-derive)
 
@@ -22,6 +22,7 @@ Open questions that only the game can answer: does `__members` exist and list th
 
 Build once each, on the host: a short road (2 nodes), a track, a small station (construction with approach). For each, collect the lines from `bridge.log` / `stdout.txt`:
 
+- `reflect: class N path=... type=... kind=... via=... members=K{...} mt{...} probe[...]` (logged at first sight of every class, before its members are read, so it exists even when the dump fails; `via=` is `obj.index`, `mt.raw`, `mt.propget`, `role:<name>` (fallback candidate list) or `typename` (vectors, matrices); `probe[...]` shows what `mt.__members`, `obj.__members` and `mt.__propget` returned) and, after a failure, `MF3BRIDGE build wire class (after failure) ...` plus `MF3BRIDGE build wire failure summary: ...`;
 - `MF3BRIDGE build wire class N/M: ...` (one line per learned native class: `struct{members...} methods=... bad=...`, `list`, `matrix`, `map`, `opaque`). Report the full list per tool and whether the classes cover: the proposal, the street proposal, nodes, segments (`comp`, `streetEdge`, `playerOwned`), lane configs, edge objects, node configs, constructions, `Vec3f`, the 16 element matrix, the context.
 - `MF3BRIDGE build wire opaque: <paths>` (objects the reflection could not read). Any path listed is a gap to explain.
 - `badreads=` in the summary (members whose read threw; each is remembered per class and read once). Report their names (`bad=` in the class lines).
@@ -29,7 +30,7 @@ Build once each, on the host: a short road (2 nodes), a track, a small station (
 
 Questions to answer in the report: (a) does every class that matters expose `__members` (struct kind), or are some classified as `map`/`opaque` because the metatable has no `__members`; (b) is the member list complete compared with `api/tealdef` for the same type; (c) are there members of kind method that look like data (so the cache would wrongly skip them); (d) does reading a native list by `#` and index 1..n work for every list.
 
-If `__members` is absent in this game build, say so with the metatable keys (`MF3BRIDGE cb ... mt{...}` lines from the existing diagnostics show them) and stop: the fallback (a fixed candidate list per role) needs a new design step.
+If a class shows `via=role:<name>`, the fallback candidate names were used (members that do not exist are remembered as bad per class, each costing one crash dump of about 0.1 s once): report which candidates failed. If a class is `opaque`, report its `mt{...}` keys, `len=` and `v16=`. Do not stop after the first failure: finish building all three tools (road, track, station) so that every class is logged, then report everything in one results file; the run is expensive, so collect Part 1 for all three tools and Part 2 if any tool replays.
 
 ## Part 2: B3 re-test with measurements (host + join)
 

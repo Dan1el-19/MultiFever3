@@ -29,6 +29,7 @@ M.LIMITS = {
   max_list = 100000,
   max_map = 100000,
   max_opaque_paths = 8,
+  max_class_diags = 48,
 }
 
 local type, pairs, pcall, tostring, getmetatable, rawget =
@@ -57,13 +58,72 @@ local function sorted_names(mem)
   return names
 end
 
---- Creates a reflector. opts: clock (function, default os.clock), on_event(text) for diagnostics,
+local function names_from_table(t)
+  local names, methods = {}, {}
+  for k, x in pairs(t) do
+    if type(k) == "string" then
+      names[#names + 1] = k
+      if type(x) == "function" then methods[k] = true end
+    end
+  end
+  table.sort(names)
+  return names, methods
+end
+
+-- Type name as the engine prints it ("Vec3f: 0x..."). Vectors and matrices are recognised by it
+-- and read directly: the members reported for a Vec3f include its methods, and every failed read
+-- of an engine object costs a crash dump of about 0.1 s even inside pcall (prior art, MPFever
+-- issue #21).
+local function type_name(v)
+  local ok, s = pcall(tostring, v)
+  if ok and type(s) == "string" then return s:match("^([%w_%.]+): ") end
+  return nil
+end
+M.type_name = type_name
+
+local VEC_FIELDS = {
+  Vec2f = { "x", "y" },
+  Vec3f = { "x", "y", "z" },
+  Vec4f = { "x", "y", "z", "w" },
+}
+
+-- Finds the member list of a native object. Returns names, source, methods (or nil, "none").
+-- Routes, in order (build 40444: the metatable of native classes has NO `__members`, the first
+-- in-game run of tree mode, so the object itself is asked as well):
+--   mt.raw      rawget(metatable, "__members")
+--   obj.index   obj.__members read through the object's own __index (what prior art does)
+--   mt.propget  rawget(metatable, "__propget") (LuaBridge property getters)
+local function find_members(v, mt)
+  local probe = {}
+  local okm, mem = pcall(rawget, mt, "__members")
+  probe[#probe + 1] = "mt.__members=" .. (okm and type(mem) or "err")
+  if okm and type(mem) == "table" then
+    local names = sorted_names(mem)
+    if #names > 0 then return names, "mt.raw", probe end
+  end
+  local oko, objmem = pcall(function() return v.__members end)
+  probe[#probe + 1] = "obj.__members=" .. (oko and type(objmem) or "err")
+  if oko and type(objmem) == "table" then
+    local names = sorted_names(objmem)
+    if #names > 0 then return names, "obj.index", probe end
+  end
+  local okp, pg = pcall(rawget, mt, "__propget")
+  probe[#probe + 1] = "mt.__propget=" .. (okp and type(pg) or "err")
+  if okp and type(pg) == "table" then
+    local names = names_from_table(pg)
+    if #names > 0 then return names, "mt.propget", probe end
+  end
+  return nil, "none", probe
+end
+
+--- Creates a reflector. opts: role_candidates(path) -> names, role (fallback member lists), clock (function, default os.clock), on_event(text) for diagnostics,
 --- skip = { [member_name] = true } member names never read on any class (known bad members).
 function M.new(opts)
   opts = opts or {}
   local clock = opts.clock or os_clock
   local on_event = opts.on_event
   local skip_all = opts.skip or {}
+  local role_candidates = opts.role_candidates
   local limits = M.LIMITS
 
   local self = {
@@ -117,34 +177,90 @@ function M.new(opts)
     return out
   end
 
-  local function classify(v, mt)
+  -- One line per newly learned class, logged BEFORE any member of it is read, so a test that fails
+  -- later in the dump still reports what the engine exposes (metatable keys, member source, names).
+  local function first_sight(v, mt, path, cls, okn, len, v16)
+    self.stats.class_diags = (self.stats.class_diags or 0) + 1
+    if self.stats.class_diags > limits.max_class_diags then return end
+    local keys = {}
+    local okk = pcall(function()
+      for k in pairs(mt) do keys[#keys + 1] = tostring(k) end
+    end)
+    table.sort(keys)
+    local shown = {}
+    if cls.names ~= nil then
+      for i, n in ipairs(cls.names) do
+        if i > 40 then shown[#shown + 1] = "..." break end
+        shown[#shown + 1] = n
+      end
+    end
+    local line = "reflect: class " .. tostring(self.stats.class_diags) .. " path=" .. path ..
+      " type=" .. tostring(cls.tn) .. " kind=" .. cls.kind .. " via=" .. tostring(cls.source) ..
+      " members=" .. (cls.names and #cls.names or 0) .. "{" .. table.concat(shown, ",") .. "}" ..
+      " mt{" .. (okk and table.concat(keys, ",") or "pairs_err") .. "}" ..
+      (cls.probe and (" probe[" .. table.concat(cls.probe, ",") .. "]") or "")
+    if cls.kind == "opaque" or cls.kind == "map" or cls.kind == "list" then
+      line = line .. " len=" .. (okn and tostring(len) or (okn == nil and "-" or "err")) .. " v16=" .. tostring(v16)
+    end
+    event(line)
+  end
+
+  local function classify(v, mt, path)
     -- returns the class record for a native object, learning it on first sight
     local cls = self.classes[mt]
     if cls ~= nil then return cls, true end
-    cls = { kind = "opaque", names = nil, methods = {}, bad = {}, reads = 0 }
-    local okm, mem = pcall(rawget, mt, "__members")
-    if okm and type(mem) == "table" then
-      local names = sorted_names(mem)
-      if #names > 0 then
+    cls = { kind = "opaque", names = nil, methods = {}, bad = {}, reads = 0, source = "none" }
+    local tn = type_name(v)
+    cls.tn = tn
+    local names, source
+    if tn ~= nil and VEC_FIELDS[tn] ~= nil then
+      cls.kind = "vec"
+      cls.names = VEC_FIELDS[tn]
+      cls.source = "typename"
+    elseif tn == "Mat4f" then
+      cls.kind = "matrix"
+      cls.source = "typename"
+    else
+      names, source, cls.probe = find_members(v, mt)
+    end
+    if names ~= nil then
+      cls.kind = "struct"
+      cls.names = names
+      cls.source = source
+    end
+    if cls.kind == "opaque" and type(role_candidates) == "function" then
+      -- no member list anywhere: fall back to the candidate names of the object's role
+      local cand, role = role_candidates(path)
+      if type(cand) == "table" and #cand > 0 then
         cls.kind = "struct"
-        cls.names = names
+        cls.names = {}
+        for i = 1, #cand do cls.names[i] = cand[i] end
+        cls.source = "role:" .. tostring(role)
+        event("reflect: class without member list at " .. path .. ", probing the candidate names of role '" ..
+          tostring(role) .. "' (" .. #cand .. " names; failing ones are remembered per class)")
       end
     end
+    local okn_probe, len_probe, v16_probe
     if cls.kind == "opaque" then
       local okn, n = pcall(function() return #v end)
+      okn_probe, len_probe = okn, n
       if okn and type(n) == "number" and n > 0 then
         cls.kind = "list"
       else
         local ok16, v16 = pcall(function() return v[16] end)
+        v16_probe = ok16 and type(v16) or "err"
         if ok16 and type(v16) == "number" then
           cls.kind = "matrix"
         elseif okn and type(n) == "number" then
           cls.kind = "list" -- empty list instance: still a list
+        elseif type(v) == "table" then
+          cls.kind = "map"  -- a table with a metatable can be walked with pairs
         else
-          cls.kind = "map"
+          cls.kind = "opaque" -- a userdata cannot (pairs raises), and indexing keys is not allowed
         end
       end
     end
+    first_sight(v, mt, path, cls, okn_probe, len_probe, v16_probe)
     self.classes[mt] = cls
     self.stats.classes_learned = self.stats.classes_learned + 1
     return cls, false
@@ -189,7 +305,7 @@ function M.new(opts)
       mark_opaque(path)
       return nil
     end
-    local cls, cached = classify(v, mt)
+    local cls, cached = classify(v, mt, path)
     if cached then self.stats.cache_hits = self.stats.cache_hits + 1 end
 
     if cls.kind == "struct" then
@@ -201,7 +317,10 @@ function M.new(opts)
           if not ok then
             cls.bad[name] = true
             self.stats.failed_reads = self.stats.failed_reads + 1
-            event("reflect: read of '" .. name .. "' failed at " .. path .. ", remembered as bad for this class")
+            self.stats.bad_events = (self.stats.bad_events or 0) + 1
+            if self.stats.bad_events <= limits.max_class_diags * 4 then
+              event("reflect: read of '" .. name .. "' failed at " .. path .. ", remembered as bad for this class")
+            end
           elseif type(x) == "function" then
             cls.methods[name] = true
           elseif x ~= nil then
@@ -210,6 +329,17 @@ function M.new(opts)
             out[name] = dv
           end
         end
+      end
+      return out
+    elseif cls.kind == "vec" then
+      local out = {}
+      for _, name in ipairs(cls.names) do
+        local ok, x = read_member(v, name)
+        if not ok or type(x) ~= "number" then
+          self.stats.failed_reads = self.stats.failed_reads + 1
+          return nil, path .. "." .. name .. ": vector component read failed"
+        end
+        out[name] = x
       end
       return out
     elseif cls.kind == "list" then
@@ -235,7 +365,16 @@ function M.new(opts)
           end
         end
       end)
-      if not okw then return nil, path .. ": " .. tostring(werr) end
+      if not okw then
+        local msg = tostring(werr)
+        if msg:find("exceeds the limit", 1, true) or msg:find("nesting", 1, true) or msg:find("too large", 1, true) then
+          return nil, path .. ": " .. msg
+        end
+        cls.kind = "opaque" -- pairs() is not usable on this object: remember, report, carry on
+        mark_opaque(path)
+        event("reflect: pairs failed at " .. path .. " (" .. msg .. "), class remembered as opaque")
+        return nil
+      end
       return out
     end
     mark_opaque(path)
@@ -283,7 +422,7 @@ function M.new(opts)
           if i > 60 then shown[#shown + 1] = "..." break end
           shown[#shown + 1] = n
         end
-        line = line .. "{" .. table.concat(shown, ",") .. "}"
+        line = line .. "{" .. table.concat(shown, ",") .. "} via=" .. tostring(cls.source)
         local m, b = {}, {}
         for n in pairs(cls.methods) do m[#m + 1] = n end
         for n in pairs(cls.bad) do b[#b + 1] = n end

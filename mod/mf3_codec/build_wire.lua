@@ -30,6 +30,7 @@ local schema = require_sibling("schema")
 local proposal = require_sibling("proposal")
 local tree = require_sibling("tree")
 local reflect = require_sibling("reflect")
+local roles = require_sibling("roles")
 
 local M = {}
 
@@ -43,7 +44,8 @@ function M.new(opts)
   opts = opts or {}
   local clock = opts.clock or os_clock
   local self = {
-    reflector = opts.reflector or reflect.new({ clock = clock, on_event = opts.on_event, skip = opts.skip }),
+    reflector = opts.reflector or reflect.new({ clock = clock, on_event = opts.on_event, skip = opts.skip,
+      role_candidates = roles.candidates_for }),
     dict = tree.new_dict(),
     registry = tree.new_registry(),
     stats = {

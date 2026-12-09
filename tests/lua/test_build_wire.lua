@@ -255,6 +255,85 @@ return function(t)
     t.deep_eq(rf.dump(nested), { pos = { x = 1.5, y = 2.5, z = 3.5 }, items = { { id = 1 }, { id = 2 } } })
   end)
 
+  test("reflect: members served by the object itself (obj.__members through __index), as in build 40444", function()
+    local fields = { entity = -4, name = "x" }
+    local obj = setmetatable({}, {
+      __index = function(_, k)
+        if k == "__members" then return { "entity", "name", "clone" } end
+        if k == "clone" then return function() end end
+        if fields[k] ~= nil then return fields[k] end
+        error("no member " .. tostring(k))
+      end,
+    })
+    local rf = reflect.new()
+    t.deep_eq(rf.dump(obj), { entity = -4, name = "x" })
+    local lines = rf.describe()
+    t.truthy(lines[1]:find("via=obj.index", 1, true), lines[1])
+  end)
+
+  test("reflect: a class without any member list becomes opaque, is logged with its metatable keys and does not abort the dump", function()
+    local events = {}
+    local rf = reflect.new({ on_event = function(m) events[#events + 1] = m end })
+    local bad = setmetatable({}, {
+      __index = function() error("no") end, __newindex = function() end, __tostring = function() return "u" end,
+      __len = function() error("no len") end, __pairs = function() error("table expected, got userdata") end,
+    })
+    local d, err = rf.dump({ a = bad, b = 1 })
+    t.truthy(d, err)
+    t.deep_eq(d, { b = 1 })
+    eq(rf.stats.opaque, 1)
+    local saw_keys = false
+    for _, m in ipairs(events) do
+      if m:find("reflect: class ", 1, true) and m:find("path=$.a", 1, true) and m:find("mt{", 1, true) and
+         m:find("__index", 1, true) and m:find("probe[", 1, true) then saw_keys = true end
+    end
+    t.truthy(saw_keys, "metatable keys logged at first sight")
+    -- the same class again: no second diagnostic, still opaque
+    local d2 = rf.dump({ a = bad })
+    t.deep_eq(d2, {})
+  end)
+
+  test("reflect: vectors are read by type name without touching their member list", function()
+    local reads = {}
+    local mt
+    mt = {
+      __tostring = function() return "Vec3f: 0x1" end,
+      __index = function(_, k)
+        reads[#reads + 1] = k
+        if k == "x" then return 1 elseif k == "y" then return 2 elseif k == "z" then return 3 end
+        error("no member " .. tostring(k))
+      end,
+    }
+    local v = setmetatable({}, mt)
+    local rf = reflect.new()
+    local d, err = rf.dump({ p = v })
+    t.truthy(d, err)
+    t.deep_eq(d, { p = { x = 1, y = 2, z = 3 } })
+    t.deep_eq(reads, { "x", "y", "z" })
+    eq(rf.stats.failed_reads, 0)
+  end)
+
+  test("reflect: every class is reported at first sight, before the dump can fail later", function()
+    local events = {}
+    local rf = reflect.new({ on_event = function(m) events[#events + 1] = m end })
+    local good = setmetatable({}, {
+      __index = function(_, k)
+        if k == "__members" then return { "a" } end
+        if k == "a" then return 1 end
+      end,
+    })
+    local toobig = {}
+    local cur = toobig
+    for _ = 1, 40 do cur.n = {}; cur = cur.n end -- deeper than the limit: the dump fails
+    local d, err = rf.dump({ good, toobig })
+    t.truthy(d == nil and err ~= nil)
+    local first
+    for _, m in ipairs(events) do
+      if m:find("reflect: class 1 ", 1, true) then first = m end
+    end
+    t.truthy(first and first:find("via=obj.index", 1, true) and first:find("{a}", 1, true), tostring(first))
+  end)
+
   test("reflect: opaque objects, deep nesting and oversized dumps are reported, never raised", function()
     local rf = reflect.new()
     local opaque = setmetatable({}, { __index = function() error("opaque") end, __len = function() error("opaque") end,
@@ -426,6 +505,39 @@ return function(t)
     t.truthy(#staged_bytes[4] < #staged_bytes[3])
     local d2, e2 = receiver:decode(staged_bytes[4])
     t.truthy(d2, e2)
+  end)
+
+  test("capture: the mode is logged at the first builder event and a failed dump still reports classes and summary", function()
+    local diags = {}
+    local session = build_wire.new({ on_event = function(m) diags[#diags + 1] = m end })
+    local cap = capture.new({
+      codec = codec,
+      native = {
+        stage_preview = function() return true end,
+        clear_stage = function() return true end,
+        build_wire_enabled = function() return true end,
+      },
+      build_wire_session = function() return session end,
+      clock = function() return 1.0 end,
+      diag = function(line) diags[#diags + 1] = line end,
+      log = function() end,
+    })
+    cap.handle_event("streetBuilder", "builder.proposalCreate", { {}, {} }) -- empty proposal, never encoded
+    local on = false
+    for _, m in ipairs(diags) do if m:find("tree mode on", 1, true) then on = true end end
+    t.truthy(on, "switch read at the first builder event")
+    local data = road_data().proposal
+    local toobig = {}
+    local cur = toobig
+    for _ = 1, 40 do cur.n = {}; cur = cur.n end
+    data.deep = toobig
+    cap.handle_event("streetBuilder", "builder.proposalCreate", { wrap(data), {} })
+    local saw_summary, saw_class = false, false
+    for _, m in ipairs(diags) do
+      if m:find("build wire failure summary", 1, true) then saw_summary = true end
+      if m:find("build wire class (after failure)", 1, true) then saw_class = true end
+    end
+    t.truthy(saw_summary and saw_class, "failure keeps the diagnostics")
   end)
 
   test("capture: without the bridge switch the schema format is used", function()
