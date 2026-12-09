@@ -329,6 +329,55 @@ local function make_client(transport)
     return false, reply
   end
 
+  -- cmd.state_want -> "off" (world sums are not enabled), "none" or "want", epoch.
+  -- The epoch must be echoed by state_report; a report for an older state is refused.
+  function client.state_want()
+    local reply, err = send("cmd.state_want")
+    if not reply then
+      return nil, err
+    end
+    if reply == "OFF" then
+      return "off", nil
+    end
+    if reply == "NONE" then
+      return "none", nil
+    end
+    local epoch = reply:match("^WANT:(%d+)$")
+    if not epoch then
+      return nil, reply
+    end
+    return "want", tonumber(epoch)
+  end
+
+  -- cmd.state_report: the digests of mf3_world_sums.collect (16 hex digits each, 0 = unread).
+  function client.state_report(epoch, report)
+    if type(epoch) ~= "number" or type(report) ~= "table" then
+      return false, "bad_args"
+    end
+    local function lane(v)
+      if type(v) == "string" and v:match("^%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x$") then
+        return v:lower()
+      end
+      return "0000000000000000"
+    end
+    local function count(v)
+      if type(v) == "number" and v >= 0 and v < 4294967296 then
+        return string.format("%d", v)
+      end
+      return "0"
+    end
+    local reply, err = send(string.format("cmd.state_report:%d:%s:%s:%s:%s:%s:%s", epoch,
+      lane(report.money), lane(report.edges), lane(report.nodes),
+      count(report.accounts), count(report.edge_count), count(report.node_count)))
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   function client.notify_world_exit()
     local reply, err = send("cmd.world_exit")
     if not reply then

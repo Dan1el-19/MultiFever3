@@ -113,11 +113,19 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       executor_(store_),
       hybrid_executor_(executor_, opt_.lua_bridge),
       clock_(env, opt_.lua_bridge),
+      sampler_(clock_,
+               opt_.lua_bridge != nullptr ? opt_.lua_bridge->world_report_source() : nullptr,
+               [this](std::string_view line) { env_.log(line); }),
       world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
                                           .max_silent_step_ms = 250,
                                           .save_grace_ms = 30'000}),
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
+  if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
+    LuaBridge* const bridge = opt_.lua_bridge;
+    activity_executor_.emplace(hybrid_executor_, bridge->world_book(),
+                               [bridge]() { return bridge->clock_ms(); });
+  }
   install_control_handlers();
 }
 
@@ -143,6 +151,9 @@ void SyncRuntime::set_state(RuntimeState next) noexcept {
 }
 
 mf3::sync::ICommandExecutor& SyncRuntime::active_executor() noexcept {
+  if (activity_executor_) {
+    return *activity_executor_;
+  }
   if (opt_.lua_bridge != nullptr) {
     return hybrid_executor_;
   }
@@ -341,7 +352,7 @@ void SyncRuntime::start_loopback() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+      gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
   begin_driver();
   set_state(RuntimeState::Running);
 }
@@ -353,7 +364,7 @@ void SyncRuntime::start_host() {
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
                                             resync_enabled),
-      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+      gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
   attach_autosave();
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
@@ -407,7 +418,7 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   }
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
-      clock_, clock_, &recorder_, make_sync_config(opt_));
+      clock_, sampler_, &recorder_, make_sync_config(opt_));
   attach_autosave();
   set_state(RuntimeState::Connecting);
 }

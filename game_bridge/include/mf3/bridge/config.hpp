@@ -93,6 +93,14 @@ struct BridgeConfig {
   // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
   // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
   bool build_preview_refuse = false;
+  // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
+  // edges and nodes of the road and rail network while the game is paused and settled, and the
+  // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
+  // build or a balance that differs between the peers). Needs lua_bridge=1 and a session
+  // (sync=host|join). Switch it on for BOTH peers: a lane present on one peer only is a desync.
+  // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
+  // check is blind while the game runs (the game is not stepped per tick yet).
+  bool world_sums = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -142,8 +150,8 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || probe_alloc || probe_gametime || det_script_pool ||
-           det_sim_step || det_free_id_sort || det_getlocaltime;
+           resync_provider || autosave || world_sums || probe_alloc || probe_gametime ||
+           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime;
   }
 };
 

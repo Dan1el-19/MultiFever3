@@ -27,6 +27,7 @@
     "sync=host",
     "sync_intercept=1",
     "lua_bridge=1",
+    "world_sums=1",
     "resync_provider=1",
     "reseed=1",
     "stage_match=latest"
@@ -79,6 +80,7 @@
     "sync=join",
     "sync_intercept=1",
     "lua_bridge=1",
+    "world_sums=1",
     "resync_provider=1",
     "reseed=1",
     "stage_match=latest"

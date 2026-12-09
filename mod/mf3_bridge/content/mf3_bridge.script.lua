@@ -29,6 +29,7 @@ local function load_deps()
   local replay_mod, e6 = try_require("mf3_replay", "mf3_bridge_1::/mf3_replay.lua")
   if not replay_mod then return nil, "replay:" .. tostring(e6) end
   local build_capture_mod = try_require("mf3_build_capture", "mf3_bridge_1::/mf3_build_capture.lua")
+  local world_sums_mod = try_require("mf3_world_sums", "mf3_bridge_1::/mf3_world_sums.lua")
   return {
     wire = wire,
     schema = schema,
@@ -37,6 +38,7 @@ local function load_deps()
     ui_wrap = ui_wrap,
     replay_mod = replay_mod,
     build_capture_mod = build_capture_mod,
+    world_sums_mod = world_sums_mod,
     log = function(msg) pcall(print, msg) end,
     -- diagnostics: stdout and the bridge log of this process (bridge.log is per process, stdout is
     -- shared by both game instances in a two-instance test)
@@ -54,8 +56,12 @@ end
 
 local replay_driver = nil
 local build_capture = nil
+local world_sums = nil
 if deps then
   replay_driver = deps.replay_mod.new(deps)
+  if deps.world_sums_mod then
+    world_sums = deps.world_sums_mod.new(deps)
+  end
   if deps.build_capture_mod then
     build_capture = deps.build_capture_mod.new(deps)
   end
@@ -76,6 +82,11 @@ mod.gsGuiUpdate = function()
   end
   if replay_driver ~= nil then
     pcall(replay_driver.pump, api, "gui")
+  end
+  -- World sums (config world_sums=1, D-112): read only when the bridge says the game is paused
+  -- and settled, after the replay queue has been drained.
+  if world_sums ~= nil and replay_driver ~= nil and replay_driver.connected then
+    pcall(world_sums.pump, api)
   end
 end
 

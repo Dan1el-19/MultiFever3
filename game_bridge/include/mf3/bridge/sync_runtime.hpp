@@ -44,6 +44,7 @@
 #include "mf3/sync/flight_recorder.hpp"
 #include "mf3/sync/lua_replay.hpp"
 #include "mf3/sync/sync_driver.hpp"
+#include "mf3/sync/world_sums.hpp"
 
 namespace mf3::bridge {
 
@@ -202,7 +203,10 @@ class SyncRuntime {
   NativeCommandEncoder encoder_;
   DeferredExecutor executor_;
   mf3::sync::HybridCommandExecutor hybrid_executor_;
+  // World sums on (D-112): every executed command counts as activity for the report book.
+  std::optional<mf3::sync::ActivityExecutor> activity_executor_;
   GameClock clock_;
+  mf3::sync::WorldSumSampler sampler_;
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them

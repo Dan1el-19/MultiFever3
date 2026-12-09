@@ -130,6 +130,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       }
     } else if (key == "build_preview_refuse") {
       config.build_preview_refuse = on;
+    } else if (key == "world_sums") {
+      config.world_sums = on;
     } else if (key == "resync_provider") {
       config.resync_provider = on;
     } else if (key == "autosave") {
