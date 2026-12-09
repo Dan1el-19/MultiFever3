@@ -1,0 +1,516 @@
+-- mf3_codec.refs: entity references of a WorldBuildProposal that survive a different id allocation
+-- on the other instance (Lua 5.2, zero globals, AGENTS.md §2.6). Decision D-119.
+--
+-- Why: entity ids are not the same on both instances. The UI of the building player allocates
+-- entities the other instance never sees (previews, tool state), so every entity created afterwards
+-- can get a different id. In the in-game run of 2026-12-09 a station and a second track that
+-- referred to the first track by its host id failed on the join (`GetComponentDataIndex`,
+-- `Entity: 27176`). Prior art (MPFever, `mpfever_refs.lua`, a9e75db) never sends a raw id of
+-- something built during the session; it sends a description (road node = position, road edge =
+-- positions of its ends, construction = file and position) that the receiver resolves in its own
+-- world. This module is an own implementation of the same idea.
+--
+-- Sender: `collect(norm, api)` looks at the normalized proposal, finds every reference to an
+-- existing entity (id > 0), reads that entity from the engine and returns one descriptor per id.
+-- Receiver: `apply(norm, descs, api)` resolves every descriptor to the id of the local entity (the
+-- same id is kept when it still describes the same thing, which is the case for everything that came
+-- from the save) and rewrites the ids of the normalized proposal in place.
+--
+-- A descriptor is a plain table (tree mode carries it as `mf3refs`):
+--   node: { id, k = "node", p = {x,y,z} }
+--   edge: { id, k = "edge", p0 = {x,y,z}, p1 = {x,y,z} }
+--   eo  : { id, k = "eo", p0, p1 (ends of the edge that carries the object), i (index in its objects) }
+--   con : { id, k = "con", f = file name, p = {x,y,z} (position of its transformation) }
+-- Anything that cannot be described or resolved keeps its id and is reported, never guessed.
+
+local M = {}
+
+M.MAX_REFS = 4096
+M.POS_TOL = 0.5       -- metres: "the same id still describes the same thing"
+M.NEAR_TOL = 1.0      -- metres: how far a search for a node or an edge end may reach
+M.CON_TOL = 3.0       -- metres: construction position tolerance when searching by file
+
+local type, pairs, ipairs, pcall, tostring, tonumber = type, pairs, ipairs, pcall, tostring, tonumber
+local math_floor, math_sqrt, math_huge = math.floor, math.sqrt, math.huge
+
+local KINDS = { node = true, edge = true, eo = true, con = true }
+
+-- ---------------------------------------------------------------------------- slot walker
+
+-- Calls fn(kind, id) for every reference to an existing entity (id > 0) of the normalized command
+-- values and stores the returned id (when it is a number) back into the slot. Returns the number
+-- of slots visited. The same walker serves the sender (fn only records) and the receiver (fn
+-- translates), so both sides agree on what a reference is.
+function M.walk(norm, fn)
+  local visited = 0
+  local function slot(container, key, kind)
+    local id = container[key]
+    if type(id) == "number" and id > 0 then
+      visited = visited + 1
+      local new = fn(kind, id)
+      if type(new) == "number" and new ~= id then container[key] = new end
+    end
+  end
+  local function list(t, kind)
+    if type(t) ~= "table" then return end
+    for i = 1, #t do slot(t, i, kind) end
+  end
+  local function pairs_list(entries, key_kind, value_kind)
+    if type(entries) ~= "table" then return end
+    for _, e in ipairs(entries) do
+      if type(e) == "table" then
+        if key_kind then slot(e, "key", key_kind) end
+        if value_kind then
+          if type(e.values) == "table" then list(e.values, value_kind) end
+          if e.value ~= nil then slot(e, "value", value_kind) end
+        end
+      end
+    end
+  end
+
+  local p = type(norm) == "table" and norm.proposal or nil
+  if type(p) ~= "table" then return 0 end
+  list(p.constructionsToRemove, "con")
+  pairs_list(p.old2new, "con", "con")
+  local st = p.streetProposal
+  if type(st) ~= "table" then return visited end
+  for _, n in ipairs(st.nodesToAdd or {}) do slot(n, "entity", "node") end
+  for _, e in ipairs(st.edgesToAdd or {}) do
+    slot(e, "entity", "edge")
+    local c = e.comp
+    if type(c) == "table" then
+      slot(c, "node0", "node")
+      slot(c, "node1", "node")
+      for _, o in ipairs(c.objects or {}) do slot(o, "entity", "eo") end
+    end
+  end
+  list(st.nodesToRemove, "node")
+  list(st.edgesToRemove, "edge")
+  list(st.edgeObjectsToRemove, "eo")
+  list(st.nodeConfigsToRemove, "node")
+  list(st.frozenNodes, "node")
+  for _, eo in ipairs(st.edgeObjectsToAdd or {}) do slot(eo, "edgeEntity", "edge") end
+  for _, nc in ipairs(st.nodeConfigsToAdd or {}) do slot(nc, "entity", "node") end
+  pairs_list(st.new2oldSegments, nil, "edge")
+  pairs_list(st.old2newSegments, "edge", nil)
+  pairs_list(st.new2oldNodes, nil, "node")
+  pairs_list(st.old2newNodes, "node", nil)
+  return visited
+end
+
+-- ---------------------------------------------------------------------------- engine reads
+
+local function comp_type(api, name)
+  local ok, v = pcall(function() return api.type.ComponentType[name] end)
+  return ok and v or nil
+end
+
+local function comp(api, e, name)
+  if type(e) ~= "number" or e <= 0 then return nil end
+  local okx, exists = pcall(api.engine.entityExists, e)
+  if not okx or not exists then return nil end
+  local ct = comp_type(api, name)
+  if ct == nil then return nil end
+  local okc, c = pcall(api.engine.getComponent, e, ct)
+  if okc then return c end
+  return nil
+end
+
+local function pos3(v)
+  if v == nil then return nil end
+  local ok, x, y, z = pcall(function() return v.x, v.y, v.z end)
+  if ok and type(x) == "number" and type(y) == "number" then return { x = x, y = y, z = type(z) == "number" and z or 0 } end
+  return nil
+end
+
+local function mat_pos(m)
+  if m == nil then return nil end
+  local ok, x, y, z = pcall(function() return m[13], m[14], m[15] end)
+  if ok and type(x) == "number" and type(y) == "number" then return { x = x, y = y, z = type(z) == "number" and z or 0 } end
+  return nil
+end
+
+local function dist(a, b)
+  if not a or not b then return math_huge end
+  local dx, dy, dz = a.x - b.x, a.y - b.y, (a.z or 0) - (b.z or 0)
+  return math_sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function node_pos(api, n)
+  local c = comp(api, n, "BASE_NODE")
+  return c and pos3(c.position) or nil
+end
+
+local function edge_ends(api, e)
+  local c = comp(api, e, "BASE_EDGE")
+  if not c then return nil end
+  local ok, n0, n1 = pcall(function() return c.node0, c.node1 end)
+  if not ok then return nil end
+  return node_pos(api, n0), node_pos(api, n1), c
+end
+
+-- ---------------------------------------------------------------------------- sender: describe
+
+local function describe(api, kind, id)
+  if kind == "node" then
+    local p = node_pos(api, id)
+    if p then return { id = id, k = "node", p = p } end
+  elseif kind == "edge" then
+    local p0, p1 = edge_ends(api, id)
+    if p0 and p1 then return { id = id, k = "edge", p0 = p0, p1 = p1 } end
+  elseif kind == "con" then
+    local c = comp(api, id, "CONSTRUCTION")
+    if c then
+      local okf, f = pcall(function() return c.fileName end)
+      local p = mat_pos(c.transf)
+      if okf and type(f) == "string" and p then return { id = id, k = "con", f = f, p = p } end
+    end
+  elseif kind == "eo" then
+    local edge = nil
+    pcall(function() edge = api.engine.system.streetSystem.getEdgeForEdgeObject(id) end)
+    if type(edge) == "number" then
+      local p0, p1, c = edge_ends(api, edge)
+      if p0 and p1 and c then
+        local idx = nil
+        pcall(function()
+          local objs = c.objects
+          for i = 1, #objs do
+            if objs[i][1] == id then idx = i end
+          end
+        end)
+        if idx then return { id = id, k = "eo", p0 = p0, p1 = p1, i = idx } end
+      end
+    end
+  end
+  return nil
+end
+
+local function fmt_pos(p)
+  if type(p) ~= "table" then return "?" end
+  return string.format("%.1f,%.1f,%.1f", p.x or 0, p.y or 0, p.z or 0)
+end
+
+local function fmt_desc(d)
+  if d.k == "node" then return string.format("%d node@%s", d.id, fmt_pos(d.p)) end
+  if d.k == "edge" then return string.format("%d edge@%s>%s", d.id, fmt_pos(d.p0), fmt_pos(d.p1)) end
+  if d.k == "eo" then return string.format("%d eo#%s@%s>%s", d.id, tostring(d.i), fmt_pos(d.p0), fmt_pos(d.p1)) end
+  return string.format("%d con %s@%s", d.id, tostring(d.f), fmt_pos(d.p))
+end
+
+--- Descriptors of every existing entity referenced by the normalized command values.
+--- Returns descs (array sorted by id), stats { refs, node, edge, eo, con, undescribed = {ids}, line }.
+function M.collect(norm, api)
+  local seen, order, kinds = {}, {}, {}
+  M.walk(norm, function(kind, id)
+    if not seen[id] then
+      seen[id] = true
+      kinds[id] = kind
+      order[#order + 1] = id
+    end
+  end)
+  table.sort(order)
+  local stats = { refs = #order, node = 0, edge = 0, eo = 0, con = 0, undescribed = {} }
+  local descs = {}
+  if type(api) ~= "table" or type(api.engine) ~= "table" then
+    for _, id in ipairs(order) do stats.undescribed[#stats.undescribed + 1] = id end
+    stats.line = "refs describe: n=" .. #order .. " no engine api"
+    return descs, stats
+  end
+  for _, id in ipairs(order) do
+    if #descs >= M.MAX_REFS then
+      stats.undescribed[#stats.undescribed + 1] = id
+    else
+      local d = describe(api, kinds[id], id)
+      if d then
+        descs[#descs + 1] = d
+        stats[d.k] = stats[d.k] + 1
+      else
+        stats.undescribed[#stats.undescribed + 1] = id
+      end
+    end
+  end
+  local shown = {}
+  for i = 1, #descs do
+    if i > 12 then shown[#shown + 1] = "..." break end
+    shown[#shown + 1] = fmt_desc(descs[i])
+  end
+  local und = {}
+  for i = 1, #stats.undescribed do
+    if i > 12 then und[#und + 1] = "..." break end
+    und[#und + 1] = tostring(stats.undescribed[i]) .. ":" .. tostring(kinds[stats.undescribed[i]])
+  end
+  stats.line = string.format("refs describe: n=%d node=%d edge=%d eo=%d con=%d undescribed=%d [%s] undescribed_ids[%s]",
+    #order, stats.node, stats.edge, stats.eo, stats.con, #stats.undescribed, table.concat(shown, "; "), table.concat(und, ","))
+  return descs, stats
+end
+
+-- ---------------------------------------------------------------------------- receiver: resolve
+
+local function valid_pos(p)
+  return type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" and
+    (p.z == nil or type(p.z) == "number") and p.x == p.x and p.y == p.y
+end
+
+--- Checks the shape of descriptors that arrived from the other instance. Returns array or nil, error.
+function M.validate(descs)
+  if type(descs) ~= "table" then return nil, "mf3refs is not a list" end
+  if #descs > M.MAX_REFS then return nil, "mf3refs exceeds " .. M.MAX_REFS end
+  for i = 1, #descs do
+    local d = descs[i]
+    if type(d) ~= "table" or type(d.id) ~= "number" or d.id <= 0 or d.id ~= math_floor(d.id) or not KINDS[d.k] then
+      return nil, "mf3refs[" .. i .. "]: bad id or kind"
+    end
+    if d.k == "node" or d.k == "con" then
+      if not valid_pos(d.p) then return nil, "mf3refs[" .. i .. "]: bad position" end
+      if d.k == "con" and type(d.f) ~= "string" then return nil, "mf3refs[" .. i .. "]: bad file" end
+    else
+      if not valid_pos(d.p0) or not valid_pos(d.p1) then return nil, "mf3refs[" .. i .. "]: bad end positions" end
+      if d.k == "eo" and (type(d.i) ~= "number" or d.i < 1) then return nil, "mf3refs[" .. i .. "]: bad index" end
+    end
+  end
+  return descs
+end
+
+local function new_pass(api)
+  return { api = api, grid = nil, map = nil, cons = nil }
+end
+
+local function street_map(api)
+  local ok, m = pcall(function() return api.engine.system.streetSystem.getNode2SegmentMap() end)
+  if ok and m ~= nil then return m end
+  return nil
+end
+
+local function node_grid(pass)
+  if pass.grid == nil then
+    local grid = {}
+    local map = street_map(pass.api)
+    pass.map = map
+    if map ~= nil then
+      pcall(function()
+        for n, _ in pairs(map) do
+          local p = node_pos(pass.api, n)
+          if p then
+            local key = math_floor(p.x) .. ":" .. math_floor(p.y)
+            local cell = grid[key]
+            if not cell then cell = {}; grid[key] = cell end
+            cell[#cell + 1] = { n = n, p = p }
+          end
+        end
+      end)
+    end
+    pass.grid = grid
+  end
+  return pass.grid
+end
+
+local function nodes_near(pass, p)
+  local grid = node_grid(pass)
+  local out = {}
+  local cx, cy = math_floor(p.x), math_floor(p.y)
+  for dx = -1, 1 do
+    for dy = -1, 1 do
+      for _, it in ipairs(grid[(cx + dx) .. ":" .. (cy + dy)] or {}) do
+        local d = dist(it.p, p)
+        if d < M.NEAR_TOL then out[#out + 1] = { n = it.n, d = d } end
+      end
+    end
+  end
+  return out
+end
+
+local function best_of(cands)
+  local best, bd = nil, math_huge
+  for _, c in ipairs(cands) do
+    if c.d < bd or (c.d == bd and best ~= nil and c.n < best) then best, bd = c.n, c.d end
+  end
+  return best
+end
+
+local function resolve_node(pass, d)
+  if dist(node_pos(pass.api, d.id), d.p) < M.POS_TOL then return d.id end
+  return best_of(nodes_near(pass, d.p))
+end
+
+local function edge_score(api, e, d)
+  local a, b = edge_ends(api, e)
+  if not a or not b then return nil end
+  return math.min(math.max(dist(a, d.p0), dist(b, d.p1)), math.max(dist(a, d.p1), dist(b, d.p0)))
+end
+
+local function resolve_edge(pass, d)
+  local s = edge_score(pass.api, d.id, d)
+  if s and s < M.POS_TOL then return d.id end
+  local near = nodes_near(pass, d.p0)
+  local map = pass.map
+  local best, bd, seen = nil, math_huge, {}
+  if map ~= nil then
+    for _, it in ipairs(near) do
+      local segs, n = nil, 0
+      pcall(function() segs = map[it.n]; n = #segs end)
+      for i = 1, n do
+        local x = segs[i]
+        if type(x) == "number" and not seen[x] then
+          seen[x] = true
+          local sc = edge_score(pass.api, x, d)
+          if sc and sc < M.NEAR_TOL and (sc < bd or (sc == bd and best ~= nil and x < best)) then best, bd = x, sc end
+        end
+      end
+    end
+  end
+  return best
+end
+
+local function constructions(pass)
+  if pass.cons == nil then
+    local r = {}
+    local api = pass.api
+    local ct = comp_type(api, "CONSTRUCTION")
+    local ok = pcall(function() api.engine.forEachEntityWithComponent(function(e) r[#r + 1] = e end, ct) end)
+    if not ok then
+      r = {}
+      local ok2, list = pcall(function() return api.engine.getEntitiesWithComponent(ct) end)
+      if ok2 and list then pcall(function() for i = 1, #list do r[#r + 1] = list[i] end end) end
+    end
+    pass.cons = r
+  end
+  return pass.cons
+end
+
+local function resolve_con(pass, d, avoid)
+  local c = comp(pass.api, d.id, "CONSTRUCTION")
+  if c then
+    local okf, f = pcall(function() return c.fileName end)
+    if okf and f == d.f and dist(mat_pos(c.transf), d.p) < M.NEAR_TOL and not (avoid and avoid[d.id]) then return d.id end
+  end
+  local best, bd = nil, math_huge
+  for _, e in ipairs(constructions(pass)) do
+    if not (avoid and avoid[e]) then
+      local cx = comp(pass.api, e, "CONSTRUCTION")
+      if cx then
+        local okf, f = pcall(function() return cx.fileName end)
+        if okf and f == d.f then
+          local dd = dist(mat_pos(cx.transf), d.p)
+          if dd < bd then best, bd = e, dd end
+        end
+      end
+    end
+  end
+  if best and bd < M.CON_TOL then return best end
+  return nil
+end
+
+local function resolve_eo(pass, d)
+  local edge = resolve_edge(pass, d)
+  if not edge then return nil end
+  local c = comp(pass.api, edge, "BASE_EDGE")
+  if not c then return nil end
+  local id = nil
+  pcall(function() id = c.objects[d.i][1] end)
+  if type(id) == "number" then return id end
+  return nil
+end
+
+--- Resolves one descriptor in the local world. Returns the local id or nil.
+function M.resolve(pass, d, avoid)
+  if d.k == "node" then return resolve_node(pass, d) end
+  if d.k == "edge" then return resolve_edge(pass, d) end
+  if d.k == "con" then return resolve_con(pass, d, avoid) end
+  if d.k == "eo" then return resolve_eo(pass, d) end
+  return nil
+end
+
+--- Rewrites the ids of the normalized command values with the local ids the descriptors resolve to.
+--- Ids without a descriptor, and descriptors that resolve to nothing, keep their id (reported).
+--- Returns stats { refs, same, moved, missing, unlisted, map = {host id -> local id}, line }.
+function M.apply(norm, descs, api, opts)
+  local stats = { refs = 0, same = 0, moved = 0, missing = 0, unlisted = 0, map = {} }
+  local by_id = {}
+  for _, d in ipairs(descs or {}) do by_id[d.id] = d end
+  local pass = new_pass(api)
+  local avoid = {}
+  local resolved, moved_lines, missing_lines = {}, {}, {}
+  M.walk(norm, function(kind, id)
+    local r = resolved[id]
+    if r == nil then
+      local d = by_id[id]
+      if d == nil then
+        stats.unlisted = stats.unlisted + 1
+        resolved[id] = false
+        return nil
+      end
+      local okr, local_id = pcall(M.resolve, pass, d, kind == "con" and avoid or nil)
+      if okr and type(local_id) == "number" then
+        resolved[id] = local_id
+        stats.refs = stats.refs + 1
+        if local_id == id then
+          stats.same = stats.same + 1
+        else
+          stats.moved = stats.moved + 1
+          stats.map[id] = local_id
+          if #moved_lines < 12 then moved_lines[#moved_lines + 1] = fmt_desc(d) .. " -> " .. local_id end
+        end
+        if kind == "con" then avoid[local_id] = true end
+      else
+        resolved[id] = false
+        stats.refs = stats.refs + 1
+        stats.missing = stats.missing + 1
+        if #missing_lines < 12 then missing_lines[#missing_lines + 1] = fmt_desc(d) end
+      end
+      r = resolved[id]
+    end
+    if r == false then return nil end
+    return r
+  end)
+  stats.line = string.format("refs resolve: n=%d same=%d moved=%d missing=%d unlisted=%d moved[%s] missing[%s]",
+    stats.refs, stats.same, stats.moved, stats.missing, stats.unlisted,
+    table.concat(moved_lines, "; "), table.concat(missing_lines, "; "))
+  return stats
+end
+
+--- Compact listing of every id the normalized values use, grouped by place. For the diagnostic log
+--- of both instances (compare the host list at capture with the join list before the factory call).
+function M.id_summary(norm)
+  local p = type(norm) == "table" and norm.proposal or nil
+  if type(p) ~= "table" then return "no proposal" end
+  local st = p.streetProposal
+  if type(st) ~= "table" then return "no street proposal" end
+  local function cap(t, f)
+    local out = {}
+    for i, v in ipairs(t or {}) do
+      if i > 16 then out[#out + 1] = "..." break end
+      out[#out + 1] = f(v)
+    end
+    return table.concat(out, ",")
+  end
+  local function idv(v) return tostring(type(v) == "table" and v.entity or v) end
+  local function pairs_s(entries)
+    return cap(entries, function(e)
+      local vs = {}
+      for _, x in ipairs(e.values or {}) do vs[#vs + 1] = tostring(x) end
+      return tostring(e.key) .. ":" .. (e.value ~= nil and tostring(e.value) or ("{" .. table.concat(vs, "+") .. "}"))
+    end)
+  end
+  -- distinct street resources of the added segments: a lookup of one of them is a candidate for the
+  -- `map_util.h` assertion seen on the join for roads
+  local res_seen, res = {}, {}
+  for _, e in ipairs(st.edgesToAdd or {}) do
+    local c = e.comp or {}
+    local key = tostring(c.roadType) .. "|" .. tostring(c.roadTemplate) .. "|" .. tostring(c.roadStyle) .. "|" ..
+      tostring(c.type) .. "|" .. tostring(c.typeIndex) .. "|lc" .. tostring(c.laneConfigs and #c.laneConfigs or "-")
+    if not res_seen[key] and #res < 6 then
+      res_seen[key] = true
+      res[#res + 1] = key
+    end
+  end
+  return string.format(
+    "res[%s] ids nodes[%s] edges[%s] ends[%s] nc[%s] eoAdd[%s] rmN[%s] rmE[%s] rmNC[%s] frozen[%s] n2oS[%s] o2nS[%s] n2oN[%s] o2nN[%s] con[add=%d rm=%s]",
+    table.concat(res, " ; "), cap(st.nodesToAdd, idv), cap(st.edgesToAdd, idv),
+    cap(st.edgesToAdd, function(e) return tostring(e.comp and e.comp.node0) .. ">" .. tostring(e.comp and e.comp.node1) end),
+    cap(st.nodeConfigsToAdd, idv), cap(st.edgeObjectsToAdd, function(e) return tostring(e.edgeEntity) end),
+    cap(st.nodesToRemove, idv), cap(st.edgesToRemove, idv), cap(st.nodeConfigsToRemove, idv), cap(st.frozenNodes, idv),
+    pairs_s(st.new2oldSegments), pairs_s(st.old2newSegments), pairs_s(st.new2oldNodes), pairs_s(st.old2newNodes),
+    #(p.constructionsToAdd or {}), cap(p.constructionsToRemove, idv))
+end
+
+return M

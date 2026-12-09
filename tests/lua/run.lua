@@ -10,6 +10,7 @@ local files = {
   "test_codec",
   "test_proposal",
   "test_build_wire",
+  "test_refs",
   "test_bridge_script",
   "test_replay",
   "test_fuzz",

@@ -25,6 +25,7 @@ local wire = require_sibling("wire")
 local schema = require_sibling("schema")
 local proposal = require_sibling("proposal")
 local build_wire = require_sibling("build_wire")
+local refs = require_sibling("refs")
 
 local M = {}
 
@@ -627,6 +628,20 @@ function M.replay(api, bytes, ctx)
   end
   local c = schema.by_id[d.id]
   local args, e2, prop_summary
+  if c.custom_proposal and d.tree ~= nil then
+    -- entity references of the host are translated into this instance's ids (D-119); the ids of the
+    -- host and of this instance are logged before and after, for the next in-game comparison
+    local okb, before = pcall(refs.id_summary, d.values)
+    if okb then emit_prop_diag(ctx, "MF3BRIDGE refs ids host: " .. before) end
+    if d.refs ~= nil then
+      local okr, st = pcall(refs.apply, d.values, d.refs, api)
+      emit_prop_diag(ctx, "MF3BRIDGE " .. (okr and st.line or ("refs resolve failed: " .. tostring(st))))
+      local oka, after = pcall(refs.id_summary, d.values)
+      if oka then emit_prop_diag(ctx, "MF3BRIDGE refs ids join: " .. after) end
+    else
+      emit_prop_diag(ctx, "MF3BRIDGE refs resolve: no descriptors in the payload")
+    end
+  end
   if c.custom_proposal then
     local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, ctx)
     if not built then

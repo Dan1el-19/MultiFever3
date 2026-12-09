@@ -511,6 +511,8 @@ function M.new(deps)
             tostring(ls.at), i.size or 0, i.nodes or 0, i.defs or 0, i.strings or 0, committed,
             (i.reflect_s or 0) * 1000, (i.validate_s or 0) * 1000, (i.encode_s or 0) * 1000,
             ls.wire:summary()))
+          if i.refs_line then pcall(diag_fn, "MF3BRIDGE " .. i.refs_line) end
+          if i.ids_line then pcall(diag_fn, "MF3BRIDGE refs ids host: " .. i.ids_line) end
           -- the classes the reflection learned so far (what `__members` reports in this game build),
           -- logged again whenever a new class appears; opaque paths show what could not be read
           local rf = ls.wire.reflector

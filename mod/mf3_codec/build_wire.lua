@@ -31,6 +31,7 @@ local proposal = require_sibling("proposal")
 local tree = require_sibling("tree")
 local reflect = require_sibling("reflect")
 local roles = require_sibling("roles")
+local refs = require_sibling("refs")
 
 local M = {}
 
@@ -72,6 +73,20 @@ function M.new(opts)
       self.stats.encode_failed = self.stats.encode_failed + 1
       return nil, "WorldBuildProposal: " .. tostring(nerr)
     end
+    -- references to existing entities travel as descriptions (positions, file names), because entity
+    -- ids differ between the instances (D-119); the ids of the normalized proposal are the host's
+    local refs_line, ids_line
+    if type(ctx) == "table" and ctx.api ~= nil then
+      local okr, descs, rstats = pcall(refs.collect, norm, ctx.api)
+      if okr then
+        if #descs > 0 then plain.mf3refs = descs end
+        refs_line = rstats.line
+      else
+        refs_line = "refs describe failed: " .. tostring(descs)
+      end
+      local oki, ids = pcall(refs.id_summary, norm)
+      ids_line = oki and ids or nil
+    end
     local body, info = self.dict:encode(plain)
     local t3 = clock()
     if not body then
@@ -90,6 +105,8 @@ function M.new(opts)
       return nil, "WorldBuildProposal: payload " .. #bytes .. " B exceeds the limit " .. max_len
     end
     info.size = #bytes
+    info.refs_line = refs_line
+    info.ids_line = ids_line
     info.nodes = nodes or info.nodes
     info.reflect_s, info.validate_s, info.encode_s = t1 - t0, t2 - t1, t3 - t2
     info.opaque = self.reflector.stats.opaque
@@ -139,6 +156,15 @@ function M.new(opts)
       self.stats.decode_failed = self.stats.decode_failed + 1
       return nil, c.name .. ": " .. tostring(nerr)
     end
+    local rdescs = nil
+    if plain.mf3refs ~= nil then
+      local vd, rerr = refs.validate(plain.mf3refs)
+      if not vd then
+        self.stats.decode_failed = self.stats.decode_failed + 1
+        return nil, c.name .. ": " .. tostring(rerr)
+      end
+      rdescs = vd
+    end
     local okv, verr = proposal.validate_decoded(norm)
     if not okv then
       self.stats.decode_failed = self.stats.decode_failed + 1
@@ -146,7 +172,7 @@ function M.new(opts)
     end
     self.stats.decoded = self.stats.decoded + 1
     self.stats.decode_s = self.stats.decode_s + (clock() - t0)
-    return { id = id, name = c.name, kind = c.kind, values = norm, tree = plain }
+    return { id = id, name = c.name, kind = c.kind, values = norm, tree = plain, refs = rdescs }
   end
 
   --- One-line summary of the accumulated numbers for the bridge log.

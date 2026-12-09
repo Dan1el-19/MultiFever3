@@ -2,6 +2,19 @@
 
 State: 2026-12-09 (second round after the first in-game run failed at the first native class: no `__members` on the metatable). Task for a local session on Windows with the game (build 40444, GOG, copy of a save), the repository on branch `claude/project-thread-tvzgg5` (base: `fix/b3-gui-subscribe-tf3-proposal`, PR 66). Design and rationale: `docs/DECISIONS.md` D-113, wire format: `docs/CMD_CODEC.md` §9. Nothing of tree mode has run in the game yet. `net/` is not touched by this work.
 
+## Round 3 (after the second in-game run, results in PR 90)
+
+Reflection and the wire passed in round 2. The failures were in the join-side replay: builds that referred to an entity built earlier (a station and a second track attached to the first track) failed because entity ids differ between the instances. The change under test is D-119 (`mod/mf3_codec/refs.lua`): referenced existing entities travel as descriptions (positions, file names) and are resolved in the local world. Build the same four things as in round 2, by hand on the host, in this order, and do not stop after a failure: (1) a road, (2) one track, (3) a station connected to that track, (4) a second track connected to the first one, (5) a second road that starts at a node of the first road.
+
+Log lines to collect (host `bridge.log` unless stated):
+
+- `MF3BRIDGE refs describe: n=... node=... edge=... [...] undescribed_ids[...]` (at `build wire apply`): the existing entities each build refers to, with their positions;
+- `MF3BRIDGE refs ids host: res[...] ids nodes[...] ...`: every id group of the host's proposal; the `res[...]` part lists the street resources of the added segments;
+- join: `MF3BRIDGE refs resolve: n=... same=... moved=... missing=... moved[host id -> join id] missing[...]`, then `MF3BRIDGE refs ids join: ...` (same layout after translation), then the usual `prop pre` / `factory_fail` / `replay_gui ok=` lines;
+- the engine errors on the join (`map_util.h:22`, `GetComponentDataIndex`, `ProposalData error`).
+
+Questions to answer: for builds 3, 4 and 5, are the references `moved` (host id differs from join id) and does the build then appear on the join? Are any `missing` (the entity was not found by position)? For the road (build 1) compare `res[...]` and the id groups of host and join: which key could the factory fail to find (`map_util.h:22`)? Timers in `build wire apply` read 0.00 under `reseed=1` (probably the time hook replaces `os.clock`): repeat the track build once with `reseed=0` to get reflect, validate and encode times, and note whether the world stays in sync without the hook for that short run. Everything else of this prompt (Parts 1 to 3 below) applies only where not yet answered by round 2.
+
 ## Background (do not re-derive)
 
 Type 52 (`WorldBuildProposal`) used to be captured by a hand-written, field-by-field extraction, and every B3 run exposed one more missing field. Tree mode (`build_wire=1`, default off) instead:
