@@ -18,6 +18,7 @@ local files = {
   "test_ui_mod",
   "test_menu",
   "test_menu_ui",
+  "test_menu_compat",
   "test_ui_probe",
 }
 for _, f in ipairs(files) do

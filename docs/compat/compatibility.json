@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "data_rev": "2026-12-09",
+  "comment": "Source of the compatibility list. docs/COMPATIBILITY.md tables and mod/mf3_menu/content/mf3_menu_compat_data.lua are generated from this file by tools/gen_compat_data.py (--check in CI).",
+  "multiplayer_mods": [
+    {
+      "id": "mpfever",
+      "name": "MPFever",
+      "source": "policy"
+    },
+    {
+      "id": "tpf3mp",
+      "name": "TPF3-MP",
+      "source": "policy"
+    }
+  ],
+  "entries": []
+}
