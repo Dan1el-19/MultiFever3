@@ -494,6 +494,70 @@ function M.chunks(prefix, text, width)
   return out
 end
 
+-- Short, bounded rendering of a plain value for the diagnostic log.
+local function brief(v, depth, budget)
+  local tv = type(v)
+  if tv == "number" then
+    if v == math_floor(v) and v > -1e15 and v < 1e15 then return string.format("%d", v) end
+    return string.format("%.2f", v)
+  end
+  if tv ~= "table" then return tostring(v) end
+  if depth <= 0 or budget.n <= 0 then return "{..}" end
+  local out, n = {}, 0
+  local keys = {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b)
+    if type(a) == type(b) then return a < b end
+    return type(a) == "number"
+  end)
+  for _, k in ipairs(keys) do
+    n = n + 1
+    if n > 6 then out[#out + 1] = ".." break end
+    budget.n = budget.n - 1
+    local key = type(k) == "number" and ("[" .. k .. "]") or tostring(k)
+    out[#out + 1] = key .. "=" .. brief(v[k], depth - 1, budget)
+  end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+
+local ROOT_HANDLED = { toAdd = true, toRemove = true, constructionsToAdd = true, constructionsToRemove = true,
+  old2new = true, old2newByRank = true, proposal = true, streetProposal = true }
+local ST_HANDLED = { addedNodes = true, nodesToAdd = true, addedSegments = true, edgesToAdd = true,
+  removedNodes = true, nodesToRemove = true, removedSegments = true, edgesToRemove = true,
+  edgeObjectsToAdd = true, edgeObjectsToRemove = true, nodeConfigsToAdd = true, nodeConfigsToRemove = true,
+  new2oldSegments = true, old2newSegments = true, new2oldNodes = true, old2newNodes = true, frozenNodes = true }
+
+local function extra_fields(t, handled)
+  local out = {}
+  if type(t) ~= "table" then return out end
+  local names = {}
+  for k in pairs(t) do if type(k) == "string" and not handled[k] then names[#names + 1] = k end end
+  table.sort(names)
+  for _, k in ipairs(names) do
+    local v = t[k]
+    local size = ""
+    if type(v) == "table" then
+      local n = 0
+      for _ in pairs(v) do n = n + 1 end
+      size = "#" .. n
+    end
+    out[#out + 1] = k .. size .. "=" .. brief(v, 2, { n = 24 })
+  end
+  return out
+end
+
+--- Fields of the dumped (plain) proposal that the normalization does not carry: what the engine's
+--- proposal holds beyond the replayed parts (`segmentTags`, `terrain`, `terrainAlignSkipEdges`,
+--- `parcelsToRemove`, ...). One string for the diagnostic log, with sizes and a short sample.
+function M.extras(plain)
+  local p = type(plain) == "table" and plain.proposal or nil
+  if type(p) ~= "table" then return "no proposal" end
+  local root = extra_fields(p, ROOT_HANDLED)
+  local st = p.streetProposal or p.proposal
+  local sx = extra_fields(st, ST_HANDLED)
+  return "extras root[" .. table.concat(root, "; ") .. "] st[" .. table.concat(sx, "; ") .. "]"
+end
+
 --- Compact listing of every id the normalized values use, grouped by place. For the diagnostic log
 --- of both instances (compare the host list at capture with the join list before the factory call).
 function M.id_summary(norm)

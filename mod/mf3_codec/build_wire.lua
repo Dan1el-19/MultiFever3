@@ -107,6 +107,8 @@ function M.new(opts)
     info.size = #bytes
     info.refs_line = refs_line
     info.ids_line = ids_line
+    local oke, ex = pcall(refs.extras, plain)
+    info.extras_line = oke and ex or nil
     info.nodes = nodes or info.nodes
     info.reflect_s, info.validate_s, info.encode_s = t1 - t0, t2 - t1, t3 - t2
     info.opaque = self.reflector.stats.opaque

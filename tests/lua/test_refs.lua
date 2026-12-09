@@ -201,6 +201,16 @@ return function(t)
     t.truthy(lines[2]:find("P [2/3]: ", 1, true))
   end)
 
+  test("refs: extras lists the proposal fields the normalization does not carry", function()
+    local plain = { proposal = { toAdd = {}, toRemove = {}, old2new = {}, segmentTags = { [-3] = { 1, 2 } },
+      terrainAlignSkipEdges = { 5, 6, 7 }, proposal = { addedNodes = {}, terrainFoo = { a = 1 } } } }
+    local e = refs.extras(plain)
+    t.truthy(e:find("segmentTags#1=", 1, true), e)
+    t.truthy(e:find("terrainAlignSkipEdges#3=", 1, true), e)
+    t.truthy(e:find("terrainFoo#1=", 1, true), e)
+    t.truthy(not e:find("toAdd", 1, true), e)
+  end)
+
   test("refs: validate rejects descriptors of the wrong shape", function()
     t.truthy(refs.validate({ { id = 5, k = "node", p = { x = 1, y = 2, z = 3 } } }))
     t.truthy(not refs.validate({ { id = -5, k = "node", p = { x = 1, y = 2 } } }))

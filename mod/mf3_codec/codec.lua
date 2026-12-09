@@ -635,6 +635,10 @@ function M.replay(api, bytes, ctx)
     if okb then
       for _, l in ipairs(refs.chunks("MF3BRIDGE refs ids host", before)) do emit_prop_diag(ctx, l) end
     end
+    local oke, ex = pcall(refs.extras, d.tree)
+    if oke then
+      for _, l in ipairs(refs.chunks("MF3BRIDGE refs extras", ex)) do emit_prop_diag(ctx, l) end
+    end
     if d.refs ~= nil then
       local okr, st = pcall(refs.apply, d.values, d.refs, api)
       for _, l in ipairs(refs.chunks("MF3BRIDGE refs resolve", okr and st.line or ("failed: " .. tostring(st)))) do

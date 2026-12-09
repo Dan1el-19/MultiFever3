@@ -520,6 +520,9 @@ function M.new(deps)
             if i.ids_line then
               for _, l in ipairs(rfm.chunks("MF3BRIDGE refs ids host", i.ids_line)) do pcall(diag_fn, l) end
             end
+            if i.extras_line then
+              for _, l in ipairs(rfm.chunks("MF3BRIDGE refs extras", i.extras_line)) do pcall(diag_fn, l) end
+            end
           else
             if i.refs_line then pcall(diag_fn, "MF3BRIDGE " .. i.refs_line) end
             if i.ids_line then pcall(diag_fn, "MF3BRIDGE refs ids host: " .. i.ids_line) end
