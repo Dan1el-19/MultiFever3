@@ -13,12 +13,13 @@
 --   env.ui              optional ui adapter; default mf3_menu_ui_game (not written, probe M5)
 --   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7)
 --   env.clock, env.log, env.config  (config.name, port, address defaults)
+--   env.game_build      optional integer: the game build the compatibility list is matched against
 
 local M = {}
 
 local pcall = pcall
 
-M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game" }
+M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 function M.install(env)
   local report = { ok = false, stage = "start" }
@@ -53,10 +54,13 @@ function M.install(env)
     local saves = mods.ports.saves(env.app, env.api, env.await_info)
     local loader = mods.loader.new({ app = env.app, api = env.api, saves = saves, make_mod_id = env.make_mod_id })
     local gate = mods.gate.new(env.app, log)
+    -- the compatibility list is optional: without it the detected-mods screen reports "unavailable"
+    local compat, compat_reason = mods.compat.new(mods.compat_data)
+    if not compat then report.compat_reason = compat_reason end
     local ctl = mods.lobby.new({
       bridge = bridge, manifest = mods.manifest, modcheck = mods.modcheck, loader = loader, gate = gate,
       saves = saves, lp = lp, hub = hub or { logged_in = function() return false end }, clock = clock, log = log,
-      mp_ids = mp_ids, defaults = env.config,
+      mp_ids = mp_ids, defaults = env.config, compat = compat, game_build = env.game_build,
     })
 
     report.stage = "page"

@@ -6,6 +6,7 @@
 --   kit:ping_indicator{ ping }          bars + milliseconds
 --   kit:mod_status_bar{ summary }       "Mods: 41/43 checking" and a progress bar
 --   kit:session_status_bar{ summary }   phase, role, player count, save
+--   kit:compat_list{ view }             detected mods with compatible / untested / broken (D-110)
 --
 -- Props come from mf3_menu_ui_model (rows = model.player_rows, ping = model.ping,
 -- summary = model.mod_summary / model.session_summary); a component never reads the controller or the
@@ -100,6 +101,21 @@ function M:mod_status_bar(props)
     local g, n = self.theme.GLYPH, 10
     local lit = math.floor(s.ok * n / s.total)
     kids[#kids + 1] = self:_meter(s.ok, s.total, s.tone, "[" .. g.bar_on:rep(lit) .. g.bar_off:rep(n - lit) .. "]")
+  end
+  return self:_column(kids)
+end
+
+function M:compat_list(props)
+  local v = type(props) == "table" and props.view or nil
+  if type(v) ~= "table" then v = self.model.compat_view(self.theme, nil) end
+  local kids = { self:_text(v.text, v.tone) }
+  for _, r in ipairs(v.rows or {}) do
+    local cells = {
+      self:_text(r.name, "normal"),
+      self:_text("[" .. r.status .. "]", r.status_tone),
+    }
+    if r.detail ~= "" then cells[#cells + 1] = self:_text(r.detail, "muted") end
+    kids[#kids + 1] = self:_row(cells)
   end
   return self:_column(kids)
 end
