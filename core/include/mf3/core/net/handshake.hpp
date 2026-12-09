@@ -22,6 +22,8 @@ struct HostHandshakeConfig {
   std::uint32_t max_clients = 0;
   bool fail_closed = false;          // host's own hooks failed validation
   bool session_in_progress = false;  // session already advanced past start_tick (no hot-join in v1)
+  bool lobby_available = false;      // the host has a mod manifest (lobby phase, docs/MOD_SYNC.md)
+  bool lobby_closed = false;         // the host already called lobby_start()
 };
 
 enum class FirstFrameAction : std::uint8_t {
@@ -38,6 +40,10 @@ enum class FirstFrameAction : std::uint8_t {
 // Order of checks: fail-closed, malformed name, session in progress, server full
 // (clamped to kMaxPeersInHello for 4 KiB pre-handshake), game build, hook set,
 // mod set, save hash. Unknown client_caps bits are ignored.
+// A client that sets kCapModhubSync (lobby phase) is checked up to the hook set and then
+// accepted: its mod set and save hashes are informational (the host's manifest and JOIN_READY
+// replace them). Such a client is rejected with FailClosed when the host has no manifest
+// (lobby_available) and with SessionInProgress after lobby_start() (lobby_closed).
 [[nodiscard]] std::optional<RejectReason> check_hello(const HelloReq& req,
                                                       const HostHandshakeConfig& cfg,
                                                       std::uint32_t connected_clients);

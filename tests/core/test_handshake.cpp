@@ -127,8 +127,46 @@ TEST_CASE("check_hello rejects with the documented reason and order", "[handshak
 
 TEST_CASE("unknown client_caps bits are ignored", "[handshake]") {
   auto hello = matching_hello();
-  hello.client_caps = 0xFFFFFFFFU;
+  hello.client_caps = ~kCapModhubSync;  // every bit except the lobby capability
   REQUIRE_FALSE(check_hello(hello, host_config(), 0).has_value());
+}
+
+TEST_CASE("a lobby client skips the mod set and save checks, not the earlier ones", "[handshake]") {
+  HostHandshakeConfig cfg = host_config();
+  cfg.lobby_available = true;
+  auto hello = matching_hello();
+  hello.client_caps = kCapModhubSync;
+  hello.mod_set_sha256 = filled(0xEE);
+  hello.save_sha256 = Hash256{};
+  REQUIRE_FALSE(check_hello(hello, cfg, 0).has_value());
+
+  SECTION("game build") {
+    hello.game_build += 1;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::BuildMismatch);
+  }
+  SECTION("hook set") {
+    hello.hook_set_sha256 = filled(0xEF);
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::HookHashMismatch);
+  }
+  SECTION("server full") {
+    REQUIRE(check_hello(hello, cfg, cfg.max_clients) == RejectReason::ServerFull);
+  }
+  SECTION("session in progress") {
+    cfg.session_in_progress = true;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::SessionInProgress);
+  }
+  SECTION("host without a manifest") {
+    cfg.lobby_available = false;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::FailClosed);
+  }
+  SECTION("lobby already started") {
+    cfg.lobby_closed = true;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::SessionInProgress);
+  }
+  SECTION("a client without the bit is checked as before") {
+    hello.client_caps = 0;
+    REQUIRE(check_hello(hello, cfg, 0) == RejectReason::ModMismatch);
+  }
 }
 
 TEST_CASE("a reject from a host with another proto_ver is a protocol mismatch", "[handshake]") {

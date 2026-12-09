@@ -54,6 +54,9 @@ class ByteWriter {
     raw(b);
   }
 
+  // Marks the writer failed (a nested encoder rejected its input); encode_payload then reports
+  // TooLarge.
+  void mark_failed() noexcept { ok_ = false; }
   [[nodiscard]] bool ok() const noexcept { return ok_; }
 
  private:

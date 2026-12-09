@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "mf3/core/modset/mod_sync_codec.hpp"
+
 namespace mf3::core {
 namespace {
 
@@ -245,6 +247,50 @@ Result<SessionStart> SessionStart::decode(std::span<const std::uint8_t> payload)
   if (r.ok() && !is_valid_sim_speed(m.sim_speed)) {
     r.set_error(Errc::BadValue);
   }
+  return done(r, m);
+}
+
+// ---- ModManifest / ModSyncStatus / LobbyStart --------------------------------
+
+void ModManifestMsg::encode(ByteWriter& w) const {
+  const auto bytes = encode_manifest(manifest);
+  if (!bytes) {
+    w.mark_failed();
+    return;
+  }
+  w.raw(*bytes);
+}
+
+Result<ModManifestMsg> ModManifestMsg::decode(std::span<const std::uint8_t> payload) {
+  auto manifest = decode_manifest(payload);
+  if (!manifest) {
+    return fail(manifest.error());
+  }
+  return ModManifestMsg{std::move(*manifest)};
+}
+
+void ModSyncStatusMsg::encode(ByteWriter& w) const {
+  const auto bytes = encode_status(status);
+  if (!bytes) {
+    w.mark_failed();
+    return;
+  }
+  w.raw(*bytes);
+}
+
+Result<ModSyncStatusMsg> ModSyncStatusMsg::decode(std::span<const std::uint8_t> payload) {
+  auto status = decode_status(payload);
+  if (!status) {
+    return fail(status.error());
+  }
+  return ModSyncStatusMsg{std::move(*status)};
+}
+
+void LobbyStart::encode(ByteWriter& /*w*/) const {}
+
+Result<LobbyStart> LobbyStart::decode(std::span<const std::uint8_t> payload) {
+  const ByteReader r(payload);
+  LobbyStart m;
   return done(r, m);
 }
 

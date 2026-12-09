@@ -18,6 +18,7 @@
 #include "mf3/core/hash.hpp"
 #include "mf3/core/lockstep/barrier.hpp"
 #include "mf3/core/lockstep/sequencer.hpp"
+#include "mf3/core/modset/mod_sync.hpp"
 #include "mf3/core/net/handshake.hpp"
 #include "mf3/core/net/protocol.hpp"
 #include "mf3/core/net/transport.hpp"
@@ -109,6 +110,13 @@ struct HostConfig {
   TimeMs resync_stall_timeout_ms = 30000;
   TimeMs resync_load_timeout_ms = 300000;
   TimeMs resync_total_timeout_ms = 600000;  // counted from the start of the transfer
+
+  // Lobby phase (mod synchronization, docs/MOD_SYNC.md §7). A lobby client is pinged like a
+  // running one; it is dropped with Timeout only after this long without any frame from it (a
+  // pong or a MOD_SYNC_STATUS both count). Downloads last minutes, so the default is generous.
+  TimeMs lobby_idle_timeout_ms = 60000;
+  // A client that sends more MOD_SYNC_STATUS than this in one second is dropped (ProtoError).
+  std::uint32_t lobby_max_status_per_second = 100;
 };
 
 // Validates HostConfig bounds before constructing LockstepHost (in particular
@@ -120,8 +128,18 @@ struct HostClientAccepted {
   mf3::core::ClientId client_id = 0;
   ConnectionId connection = kInvalidConnection;
   std::string player_name;
+  // True when the client entered the lobby phase (it set kCapModhubSync) and was sent the manifest.
+  bool lobby = false;
 
   friend bool operator==(const HostClientAccepted&, const HostClientAccepted&) = default;
+};
+
+// A lobby client reported its mod synchronization status (every MOD_SYNC_STATUS, not only changes).
+struct HostClientSyncStatus {
+  mf3::core::ClientId client_id = 0;
+  mf3::core::ModSyncStatus status;
+
+  friend bool operator==(const HostClientSyncStatus&, const HostClientSyncStatus&) = default;
 };
 
 struct HostClientReady {
@@ -213,10 +231,10 @@ struct HostResyncAborted {
   friend bool operator==(const HostResyncAborted&, const HostResyncAborted&) = default;
 };
 
-using HostEvent = std::variant<HostClientAccepted, HostClientReady, HostClientRejected,
-                               HostClientDisconnected, HostDesyncDetected, HostSimControlChanged,
-                               HostResyncStarted, HostResyncClientReady, HostResyncClientFailed,
-                               HostResyncCompleted, HostResyncAborted>;
+using HostEvent = std::variant<HostClientAccepted, HostClientSyncStatus, HostClientReady,
+                               HostClientRejected, HostClientDisconnected, HostDesyncDetected,
+                               HostSimControlChanged, HostResyncStarted, HostResyncClientReady,
+                               HostResyncClientFailed, HostResyncCompleted, HostResyncAborted>;
 
 class LockstepHost {
  public:
@@ -236,6 +254,34 @@ class LockstepHost {
 
   void set_save_provider(mf3::core::ISaveProvider* provider) noexcept { save_provider_ = provider; }
   void set_sha256(const mf3::core::ISha256* sha256) noexcept { sha256_ = sha256; }
+
+  // ---- Lobby phase (docs/MOD_SYNC.md §7, docs/NET_DESIGN.md §7) -------------------------------
+  //
+  // With a manifest set, a client that sets kCapModhubSync in HELLO_REQ is accepted into the lobby
+  // instead of the loading phase: it gets HELLO_ACCEPT and MOD_MANIFEST, reports MOD_SYNC_STATUS,
+  // and is given no JOIN_READY / SESSION_START until the host calls lobby_start(). Without a
+  // manifest such a client is rejected with FailClosed. The mod set and save hashes of a lobby
+  // client are informational (the join may have neither yet); JOIN_READY still verifies the
+  // loaded save hash. The lobby needs poll() only; no world has to be running.
+
+  // The manifest every lobby client receives. Fails with BadValue / TooLarge when it is not
+  // canonical or does not fit the wire limit; the host keeps its previous manifest then.
+  [[nodiscard]] mf3::core::Result<void> set_mod_manifest(
+      const mf3::core::ModSyncManifest& manifest);
+  [[nodiscard]] bool has_mod_manifest() const noexcept { return mod_manifest_.has_value(); }
+
+  // Clients in the lobby phase (accepted, not yet started).
+  [[nodiscard]] std::size_t lobby_client_count() const noexcept;
+  // The last reported status of a lobby client (Checking until it reports); nullopt when the
+  // client is not in the lobby.
+  [[nodiscard]] std::optional<mf3::core::ModSyncStatus> lobby_status(
+      mf3::core::ClientId client_id) const;
+  // True when every lobby client's last status is Ready (vacuously true without lobby clients).
+  [[nodiscard]] bool lobby_ready() const noexcept;
+  // The host's decision to start. Fails with OutOfOrder unless lobby_ready(). Sends LOBBY_START
+  // to every lobby client, which then load the save and answer JOIN_READY (loading_timeout_ms
+  // applies); afterwards new lobby clients are rejected with SessionInProgress.
+  [[nodiscard]] mf3::core::Result<void> lobby_start(TimeMs now_ms);
 
   // Registers a newly accepted TCP or in-memory stream. Fails with TooLarge
   // (closing the stream immediately) when max_pending_handshakes is reached.
@@ -304,6 +350,7 @@ class LockstepHost {
  private:
   enum class PeerPhase : std::uint8_t {
     AwaitingHello,
+    Lobby,  // accepted with kCapModhubSync; waiting for Ready statuses and lobby_start()
     AwaitingReady,
     Running,
     ResyncCapturing,
@@ -324,6 +371,9 @@ class LockstepHost {
     TimeMs last_ping_sent_ms = 0;
     std::uint64_t last_client_seq = 0;
     std::uint32_t last_rtt_ms = 0;
+    mf3::core::ModSyncStatus sync_status;  // Lobby phase; Checking until the client reports
+    TimeMs status_window_start_ms = 0;
+    std::uint32_t statuses_in_window = 0;
 
     PeerSlot(ConnectionId id, std::unique_ptr<mf3::core::ITransport> stream)
         : conn_id(id), conn(std::move(stream)) {}
@@ -344,6 +394,8 @@ class LockstepHost {
   void handle_hello(PeerSlot& slot, const mf3::core::HelloReq& req, TimeMs now_ms, bool& dropped);
   void handle_join_ready(PeerSlot& slot, const mf3::core::JoinReady& msg, TimeMs now_ms,
                          bool& dropped);
+  void handle_mod_sync_status(PeerSlot& slot, const mf3::core::ModSyncStatusMsg& msg, TimeMs now_ms,
+                              bool& dropped);
   void handle_cmd_submit(PeerSlot& slot, const mf3::core::CmdSubmit& msg);
   void handle_sim_control_req(PeerSlot& slot, const mf3::core::SimControlReq& msg);
   void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, TimeMs now_ms,
@@ -412,6 +464,8 @@ class LockstepHost {
   mf3::core::ISaveProvider* save_provider_ = nullptr;
   const mf3::core::ISha256* sha256_ = nullptr;
 
+  std::optional<mf3::core::ModManifestMsg> mod_manifest_;
+  bool lobby_started_ = false;
   bool session_started_ = false;
   bool desync_detected_ = false;
   bool halted_ = false;
@@ -455,6 +509,8 @@ struct ClientConfig {
   TimeMs resync_stall_timeout_ms = 30000;
   TimeMs resync_load_timeout_ms = 300000;
   TimeMs resync_total_timeout_ms = 600000;  // same default as HostConfig (docs/PROTOCOL.md §5)
+  // In the lobby the client drops the host after this long without any frame from it.
+  TimeMs lobby_idle_timeout_ms = 60000;
   // While Desynced the client waits for RESYNC_START while the host captures the
   // save. The idle limit there is max(idle_timeout_ms, resync_capture_timeout_ms + 5000).
   // Keep >= the host's resync_capture_timeout_ms.
@@ -464,6 +520,7 @@ struct ClientConfig {
 enum class ClientState : std::uint8_t {
   Idle,
   HandshakeSent,
+  Lobby,  // accepted with kCapModhubSync: manifest, mod synchronization, LOBBY_START
   LoadingSave,
   WaitingStart,
   Running,
@@ -483,6 +540,16 @@ struct ClientHandshakeAccepted {
   mf3::core::Hash256 expected_save_sha256{};
 
   friend bool operator==(const ClientHandshakeAccepted&, const ClientHandshakeAccepted&) = default;
+};
+
+// MOD_MANIFEST arrived (once per connection). The state is Lobby; report with send_mod_status().
+struct ClientModManifest {
+  mf3::core::ModSyncManifest manifest;
+};
+
+// LOBBY_START arrived: the state is LoadingSave; load the save and call notify_save_loaded().
+struct ClientLobbyStarted {
+  friend bool operator==(const ClientLobbyStarted&, const ClientLobbyStarted&) = default;
 };
 
 struct ClientHandshakeRejected {
@@ -566,10 +633,11 @@ struct ClientResyncFailed {
   friend bool operator==(const ClientResyncFailed&, const ClientResyncFailed&) = default;
 };
 
-using ClientEvent = std::variant<ClientHandshakeAccepted, ClientHandshakeRejected,
-                                 ClientSessionStarted, ClientCommandAcked, ClientPeerJoined,
-                                 ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected,
-                                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed>;
+using ClientEvent =
+    std::variant<ClientHandshakeAccepted, ClientModManifest, ClientLobbyStarted,
+                 ClientHandshakeRejected, ClientSessionStarted, ClientCommandAcked,
+                 ClientPeerJoined, ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected,
+                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed>;
 
 class LockstepClient {
  public:
@@ -592,10 +660,21 @@ class LockstepClient {
     sha256_ = nullptr;
   }
 
-  // Sends HELLO_REQ over the connected stream.
+  // Sends HELLO_REQ over the connected stream. With client_caps containing kCapModhubSync the
+  // client waits in ClientState::Lobby after HELLO_ACCEPT (see LockstepHost, lobby phase); a host
+  // without a manifest rejects it with FailClosed. Without the bit nothing changes.
   [[nodiscard]] mf3::core::Result<void> start(TimeMs now_ms);
 
   void poll(TimeMs now_ms);
+
+  // Lobby phase: reports the mod synchronization status to the host (any number of times, at most
+  // HostConfig::lobby_max_status_per_second per second). Fails with OutOfOrder outside the lobby
+  // or before the manifest arrived.
+  [[nodiscard]] mf3::core::Result<void> send_mod_status(const mf3::core::ModSyncStatus& status);
+  // The manifest received in the lobby, or nullptr.
+  [[nodiscard]] const mf3::core::ModSyncManifest* mod_manifest() const noexcept {
+    return manifest_ ? &*manifest_ : nullptr;
+  }
 
   // Confirms local verification/loading of the shared save. When `ok` is false,
   // sends JoinReady(ok=false), flushes & closes the transport, transitions to
@@ -661,6 +740,8 @@ class LockstepClient {
   void handle_hello_reject(const mf3::core::FrameHeader& header, const mf3::core::HelloReject& msg,
                            TimeMs now_ms);
   void handle_session_start(const mf3::core::SessionStart& msg, TimeMs now_ms);
+  void handle_mod_manifest(mf3::core::ModManifestMsg msg, TimeMs now_ms);
+  void handle_lobby_start(TimeMs now_ms);
   void handle_tick_bundle(mf3::core::TickBundle bundle, TimeMs now_ms);
   void handle_resync_start(const mf3::core::ResyncStart& msg, TimeMs now_ms);
   void handle_resync_chunk(const mf3::core::ResyncChunk& msg, TimeMs now_ms);
@@ -691,6 +772,7 @@ class LockstepClient {
   bool paused_ = false;
   std::uint8_t sim_speed_ = 1;
   mf3::core::Hash256 expected_save_sha256_{};
+  std::optional<mf3::core::ModSyncManifest> manifest_;
 
   std::uint64_t next_client_seq_ = 1;
   TimeMs phase_entered_ms_ = 0;
