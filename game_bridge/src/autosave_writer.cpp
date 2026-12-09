@@ -40,10 +40,8 @@ SaveChannelAutosaveWriter::SaveChannelAutosaveWriter(IGameSaveDriver& driver, De
 bool SaveChannelAutosaveWriter::replay_idle() const { return !replay_idle_ || replay_idle_(); }
 
 mf3::core::Result<void> SaveChannelAutosaveWriter::begin(const mf3::sync::AutosaveJob& job) {
-  // The game's own autosave is replaced by ours, on every outcome of this call.
-  if (job.local_token != 0) {
-    store_.discard(job.local_token);
-  }
+  // job.local_token (the game's own held command) stays in the store: the controller releases it
+  // once the save is over (D-103).
   if (active_) {
     driver_.cancel_save(*active_);
     active_.reset();
@@ -124,8 +122,16 @@ void SaveChannelAutosaveWriter::cancel() noexcept {
   }
 }
 
-void SaveChannelAutosaveWriter::abandon(std::uint64_t local_token) noexcept {
-  // Skipped: the game's own request ends without a file (same as a rejected command).
+void SaveChannelAutosaveWriter::release_game_save(std::uint64_t local_token) noexcept {
+  // Experimental (D-103): the game's own GameSave command runs and writes its own autosave. The
+  // game asserted IsCurrentlySaving() right after it ([GRA] 2026-12-07).
+  if (local_token != 0) {
+    store_.release(local_token);
+  }
+}
+
+void SaveChannelAutosaveWriter::drop_game_save(std::uint64_t local_token) noexcept {
+  // The default (D-84): our save replaces the game's own; the command is forgotten, never run.
   if (local_token != 0) {
     store_.discard(local_token);
   }

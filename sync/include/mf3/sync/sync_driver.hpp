@@ -133,6 +133,10 @@ class SyncDriver {
   void send_outbound(TimeMs now);
   void send_one(Outbound& item, TimeMs now);
   void send_save(const OutboundSave& save, TimeMs now);
+  // Host: queues a SaveNow order; false when the port refused it.
+  [[nodiscard]] bool submit_save_order(const mf3::core::SaveNowPayload& payload, TimeMs now,
+                                       std::uint64_t game_token);
+  void service_autosave(TimeMs now);
   [[nodiscard]] mf3::core::Result<void> handle_save_now(const mf3::core::BundleCmd& cmd,
                                                         const ExecContext& ctx);
   void run_steps(std::uint64_t steps);

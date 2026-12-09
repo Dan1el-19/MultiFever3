@@ -269,6 +269,14 @@ TEST_CASE("autosave is off by default; the interval is a plain number in range",
   }
 }
 
+TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
+  CHECK(parse_config("autosave_release_game_save=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=yes").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=1").any());  // only matters with autosave=1
+}
+
 TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autosave]") {
   CHECK(parse_config("autosave_tag=host_a").autosave_tag == "host_a");
   CHECK(parse_config("autosave_tag = pc-2 \n").autosave_tag == "pc-2");
@@ -304,4 +312,13 @@ TEST_CASE("determinism hook switches are off by default and independent", "[conf
       CHECK_FALSE(off.any());
     }
   }
+}
+
+TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") {
+  CHECK_FALSE(parse_config("").world_sums);
+  CHECK_FALSE(parse_config("lua_bridge=1").world_sums);
+  CHECK(parse_config("world_sums=1").world_sums);
+  CHECK(parse_config("world_sums=1").any());
+  CHECK_FALSE(parse_config("world_sums=yes").world_sums);
+  CHECK_FALSE(parse_config("world_sums=0").world_sums);
 }

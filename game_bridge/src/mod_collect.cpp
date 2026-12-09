@@ -81,13 +81,16 @@ bool is_cache_name(std::string_view name) noexcept {
 
 }  // namespace
 
-Installed discover_installed(const ModRoots& roots) {
+Installed discover_installed(const ModRoots& roots) { return discover_installed(roots, {}); }
+
+Installed discover_installed(const ModRoots& roots, const fs::path& modhub_dir) {
   Installed out;
   if (!roots.game_dir.empty()) {
     scan_root(roots.game_dir / "mods" / "release", PackageSource::BuiltIn, out);
     scan_root(roots.game_dir / "dlcs", PackageSource::Dlc, out);
   }
   scan_root(roots.user_dir / "mods", PackageSource::User, out);
+  scan_root(modhub_dir, PackageSource::ModHub, out);
   std::ranges::sort(out.packages, [](const InstalledPackage& a, const InstalledPackage& b) {
     return a.dir < b.dir;
   });

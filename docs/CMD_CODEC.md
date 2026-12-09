@@ -118,7 +118,7 @@ Komendy `plausible` i `script` są zakodowane na podstawie tealdef i rejestru Lu
 | 49 | VehicleSetModifiers | skrypt/edytor | tak | entity:entity, modifiers:struct(TransportVehicleModifiers) |
 | 50 | VehicleSetStoppedByUser | hipoteza UI | tak | vehicleEntity:entity, userStopped:bool |
 | 51 | VehicleTryToDepart | hipoteza UI | tak | vehicleEntity:entity |
-| 52 | WorldBuildProposal | W grze | tak | proposal:struct(SimpleProposal), context:opt<struct(BuildContext)>, ignoreErrors:bool, playerInitiated:bool — TF3 build 40444 `RoadType` (`TRACK=0, STREET=1`), `BaseEdge.laneConfigs`/`distance`/`position0/1`/`edgeDecorations`, `ProposalNodeConfig` (`BaseNodeLaneConnectionAndEntity`), `Context.new()` defaults, Main-Thread `guiUpdate` replay, disjoint negative renumbering (`D-101`, `D-103`, `D-104`) |
+| 52 | WorldBuildProposal | W grze | tak | proposal:struct(SimpleProposal), context:opt<struct(BuildContext)>, ignoreErrors:bool, playerInitiated:bool — TF3 build 40444 `RoadType` (`TRACK=0, STREET=1`), `BaseEdge.laneConfigs`/`distance`/`position0/1`/`edgeDecorations`, `ProposalNodeConfig` (`BaseNodeLaneConnectionAndEntity`), `Context.new()` defaults, Main-Thread `guiUpdate` replay, disjoint negative renumbering (`D-101`, `D-116`, `D-117`) |
 | 53 | WorldChangeWind | skrypt/edytor | tak | emissionGridEntity:entity, wind:struct(Vec2f) |
 | 54 | WorldReplaceTerrain | skrypt/edytor | nie | GameMap + BaseConfig.Terrain (edytor map) |
 | 55 | WorldSetBulldozable | skrypt/edytor | tak | entity:entity, bulldozable:bool |

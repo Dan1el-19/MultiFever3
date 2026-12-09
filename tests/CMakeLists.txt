@@ -9,6 +9,7 @@ add_executable(mf3_core_tests
   core/test_handshake.cpp
   core/test_interfaces.cpp
   core/test_lockstep.cpp
+  core/test_mod_sync_messages.cpp
   core/test_protocol.cpp
   core/test_resync_codec.cpp
   core/test_save_now.cpp
@@ -23,6 +24,7 @@ catch_discover_tests(mf3_core_tests)
 add_executable(mf3_net_tests
   net/test_framed_connection.cpp
   net/test_memory_transport.cpp
+  net/test_mod_sync_lobby.cpp
   net/test_peer_loop.cpp
   net/test_resync.cpp
   net/test_tcp_transport.cpp)
@@ -38,9 +40,13 @@ add_executable(mf3_bridge_tests
   bridge/test_determinism_resolver.cpp
   bridge/test_event_queue.cpp
   bridge/test_handshake_hashes.cpp
+  bridge/test_menu_ipc.cpp
+  bridge/test_menu_mod_sync.cpp
+  bridge/test_menu_routes.cpp
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
+  bridge/test_package_index.cpp
   bridge/test_probe_report.cpp
   bridge/test_reseed.cpp
   bridge/test_save_provider.cpp
@@ -56,13 +62,18 @@ add_executable(mf3_sync_tests
   sync/test_lua_replay.cpp
   sync/test_pacing.cpp
   sync/test_resync_driver.cpp
-  sync/test_sync_driver.cpp)
+  sync/test_sync_driver.cpp
+  sync/test_world_sums.cpp)
 target_include_directories(mf3_sync_tests PRIVATE support)
 target_link_libraries(mf3_sync_tests PRIVATE mf3::sync mf3::resolver mf3_warnings Catch2::Catch2WithMain)
 target_compile_definitions(mf3_sync_tests PRIVATE MF3_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/data")
 catch_discover_tests(mf3_sync_tests)
 
-add_executable(mf3_modset_tests modset/test_mod_manifest.cpp)
+add_executable(mf3_modset_tests
+  modset/test_mod_manifest.cpp
+  modset/test_mod_sync_build.cpp
+  modset/test_mod_sync_codec.cpp
+  modset/test_mod_sync_diff.cpp)
 target_link_libraries(mf3_modset_tests PRIVATE mf3::core mf3_warnings Catch2::Catch2WithMain)
 catch_discover_tests(mf3_modset_tests)
 

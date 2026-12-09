@@ -31,6 +31,7 @@
 #include "mf3/bridge/config.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/sync/lua_replay.hpp"
+#include "mf3/sync/world_sums.hpp"
 
 namespace mf3::bridge {
 
@@ -50,15 +51,22 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
   // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
   bool build_preview_refuse = false;
+  // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
+  // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
+  bool world_sums = false;
+  // The world must be quiet (no command executed, no replay acknowledged) this long before the
+  // Lua side is asked to read it.
+  std::uint64_t world_settle_ms = 1000;
 };
 
 // The bridge settings that mf3\config.txt carries (stage_match, stage_ttl_ms,
-// build_preview_refuse).
+// build_preview_refuse, world_sums).
 [[nodiscard]] inline LuaBridgeConfig lua_bridge_config_from(const BridgeConfig& config) noexcept {
   LuaBridgeConfig out;
   out.stage_match = config.stage_match;
   out.stage_ttl_ms = config.stage_ttl_ms;
   out.build_preview_refuse = config.build_preview_refuse;
+  out.world_sums = config.world_sums;
   return out;
 }
 
@@ -183,6 +191,20 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   }
 
   // Pushes / pops / force-resets mf3::sync::ReplayScope on the CURRENT thread (GUI replay).
+  // ---- World sums (D-112) -----------------------------------------------------
+
+  // The book that decides when the Lua side reads the world and keeps what it read; always
+  // present, but `state.want` answers OFF unless config `world_sums=1`.
+  [[nodiscard]] mf3::sync::WorldReportBook& world_book() noexcept { return world_book_; }
+  [[nodiscard]] bool world_sums_enabled() const noexcept { return cfg_.world_sums; }
+  // Null when world sums are off, so a sampler built on it adds no lanes.
+  [[nodiscard]] mf3::sync::IWorldReportSource* world_report_source() noexcept {
+    return cfg_.world_sums ? &world_book_ : nullptr;
+  }
+  // Command execution on the sync thread (local release or remote enqueue) counts as activity.
+  void note_world_activity() noexcept { world_book_.note_activity(now_ms()); }
+  [[nodiscard]] std::uint64_t clock_ms() const noexcept { return now_ms(); }
+
   [[nodiscard]] static bool begin_replay_scope_current_thread() noexcept;
   [[nodiscard]] static bool end_replay_scope_current_thread() noexcept;
   [[nodiscard]] static std::size_t reset_replay_scope_current_thread() noexcept;
@@ -238,6 +260,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   std::vector<mf3::sync::ReplayOutcome> outcomes_;
   std::uint64_t next_job_id_ = 1;
   std::string schema_fp_;
+  mf3::sync::WorldReportBook world_book_;
 
   std::uint64_t staged_count_ = 0;
   std::uint64_t preview_count_ = 0;

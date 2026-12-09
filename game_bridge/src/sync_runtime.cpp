@@ -97,7 +97,38 @@ const char* reject_name(mf3::core::RejectReason reason) noexcept {
   return "?";
 }
 
+std::string rate_per_s(std::uint64_t bytes, std::uint64_t ms) {
+  return number(ms == 0 ? 0 : bytes * 1000 / ms);
+}
+
 }  // namespace
+
+std::string format_host_resync_summary(const mf3::net::HostResyncCompleted& done,
+                                       std::uint64_t uncompressed_bytes) {
+  const auto& t = done.timings;
+  return "sync: host resync SUMMARY tid=" + number(done.transfer_id) +
+         " total_ms=" + number(t.total_ms) + " capture_ms=" + number(t.capture_ms) +
+         " transfer_ms=" + number(t.transfer_ms) + " await_ready_ms=" + number(t.await_ready_ms) +
+         " host_load_ms=" + number(t.host_load_ms) + " read_ms=" + number(t.read_ms) +
+         " sha_ms=" + number(t.sha_ms) + " compress_ms=" + number(t.compress_ms) +
+         " polls=" + number(t.transfer_polls) + " chunks=" + number(t.chunks_sent) +
+         " bytes=" + number(uncompressed_bytes) + " compressed=" + number(done.compressed_bytes) +
+         " send_Bps=" + rate_per_s(done.compressed_bytes, t.transfer_ms) +
+         " polls_per_s=" + rate_per_s(t.transfer_polls, t.transfer_ms) +
+         " ready=" + number(done.ready_clients);
+}
+
+std::string format_client_resync_summary(const mf3::net::ClientResyncCompleted& done,
+                                         std::uint64_t uncompressed_bytes) {
+  const auto& t = done.timings;
+  return "sync: client resync SUMMARY tid=" + number(done.transfer_id) +
+         " total_ms=" + number(t.total_ms) + " receive_ms=" + number(t.receive_ms) +
+         " load_ms=" + number(t.load_ms) + " wait_start_ms=" + number(t.wait_start_ms) +
+         " decompress_ms=" + number(t.decompress_ms) + " sha_ms=" + number(t.sha_ms) +
+         " write_ms=" + number(t.write_ms) + " chunks=" + number(t.chunks_received) +
+         " bytes=" + number(uncompressed_bytes) + " compressed=" + number(done.compressed_bytes) +
+         " recv_Bps=" + rate_per_s(done.compressed_bytes, t.receive_ms);
+}
 
 SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& original, ReadFn read,
                          WriteFn write, CurrentThreadFn current_thread)
@@ -113,11 +144,19 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       executor_(store_),
       hybrid_executor_(executor_, opt_.lua_bridge),
       clock_(env, opt_.lua_bridge),
+      sampler_(clock_,
+               opt_.lua_bridge != nullptr ? opt_.lua_bridge->world_report_source() : nullptr,
+               [this](std::string_view line) { env_.log(line); }),
       world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
                                           .max_silent_step_ms = 250,
                                           .save_grace_ms = 30'000}),
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
+  if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
+    LuaBridge* const bridge = opt_.lua_bridge;
+    activity_executor_.emplace(hybrid_executor_, bridge->world_book(),
+                               [bridge]() { return bridge->clock_ms(); });
+  }
   install_control_handlers();
 }
 
@@ -143,6 +182,9 @@ void SyncRuntime::set_state(RuntimeState next) noexcept {
 }
 
 mf3::sync::ICommandExecutor& SyncRuntime::active_executor() noexcept {
+  if (activity_executor_) {
+    return *activity_executor_;
+  }
   if (opt_.lua_bridge != nullptr) {
     return hybrid_executor_;
   }
@@ -341,7 +383,7 @@ void SyncRuntime::start_loopback() {
   host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
-      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+      gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
   begin_driver();
   set_state(RuntimeState::Running);
 }
@@ -353,7 +395,7 @@ void SyncRuntime::start_host() {
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
                                             resync_enabled),
-      gate_, active_executor(), clock_, clock_, &recorder_, make_sync_config(opt_));
+      gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
   attach_autosave();
   if (opt_.prepared_stream) {
     if (!host_->accept_connection(std::move(opt_.prepared_stream), 0)) {
@@ -407,7 +449,7 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   }
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
-      clock_, clock_, &recorder_, make_sync_config(opt_));
+      clock_, sampler_, &recorder_, make_sync_config(opt_));
   attach_autosave();
   set_state(RuntimeState::Connecting);
 }
@@ -444,7 +486,13 @@ void SyncRuntime::attach_autosave() {
   say("sync: synchronised autosave ON (the game's autosave is replaced by " +
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
-      number(opt_.autosave_config.min_gap_ms / 1000) + " s)");
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
+      (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
+      ", own timer " +
+      (opt_.autosave_config.own_timer_ms != 0
+           ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
+           : std::string("off")) +
+      ")");
 }
 
 void SyncRuntime::begin_driver() {
@@ -580,6 +628,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           const std::lock_guard lock(control_mutex_);
           ++resync_started_count_;
         }
+        resync_uncompressed_bytes_ = started->uncompressed_bytes;
         say("sync: host resync STARTED tid=" + number(started->transfer_id) + " start_tick=" +
             number(started->new_start_tick) + " bytes=" + number(started->uncompressed_bytes) +
             " peers=" + number(started->peer_count));
@@ -602,6 +651,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
             number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick) +
             " ready=" + number(done->ready_clients) +
             " dropped_cmds=" + number(done->dropped_commands));
+        say(format_host_resync_summary(*done, resync_uncompressed_bytes_));
       } else if (const auto* aborted = std::get_if<mf3::net::HostResyncAborted>(&ev)) {
         driver_->observe(ev);
         if (!aborted->will_retry) {
@@ -639,6 +689,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
           const std::lock_guard lock(control_mutex_);
           ++resync_started_count_;
         }
+        resync_uncompressed_bytes_ = started->uncompressed_bytes;
         say("sync: client resync STARTED tid=" + number(started->transfer_id) +
             " start_tick=" + number(started->new_start_tick));
         driver_->observe(ev);
@@ -658,6 +709,7 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
         }
         say("sync: client resync COMPLETED tid=" + number(done->transfer_id) + " nonce=" +
             number(done->new_world_session_nonce) + " start_tick=" + number(done->new_start_tick));
+        say(format_client_resync_summary(*done, resync_uncompressed_bytes_));
       } else if (const auto* failed = std::get_if<mf3::net::ClientResyncFailed>(&ev)) {
         driver_->observe(ev);
         in_resync_.store(false, std::memory_order_release);
@@ -799,18 +851,24 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       last && now >= *last ? number((now - *last) / 1000) + " s" : std::string("-");
   say("autosave status: game_requests=" + number(autosave_->requests()) +
       " saves_started=" + number(autosave_->saves_started()) + " last_request_ago=" + age +
+      " game_saves_released=" + number(autosave_->game_saves_released()) +
+      " game_saves_dropped=" + number(autosave_->game_saves_dropped()) + " game_saves_held=" +
+      number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
-  // The game's own command of a save is dropped (DeferredStore::discard, D-84). If the game's
-  // autosave state stays busy because of it, no request comes any more: say so, once per silence.
+  // By default the game's own command is dropped and the game stops ordering (D-104): silence is
+  // expected and the host's timer orders the saves. Only in the experimental release mode
+  // (D-103) is a silent game a finding: say so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
-  const bool silent = last && autosave_->saves_started() != 0 && now >= *last &&
+  const bool silent = opt_.autosave_config.release_game_command && last &&
+                      autosave_->saves_started() != 0 && now >= *last &&
                       now - *last > interval * 3 + kStatusEveryMs;
   if (silent && !autosave_silence_warned_) {
     autosave_silence_warned_ = true;
     say("autosave WARNING: the game has not requested an autosave for " + age + " (interval " +
         number(interval / 1000) +
-        " s) although this peer saved: the dropped GameSave command may have left the game's "
-        "autosave busy (docs/AUTOSAVE_DESIGN.md section 7)");
+        " s) although this peer saved and released the game's command: the game's own autosave "
+        "may be stuck for another reason; the host's own timer orders the saves "
+        "(docs/AUTOSAVE_DESIGN.md section 9)");
   } else if (!silent) {
     autosave_silence_warned_ = false;
   }
