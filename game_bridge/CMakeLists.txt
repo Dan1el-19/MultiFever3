@@ -9,7 +9,9 @@ add_library(mf3_resolver STATIC
   src/lua_ipc.cpp
   src/mod_collect.cpp
   src/mod_json.cpp
+  src/menu_mod_sync.cpp
   src/os_time.cpp
+  src/package_index.cpp
   src/probe_report.cpp
   src/reseed.cpp
   src/save_provider.cpp

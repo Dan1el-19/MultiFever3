@@ -38,9 +38,11 @@ add_executable(mf3_bridge_tests
   bridge/test_determinism_resolver.cpp
   bridge/test_event_queue.cpp
   bridge/test_handshake_hashes.cpp
+  bridge/test_menu_mod_sync.cpp
   bridge/test_mod_collect.cpp
   bridge/test_mod_json.cpp
   bridge/test_os_time.cpp
+  bridge/test_package_index.cpp
   bridge/test_probe_report.cpp
   bridge/test_reseed.cpp
   bridge/test_save_provider.cpp

@@ -94,21 +94,33 @@ function M.local_port(app, bridge, mod_ids_provider)
     return out
   end
   local cache = {}
+  local function listed(res, id)
+    for _, u in ipairs(res.unavailable or {}) do
+      if u == id then return true end
+    end
+    return false
+  end
   function lp.content_hash(id)
     local hit = cache[id]
     if hit then return hit end
     local res = bridge:hashes({ id })
     if not res then return nil end
-    if res.pending then return "pending" end
     local h = res.hashes and res.hashes[id]
-    if h then cache[id] = h end
-    return h
+    if h and h ~= "" then
+      cache[id] = h
+      return h
+    end
+    if listed(res, id) then return "unavailable" end
+    return "pending"
   end
-  function lp.mp_hash()
-    local res = bridge:hashes(mod_ids_provider and mod_ids_provider() or {})
+  -- Aggregate digest of the MF3 mods `ids` (the manifest's mp_self entries). Not cached: it is cheap
+  -- once the bridge has hashed the packages.
+  function lp.mp_hash(ids)
+    local res = bridge:hashes({}, ids or (mod_ids_provider and mod_ids_provider()) or {})
     if not res then return nil end
-    if res.pending then return "pending" end
-    return res.mp_self
+    if res.mp_self and res.mp_self ~= "" then return res.mp_self end
+    if res.unavailable and #res.unavailable > 0 then return "unavailable" end
+    return "pending"
   end
   return lp
 end
