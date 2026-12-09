@@ -138,6 +138,32 @@ function M.mod_summary(diff, dl)
   return s
 end
 
+-- Detected mods (D-110) ---------------------------------------------------------------------------
+
+local COMPAT_TONE = { compatible = "ok", untested = "warn", broken = "error" }
+
+-- rep: mf3_menu_compat report (nil tolerated). Returns { rows, text, tone, empty }; a row is
+-- { name, status, status_tone, detail }. Names are shortened like player names.
+function M.compat_view(theme, rep)
+  local v = { rows = {}, text = "Mods: no list", tone = "muted", empty = true }
+  if type(rep) ~= "table" or type(rep.rows) ~= "table" then return v end
+  v.text, v.tone = type(rep.text) == "string" and rep.text or v.text, type(rep.tone) == "string" and rep.tone or "muted"
+  for _, r in ipairs(rep.rows) do
+    if type(r) == "table" then
+      local status = COMPAT_TONE[r.status] and r.status or "untested"
+      local detail = ""
+      if type(r.issue) == "string" and r.issue ~= "" then detail = r.issue
+      elseif status ~= "compatible" and type(r.text) == "string" then detail = r.text end
+      v.rows[#v.rows + 1] = {
+        name = M.short_name(theme, r.name or r.mod_id), status = status, status_tone = COMPAT_TONE[status],
+        detail = detail, where = r.where,
+      }
+    end
+  end
+  v.empty = #v.rows == 0
+  return v
+end
+
 -- Session --------------------------------------------------------------------------------------------
 
 local PHASE = {

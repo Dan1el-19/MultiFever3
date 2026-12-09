@@ -38,6 +38,59 @@ local function kit_data(c, vm, kit, with_mods)
   end
 end
 
+-- Detected mods (D-110). `c` may lack the controller methods (older stubs): everything degrades to nothing.
+local function compat_report(c)
+  if type(c.compat_report) ~= "function" then return nil end
+  local ok, rep = pcall(c.compat_report, c)
+  return ok and rep or nil
+end
+
+-- Error line when another multiplayer mod is installed or in the save (unsupported combination).
+local function multiplayer_line(c, vm)
+  if type(c.multiplayer_names) ~= "function" then return end
+  local ok, names = pcall(c.multiplayer_names, c)
+  if ok and type(names) == "string" and names ~= "" then
+    local text = c.deps.compat and c.deps.compat.message("MULTIPLAYER_MODS", names) or ("Other multiplayer mods detected: " .. names)
+    vm.lines[#vm.lines + 1] = { text = text, tone = "error" }
+  end
+end
+
+local STATUS_LABEL = { compatible = "compatible", untested = "untested", broken = "broken" }
+
+local function compat_page(c, vm, kit)
+  vm.title = "Detected mods"
+  local rep = compat_report(c)
+  if not rep then
+    vm.lines[#vm.lines + 1] = { text = "The compatibility list is unavailable.", tone = "error" }
+    vm.buttons[#vm.buttons + 1] = btn("back", "Back")
+    return
+  end
+  multiplayer_line(c, vm)
+  if kit then vm.compat_view = kit.model.compat_view(kit.theme, rep) end
+  -- plain rendering (also the fallback without the kit)
+  for _, r in ipairs(rep.rows) do
+    local detail = r.issue ~= nil and r.issue ~= "" and (" - " .. r.issue) or ((r.status ~= "compatible" and r.text) and (" - " .. r.text) or "")
+    vm.mods[#vm.mods + 1] = {
+      id = r.mod_id, name = r.name, state = "COMPAT_" .. r.status, tone = r.status == "compatible" and "ok" or (r.status == "broken" and "error" or "warn"),
+      text = STATUS_LABEL[r.status] .. detail,
+    }
+  end
+  if #rep.rows == 0 then
+    vm.lines[#vm.lines + 1] = {
+      text = rep.has_manifest and "The save has no mods that need a status." or "Select a save (host) or join a game to see its mods.",
+      tone = "normal",
+    }
+  elseif not vm.compat_view then
+    vm.lines[#vm.lines + 1] = { text = rep.text, tone = rep.tone } -- the kit list carries its own summary
+  end
+  local h = rep.hidden
+  if h.builtin + h.mf3 + h.dlc > 0 then
+    vm.lines[#vm.lines + 1] = { text = ("Not listed: %d built-in, %d MultiFever3, %d DLC"):format(h.builtin, h.mf3, h.dlc), tone = "normal" }
+  end
+  vm.lines[#vm.lines + 1] = { text = "Statuses come from the compatibility list; untested does not mean broken.", tone = "normal" }
+  vm.buttons[#vm.buttons + 1] = btn("back", "Back")
+end
+
 local function lobby_page(c, vm, kit)
   local snap = c.snapshot or {}
   vm.title = snap.role == "host" and "Lobby (host)" or "Lobby"
@@ -72,6 +125,10 @@ local function lobby_page(c, vm, kit)
   elseif snap.role == "join" then
     vm.lines[#vm.lines + 1] = { text = "Waiting for the host's mod list...", tone = "normal" }
   end
+  multiplayer_line(c, vm)
+  local crep = compat_report(c)
+  if crep and crep.total > 0 then vm.lines[#vm.lines + 1] = { text = crep.text, tone = crep.tone } end
+  if c.deps.compat then vm.buttons[#vm.buttons + 1] = btn("go_mods", "Detected mods") end
   if snap.role == "join" then
     local missing = c.diff and #c.diff.downloadable or 0
     if missing > 0 and not c.allow_downloads then
@@ -98,6 +155,7 @@ function M.build(c, kit)
   }
   if c.page == "home" then
     vm.title = "Multiplayer"
+    multiplayer_line(c, vm)
     vm.buttons = { btn("go_host", "Host a game"), btn("go_join", "Join a game"), btn("go_options", "Options"), btn("close", "Back") }
   elseif c.page == "host" then
     vm.title = "Host a game"
@@ -121,7 +179,9 @@ function M.build(c, kit)
     elseif chk and chk.ok then
       vm.lines[#vm.lines + 1] = { text = #chk.manifest.mods .. " mods, " .. #chk.manifest.dlcs .. " DLCs", tone = "normal" }
     end
+    multiplayer_line(c, vm)
     vm.buttons = { btn("host", "Open lobby", c:can_host()), btn("back", "Back") }
+    if c.deps.compat and chk and chk.ok then table.insert(vm.buttons, 2, btn("go_mods", "Detected mods")) end
   elseif c.page == "join" then
     vm.title = "Join a game"
     vm.fields = {
@@ -129,6 +189,7 @@ function M.build(c, kit)
       { name = "address", label = "Host address", value = c.form.address },
       { name = "port", label = "Port", value = tostring(c.form.port) },
     }
+    multiplayer_line(c, vm)
     vm.buttons = { btn("join", "Connect"), btn("back", "Back") }
   elseif c.page == "options" then
     vm.title = "Options"
@@ -143,6 +204,8 @@ function M.build(c, kit)
     }
   elseif c.page == "lobby" then
     lobby_page(c, vm, kit)
+  elseif c.page == "mods" then
+    compat_page(c, vm, kit)
   elseif c.page == "loading" then
     vm.title = "Loading"
     kit_data(c, vm, kit, false)
