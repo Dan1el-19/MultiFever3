@@ -5,8 +5,12 @@
 -- local port `lp`:
 --   lp.exists(mod_id) -> bool             ModRep:exists (installed and known to the engine)
 --   lp.source(mod_id) -> string|nil       ModRep:getModSource ("mod.io", "StagingArea", ...)
---   lp.content_hash(mod_id) -> hex | "pending" | nil     from the bridge (worker thread), never computed here
---   lp.mp_hash() -> hex | "pending" | nil               hash of the local MF3 mods (manifest part mp_self)
+--   lp.content_hash(mod_id) -> hex | "pending" | "unavailable" | nil
+--                                         from the bridge (worker thread), never computed here; "unavailable":
+--                                         the bridge cannot hash it (installed twice, unreadable)
+--   lp.mp_hash(mod_ids) -> hex | "pending" | "unavailable" | nil
+--                                         aggregate digest of the local MF3 mods `mod_ids` (the ids of the
+--                                         manifest's mp_self entries, so that it covers the host's set)
 -- hub port (api.modhub, privileged, menu state only):
 --   hub.logged_in() -> bool
 --   hub.subscribe(modhub_mod_id, cb(ok, err))
@@ -24,7 +28,7 @@ M.MESSAGES = {
   MODHUB_UNAVAILABLE = "Unable to download %s from Mod Hub: the mod may have been removed or the network failed.",
   STAGING_OVERRIDE = "Mod %s exists outside Mod Hub (staging area or local folder) and overrides the Mod Hub version. Remove or move it temporarily.",
   HOST_OUTDATED_MOD = "Version mismatch for %s: the downloaded Mod Hub version differs from the host's. The host must update the mod.",
-  HASH_MISMATCH = "Mod %s differs from the host's copy. Update it from Mod Hub.",
+  HASH_MISMATCH = "Mod %s differs from the host's copy. Update it in Mod Hub, or update the game if it is a built-in mod.",
   RESTART_REQUIRED = "Downloaded mods are not visible yet. A one-time game restart is required.",
   MISSING_BUILTIN = "Built-in mod %s is missing.",
   LOCAL_UNSUPPORTED = "Mod %s is a local mod and cannot be synchronized in v1.",
@@ -43,6 +47,16 @@ local BLOCKING = {
   HOST_OUTDATED_MOD = "HOST_OUTDATED_MOD", MP_MOD_MISMATCH = "MP_MOD_MISMATCH",
   MISSING_BUILTIN = "MISSING_BUILTIN", LOCAL_UNSUPPORTED = "LOCAL_UNSUPPORTED",
 }
+
+-- One installed package against the host's hash. Returns state, detail.
+-- `want` is the host's hex (nil or "" when the host sent none), `have` what the local port returned.
+function M.compare_hash(want, have, downloaded)
+  if have == nil or have == "pending" then return "PENDING" end
+  if want == nil or want == "" then return "MATCH", "unverified" end
+  if have == "unavailable" then return "HASH_MISMATCH", "unavailable" end
+  if have == want then return "MATCH" end
+  return downloaded and "HOST_OUTDATED_MOD" or "HASH_MISMATCH"
+end
 
 -- opts.verified: set of mod ids that were installed by the downloader in this lobby; a hash mismatch
 -- on those means the host's copy is older than Mod Hub's (HOST_OUTDATED_MOD).
@@ -67,11 +81,19 @@ function M.diff(manifest, lp, opts)
     return res
   end
 
-  -- MF3's own mods first: a different build cannot play together.
+  -- MF3's own mods first: a different build cannot play together. The digest covers the mods the host
+  -- lists as mp_self, so the local side hashes exactly those ids.
   local want = manifest.mp_self and manifest.mp_self.content_hash
-  local have = lp.mp_hash and lp.mp_hash()
   if want and want ~= "" then
-    if have == "pending" or have == nil then
+    local mp_ids = {}
+    for _, m in ipairs(manifest.mods or {}) do
+      if m.kind == "mp_self" then mp_ids[#mp_ids + 1] = m.mod_id end
+    end
+    local have
+    if #mp_ids > 0 and lp.mp_hash then have = lp.mp_hash(mp_ids) end
+    if #mp_ids == 0 or have == "unavailable" then
+      add({ mod_id = "mf3", kind = "mp_self", state = "MP_MOD_MISMATCH", detail = #mp_ids == 0 and "no_mp_mods" or have })
+    elseif have == "pending" or have == nil then
       add({ mod_id = "mf3", kind = "mp_self", state = "PENDING" })
     elseif have ~= want then
       add({ mod_id = "mf3", kind = "mp_self", state = "MP_MOD_MISMATCH" })
@@ -91,7 +113,13 @@ function M.diff(manifest, lp, opts)
       -- covered by the aggregate check above; a missing file is reported there
       e.state = lp.exists(id) and "MATCH" or "MP_MOD_MISMATCH"
     elseif kind == "builtin" then
-      e.state = lp.exists(id) and "MATCH" or "MISSING_BUILTIN"
+      if not lp.exists(id) then
+        e.state = "MISSING_BUILTIN"
+      elseif m.content_hash == nil or m.content_hash == "" then
+        e.state, e.detail = "MATCH", "unverified" -- nothing to compare with: no need to hash
+      else
+        e.state, e.detail = M.compare_hash(m.content_hash, lp.content_hash(id), false)
+      end
     elseif kind == "modhub" then
       if not lp.exists(id) then
         e.state = "MISSING_MODHUB"
@@ -101,16 +129,7 @@ function M.diff(manifest, lp, opts)
         if src ~= nil and src ~= "mod.io" then
           e.state, e.detail = "STAGING_OVERRIDE", src
         else
-          local h = lp.content_hash(id)
-          if h == nil or h == "pending" then
-            e.state = "PENDING"
-          elseif m.content_hash == nil or m.content_hash == "" then
-            e.state, e.detail = "MATCH", "unverified"
-          elseif h == m.content_hash then
-            e.state = "MATCH"
-          else
-            e.state = verified[id] and "HOST_OUTDATED_MOD" or "HASH_MISMATCH"
-          end
+          e.state, e.detail = M.compare_hash(m.content_hash, lp.content_hash(id), verified[id])
         end
       end
     else
