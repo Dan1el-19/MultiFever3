@@ -540,6 +540,32 @@ return function(t)
     t.truthy(saw_summary and saw_class, "failure keeps the diagnostics")
   end)
 
+  test("build_wire: a construction keeps its frozenNodes and segmentsBefore through the tree and the rebuild", function()
+    local api = mock.new({ strict_tf3_proposals = true })
+    local data = {
+      proposal = {
+        toAdd = { { fileName = "station/rail/small.con", params = { seed = 1 }, transf = {
+          1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 60, 0, 1 }, playerEntity = 16693, name = "Small",
+          frozenNodes = { 2, 3 }, segmentsBefore = 4 } },
+        toRemove = {},
+        proposal = {
+          addedNodes = { { entity = -1, comp = { position = { x = 50, y = 60, z = 0 } } } },
+          addedSegments = {}, removedNodes = {}, removedSegments = {}, edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {}, frozenNodes = { 0, 1 },
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }
+    local sender = build_wire.new()
+    local bytes, info = sender:encode(data, {})
+    t.truthy(bytes, info)
+    local ok, err = codec.replay(api, bytes, { tick = 5, build_wire = build_wire.new() })
+    t.truthy(ok, err)
+    local ce = api.made[1].args[1].constructionsToAdd[1]
+    t.deep_eq(ce.frozenNodes, { 2, 3 })
+    eq(ce.segmentsBefore, 4)
+  end)
+
   test("capture: without the bridge switch the schema format is used", function()
     local got
     local cap = capture.new({

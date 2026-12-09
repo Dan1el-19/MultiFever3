@@ -67,7 +67,7 @@ local function proposal_values(host_n1, host_n2, host_edge)
         nodesToRemove = {}, edgesToRemove = { host_edge }, edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
         nodeConfigsToAdd = { { entity = host_n1, comp = {} } }, nodeConfigsToRemove = {},
         new2oldSegments = { { key = -2, values = { host_edge } } }, old2newSegments = { { key = host_edge, values = { -2 } } },
-        new2oldNodes = {}, old2newNodes = {}, frozenNodes = { host_n1 },
+        new2oldNodes = {}, old2newNodes = {}, frozenNodes = { 0, 1, 2 },
       },
     },
     context = nil, ignoreErrors = false, playerInitiated = true,
@@ -94,8 +94,9 @@ return function(t)
     v.proposal.constructionsToRemove = { 27200 }
     local seen = {}
     local n = refs.walk(v, function(kind, id) seen[#seen + 1] = kind .. ":" .. id; return id + 1 end)
-    -- edge node0, nodeConfig entity, frozen, edgesToRemove, new2old values, old2new key, constructionsToRemove
-    eq(n, 7, table.concat(seen, ","))
+    -- edge node0, nodeConfig entity, edgesToRemove, new2old values, old2new key, constructionsToRemove
+    eq(n, 6, table.concat(seen, ","))
+    eq(v.proposal.streetProposal.frozenNodes[3], 2, "frozenNodes are indices, not ids")
     eq(v.proposal.streetProposal.edgesToAdd[1].comp.node0, 27178)
     eq(v.proposal.streetProposal.edgesToAdd[1].comp.node1, -1, "negative ids are never touched")
     eq(v.proposal.constructionsToRemove[1], 27201)
@@ -137,7 +138,7 @@ return function(t)
     eq(st.edgesToAdd[1].comp.node0, 5001)
     eq(st.edgesToAdd[1].comp.node1, -1)
     eq(st.nodeConfigsToAdd[1].entity, 5000)
-    eq(st.frozenNodes[1], 5000)
+    eq(st.frozenNodes[1], 0, "frozen node indices are left alone")
     eq(st.edgesToRemove[1], 5003)
     eq(st.new2oldSegments[1].values[1], 5003)
     eq(st.old2newSegments[1].key, 5003)
@@ -176,6 +177,30 @@ return function(t)
     eq(v.proposal.streetProposal.edgeObjectsToRemove[1], 191, r.line)
   end)
 
+  test("refs: lane connections of node configs name segments that are translated too", function()
+    local v = proposal_values(27176, 27177, 27178)
+    v.proposal.streetProposal.nodeConfigsToAdd[1].comp = { laneConnections = {
+      { segment0 = -2, lane0 = 1, segment1 = 27178, lane1 = 2 },
+      { segment0 = 27178, lane0 = 1, segment1 = -2, lane1 = 2 },
+    } }
+    local descs = refs.collect(v, host)
+    local r = refs.apply(v, descs, join)
+    local lcs = v.proposal.streetProposal.nodeConfigsToAdd[1].comp.laneConnections
+    eq(lcs[1].segment0, -2)
+    eq(lcs[1].segment1, 5003, r.line)
+    eq(lcs[2].segment0, 5003)
+  end)
+
+  test("refs: undescribed ids name the slot they came from; long diagnostics are split into short lines", function()
+    local v = proposal_values(27176, 99999, 27178)
+    local _, st = refs.collect(v, host)
+    t.truthy(st.line:find("99999:node@edgeAdd#1", 1, true), st.line)
+    local lines = refs.chunks("P", string.rep("x", 400), 160)
+    eq(#lines, 3)
+    t.truthy(#lines[1] < 200)
+    t.truthy(lines[2]:find("P [2/3]: ", 1, true))
+  end)
+
   test("refs: validate rejects descriptors of the wrong shape", function()
     t.truthy(refs.validate({ { id = 5, k = "node", p = { x = 1, y = 2, z = 3 } } }))
     t.truthy(not refs.validate({ { id = -5, k = "node", p = { x = 1, y = 2 } } }))
@@ -189,7 +214,7 @@ return function(t)
     local s = refs.id_summary(proposal_values(27176, 27177, 27178))
     t.truthy(s:find("nodes[-1]", 1, true), s)
     t.truthy(s:find("ends[27177>-1]", 1, true), s)
-    t.truthy(s:find("frozen[27176]", 1, true), s)
+    t.truthy(s:find("stFrozen[0,1,2]", 1, true), s)
   end)
 
   test("refs: the tree mode carries the descriptors and the receiver gets them back", function()

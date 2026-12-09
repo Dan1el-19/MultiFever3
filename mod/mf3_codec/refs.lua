@@ -43,26 +43,27 @@ local KINDS = { node = true, edge = true, eo = true, con = true }
 -- translates), so both sides agree on what a reference is.
 function M.walk(norm, fn)
   local visited = 0
-  local function slot(container, key, kind)
+  local function slot(container, key, kind, path)
     local id = container[key]
     if type(id) == "number" and id > 0 then
       visited = visited + 1
-      local new = fn(kind, id)
+      local new = fn(kind, id, path .. "[" .. tostring(key) .. "]")
       if type(new) == "number" and new ~= id then container[key] = new end
     end
   end
-  local function list(t, kind)
+  local function list(t, kind, path)
     if type(t) ~= "table" then return end
-    for i = 1, #t do slot(t, i, kind) end
+    for i = 1, #t do slot(t, i, kind, path) end
   end
-  local function pairs_list(entries, key_kind, value_kind)
+  local function pairs_list(entries, key_kind, value_kind, path)
     if type(entries) ~= "table" then return end
-    for _, e in ipairs(entries) do
+    for i, e in ipairs(entries) do
       if type(e) == "table" then
-        if key_kind then slot(e, "key", key_kind) end
+        local at = path .. "#" .. i
+        if key_kind then slot(e, "key", key_kind, at) end
         if value_kind then
-          if type(e.values) == "table" then list(e.values, value_kind) end
-          if e.value ~= nil then slot(e, "value", value_kind) end
+          if type(e.values) == "table" then list(e.values, value_kind, at .. ".values") end
+          if e.value ~= nil then slot(e, "value", value_kind, at) end
         end
       end
     end
@@ -70,31 +71,41 @@ function M.walk(norm, fn)
 
   local p = type(norm) == "table" and norm.proposal or nil
   if type(p) ~= "table" then return 0 end
-  list(p.constructionsToRemove, "con")
-  pairs_list(p.old2new, "con", "con")
+  list(p.constructionsToRemove, "con", "consRm")
+  pairs_list(p.old2new, "con", "con", "old2new")
   local st = p.streetProposal
   if type(st) ~= "table" then return visited end
-  for _, n in ipairs(st.nodesToAdd or {}) do slot(n, "entity", "node") end
-  for _, e in ipairs(st.edgesToAdd or {}) do
-    slot(e, "entity", "edge")
+  for i, n in ipairs(st.nodesToAdd or {}) do slot(n, "entity", "node", "nodeAdd#" .. i) end
+  for i, e in ipairs(st.edgesToAdd or {}) do
+    slot(e, "entity", "edge", "edgeAdd#" .. i)
     local c = e.comp
     if type(c) == "table" then
-      slot(c, "node0", "node")
-      slot(c, "node1", "node")
-      for _, o in ipairs(c.objects or {}) do slot(o, "entity", "eo") end
+      slot(c, "node0", "node", "edgeAdd#" .. i)
+      slot(c, "node1", "node", "edgeAdd#" .. i)
+      for j, o in ipairs(c.objects or {}) do slot(o, "entity", "eo", "edgeAdd#" .. i .. ".obj" .. j) end
     end
   end
-  list(st.nodesToRemove, "node")
-  list(st.edgesToRemove, "edge")
-  list(st.edgeObjectsToRemove, "eo")
-  list(st.nodeConfigsToRemove, "node")
-  list(st.frozenNodes, "node")
-  for _, eo in ipairs(st.edgeObjectsToAdd or {}) do slot(eo, "edgeEntity", "edge") end
-  for _, nc in ipairs(st.nodeConfigsToAdd or {}) do slot(nc, "entity", "node") end
-  pairs_list(st.new2oldSegments, nil, "edge")
-  pairs_list(st.old2newSegments, "edge", nil)
-  pairs_list(st.new2oldNodes, nil, "node")
-  pairs_list(st.old2newNodes, "node", nil)
+  list(st.nodesToRemove, "node", "nodesRm")
+  list(st.edgesToRemove, "edge", "edgesRm")
+  list(st.edgeObjectsToRemove, "eo", "eoRm")
+  list(st.nodeConfigsToRemove, "node", "ncRm")
+  -- st.frozenNodes and the construction's frozenNodes are 0-based indices into the added nodes, not
+  -- entity ids (seen in the 2026-12-09 station build: 2, 3, 4, ...), so they are not references
+  for i, eo in ipairs(st.edgeObjectsToAdd or {}) do slot(eo, "edgeEntity", "edge", "eoAdd#" .. i) end
+  for i, nc in ipairs(st.nodeConfigsToAdd or {}) do
+    slot(nc, "entity", "node", "ncAdd#" .. i)
+    -- lane connections name the two segments they connect (existing ones stay in the host's numbering
+    -- otherwise: the second road of the 2026-12-09 run, `Nieprawidlowa konfiguracja pasma`)
+    local c = type(nc.comp) == "table" and nc.comp or nil
+    for j, lc in ipairs(c and c.laneConnections or {}) do
+      slot(lc, "segment0", "edge", "ncAdd#" .. i .. ".lc" .. j)
+      slot(lc, "segment1", "edge", "ncAdd#" .. i .. ".lc" .. j)
+    end
+  end
+  pairs_list(st.new2oldSegments, nil, "edge", "n2oS")
+  pairs_list(st.old2newSegments, "edge", nil, "o2nS")
+  pairs_list(st.new2oldNodes, nil, "node", "n2oN")
+  pairs_list(st.old2newNodes, "node", nil, "o2nN")
   return visited
 end
 
@@ -200,11 +211,12 @@ end
 --- Descriptors of every existing entity referenced by the normalized command values.
 --- Returns descs (array sorted by id), stats { refs, node, edge, eo, con, undescribed = {ids}, line }.
 function M.collect(norm, api)
-  local seen, order, kinds = {}, {}, {}
-  M.walk(norm, function(kind, id)
+  local seen, order, kinds, paths = {}, {}, {}, {}
+  M.walk(norm, function(kind, id, path)
     if not seen[id] then
       seen[id] = true
       kinds[id] = kind
+      paths[id] = path
       order[#order + 1] = id
     end
   end)
@@ -237,7 +249,8 @@ function M.collect(norm, api)
   local und = {}
   for i = 1, #stats.undescribed do
     if i > 12 then und[#und + 1] = "..." break end
-    und[#und + 1] = tostring(stats.undescribed[i]) .. ":" .. tostring(kinds[stats.undescribed[i]])
+    local uid = stats.undescribed[i]
+    und[#und + 1] = tostring(uid) .. ":" .. tostring(kinds[uid]) .. "@" .. tostring(paths[uid])
   end
   stats.line = string.format("refs describe: n=%d node=%d edge=%d eo=%d con=%d undescribed=%d [%s] undescribed_ids[%s]",
     #order, stats.node, stats.edge, stats.eo, stats.con, #stats.undescribed, table.concat(shown, "; "), table.concat(und, ","))
@@ -468,6 +481,19 @@ function M.apply(norm, descs, api, opts)
   return stats
 end
 
+--- Splits a long diagnostic text into lines of at most `width` characters, each prefixed with
+--- `prefix [k/n]: `. The bridge log cuts lines at about 256 characters and glues the next line to the cut.
+function M.chunks(prefix, text, width)
+  width = width or 160
+  text = tostring(text)
+  local out = {}
+  local n = math.max(1, math.ceil(#text / width))
+  for k = 1, n do
+    out[k] = prefix .. " [" .. k .. "/" .. n .. "]: " .. text:sub((k - 1) * width + 1, k * width)
+  end
+  return out
+end
+
 --- Compact listing of every id the normalized values use, grouped by place. For the diagnostic log
 --- of both instances (compare the host list at capture with the join list before the factory call).
 function M.id_summary(norm)
@@ -511,6 +537,9 @@ function M.id_summary(norm)
     cap(st.nodesToRemove, idv), cap(st.edgesToRemove, idv), cap(st.nodeConfigsToRemove, idv), cap(st.frozenNodes, idv),
     pairs_s(st.new2oldSegments), pairs_s(st.old2newSegments), pairs_s(st.new2oldNodes), pairs_s(st.old2newNodes),
     #(p.constructionsToAdd or {}), cap(p.constructionsToRemove, idv))
+    .. " stFrozen[" .. cap(st.frozenNodes, idv) .. "] conFrozen[" .. cap(p.constructionsToAdd, function(c)
+      return "sb=" .. tostring(c.segmentsBefore) .. "/fz=" .. table.concat(c.frozenNodes or {}, "+")
+    end) .. "]"
 end
 
 return M

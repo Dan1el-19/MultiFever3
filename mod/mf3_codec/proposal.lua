@@ -335,6 +335,23 @@ local function extract_construction(ce)
   if name == nil then name = "" else name = tostring(name) end
   local hq = safe_get(ce, "setAsHeadquarterHack")
   if hq == nil then hq = safe_get(ce, "hq") end
+  -- The nodes the construction is attached to (0-based indices into the proposal's added nodes, the
+  -- free end of its own entrance that the tool stretched to the street) and the number of segments
+  -- before it: without them the engine rejected a station attached to a track (`Budowa niemozliwa`,
+  -- 2026-12-09). Prior art carries both per construction (MPFever C.frozenNodesOf).
+  local frozen = {}
+  local raw_fz = safe_get(ce, "frozenNodes")
+  if raw_fz ~= nil then
+    local okn, nfz = pcall(list_len, raw_fz, ctx)
+    if okn and type(nfz) == "number" and nfz <= M.LIMITS.max_nodes then
+      for i = 1, nfz do
+        local okv, fv = pcall(list_at, raw_fz, i, ctx)
+        if okv and is_int(fv) then frozen[#frozen + 1] = fv end
+      end
+    end
+  end
+  local sb = safe_get(ce, "segmentsBefore")
+  if not is_int(sb) then sb = 0 end
   return {
     fileName = tostring(file),
     params = params,
@@ -342,6 +359,8 @@ local function extract_construction(ce)
     playerEntity = pe,
     name = name,
     setAsHeadquarterHack = hq == true,
+    frozenNodes = frozen,
+    segmentsBefore = sb,
   }
 end
 
@@ -1569,6 +1588,14 @@ function M.rebuild_args_staged(api, values, opts)
       ce.playerEntity = src.playerEntity
       ce.name = src.name ~= "" and src.name or basename_no_ext(src.fileName)
       pcall(function() ce.setAsHeadquarterHack = src.setAsHeadquarterHack == true end)
+      if type(src.frozenNodes) == "table" and (#src.frozenNodes > 0 or (src.segmentsBefore or 0) > 0) then
+        pcall(function()
+          local l = {}
+          for k, v in ipairs(src.frozenNodes) do l[k] = v end
+          ce.frozenNodes = l
+          ce.segmentsBefore = src.segmentsBefore or 0
+        end)
+      end
       cons[i] = ce
     end
     sp.constructionsToAdd = cons

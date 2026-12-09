@@ -632,12 +632,18 @@ function M.replay(api, bytes, ctx)
     -- entity references of the host are translated into this instance's ids (D-119); the ids of the
     -- host and of this instance are logged before and after, for the next in-game comparison
     local okb, before = pcall(refs.id_summary, d.values)
-    if okb then emit_prop_diag(ctx, "MF3BRIDGE refs ids host: " .. before) end
+    if okb then
+      for _, l in ipairs(refs.chunks("MF3BRIDGE refs ids host", before)) do emit_prop_diag(ctx, l) end
+    end
     if d.refs ~= nil then
       local okr, st = pcall(refs.apply, d.values, d.refs, api)
-      emit_prop_diag(ctx, "MF3BRIDGE " .. (okr and st.line or ("refs resolve failed: " .. tostring(st))))
+      for _, l in ipairs(refs.chunks("MF3BRIDGE refs resolve", okr and st.line or ("failed: " .. tostring(st)))) do
+        emit_prop_diag(ctx, l)
+      end
       local oka, after = pcall(refs.id_summary, d.values)
-      if oka then emit_prop_diag(ctx, "MF3BRIDGE refs ids join: " .. after) end
+      if oka then
+        for _, l in ipairs(refs.chunks("MF3BRIDGE refs ids join", after)) do emit_prop_diag(ctx, l) end
+      end
     else
       emit_prop_diag(ctx, "MF3BRIDGE refs resolve: no descriptors in the payload")
     end
