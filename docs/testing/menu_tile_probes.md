@@ -133,6 +133,9 @@ menu_tile ACTIVE (inject): lua_load=0x303d320 luaB_load=0x304cad0 generic_reader
 
 ### 3.4 Follow-up
 
+- Status: the stub exclusion is implemented (`kLoaderStubStart` in `game_bridge/include/mf3/bridge/menu_tile.hpp`, `PrefixReaderState::skipped_stub`, log action `skipped_stub`, counter `MenuTileStats::skipped_stub`) with unit cases in `tests/bridge/test_menu_tile.cpp` and `tests/bridge/test_menu_tile_hook.cpp`. Not yet run in the game. The re-run plan for M9 is `docs/testing/prompts/menu_tile_m9_retest.md`. `Get-KnownConfigKey` now lists `menu_tile` and `probe_menu`.
+- Root cause of the double install `[STAT]` + `[GRA]`: the stub (79 bytes, hit `#1`, `mode=<null>`) is the outer chunk; running it calls `require`, which loads the 29061-byte module (hit `#2`, `mode=t`) under the same chunk name. Both received the prefix.
+
 - Exclude the Loader stub from injection. Preferred: `menu_prefix_reader` passes a first block that starts with `local temp = require "` through unchanged (unit case in `tests/bridge/test_menu_tile.cpp`); the module chunk alone then carries the prefix, and M4 shows that every symbol it needs is available there. Alternative: make `mf3_menu.install` idempotent, which relies on both calls receiving the same module table (`[HYPOTHESIS]`, not checked).
 - After that change, repeat M9 and look for the second menu creation with a probe that is not limited to the first 60 s, so that the bytecode-cache path can be confirmed or ruled out.
 - Tooling: `Get-KnownConfigKey` in `tools/mf3_dev.ps1` does not list `menu_tile` or `probe_menu`, so `config` warns that they will be ignored although the bridge reads them.

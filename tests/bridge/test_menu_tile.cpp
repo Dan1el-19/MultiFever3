@@ -116,6 +116,43 @@ TEST_CASE("menu_prefix_reader skips binary bytecode chunks starting with 0x1B", 
   CHECK(st.skipped_bytecode);
 }
 
+TEST_CASE("menu_prefix_reader skips the Loader require stub of the same chunk name",
+          "[menu_tile]") {
+  // Observed in build 40444 (docs/testing/menu_tile_probes.md section 3): the 79-byte outer chunk
+  // that the game's loader builds for ::/gui/menu/main_menu.tl.
+  const std::string stub =
+      "local temp = require \"::/gui/menu/main_menu.tl\" function data() return temp end";
+  REQUIRE(stub.size() == 79);
+  constexpr std::string_view kPrefix = "do end; ";
+
+  SECTION("whole stub in one block") {
+    ChunkedReader src{.blocks = {stub}};
+    PrefixReaderState st{};
+    st.orig_reader = &ChunkedReader::read;
+    st.orig_data = &src;
+    st.prefix = kPrefix.data();
+    st.prefix_len = kPrefix.size();
+
+    CHECK(drain_reader(st) == stub);
+    CHECK(st.skipped_stub);
+    CHECK_FALSE(st.injected);
+    CHECK_FALSE(st.skipped_bytecode);
+  }
+
+  SECTION("a text chunk that merely starts with local is still injected") {
+    ChunkedReader src{.blocks = {"local temp = 1\nreturn temp\n"}};
+    PrefixReaderState st{};
+    st.orig_reader = &ChunkedReader::read;
+    st.orig_data = &src;
+    st.prefix = kPrefix.data();
+    st.prefix_len = kPrefix.size();
+
+    CHECK(drain_reader(st) == "do end; local temp = 1\nreturn temp\n");
+    CHECK_FALSE(st.skipped_stub);
+    CHECK(st.injected);
+  }
+}
+
 TEST_CASE("menu_prefix_reader passes empty and null-prefix chunks untouched", "[menu_tile]") {
   SECTION("empty chunk") {
     ChunkedReader src{};

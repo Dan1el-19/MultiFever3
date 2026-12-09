@@ -45,6 +45,13 @@ const char* menu_prefix_reader(void* lua_state, void* user_data, std::size_t* si
       *size = orig_sz;
       return orig_buf;
     }
+    if (orig_sz >= kLoaderStubStart.size() &&
+        std::memcmp(orig_buf, kLoaderStubStart.data(), kLoaderStubStart.size()) == 0) {
+      st->skipped_stub = true;
+      st->stage = 2;
+      *size = orig_sz;
+      return orig_buf;
+    }
     if (st->prefix == nullptr || st->prefix_len == 0) {
       st->stage = 2;
       *size = orig_sz;

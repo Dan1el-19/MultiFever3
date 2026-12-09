@@ -71,6 +71,7 @@ struct MenuTileState {
   std::atomic<std::uint64_t> main_menu_hits{0};
   std::atomic<std::uint64_t> injected{0};
   std::atomic<std::uint64_t> skipped_bytecode{0};
+  std::atomic<std::uint64_t> skipped_stub{0};
   std::atomic<std::uint64_t> skipped_mode{0};
   std::atomic<std::uint64_t> probe_chunks{0};
   std::atomic<std::uint64_t> probe_states{0};
@@ -208,6 +209,9 @@ int lua_load_detour(void* lua_state, LuaReaderFn reader, void* data, const char*
   } else if (st.skipped_bytecode) {
     g_menu.skipped_bytecode.fetch_add(1, std::memory_order_relaxed);
     action = "skipped_bytecode";
+  } else if (st.skipped_stub) {
+    g_menu.skipped_stub.fetch_add(1, std::memory_order_relaxed);
+    action = "skipped_stub";
   } else if (st.injected) {
     g_menu.injected.fetch_add(1, std::memory_order_relaxed);
     action = (active_mode == MenuTileHookMode::ProbeM4) ? "injected_m4" : "injected";
@@ -278,6 +282,7 @@ core::Result<LuaLoadTargets> activate_menu_tile_hook(std::span<std::byte> image,
     g_menu.main_menu_hits.store(0, std::memory_order_relaxed);
     g_menu.injected.store(0, std::memory_order_relaxed);
     g_menu.skipped_bytecode.store(0, std::memory_order_relaxed);
+    g_menu.skipped_stub.store(0, std::memory_order_relaxed);
     g_menu.skipped_mode.store(0, std::memory_order_relaxed);
     g_menu.probe_chunks.store(0, std::memory_order_relaxed);
     g_menu.probe_states.store(0, std::memory_order_relaxed);
@@ -331,6 +336,7 @@ MenuTileStats menu_tile_stats() noexcept {
       .main_menu_hits = g_menu.main_menu_hits.load(std::memory_order_relaxed),
       .injected = g_menu.injected.load(std::memory_order_relaxed),
       .skipped_bytecode = g_menu.skipped_bytecode.load(std::memory_order_relaxed),
+      .skipped_stub = g_menu.skipped_stub.load(std::memory_order_relaxed),
       .skipped_mode = g_menu.skipped_mode.load(std::memory_order_relaxed),
       .probe_chunks = g_menu.probe_chunks.load(std::memory_order_relaxed),
       .probe_states = g_menu.probe_states.load(std::memory_order_relaxed),

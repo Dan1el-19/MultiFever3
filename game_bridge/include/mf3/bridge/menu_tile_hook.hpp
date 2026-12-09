@@ -29,6 +29,7 @@ struct MenuTileStats {
   std::uint64_t main_menu_hits = 0;
   std::uint64_t injected = 0;
   std::uint64_t skipped_bytecode = 0;
+  std::uint64_t skipped_stub = 0;
   std::uint64_t skipped_mode = 0;
   std::uint64_t probe_chunks = 0;
   std::uint64_t probe_states = 0;
