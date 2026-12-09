@@ -188,6 +188,16 @@ TEST_CASE("menu_tile hook injects one-line prefix on main_menu.tl and skips byte
     CHECK(g_last_load.body == bc);
   }
 
+  // 3b. The Loader require stub shares the chunk name and must not be prefixed (M9).
+  {
+    const std::string stub =
+        "local temp = require \"::/gui/menu/main_menu.tl\" function data() return temp end";
+    BufReader r{.ptr = stub.data(), .len = stub.size()};
+    CHECK(call_lua_load(&fake_state, &BufReader::read, &r, "::/gui/menu/main_menu.tl", nullptr) ==
+          0);
+    CHECK(g_last_load.body == stub);
+  }
+
   // 4. Binary-only mode ("b") is skipped even if text bytes are supplied.
   {
     const std::string src = "local x = 2\n";
@@ -197,7 +207,8 @@ TEST_CASE("menu_tile hook injects one-line prefix on main_menu.tl and skips byte
   }
 
   const MenuTileStats st = menu_tile_stats();
-  CHECK(st.main_menu_hits == 3);
+  CHECK(st.main_menu_hits == 4);
+  CHECK(st.skipped_stub == 1);
   CHECK(st.injected == 1);
   CHECK(st.skipped_bytecode == 1);
   CHECK(st.skipped_mode == 1);

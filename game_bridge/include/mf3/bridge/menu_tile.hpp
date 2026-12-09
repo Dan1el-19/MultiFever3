@@ -14,6 +14,12 @@ inline constexpr std::string_view kMainMenuChunkSuffix = "gui/menu/main_menu.tl"
 // Lua 5.2 binary bytecode header byte (LUA_SIGNATURE[0] = "\x1bLua").
 inline constexpr std::uint8_t kLuaBytecodeSignature = 0x1BU;
 
+// Start of the one-line outer chunk that the game's loader builds for a module (`local temp =
+// require "<chunkname>" function data() return temp end`, 79 bytes for main_menu.tl in build
+// 40444). It is loaded under the module's own chunk name just before the module itself, so it
+// must not receive the prefix or the prefix would run twice per menu creation (probe M9).
+inline constexpr std::string_view kLoaderStubStart = "local temp = require \"";
+
 // Lua 5.2 `lua_Reader`: `const char* (*)(lua_State* L, void* ud, size_t* sz)`.
 using LuaReaderFn = const char* (*)(void* lua_state, void* user_data, std::size_t* size);
 
@@ -32,6 +38,8 @@ using LuaReaderFn = const char* (*)(void* lua_state, void* user_data, std::size_
 // On the first reader call, peeks the original reader's first block:
 // - empty (nullptr or size == 0): passes through unchanged;
 // - starts with 0x1B (cached bytecode): sets `skipped_bytecode` and passes through unchanged;
+// - starts with `kLoaderStubStart` (Loader require stub): sets `skipped_stub` and passes through
+//   unchanged;
 // - text source and non-empty `prefix`: emits `prefix` first, then the peeked first block on the
 //   second call, then forwards all remaining calls directly to `orig_reader`.
 struct PrefixReaderState {
@@ -47,6 +55,7 @@ struct PrefixReaderState {
   bool has_first_byte = false;
   bool injected = false;
   bool skipped_bytecode = false;
+  bool skipped_stub = false;
 };
 
 // Lua 5.2 `lua_Reader` wrapper driving `PrefixReaderState`.
