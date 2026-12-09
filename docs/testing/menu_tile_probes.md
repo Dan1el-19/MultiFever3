@@ -24,7 +24,7 @@ Both `menu_tile` and `probe_menu` default to `0` in `mf3\config.txt` (`D-109`). 
 
 ## 2. In-Game Probes (`M3`, `M4`, `M9`, `M10`)
 
-Status: **pending in-game execution** (sequenced after the concurrent PR 69 / PR 66 local game test session completes; only one game instance may run at a time on the test PC).
+Status: **executed 2026-12-09** (one game instance, CI build of commit `e932253`, run `48187006178`; results in section 3). The procedures below are the plan as written before the run.
 
 ### Probe M3 — Arming order, chunk name, thread, states (read-only)
 
@@ -61,7 +61,7 @@ Status: **pending in-game execution** (sequenced after the concurrent PR 69 / PR
   menu_tile=1
   ```
 - Procedure: launch to the main menu, load a **copy** of a save, exit back to the main menu without saving, optionally change UI language in Settings and revert, then exit and run `tools\mf3_dev.ps1 restore`.
-- Expected (`[HYPOTHESIS]` from `docs/re_notes/menu_lua_load_40444.md` §3.2):
+- Expected before the run (`[HYPOTHESIS]` from `docs/re_notes/menu_lua_load_40444.md` §3.2; **not what was observed**, see section 3.3: hits `#1` and `#2` both belong to the first menu creation, and the return from a world produced no further hit):
   - Hit `#1`: `first != 0x1b`, `action=injected`, `menu_tile install ...` logged once.
   - Hit `#2+` (after return to menu / UI reload): `first=0x1b`, `action=skipped_bytecode` (cached bytecode already embeds the prefix), and the embedded prefix runs again without double injection.
 
@@ -74,11 +74,65 @@ Status: **pending in-game execution** (sequenced after the concurrent PR 69 / PR
 
 ---
 
-## 3. Probe Results Table (to be filled after in-game session)
+## 3. Probe Results (2026-12-09, `[GRA]`)
 
-| Probe | Status | Observed Evidence (`[GRA]`) | Design Impact |
+Test setup: GOG build 40444 (`TransportFever3.exe` SHA-256 `fdd723f5…`), CI artifact of commit `e932253` (`mf3_bridge.dll` SHA-256 `1e98c44d…`), `mod/mf3_menu` installed in the user `mods` folder and not enabled in any save. Each run was installed, collected and restored with `tools/mf3_dev.ps1`. The game was closed by closing its window (`WM_CLOSE`); every run ended with `Normal shutdown`.
+
+| Probe | Status | Observed evidence | Design impact |
 | :--- | :--- | :--- | :--- |
-| M3 | pending | — | confirms arming order, exact chunk name, menu thread and state count |
-| M4 | pending | — | confirms/adapts prefix globals, `require` vs `ug_require`, `_react.recipeReplace` writability, and `os.getenv` IPC in menu state |
-| M9 | pending | — | confirms `0x1B` bytecode-cache hit on menu re-creation and prefix re-execution |
-| M10 | partial (`[STAT]`) | fail-closed on pre-hooked `lua_load` (`0xE9`/`0xFF 0x25`) and `mpfever_native.dll` verified in unit tests; clean-install warning check pending `[GRA]` | prevents silent double-injection on `lua_load` |
+| M3 | PASS | armed before the first Lua state; chunk name `::/gui/menu/main_menu.tl`; first byte `0x6c`; 12 states, all on the arming thread; **two** loads of that chunk name per menu creation | suffix match is correct; the match is not unique (section 3.1) |
+| M4 | PASS | all probed symbols visible; `require` of `mf3_menu_1::/mf3_menu.lua` succeeds with the mod not enabled in a save; `ping=OK:ipc_v1`; 0 global-assignment errors | no change to the symbols used by `menu_tile_prefix()`; `ug_require` fallback not needed |
+| M9 | **FAIL** (menu stable; one install per menu creation not met) | `mf3_menu.install` ran twice on the first menu creation and not at all after the return from a world; no `skipped_bytecode` line | the Loader stub must be excluded (or `install` made idempotent) before a UI adapter exists; bytecode-cache path still unverified |
+| M10 | PASS on a clean installation | no `WARNING`, `DISABLED` or `FAIL` line in any of the three `bridge.log` files; no `winhttp.dll` beside the executable | none; coexistence with a third-party proxy not tested in the game |
+
+### 3.1 M3
+
+```text
+menu_tile ACTIVE (probe_m3): lua_load=0x303d320 luaB_load=0x304cad0 generic_reader=0x304cf70 call=0x304cba2 callers=4 tid=18304
+probe_menu state #1: L=00000268A2821890 tid=18304 t_ms=15 mode=<null> first_chunk=function _(s) return s end
+probe_menu state #12: L=00000268A483F0C0 tid=18304 t_ms=8734 mode=<null> first_chunk=function getBuildVersion() return "40444" end
+menu_tile lua_load: hit=#1 L=00000268A483F0C0 tid=18304 t_ms=8750 rc=0 mode=<null> first=0x6c sz=79 has=1 action=probe_m3 chunk=::/gui/menu/main_menu.tl
+menu_tile lua_load: hit=#2 L=00000268A483F0C0 tid=18304 t_ms=8828 rc=0 mode=t first=0x6c sz=29061 has=1 action=probe_m3 chunk=::/gui/menu/main_menu.tl
+```
+
+- `[GRA]` The `os.getenv` IPC and the `lua_load` hook were active before the first state was created. Menu start-up creates 12 Lua states (all within the 60 s probe window); the main menu itself is loaded in the last one.
+- `[GRA]` Other `gui/menu/*.tl` modules load once each with `mode=t`. Only `main_menu.tl` is loaded twice under its own name.
+- `[STAT]` The 79-byte chunk is the Loader's require stub. The executable holds the literals `local temp = require "` (22 bytes) and `" function data() return temp end` (33 bytes); with the 24-byte path `::/gui/menu/main_menu.tl` that is exactly 79. The stub is the outer chunk; the 29061-byte chunk is the transpiled module that the stub requires.
+
+### 3.2 M4
+
+```text
+menu_tile ACTIVE (probe_m4): lua_load=0x303d320 luaB_load=0x304cad0 generic_reader=0x304cf70 call=0x304cba2 callers=4 tid=14356
+menu_tile lua_load: hit=#1 ... mode=<null> first=0x6c sz=79 has=1 action=injected_m4 chunk=::/gui/menu/main_menu.tl
+auto tid=14356: M4 env: pcall=function req=function ug_req=function print=function app=table api=table _react=table os=table pkg=table env_eq_g=true strict_mt=true
+auto tid=14356: M4 react: detail=table makeRecipeId=table recipeReplace=table origFn=table allowed=true writable=true modhub=table
+auto tid=14356: M4 os_ipc: io=nil getenv=function time=function clock=function ping=OK:ipc_v1 stack_n=1 modIdTr=nil
+auto tid=14356: M4 require: OK type=table has_install=true
+menu_tile lua_load: hit=#2 ... mode=t first=0x6c sz=29061 has=1 action=injected_m4 chunk=::/gui/menu/main_menu.tl
+auto tid=14356: M4 os_ipc: io=nil getenv=function time=function clock=function ping=OK:ipc_v1 stack_n=2 modIdTr=
+```
+
+- `[GRA]` The prefix ran in both chunks, with identical `env` and `react` lines. Inside the module (hit `#2`) the require stack is one level deeper (`stack_n=2`) and `_currentModIdTr` is an empty string instead of `nil`.
+- `[GRA]` `stdout.txt` carries the same lines under `MF3_M4` and no error. The menu opened and the "Load game" page worked.
+
+### 3.3 M9
+
+```text
+menu_tile ACTIVE (inject): lua_load=0x303d320 luaB_load=0x304cad0 generic_reader=0x304cf70 call=0x304cba2 callers=4 tid=19444
+2026-12-09T00:13:29.345Z menu_tile lua_load: hit=#1 ... mode=<null> first=0x6c sz=79 has=1 action=injected chunk=::/gui/menu/main_menu.tl
+2026-12-09T00:13:29.350Z auto tid=19444: menu_tile install ok=false stage=preconditions reason=no_ui_adapter
+2026-12-09T00:13:29.434Z menu_tile lua_load: hit=#2 ... mode=t first=0x6c sz=29061 has=1 action=injected chunk=::/gui/menu/main_menu.tl
+2026-12-09T00:13:29.434Z auto tid=19444: menu_tile install ok=false stage=preconditions reason=no_ui_adapter
+```
+
+- Procedure: main menu, load a copy of a test save, start, return to the main menu without saving (`Main menu is ready` logged again at 00:14:56Z), close the game.
+- `[GRA]` The whole run has exactly these two hits and two install lines. `stdout.txt` has no `MF3MENU` line, no global-assignment error and no `ERROR` line. The menu worked before and after the world.
+- `[GRA]` **Two injections and two `install` calls per menu creation.** Harmless now (`install` stops at `no_ui_adapter`), but with a UI adapter the page recipes would be replaced twice.
+- `[HYPOTHESIS]` The menu state survives while a world is loaded, which would explain why neither the stub nor the cached module ran again. The run cannot exclude a cached load under another chunk name that does not execute the prefix: `probe_menu` was off.
+- Not performed: the language change. The top-bar icon buttons of the main menu did not react to synthetic clicks (also seen in M3, without any injection), so the UI rebuild path is open.
+
+### 3.4 Follow-up
+
+- Exclude the Loader stub from injection. Preferred: `menu_prefix_reader` passes a first block that starts with `local temp = require "` through unchanged (unit case in `tests/bridge/test_menu_tile.cpp`); the module chunk alone then carries the prefix, and M4 shows that every symbol it needs is available there. Alternative: make `mf3_menu.install` idempotent, which relies on both calls receiving the same module table (`[HYPOTHESIS]`, not checked).
+- After that change, repeat M9 and look for the second menu creation with a probe that is not limited to the first 60 s, so that the bytecode-cache path can be confirmed or ruled out.
+- Tooling: `Get-KnownConfigKey` in `tools/mf3_dev.ps1` does not list `menu_tile` or `probe_menu`, so `config` warns that they will be ignored although the bridge reads them.
