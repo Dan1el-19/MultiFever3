@@ -597,6 +597,8 @@ local function format_prop_diag(tag, stage, info, err)
     .. ":" .. tostring(info and info.lc1_mode or "?")
     .. " rt=" .. tostring(info and info.seg1_rt or "?")
     .. " p=" .. tostring(info and info.ctx_player or "?")
+  if info and info.ids then base = base .. " ids=" .. info.ids end
+  if info and info.nc_skipped then base = base .. " nc_skipped=1" end
   if stage then base = base .. " st=" .. tostring(stage) end
   if err then base = base .. " err=" .. short_prop_err(err) end
   return base
@@ -634,13 +636,32 @@ function M.replay(api, bytes, ctx)
   local maker = holder and holder[c.maker]
   if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
   local ok, cmdobj = pcall(maker, unpack(args, 1, args.n))
-  if not ok then
-    if c.custom_proposal then
-      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, cmdobj))
+  if not ok and c.custom_proposal then
+    emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, cmdobj))
+    -- B3 `340c2d4`: road proposals with node configs (nc>0) raised a native `map_util.h:22` lookup
+    -- assertion on the join while the same node/edge counts with nc=0 (track) passed. Retry once
+    -- without nodeConfigsToAdd so the engine derives the lane connections itself (D-109).
+    if (prop_summary and prop_summary.nca or 0) > 0 then
+      local retry_opts = {}
+      for k, v in pairs(ctx) do retry_opts[k] = v end
+      retry_opts.skip_node_configs = true
+      local r_built, r_args, r_err, r_sum = pcall(proposal.rebuild_args_staged, api, d.values, retry_opts)
+      if r_built and r_args then
+        local r_ok, r_cmd = pcall(maker, unpack(r_args, 1, r_args.n))
+        emit_prop_diag(ctx, format_prop_diag(r_ok and "retry_no_nc_ok" or "retry_no_nc_fail",
+          "factory", r_sum, r_ok and nil or r_cmd))
+        if r_ok then ok, cmdobj = true, r_cmd end
+      else
+        emit_prop_diag(ctx, format_prop_diag("retry_no_nc_fail", "stage", r_sum, r_built and r_err or r_args))
+      end
+    end
+    if not ok then
       local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
       emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
         .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
     end
+  end
+  if not ok then
     return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(cmdobj)
   end
   local sent, serr = pcall(api.cmd.sendCommand, cmdobj)

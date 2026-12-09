@@ -1113,6 +1113,71 @@ return function(t)
     t.truthy(probe_diags[3]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[3])
   end)
 
+  test("replay: factory failure with node configs retries once without them and sends (D-109)", function()
+    local api = mock.new({ strict_tf3_userdata = true })
+    local orig_maker = api.cmd.makeWorldBuildProposalCmd
+    local seen_nc = {}
+    local calls = 0
+    api.cmd.makeWorldBuildProposalCmd = function(sp, ctx, ign, pi)
+      calls = calls + 1
+      local nc = sp.streetProposal.nodeConfigsToAdd
+      seen_nc[calls] = nc ~= nil and #nc or 0
+      if calls == 1 then error("Unknown exception") end
+      return orig_maker(sp, ctx, ign, pi)
+    end
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        streetProposal = {
+          nodesToAdd = {
+            { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+            { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } },
+          },
+          edgesToAdd = {
+            {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "standard/town_small_new.lua",
+                objects = {},
+              },
+            },
+          },
+          nodeConfigsToAdd = {
+            {
+              entity = -1,
+              comp = {
+                laneConnections = {
+                  { segment0 = -3, lane0 = 0, segment1 = -3, lane1 = 1, withRoad = true, withTram = false },
+                },
+                crosswalks = {},
+                trafficLightPreference = 2,
+                doubleSlipSwitch = false,
+                userModifiedLaneConnections = false,
+                userModifiedTrafficLightStates = false,
+              },
+            },
+          },
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }))
+    local diags = {}
+    local ok, name = codec.replay(api, bytes, {
+      tick = 3, diag = function(line) diags[#diags + 1] = line end,
+    })
+    eq(ok, true, tostring(name))
+    eq(#api.sent, 1)
+    eq(seen_nc[1], 1)
+    eq(seen_nc[2], 0)
+    t.truthy(diags[1]:find("MF3BRIDGE prop pre", 1, true))
+    t.truthy(diags[1]:find("ids=e=[-1] n=[-2,-3] nc=[-2] lcseg=[-1]", 1, true), diags[1])
+    t.truthy(diags[2]:find("MF3BRIDGE prop factory_fail", 1, true))
+    t.truthy(diags[3]:find("MF3BRIDGE prop retry_no_nc_ok", 1, true), diags[3])
+    t.truthy(diags[3]:find("nc_skipped=1", 1, true), diags[3])
+  end)
+
   test("mf3_build_capture: builder.proposalApply ignores ReplayScope without clearing host stage", function()
     local in_scope = false
     local staged = 0

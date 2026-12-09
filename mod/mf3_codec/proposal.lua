@@ -1353,6 +1353,33 @@ local function filter_construction_street(m)
   return filtered, true
 end
 
+-- Compact description of the renumbered street entity ids for failure diagnostics:
+-- e = added edges, n = added nodes, nc = node-config entities, lc = lane-connection segments.
+-- Lists are capped so a large proposal cannot flood the log.
+local function describe_street_ids(src_st, node_map, edge_map)
+  local function join(list)
+    local out = {}
+    for i = 1, math.min(#list, 12) do out[i] = tostring(list[i]) end
+    local txt = table.concat(out, ",")
+    if #list > 12 then txt = txt .. ",+" .. (#list - 12) end
+    return txt
+  end
+  local function mapped(m, id) return (m and m[id]) or id end
+  local e, n, nc, lc, seen = {}, {}, {}, {}, {}
+  for _, x in ipairs(src_st.edgesToAdd or {}) do e[#e + 1] = mapped(edge_map, x.entity) end
+  for _, x in ipairs(src_st.nodesToAdd or {}) do n[#n + 1] = mapped(node_map, x.entity) end
+  for _, x in ipairs(src_st.nodeConfigsToAdd or {}) do
+    nc[#nc + 1] = mapped(node_map, x.entity)
+    for _, c in ipairs((x.comp and x.comp.laneConnections) or {}) do
+      for _, sg in ipairs({ c.segment0, c.segment1 }) do
+        local id = mapped(edge_map, sg)
+        if not seen[id] then seen[id] = true; lc[#lc + 1] = id end
+      end
+    end
+  end
+  return "e=[" .. join(e) .. "] n=[" .. join(n) .. "] nc=[" .. join(nc) .. "] lcseg=[" .. join(lc) .. "]"
+end
+
 local function rebuild_node_configs(api, list, node_map, edge_map)
   local cfgs = {}
   local bnce_ctor = resolve_path(api.type, "BaseNodeLaneConnectionAndEntity")
@@ -1824,6 +1851,14 @@ function M.rebuild_args_staged(api, values, opts)
     if not ok_eo then return nil, "edgeObjects: " .. tostring(err_eo), summary end
 
     local ok_nc, err_nc = pcall(function()
+      summary.ids = describe_street_ids(src_st, node_map, edge_map)
+      if opts.skip_node_configs then
+        -- Retry mode (see codec.replay): lane connections are left to the engine.
+        summary.nc_skipped = true
+        pcall(function() ssp.nodeConfigsToAdd = {} end)
+        pcall(function() ssp.nodeConfigsToRemove = {} end)
+        return
+      end
       local built_nc = rebuild_node_configs(api, src_st.nodeConfigsToAdd, node_map, edge_map)
       local guarded_rm = apply_node_config_guard(
         api, src_st.nodeConfigsToAdd, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)

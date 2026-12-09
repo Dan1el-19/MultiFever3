@@ -10,6 +10,7 @@ Purpose: verify road, track, and small-station capture + join replay (`WorldBuil
    - `job=5` (Main Thread): `lane_config_util.cpp:157: Assertion '!laneConfigs.empty()' failed`;
    - inverted `RoadType` (`TRACK=0, STREET=1`), erased `nodeConfigsToAdd` userdata, missing `Context.new()` defaults, and `job=3` off-thread execution on `Sim Pool`.
 4. `36b154e` (`B3_pr66`, PR #66 comment 7473221996): Main-Thread replay ran with 4 lanes (`!laneConfigs.empty()` gone), but crashed join replay on `construction_util_street.cpp:1502: street_util::CreateShapes: Assertion 'pr.second' failed` because independent negative renumbering overlapped nodes (`-1..-5`) and edges (`-1..-4`) in `createShapesResult.boundingVolumes`. Also `staged=10, consumed=1` for 1 road because `proposalCreate` hover previews incremented `staged`. Fixed by `D-104`.
+5. `340c2d4` (`B3_pr66`, PR #66 comment 7535105828, CI run 47765605163): no `CreateShapes` assertion, `staged == consumed == applied` (4/4/4). Track and small station replayed on the join (`ok=1`). Both road builds failed on the join (`ok=0`, `Unknown exception`, `map_util.h:22: Get: Assertion 'it != map.end()' failed`); the failing proposals had `nc=4` node configs, the track `nc=0`. No `DESYNC` was detected although the worlds diverged (two roads missing, money differs by 48,081). Addressed by `D-109` (retry without node configs, `ids=` diagnostics); pending re-test.
 
 ## Setup
 
@@ -35,4 +36,5 @@ Purpose: verify road, track, and small-station capture + join replay (`WorldBuil
   - `MF3BRIDGE replay_gui job=... tick=... ok=1` (never dispatched on `Sim Pool` `update`).
   - Zero `replay failed` / `Unknown exception` errors; zero desyncs.
 - **If a factory failure still happens**: inspect `MF3BRIDGE prop stage_fail ...`, `MF3BRIDGE prop factory_fail ...`, and `MF3BRIDGE prop min_edge_probe ok=... lc=... err=...`.
+  `prop pre`/`factory_fail` lines carry `ids=e=[..] n=[..] nc=[..] lcseg=[..]` (D-109); a road with `nc>0` that fails once should be followed by `MF3BRIDGE prop retry_no_nc_ok` (road replayed without node configs) or `retry_no_nc_fail`. Report the `ids=` of the failing build. Also check that both instances show the same roads and money after each build: the current checksums did not flag the failed replays.
 - **`staged>0` but `encode_failed type=52` or `cmd.ping` version mismatch**: stale DLL (`kApiCmdCodecVersion != 4`) or `stage_match=thread` cross-thread drop (D-82).
