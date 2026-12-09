@@ -566,11 +566,10 @@ class GameSaveProvider::FileSaveWriter final : public ISaveWriter {
     if (!load_logged_) {
       load_logged_ = true;
       say("resync provider: client load done tid=" + std::to_string(transfer_id_) +
-          " prepare_ms=" + std::to_string(prepare_ms_) + " game_load_ms=" +
-          std::to_string(ms_between(load_started_at_, game_done_at_)) +
-          " verify_hash_ms=" + std::to_string(verify_job_->elapsed_ms) +
-          " since_begin_ms=" + std::to_string(ms_between(load_started_at_,
-                                                          std::chrono::steady_clock::now())));
+          " prepare_ms=" + std::to_string(prepare_ms_) +
+          " game_load_ms=" + std::to_string(ms_between(load_started_at_, game_done_at_)) +
+          " verify_hash_ms=" + std::to_string(verify_job_->elapsed_ms) + " since_begin_ms=" +
+          std::to_string(ms_between(load_started_at_, std::chrono::steady_clock::now())));
     }
     return std::optional<Hash256>{verify_job_->result->sha256};
   }
@@ -1249,9 +1248,9 @@ Result<std::unique_ptr<ISaveWriter>> GameSaveProvider::begin_receive(
     return fail(Errc::BadValue);
   }
 
-  auto writer = std::make_unique<FileSaveWriter>(transfer_id, stem, tmp_path, final_path,
-                                                 expected_meta, std::move(sha_stream), driver_,
-                                                 worker_, cfg_.max_save_bytes, cfg_.on_world_nonce, cfg_.log);
+  auto writer = std::make_unique<FileSaveWriter>(
+      transfer_id, stem, tmp_path, final_path, expected_meta, std::move(sha_stream), driver_,
+      worker_, cfg_.max_save_bytes, cfg_.on_world_nonce, cfg_.log);
   if (!writer->open_ok()) {
     return fail(Errc::BadValue);
   }

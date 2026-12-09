@@ -1587,10 +1587,10 @@ TEST_CASE("resync summaries list every stage as key=value", "[bridge][sync_runti
                        .chunks_sent = 31};
   const std::string host_line = format_host_resync_summary(host_done, 18'900'000);
   for (const char* part :
-       {"sync: host resync SUMMARY tid=7", "total_ms=26000", "capture_ms=3000",
-        "transfer_ms=2000", "await_ready_ms=12000", "host_load_ms=9000", "read_ms=40",
-        "sha_ms=60", "compress_ms=900", "polls=40", "chunks=31", "bytes=18900000",
-        "compressed=4000000", "send_Bps=2000000", "polls_per_s=20", "ready=1"}) {
+       {"sync: host resync SUMMARY tid=7", "total_ms=26000", "capture_ms=3000", "transfer_ms=2000",
+        "await_ready_ms=12000", "host_load_ms=9000", "read_ms=40", "sha_ms=60", "compress_ms=900",
+        "polls=40", "chunks=31", "bytes=18900000", "compressed=4000000", "send_Bps=2000000",
+        "polls_per_s=20", "ready=1"}) {
     INFO(part << " in: " << host_line);
     CHECK(host_line.find(part) != std::string::npos);
   }
@@ -1608,9 +1608,9 @@ TEST_CASE("resync summaries list every stage as key=value", "[bridge][sync_runti
                          .chunks_received = 31};
   const std::string client_line = format_client_resync_summary(client_done, 18'900'000);
   for (const char* part :
-       {"sync: client resync SUMMARY tid=7", "total_ms=23000", "receive_ms=2500",
-        "load_ms=11000", "wait_start_ms=9500", "decompress_ms=120", "sha_ms=60", "write_ms=80",
-        "chunks=31", "bytes=18900000", "compressed=4000000", "recv_Bps=1600000"}) {
+       {"sync: client resync SUMMARY tid=7", "total_ms=23000", "receive_ms=2500", "load_ms=11000",
+        "wait_start_ms=9500", "decompress_ms=120", "sha_ms=60", "write_ms=80", "chunks=31",
+        "bytes=18900000", "compressed=4000000", "recv_Bps=1600000"}) {
     INFO(part << " in: " << client_line);
     CHECK(client_line.find(part) != std::string::npos);
   }

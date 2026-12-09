@@ -318,8 +318,8 @@ TEST_CASE("GameSaveProvider FileSaveWriter stages atomically, verifies hash, and
     CHECK(wait_writer_load(**w) == meta.save_sha256);
     // The client load is timed in stages: prepare, game load, verification hash (logged once).
     INFO(sink.dump());
-    CHECK(sink.has_all({"resync provider: client load done", "tid=3", "prepare_ms=",
-                        "game_load_ms=", "verify_hash_ms=", "since_begin_ms="}));
+    CHECK(sink.has_all({"resync provider: client load done", "tid=3",
+                        "prepare_ms=", "game_load_ms=", "verify_hash_ms=", "since_begin_ms="}));
     (void)(*w)->poll_load();
     CHECK(std::count_if(sink.lines.begin(), sink.lines.end(), [](const std::string& l) {
             return l.find("client load done") != std::string::npos;
@@ -684,9 +684,8 @@ TEST_CASE("provider logs progress lines once per capture", "[bridge][save_provid
   CHECK(meta.uncompressed_bytes == 3000);
   INFO(sink.dump());
   CHECK(sink.has_all({"resync provider: save requested", "tid=1"}));
-  CHECK(
-      sink.has_all({"resync provider: save reported ok by Lua", "tid=1", "exists=1", "size=3000",
-                    "game_save_ms="}));
+  CHECK(sink.has_all({"resync provider: save reported ok by Lua", "tid=1", "exists=1", "size=3000",
+                      "game_save_ms="}));
   CHECK(sink.has_all({"resync provider: hash started", "tid=1", "exists=1", "size=3000"}));
   CHECK(sink.has_all({"resync provider: hash done", "tid=1", "size=3000", "ms="}));
   for (const char* what : {"save requested", "save reported ok", "hash started", "hash done"}) {

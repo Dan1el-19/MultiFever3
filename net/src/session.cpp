@@ -137,9 +137,7 @@ std::uint64_t to_ms(std::chrono::nanoseconds ns) noexcept {
       std::chrono::duration_cast<std::chrono::milliseconds>(ns).count());
 }
 
-std::uint64_t elapsed_ms(TimeMs from, TimeMs to) noexcept {
-  return to >= from ? to - from : 0;
-}
+std::uint64_t elapsed_ms(TimeMs from, TimeMs to) noexcept { return to >= from ? to - from : 0; }
 
 }  // namespace
 
@@ -1547,12 +1545,10 @@ void LockstepHost::finish_resync(TimeMs now_ms) {
   {
     const ActiveResyncState& st = *active_resync_;
     timings.capture_ms = elapsed_ms(st.started_ms, st.transfer_started_ms);
-    timings.transfer_ms = st.last_stream_end_ms != 0
-                              ? elapsed_ms(st.transfer_started_ms, st.last_stream_end_ms)
-                              : 0;
-    timings.await_ready_ms = st.last_stream_end_ms != 0
-                                 ? elapsed_ms(st.last_stream_end_ms, st.host_load_started_ms)
-                                 : 0;
+    timings.transfer_ms =
+        st.last_stream_end_ms != 0 ? elapsed_ms(st.transfer_started_ms, st.last_stream_end_ms) : 0;
+    timings.await_ready_ms =
+        st.last_stream_end_ms != 0 ? elapsed_ms(st.last_stream_end_ms, st.host_load_started_ms) : 0;
     timings.host_load_ms = elapsed_ms(st.host_load_started_ms, now_ms);
     timings.total_ms = elapsed_ms(st.first_started_ms, now_ms);
     timings.read_ms = to_ms(st.read_time);
