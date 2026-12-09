@@ -1,0 +1,59 @@
+-- mf3_menu_gate: start barrier. The game's ProgressPage shows a Start button once the load is done
+-- (isWaitForStartReadyGame and progress 1) whose click calls app.startReadyGame() (re_notes/menu_lua_load_40444.md
+-- §2.4). The gate wraps app.startReadyGame in the menu state so that a click before the host's
+-- SESSION_START does nothing; our own release() calls the original function.
+--
+-- [HYPOTHESIS] the app table accepts field assignment from Lua and the game's page looks the function up
+-- on every click: to be checked in M8. install() reports failure instead of throwing; the page then
+-- falls back to hiding the button with an overlay (mf3_menu_page).
+
+local M = {}
+M.__index = M
+
+function M.new(app, log)
+  return setmetatable({ app = app, log = log or function() end, is_open = false, installed = false, released = false }, M)
+end
+
+function M:install()
+  if self.installed then return true end
+  local orig = self.app.startReadyGame
+  if type(orig) ~= "function" then return nil, "no_startReadyGame" end
+  local gate = self
+  local ok = pcall(function()
+    self.app.startReadyGame = function(...)
+      if gate.is_open then return orig(...) end
+      gate.log("blocked early startReadyGame")
+    end
+  end)
+  if not ok then return nil, "app_readonly" end
+  -- some userdata silently ignore writes: confirm the wrapper is in place
+  if self.app.startReadyGame == orig then return nil, "app_readonly" end
+  self.orig, self.installed = orig, true
+  return true
+end
+
+function M:set_open(open) self.is_open = open and true or false end
+
+-- Starts the world. Returns true when the original function was called.
+function M:release()
+  if self.released then return false end
+  local fn = self.orig or self.app.startReadyGame
+  if type(fn) ~= "function" then return nil, "no_startReadyGame" end
+  self.is_open, self.released = true, true
+  local ok, err = pcall(fn)
+  if not ok then
+    self.released = false
+    return nil, tostring(err)
+  end
+  return true
+end
+
+function M:uninstall()
+  if self.installed then
+    pcall(function() self.app.startReadyGame = self.orig end)
+    self.installed = false
+  end
+  self.is_open, self.released = false, false
+end
+
+return M

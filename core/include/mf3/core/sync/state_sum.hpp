@@ -17,6 +17,17 @@ namespace mf3::core {
   return interval_ticks != 0 && tick % interval_ticks == 0;
 }
 
+// A lane value that means "this peer did not sample the lane for this tick" (the game was not
+// in a state that can be compared, docs/PROTOCOL.md section 3.3). A lane with this value on
+// either side is skipped by the desync detector; a lane that is missing on one side still counts
+// as a mismatch. Samplers must never produce it as a real digest (see `sum_value_from_digest`).
+inline constexpr std::uint64_t kSumUnsampled = ~std::uint64_t{0};
+
+// Maps a digest onto a real lane value: the reserved wildcard becomes the next value down.
+[[nodiscard]] constexpr std::uint64_t sum_value_from_digest(std::uint64_t digest) noexcept {
+  return digest == kSumUnsampled ? kSumUnsampled - 1U : digest;
+}
+
 struct DesyncFinding {
   ClientId client = 0;
   Tick tick = 0;
@@ -28,7 +39,8 @@ struct DesyncFinding {
 // Host-side desync detector. Compares the host's cheap state sums with each
 // client's for the same tick. Sums and clients may arrive in any order; a
 // comparison happens as soon as both sides for a tick are known. A sum that is
-// present on one side only counts as a mismatch. Entries older than `window`
+// present on one side only counts as a mismatch; a value of kSumUnsampled on either side skips
+// that lane. Entries older than `window`
 // ticks (behind the newest tick seen) are dropped.
 class DesyncDetector {
  public:

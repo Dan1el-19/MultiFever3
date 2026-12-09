@@ -7,6 +7,8 @@ add_library(mf3_core STATIC
   src/frame.cpp
   src/handshake.cpp
   src/mod_manifest.cpp
+  src/mod_sync.cpp
+  src/mod_sync_codec.cpp
   src/protocol.cpp
   src/resync_codec.cpp
   src/save_now.cpp

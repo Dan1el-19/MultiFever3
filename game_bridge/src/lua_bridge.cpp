@@ -1,5 +1,6 @@
 #include "mf3/bridge/lua_bridge.hpp"
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -76,12 +77,72 @@ std::string ack_reply_for(AckStatus status) {
   return "ERR:not_found";
 }
 
+std::optional<std::uint64_t> parse_hex16(std::string_view text) noexcept {
+  if (text.size() != 16U) {
+    return std::nullopt;
+  }
+  std::uint64_t value = 0;
+  const auto res = std::from_chars(text.data(), text.data() + text.size(), value, 16);
+  if (res.ec != std::errc{} || res.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+// <epoch>:<money>:<edges>:<nodes>:<accounts>:<edge_count>:<node_count>
+std::optional<mf3::sync::WorldReport> parse_world_report(std::string_view rest) noexcept {
+  std::array<std::string_view, 7> field{};
+  for (std::size_t i = 0; i < field.size(); ++i) {
+    const std::size_t sep = rest.find(':');
+    if (i + 1U < field.size()) {
+      if (sep == std::string_view::npos) {
+        return std::nullopt;
+      }
+      field[i] = rest.substr(0, sep);
+      rest.remove_prefix(sep + 1U);
+    } else {
+      if (sep != std::string_view::npos) {
+        return std::nullopt;
+      }
+      field[i] = rest;
+    }
+  }
+  const auto epoch = parse_uint<std::uint64_t>(field[0]);
+  const auto money = parse_hex16(field[1]);
+  const auto edges = parse_hex16(field[2]);
+  const auto nodes = parse_hex16(field[3]);
+  const auto accounts = parse_uint<std::uint32_t>(field[4]);
+  const auto edge_count = parse_uint<std::uint32_t>(field[5]);
+  const auto node_count = parse_uint<std::uint32_t>(field[6]);
+  if (!epoch || !money || !edges || !nodes || !accounts || !edge_count || !node_count) {
+    return std::nullopt;
+  }
+  return mf3::sync::WorldReport{.epoch = *epoch,
+                                .money = *money,
+                                .edges = *edges,
+                                .nodes = *nodes,
+                                .accounts = *accounts,
+                                .edge_count = *edge_count,
+                                .node_count = *node_count};
+}
+
 thread_local std::vector<std::unique_ptr<mf3::sync::ReplayScope>> t_replay_scopes;
 
 }  // namespace
 
 LuaBridge::LuaBridge(LuaBridgeConfig config, ClockFn clock)
-    : cfg_(config), clock_(std::move(clock)) {}
+    : cfg_(config),
+      clock_(std::move(clock)),
+      world_book_(
+          [this]() {
+            // Called by the book without its own lock held (world_sums.cpp), so taking mutex_
+            // here cannot invert the order with the calls the bridge makes into the book.
+            const std::lock_guard lock(mutex_);
+            return mf3::sync::WorldSettle{.paused = paused_.load(std::memory_order_acquire),
+                                          .queue_idle = pending_.empty() && in_flight_.empty(),
+                                          .now = now_ms()};
+          },
+          cfg_.world_settle_ms) {}
 
 std::uint64_t LuaBridge::now_ms() const noexcept {
   if (clock_) {
@@ -116,6 +177,7 @@ std::size_t LuaBridge::reap_timed_out_locked(std::uint64_t now) {
     if (now >= dispatched_at && (now - dispatched_at) >= cfg_.in_flight_timeout_ms) {
       const mf3::sync::ReplayJob job = std::move(it->second.job);
       it = in_flight_.erase(it);
+      world_book_.note_activity(now);
       ++replayed_timeout_;
       ++replayed_fail_;
       record_timed_out_id_locked(job.job_id);
@@ -345,6 +407,7 @@ core::Result<std::uint64_t> LuaBridge::enqueue_replay(mf3::sync::ReplayJob job) 
       .gui_only = gui_only,
   });
   ++enqueued_;
+  world_book_.note_activity(now_ms());
   return id;
 }
 
@@ -364,6 +427,7 @@ bool LuaBridge::enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint
   job.cmd_data = core::encode_game_set_speed_cmd(speedup);
   pending_.push_back(PendingJob{.job = std::move(job), .allow_gui_anytime = true});
   ++enqueued_;
+  world_book_.note_activity(now_ms());
   return true;
 }
 
@@ -417,6 +481,7 @@ AckStatus LuaBridge::ack_replay_status(std::uint64_t job_id, bool ok, std::strin
   }
   const mf3::sync::ReplayJob job = std::move(it->second.job);
   in_flight_.erase(it);
+  world_book_.note_activity(now_ms());
   if (ok) {
     ++replayed_ok_;
   } else {
@@ -458,6 +523,7 @@ void LuaBridge::clear_pending() {
   in_flight_.clear();
   timed_out_order_.clear();
   timed_out_ids_.clear();
+  world_book_.reset();
 }
 
 bool LuaBridge::begin_replay_scope_current_thread() noexcept {
@@ -639,6 +705,28 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
   // cmd.build_wire -> OK:<0|1> (config `build_wire`, tree mode of type 52, D-113)
   if (body == "cmd.build_wire") {
     return cfg_.build_wire ? "OK:1" : "OK:0";
+  }
+
+  // cmd.state_want -> OFF | NONE | WANT:<epoch>
+  if (body == "cmd.state_want") {
+    if (!cfg_.world_sums) {
+      return "OFF";
+    }
+    const auto epoch = world_book_.want();
+    return epoch ? "WANT:" + std::to_string(*epoch) : std::string("NONE");
+  }
+
+  // cmd.state_report:<epoch>:<money>:<edges>:<nodes>:<accounts>:<edge_count>:<node_count>
+  // (the three digests are 16 lowercase hex digits, 0 = lane could not be read)
+  if (body.starts_with("cmd.state_report:")) {
+    if (!cfg_.world_sums) {
+      return "OFF";
+    }
+    const auto report = parse_world_report(body.substr(17U));
+    if (!report) {
+      return "ERR:bad_report";
+    }
+    return world_book_.accept(*report) ? std::string("OK") : std::string("ERR:stale");
   }
 
   // cmd.status

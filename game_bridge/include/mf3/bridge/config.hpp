@@ -99,6 +99,14 @@ struct BridgeConfig {
   // `cmd.build_wire`; the receiving side decodes both formats without the switch. Needs
   // lua_bridge=1; it switches nothing on by itself.
   bool build_wire = false;
+  // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
+  // edges and nodes of the road and rail network while the game is paused and settled, and the
+  // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
+  // build or a balance that differs between the peers). Needs lua_bridge=1 and a session
+  // (sync=host|join). Switch it on for BOTH peers: a lane present on one peer only is a desync.
+  // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
+  // check is blind while the game runs (the game is not stepped per tick yet).
+  bool world_sums = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -116,6 +124,11 @@ struct BridgeConfig {
   // the same files and the game fails the save. ASCII letters, digits, '_' or '-', at most 16;
   // anything else is ignored (no tag). tools/mf3_dev.ps1 and mf3_auto set it per instance.
   std::string autosave_tag;
+  // autosave_release_game_save=1 (D-104): after a synchronised save, let the game's own held
+  // GameSave command run instead of dropping it. EXPERIMENTAL and known to crash the host: the
+  // game asserts `IsCurrentlySaving()` in its autosave completion ([GRA] 2026-12-07). Default off:
+  // the command is dropped and the host's own timer orders the saves.
+  bool autosave_release_game_save = false;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs
@@ -143,8 +156,8 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || probe_alloc || probe_gametime || det_script_pool ||
-           det_sim_step || det_free_id_sort || det_getlocaltime;
+           resync_provider || autosave || world_sums || probe_alloc || probe_gametime ||
+           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime;
   }
 };
 

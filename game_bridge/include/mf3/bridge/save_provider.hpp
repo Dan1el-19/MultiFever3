@@ -10,6 +10,7 @@
 // set_reseed_world_nonce, %APPDATA%\Transport Fever 3\save, and the os.getenv IPC hook.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -224,6 +225,8 @@ class GameSaveProvider final : public mf3::core::ISaveProvider {
     mf3::core::Errc failure = mf3::core::Errc::BadValue;
     bool failed = false;
     bool verify_logged = false;
+    // Start of the game operation in progress (save, then host load), for log timings.
+    std::chrono::steady_clock::time_point op_started;
   };
 
   [[nodiscard]] static const char* stage_name(CaptureStage stage) noexcept;

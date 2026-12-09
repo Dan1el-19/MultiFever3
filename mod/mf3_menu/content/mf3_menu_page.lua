@@ -1,0 +1,127 @@
+-- mf3_menu_page: react side of the tile. Replaces the game's `MainPage` recipe with a wrapper that draws
+-- the original page and floats the Multiplayer card over it (the lobby is drawn inside the same
+-- replacement, because an unknown page name disables mod management, re_notes/menu_lua_load_40444.md
+-- §2.6), and replaces `ProgressPage` so that the load shows the barrier state while the session runs.
+--
+-- Everything the game provides arrives through `env`, so the whole file is testable with mocks:
+--   env.detail       api.gui.react.detail (makeRecipeId)           [STAT] M1
+--   env.react        _react (recipeReplace, originalRecipeFn)      [STAT] M1; visibility from a required file [TO VERIFY] M4
+--   env.ui           tree builders over the game's primitives (see below)   [TO VERIFY] M5
+--   env.kit          optional UI kit (mf3_menu_ui_kit instance) with env.kit_data = { model, theme }; when
+--                    present the lobby and loading pages draw the session bar, the player list and the
+--                    mod bar through it, otherwise the plain text rendering below is used (D-106)
+--   env.use_step     optional: use_step(fn) registers a per-step callback (engine_react_util.useStepState)
+-- ui interface: floating({ {node=, anchor={x,y}}... }), card_button{title,subtitle,onClick},
+--   panel{title, children, message}, text{text,tone}, button{label,enabled,onClick},
+--   text_field{label,value,onChange}, list_item{text,selected,onClick}, banner{text}.
+-- Fail closed: any error inside a replacement returns the original page unchanged; a missing piece at
+-- install time installs nothing and reports why.
+
+local M = {}
+
+M.WANTED = { MainPage = true, ProgressPage = true }
+
+local function render_panel(ui, vm, act, kit)
+  local kids = {}
+  local function add(n) kids[#kids + 1] = n end
+  if kit and vm.session then add(kit:session_status_bar({ summary = vm.session })) end
+  for _, f in ipairs(vm.fields) do
+    add(ui.text_field({ label = f.label, value = f.value, onChange = function(v) act("set_field", { name = f.name, value = v }) end }))
+  end
+  for _, s in ipairs(vm.saves) do
+    add(ui.list_item({ text = s.name, selected = s.selected, onClick = function() act("select_save", s.index) end }))
+  end
+  if kit and vm.player_rows then
+    add(kit:player_list({ rows = vm.player_rows }))
+  else
+    for _, p in ipairs(vm.players) do
+      add(ui.text({ text = (p.self and "> " or "  ") .. p.name .. (p.ready and "  [ready]" or "") .. (p.loaded and "  [loaded]" or ""), tone = "normal" }))
+    end
+  end
+  if kit and vm.mod_summary then add(kit:mod_status_bar({ summary = vm.mod_summary })) end
+  if kit and vm.compat_view then
+    add(kit:compat_list({ view = vm.compat_view }))
+  else
+    for _, m in ipairs(vm.mods) do
+      local good = m.state == "MATCH" or m.state == "DLC_OK"
+      -- with the kit the bar summarizes the matching mods; only the others are listed
+      if not (kit and vm.mod_summary and good) then
+        add(ui.text({ text = m.name .. ": " .. m.text, tone = m.tone or (good and "normal" or "warn") }))
+      end
+    end
+  end
+  for _, l in ipairs(vm.lines) do add(ui.text({ text = l.text, tone = l.tone })) end
+  for _, b in ipairs(vm.buttons) do
+    add(ui.button({ label = b.label, enabled = b.enabled, onClick = function() act(b.id, b.arg) end }))
+  end
+  return ui.panel({ title = vm.title, children = kids, message = vm.message })
+end
+
+-- Builds the tree for one draw; returns a node or nil (caller falls back to the original).
+function M.render(name, env, ctl, orig_tree)
+  local ui = env.ui
+  local act = function(id, arg) ctl:act(id, arg) end
+  local kit = env.kit
+  local vm = env.view.build(ctl, kit and env.kit_data or nil)
+  if name == "MainPage" then
+    if vm.page == "none" then
+      local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
+      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = card, anchor = { 0.5, 0.95 } } })
+    end
+    return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
+  end
+  -- ProgressPage: draw the game's page; during a session add the barrier banner
+  if ctl.in_session or vm.page == "loading" then
+    local banner = ui.banner({ text = vm.lines[1] and vm.lines[1].text or "Multiplayer session" })
+    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = banner, anchor = { 0.5, 0.05 } } }
+    if kit and vm.session and vm.player_rows then
+      -- who has finished loading: the barrier waits for every row to read "loaded"
+      local status = kit:column_of({ kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) })
+      parts[#parts + 1] = { node = status, anchor = { 0.5, 0.12 } }
+    end
+    return ui.floating(parts)
+  end
+  return nil
+end
+
+local function make_replacement(name, id, env, ctl)
+  return function(...)
+    local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
+    if type(orig) ~= "function" then return nil end
+    local tree = orig(...)
+    local ok, out = pcall(function()
+      if env.use_step then env.use_step(function() ctl:step() end) else ctl:step() end
+      return M.render(name, env, ctl, tree)
+    end)
+    if ok and out ~= nil then return out end
+    if not ok and env.log then env.log("page " .. name .. " failed: " .. tostring(out)) end
+    return tree
+  end
+end
+
+-- Wraps detail.makeRecipeId so that the ids of the wanted recipes are caught when the game registers
+-- them (main_menu.tl requires our file before it requires the pages). Returns report.
+function M.install(env, ctl)
+  local report = { installed = {}, ok = false }
+  local detail, react, ui = env.detail, env.react, env.ui
+  if type(detail) ~= "table" or type(detail.makeRecipeId) ~= "function" then report.reason = "no_makeRecipeId"; return report end
+  if type(react) ~= "table" or type(react.recipeReplace) ~= "table" then report.reason = "no_recipeReplace"; return report end
+  if type(ui) ~= "table" then report.reason = "no_ui_adapter"; return report end
+  local orig = detail.makeRecipeId
+  local wrote = pcall(function()
+    detail.makeRecipeId = function(name, ...)
+      local id = orig(name, ...)
+      if M.WANTED[name] and id ~= nil and react.recipeReplace[id] == nil then
+        react.recipeReplace[id] = make_replacement(name, id, env, ctl)
+        report.installed[#report.installed + 1] = name
+      end
+      return id
+    end
+  end)
+  if not wrote then report.reason = "makeRecipeId_readonly"; return report end
+  report.ok = true
+  report.uninstall = function() pcall(function() detail.makeRecipeId = orig end) end
+  return report
+end
+
+return M

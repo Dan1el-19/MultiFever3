@@ -252,6 +252,36 @@ TEST_CASE("GameSaveProvider supports 0-byte saves and detects host post-load tam
   provider.release_snapshot(2);
 }
 
+namespace {
+
+struct LogSink {
+  std::vector<std::string> lines;
+  [[nodiscard]] std::function<void(std::string_view)> fn() {
+    return [this](std::string_view l) { lines.emplace_back(l); };
+  }
+  [[nodiscard]] std::string find(std::string_view part) const {
+    for (const auto& l : lines) {
+      if (l.find(part) != std::string::npos) return l;
+    }
+    return {};
+  }
+  [[nodiscard]] bool has_all(std::initializer_list<std::string_view> parts) const {
+    for (const auto& l : lines) {
+      bool all = true;
+      for (const auto p : parts) all = all && l.find(p) != std::string::npos;
+      if (all) return true;
+    }
+    return false;
+  }
+  [[nodiscard]] std::string dump() const {
+    std::string out;
+    for (const auto& l : lines) out += l + "\n";
+    return out;
+  }
+};
+
+}  // namespace
+
 TEST_CASE("GameSaveProvider FileSaveWriter stages atomically, verifies hash, and cleans on abort",
           "[bridge][save_provider]") {
   TempDir dir("writer");
@@ -262,6 +292,8 @@ TEST_CASE("GameSaveProvider FileSaveWriter stages atomically, verifies hash, and
   cfg.save_dir = dir.path;
   cfg.process_id = 99;
   cfg.on_world_nonce = [&](WorldNonce n) { nonces.push_back(n); };
+  LogSink sink;
+  cfg.log = sink.fn();
   GameSaveProvider provider(sha, drv, cfg);
 
   const std::vector<std::uint8_t> payload = {'M', 'F', '3', 'S', 'A', 'V', 0, 1, 2, 3};
@@ -284,6 +316,14 @@ TEST_CASE("GameSaveProvider FileSaveWriter stages atomically, verifies hash, and
     REQUIRE(nonces.size() == 1);
     CHECK(nonces[0] == 777);
     CHECK(wait_writer_load(**w) == meta.save_sha256);
+    // The client load is timed in stages: prepare, game load, verification hash (logged once).
+    INFO(sink.dump());
+    CHECK(sink.has_all({"resync provider: client load done", "tid=3",
+                        "prepare_ms=", "game_load_ms=", "verify_hash_ms=", "since_begin_ms="}));
+    (void)(*w)->poll_load();
+    CHECK(std::count_if(sink.lines.begin(), sink.lines.end(), [](const std::string& l) {
+            return l.find("client load done") != std::string::npos;
+          }) == 1);
   }
   // Destructor removed staged files.
   CHECK(std::filesystem::is_empty(dir.path));
@@ -583,32 +623,6 @@ TEST_CASE("SaveBridgeChannel and GameSaveProvider never overwrite an in-progress
 
 namespace {
 
-struct LogSink {
-  std::vector<std::string> lines;
-  [[nodiscard]] std::function<void(std::string_view)> fn() {
-    return [this](std::string_view l) { lines.emplace_back(l); };
-  }
-  [[nodiscard]] std::string find(std::string_view part) const {
-    for (const auto& l : lines) {
-      if (l.find(part) != std::string::npos) return l;
-    }
-    return {};
-  }
-  [[nodiscard]] bool has_all(std::initializer_list<std::string_view> parts) const {
-    for (const auto& l : lines) {
-      bool all = true;
-      for (const auto p : parts) all = all && l.find(p) != std::string::npos;
-      if (all) return true;
-    }
-    return false;
-  }
-  [[nodiscard]] std::string dump() const {
-    std::string out;
-    for (const auto& l : lines) out += l + "\n";
-    return out;
-  }
-};
-
 Result<std::optional<SaveMetadata>> poll_capture_until_done(GameSaveProvider& provider,
                                                             std::uint64_t tid) {
   for (int i = 0; i < 400; ++i) {
@@ -670,8 +684,8 @@ TEST_CASE("provider logs progress lines once per capture", "[bridge][save_provid
   CHECK(meta.uncompressed_bytes == 3000);
   INFO(sink.dump());
   CHECK(sink.has_all({"resync provider: save requested", "tid=1"}));
-  CHECK(
-      sink.has_all({"resync provider: save reported ok by Lua", "tid=1", "exists=1", "size=3000"}));
+  CHECK(sink.has_all({"resync provider: save reported ok by Lua", "tid=1", "exists=1", "size=3000",
+                      "game_save_ms="}));
   CHECK(sink.has_all({"resync provider: hash started", "tid=1", "exists=1", "size=3000"}));
   CHECK(sink.has_all({"resync provider: hash done", "tid=1", "size=3000", "ms="}));
   for (const char* what : {"save requested", "save reported ok", "hash started", "hash done"}) {

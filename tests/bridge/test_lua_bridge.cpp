@@ -686,3 +686,91 @@ TEST_CASE("LuaBridge stage_preview keeps staged count equal to applied builds",
   CHECK(bridge.stats().staged == 2);
   CHECK(bridge.stats().stage_consumed == 2);
 }
+
+namespace {
+
+std::string state_report_request(const std::string& epoch, const std::string& tail = ":5:7:9") {
+  return "cmd.state_report:" + epoch + ":00000000000000aa:00000000000000bb:00000000000000cc" + tail;
+}
+
+}  // namespace
+
+TEST_CASE("cmd.state_want and cmd.state_report are off unless world_sums is on",
+          "[bridge][lua_bridge][world_sums]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.state_want", 1) == "OFF");
+  CHECK(off.handle_ipc(state_report_request("1"), 1) == "OFF");
+  CHECK(off.world_report_source() == nullptr);
+  CHECK_FALSE(lua_bridge_config_from(BridgeConfig{}).world_sums);
+}
+
+TEST_CASE("the Lua side is asked to read the world only when paused, idle and quiet",
+          "[bridge][lua_bridge][world_sums]") {
+  std::uint64_t now = 10'000;
+  BridgeConfig cfg;
+  cfg.world_sums = true;
+  LuaBridge bridge(lua_bridge_config_from(cfg), [&now]() { return now; });
+  REQUIRE(bridge.world_report_source() != nullptr);
+
+  // Not paused: nothing to read.
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");
+  bridge.set_paused(true);
+  // Paused, but a job is queued (the game is about to change): nothing to read.
+  mf3::sync::ReplayJob job;
+  job.tick = 3;
+  job.cmd_data = *hex_decode(kEntitySetNameHex, 4096);
+  const auto id = bridge.enqueue_replay(job);
+  REQUIRE(id.has_value());
+  now += 5000;
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");
+  const auto polled = bridge.poll_replay("gui");
+  REQUIRE(polled.has_value());
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");  // in flight
+  CHECK(bridge.ack_replay(polled->job_id, true));
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");  // the ack just happened: not quiet
+  now += 999;
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");
+  now += 1;
+  const std::string want = bridge.handle_ipc("cmd.state_want", 1);
+  REQUIRE(want.starts_with("WANT:"));
+  const std::string epoch = want.substr(5);
+
+  // The same state is asked for once.
+  CHECK(bridge.handle_ipc("cmd.state_want", 1) == "NONE");
+
+  // A report is taken for the epoch it was asked for and nothing else.
+  CHECK(bridge.handle_ipc(state_report_request("0"), 1) == "ERR:stale");
+  CHECK(bridge.handle_ipc(state_report_request(epoch, ":5:7"), 1) == "ERR:bad_report");
+  CHECK(bridge.handle_ipc(state_report_request(epoch, ":5:7:9:1"), 1) == "ERR:bad_report");
+  CHECK(bridge.handle_ipc("cmd.state_report:" + epoch + ":zz:1:2:3:4:5", 1) == "ERR:bad_report");
+  CHECK_FALSE(bridge.world_report_source()->settled_report().has_value());
+  CHECK(bridge.handle_ipc(state_report_request(epoch), 1) == "OK");
+
+  const auto report = bridge.world_report_source()->settled_report();
+  REQUIRE(report.has_value());
+  CHECK(report->money == 0xaa);
+  CHECK(report->edges == 0xbb);
+  CHECK(report->nodes == 0xcc);
+  CHECK(report->accounts == 5);
+  CHECK(report->edge_count == 7);
+  CHECK(report->node_count == 9);
+
+  // A command that runs (or any new replay job) makes the report stale; a clear forgets it.
+  bridge.note_world_activity();
+  CHECK_FALSE(bridge.world_report_source()->settled_report().has_value());
+  now += 1000;
+  const std::string again = bridge.handle_ipc("cmd.state_want", 1);
+  REQUIRE(again.starts_with("WANT:"));
+  CHECK(bridge.handle_ipc(state_report_request(again.substr(5)), 1) == "OK");
+  REQUIRE(bridge.world_report_source()->settled_report().has_value());
+  bridge.clear_pending();
+  CHECK_FALSE(bridge.world_report_source()->settled_report().has_value());
+
+  // The pause ending makes it stale as well.
+  now += 1000;
+  const std::string third = bridge.handle_ipc("cmd.state_want", 1);
+  REQUIRE(third.starts_with("WANT:"));
+  CHECK(bridge.handle_ipc(state_report_request(third.substr(5)), 1) == "OK");
+  bridge.set_paused(false);
+  CHECK_FALSE(bridge.world_report_source()->settled_report().has_value());
+}

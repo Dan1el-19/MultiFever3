@@ -132,6 +132,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.build_preview_refuse = on;
     } else if (key == "build_wire") {
       config.build_wire = on;
+    } else if (key == "world_sums") {
+      config.world_sums = on;
     } else if (key == "resync_provider") {
       config.resync_provider = on;
     } else if (key == "autosave") {
@@ -143,6 +145,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
     } else if (key == "autosave_tag") {
       const std::string_view value = trim(line.substr(equals + 1));
       if (is_valid_autosave_tag(value)) config.autosave_tag = std::string(value);
+    } else if (key == "autosave_release_game_save") {
+      config.autosave_release_game_save = on;
     } else if (key == "resync_debug") {
       config.resync_debug = on;
     } else if (key == "probe_alloc") {
