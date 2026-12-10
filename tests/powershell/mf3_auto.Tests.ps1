@@ -333,6 +333,44 @@ Describe 'D_build_suite scenario' {
     }
 }
 
+Describe 'New-AutoExtraMod' {
+    BeforeEach {
+        $script:Repo = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:Repo 'mod/mf3_bridge/content'), (Join-Path $script:Repo 'mod/mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:Repo 'mod/mf3_bridge/mod.json') -Value '{}' -NoNewline
+        Set-Content -LiteralPath (Join-Path $script:Repo 'mod/mf3_codec/wire.lua') -Value 'wire' -NoNewline
+        Mock Get-AutoRoot { return $script:Repo }
+        $script:Spec = [pscustomobject]@{ Path = 'mod/mf3_bridge'; Include = @([pscustomobject]@{ From = 'mod/mf3_codec'; To = 'content/mf3_codec' }) }
+    }
+
+    It 'installs a mod that has its own mf3_include.json from the repository (the installer resolves the folders next to it)' {
+        Set-Content -LiteralPath (Join-Path $script:Repo 'mod/mf3_bridge/mf3_include.json') -Value '{"include":[{"from":"../mf3_codec","to":"content/mf3_codec"}]}' -NoNewline
+        $dir = New-AutoExtraMod -Spec $script:Spec -Root (Join-Path $TestDrive 'staging')
+        $dir | Should -Be (Join-Path $script:Repo 'mod/mf3_bridge')
+    }
+
+    It 'copies the mod and its includes into the staging folder when there is no manifest' {
+        $dir = New-AutoExtraMod -Spec $script:Spec -Root (Join-Path $TestDrive 'staging2')
+        Test-Path -LiteralPath (Join-Path $dir 'content/mf3_codec/wire.lua') | Should -BeTrue
+    }
+}
+
+Describe 'New-AutoErrorOutcome' {
+    It 'turns an exception into a FAIL outcome with the message, and writes error.txt' {
+        $runDir = Join-Path $TestDrive 'err_run'
+        $scenario = [pscustomobject]@{ id = 'D_build_suite'; title = 'Suite' }
+        try { throw 'boom in the scenario' } catch { $record = $_ }
+        $outcome = New-AutoErrorOutcome -Scenario $scenario -ErrorRecord $record -RunDir $runDir
+        $outcome.Id | Should -Be 'D_build_suite'
+        $outcome.Verdict | Should -Be 'FAIL'
+        @($outcome.Result)[0].Status | Should -Be 'FAIL'
+        @($outcome.Result)[0].Evidence | Should -BeLike '*boom in the scenario*'
+        (Get-Content -LiteralPath (Join-Path $runDir 'D_build_suite/error.txt') -Raw) | Should -BeLike '*boom in the scenario*'
+        $text = Format-AutoComment -Outcome @($outcome) -Save 'S' -Source 'already installed' -Head 'abc'
+        $text | Should -BeLike '*| runner | FAIL |*boom in the scenario*'
+    }
+}
+
 Describe 'Format-AutoComment' {
     It 'lists the scenarios and only the checks that did not pass, in English' {
         $outcome = @(

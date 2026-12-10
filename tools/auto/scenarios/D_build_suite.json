@@ -10,15 +10,7 @@
     "the repository tree on the same branch (the mods are installed from it)"
   ],
   "mods": [
-    {
-      "path": "mod/mf3_bridge",
-      "include": [
-        {
-          "from": "mod/mf3_codec",
-          "to": "content/mf3_codec"
-        }
-      ]
-    },
+    "mod/mf3_bridge",
     "mod/mf3_resync"
   ],
   "timeoutSec": 1800,

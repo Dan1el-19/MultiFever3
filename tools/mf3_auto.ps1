@@ -435,6 +435,10 @@ function New-AutoExtraMod {
     param($Spec, [string]$Root)
     $source = Join-Path (Get-AutoRoot) $Spec.Path
     if (@($Spec.Include).Count -eq 0) { return $source }
+    # A mod with its own manifest (mf3_include.json) gets its folders from the installer, which resolves
+    # them next to the mod in the repository tree. A copy in the staging folder would break that
+    # ("../mf3_codec" missing next to it), so such a mod is installed from the repository as it is.
+    if (Test-Path -LiteralPath (Join-Path $source 'mf3_include.json') -PathType Leaf) { return $source }
     $target = Join-Path $Root (Split-Path -Leaf $source)
     if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
@@ -1523,6 +1527,27 @@ function Get-AutoGitHead {
     return 'unknown'
 }
 
+# A scenario that ended with an exception (not with a verdict from its checks): one FAIL row with the
+# message and the position, written to error.txt in the run folder of the scenario.
+function New-AutoErrorOutcome {
+    param($Scenario, $ErrorRecord, [string]$RunDir)
+    $id = [string]$Scenario.id
+    $message = [string]$ErrorRecord.Exception.Message
+    $where = ''
+    if ($null -ne $ErrorRecord.InvocationInfo) { $where = ([string]$ErrorRecord.InvocationInfo.PositionMessage).Trim() }
+    $stack = [string]$ErrorRecord.ScriptStackTrace
+    $dir = Join-Path $RunDir $id
+    try {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $text = "$message`r`n`r`n$where`r`n`r`n$stack`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $dir 'error.txt'), $text, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-Verbose "error.txt not written: $($_.Exception.Message)" }
+    $evidence = $message
+    if ($stack) { $evidence = "$message | " + (($stack -split "`r?`n" | Select-Object -First 3) -join ' < ') }
+    $row = [pscustomobject]@{ Id = 'runner'; Title = 'the scenario ended with an exception'; Status = 'FAIL'; Count = 0; Evidence = $evidence }
+    return [pscustomobject]@{ Id = $id; Title = [string]$Scenario.title; Verdict = 'FAIL'; Result = @($row); Dir = $dir }
+}
+
 function Format-AutoComment {
     param($Outcome, [string]$Save, [string]$Source, [string]$Head)
     $lines = @('## In-game test automation result', '')
@@ -1600,8 +1625,15 @@ function Invoke-AutoRunCommand {
     $outcomes = @()
     try {
         foreach ($scenario in $selected) {
-            $returned = @(Invoke-AutoScenario -Scenario $scenario -Ctx $ctx -Opt $Opt -RunDir $runDir -Template $template)
-            $outcomes += @($returned | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['Verdict'] })
+            try {
+                $returned = @(Invoke-AutoScenario -Scenario $scenario -Ctx $ctx -Opt $Opt -RunDir $runDir -Template $template)
+                $outcomes += @($returned | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['Verdict'] })
+            } catch {
+                # an exception must not end the run silently: it becomes a FAIL with the message, so the
+                # report and the PR comment say what happened (the other scenarios still run)
+                Write-Warn "scenariusz $($scenario.id) przerwany wyjątkiem: $($_.Exception.Message)"
+                $outcomes += New-AutoErrorOutcome -Scenario $scenario -ErrorRecord $_ -RunDir $runDir
+            }
         }
     } finally {
         $doRestore = $installedHere -and -not $Opt.NoRestore
