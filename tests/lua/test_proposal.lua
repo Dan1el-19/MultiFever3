@@ -1,5 +1,6 @@
 local codec = require("mf3_codec.codec")
 local proposal = require("mf3_codec.proposal")
+local build_wire = require("mf3_codec.build_wire")
 local capture = require("mf3_bridge.content.mf3_build_capture")
 local mock = require("mock_api")
 
@@ -1069,7 +1070,14 @@ return function(t)
     eq(ok1, nil)
     t.truthy(tostring(err1):find("laneConfigs", 1, true), tostring(err1))
     eq(#bare_api.made, 0)
-    t.truthy(diags[1]:find("MF3BRIDGE prop stage_fail", 1, true), diags[1])
+    local function without_skips(list)
+      local out = {}
+      for _, l in ipairs(list) do
+        if not l:find("MF3BRIDGE prop skip", 1, true) then out[#out + 1] = l end
+      end
+      return out
+    end
+    t.truthy(without_skips(diags)[1]:find("MF3BRIDGE prop stage_fail", 1, true), diags[1])
 
     -- Now simulate Unknown exception on full proposal while minimal 1-edge probe succeeds (not sent).
     local probe_diags = {}
@@ -1078,7 +1086,7 @@ return function(t)
     local calls = 0
     good_api.cmd.makeWorldBuildProposalCmd = function(sp, ctx, ign, pi)
       calls = calls + 1
-      if calls <= 4 then error("Unknown exception") end -- the four replay variants
+      if calls <= 4 then error("Unknown exception") end -- the script variants (the native ones need the native API)
       return orig_maker(sp, ctx, ign, pi)
     end
     local ok_bytes = assert(codec.encode(52, {
@@ -1111,13 +1119,21 @@ return function(t)
     t.truthy(tostring(err2):find("Unknown exception", 1, true))
     eq(#good_api.sent, 0)
     eq(#good_api.made, 1) -- probe called maker once without sendCommand
-    t.truthy(probe_diags[1]:find("MF3BRIDGE prop pre", 1, true))
-    t.truthy(probe_diags[1]:find("var=dropnew_renum", 1, true), probe_diags[1])
-    t.truthy(probe_diags[2]:find("MF3BRIDGE prop factory_fail", 1, true))
-    t.truthy(probe_diags[3]:find("var=full_native", 1, true), probe_diags[3])
-    t.truthy(probe_diags[5]:find("var=dropnew_native", 1, true), probe_diags[5])
-    t.truthy(probe_diags[7]:find("var=nonc_renum", 1, true), probe_diags[7])
-    t.truthy(probe_diags[9]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[9])
+    local joined = table.concat(without_skips(probe_diags), "\n")
+    local function pos(needle, from)
+      local i = joined:find(needle, from or 1, true)
+      t.truthy(i, needle .. " missing in:\n" .. joined)
+      return i
+    end
+    -- the engine removal does not apply to a road; every other variant is tried in order
+    t.truthy(joined:find("var=engine_removal", 1, true) == nil, joined)
+    local p1 = pos("prop pre")
+    local p2 = pos("var=dropnew_renum", p1)
+    local p3 = pos("prop factory_fail", p2)
+    local p4 = pos("var=full_native", p3)
+    local p5 = pos("var=dropnew_native", p4)
+    local p6 = pos("var=nonc_renum", p5)
+    pos("MF3BRIDGE prop min_edge_probe ok=true lc=4", p6)
   end)
 
   test("mf3_build_capture: builder.proposalApply ignores ReplayScope without clearing host stage", function()
@@ -1255,6 +1271,261 @@ return function(t)
     eq(#ssp3.nodeConfigsToAdd, 0)
     eq(ssp3.nodesToAdd[1].entity, -5) -- renumbered like the first variant
     t.truthy(table.concat(diags3, "\n"):find("prop variant_ok var=nonc_renum attempt=4", 1, true), table.concat(diags3, "\n"))
+  end)
+
+  test("proposal: a pure removal is replayed with the engine's own removal proposal (D-121)", function()
+    local api = mock.new({ native_api = true })
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = { 900 },
+        proposal = {
+          addedNodes = {}, addedSegments = {},
+          removedNodes = { 70 }, removedSegments = { 7, 8 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, { tick = 700, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+    eq(#api.removal_calls, 1)
+    eq(api.removal_calls[1][1], 7)
+    eq(api.removal_calls[1][2], 8)
+    local args = api.made[1].args
+    eq(args[1].__struct, "Proposal")
+    eq(#args[1].proposal.removedSegments, 2)
+    -- the captured construction removal is carried over
+    eq(args[1].toRemove[1], 900)
+    -- the bulldozer's defaults when no context travelled
+    eq(args[2].cleanupStreetGraph, true)
+    eq(args[2].gatherBuildings, false)
+    eq(args[2].checkTerrainAlignment, false)
+    eq(args[3], false)
+    eq(args[4], true)
+    t.truthy(table.concat(diags, "\n"):find("var=engine_removal", 1, true), table.concat(diags, "\n"))
+    -- the engine's verdict is reported through the callback
+    eq(#api.callbacks, 1)
+    api.callbacks[1]({ resultProposalData = { errorState = { critical = false, messages = {} }, entities = { 1, 2 } } }, true)
+    t.truthy(table.concat(diags, "\n"):find("prop result success=true critical=false messages=0 entities=2", 1, true),
+      table.concat(diags, "\n"))
+  end)
+
+  test("proposal: without the engine API the removal falls through to the script variants", function()
+    local api = mock.new({})
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = {},
+        proposal = {
+          addedNodes = {}, addedSegments = {},
+          removedNodes = {}, removedSegments = { 7 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, { tick = 701, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok, err)
+    local joined = table.concat(diags, "\n")
+    t.truthy(joined:find("prop stage_fail", 1, true), joined)
+    t.truthy(joined:find("var=dropnew_renum", 1, true), joined)
+    eq(api.made[1].args[1].streetProposal.edgesToRemove[1], 7)
+  end)
+
+  test("proposal: a road from an existing node falls back to the native form (D-121)", function()
+    local api = mock.new({
+      native_api = true,
+      engine_extra_segments = { 8 },
+      engine_removed_nodes = { 70, 71 },
+    })
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+            { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } },
+          },
+          addedSegments = {
+            {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = api.type.enum.RoadType.STREET,
+                roadTemplate = "standard/town_small_new.lua", objects = {},
+              },
+            },
+          },
+          removedNodes = { 70 }, removedSegments = { 7 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = { checkTerrainAlignment = true, cleanupStreetGraph = true, gatherBuildings = true,
+                  gatherFields = true, player = 27060 },
+      ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local calls, diags = 0, {}
+    local orig = api.cmd.makeWorldBuildProposalCmd
+    api.cmd.makeWorldBuildProposalCmd = function(p, c, ign, pi)
+      calls = calls + 1
+      if calls <= 3 then error("Unknown exception") end -- the three script variants
+      return orig(p, c, ign, pi)
+    end
+    local ok, err = codec.replay(api, bytes, { tick = 702, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok, err)
+    local joined = table.concat(diags, "\n")
+    t.truthy(joined:find("prop variant_ok var=native_full attempt=4", 1, true), joined)
+    local args = api.made[1].args
+    eq(args[1].__struct, "Proposal")
+    local np = args[1].proposal
+    eq(#np.addedNodes, 2)
+    eq(#np.addedSegments, 1)
+    eq(np.addedNodes[1].entity, -1) -- the tool's own ids
+    -- the engine removes more than the tool did: only the tool's segment stays, the tool's own node list is used
+    eq(#np.removedSegments, 1)
+    eq(np.removedSegments[1].entity, 7)
+    eq(#np.removedNodes, 1)
+    eq(np.removedNodes[1].entity, 70)
+    eq(args[2].cleanupStreetGraph, false)
+    eq(args[3], false)
+    eq(args[4], true)
+  end)
+
+  test("proposal: construction proposals have no native street variant", function()
+    local api = mock.new({ native_api = true })
+    local diags = {}
+    local bytes = assert(codec.encode(52, make_rich_simple_cmd(), { api = api }))
+    local ok, err = codec.replay(api, bytes, { tick = 703, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+    eq(api.made[1].args[1].__struct, "SimpleProposal")
+    t.truthy(table.concat(diags, "\n"):find("prop skip var=engine_removal", 1, true))
+  end)
+
+  local function snapped_station_bytes(api, wire)
+    return assert(codec.encode(52, {
+      proposal = {
+        toAdd = {
+          { fileName = "station/road/street_station.con", params = { seed = 2 }, transf = {
+              1,0,0,0, 0,1,0,0, 0,0,1,0, 50,60,0,1 }, playerEntity = 16693, name = "Snapped Bus",
+            frozenNodes = { 1 }, segmentsBefore = 0 },
+        },
+        toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 50, y = 60, z = 0 } } },
+            { entity = -2, comp = { position = { x = 60, y = 60, z = 0 } } },
+          },
+          addedSegments = {
+            {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "::/infrastructure/constructions/station_road.street_template",
+                objects = {},
+                laneConfigs = {
+                  { speed = 20, width = 3, height = 0.3, forward = true,
+                    transportModes = { CAR = true, BUS = true }, offset = 0 },
+                },
+              },
+            },
+            {
+              entity = -4, type = 0,
+              comp = {
+                node0 = -2, node1 = 42,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "standard/town_small_new.lua",
+                objects = {},
+              },
+            },
+          },
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api, build_wire = wire }))
+  end
+
+  test("proposal: a snapped station is built natively from the engine's conversion (D-121)", function()
+    local api = mock.new({ native_api = true })
+    -- tree mode carries the frozen nodes of the construction (the plain schema does not)
+    local bytes = snapped_station_bytes(api, build_wire.new())
+    local scopes, diags = 0, {}
+    local rctx = {
+      build_wire = build_wire.new(),
+      tick = 800,
+      diag = function(l) diags[#diags + 1] = l end,
+      with_scope = function(fn) scopes = scopes + 1; fn() end,
+    }
+    local ok, err = codec.replay(api, bytes, rctx)
+    t.truthy(ok, err)
+    -- only the dry run so far: the construction twice, no street part, refused on purpose
+    eq(#api.made, 1)
+    local dry = api.made[1].args
+    eq(#dry[1].constructionsToAdd, 2)
+    eq(dry[1].streetProposal == nil, true)
+    eq(dry[2].cleanupStreetGraph, false)
+    eq(dry[2].gatherBuildings, true)
+    eq(#api.callbacks, 1)
+
+    -- the engine answers with its conversion of the construction
+    local conv_ce = { __struct = "ConstructionEntity", fileName = "station/road/street_station.con" }
+    api.callbacks[1]({ proposal = { toAdd = { conv_ce } } }, false)
+    eq(scopes, 1)
+    eq(#api.made, 2)
+    local args = api.made[2].args
+    eq(args[1].__struct, "Proposal", table.concat(diags, "\n"))
+    eq(args[1].toAdd[1], conv_ce)
+    eq(conv_ce.frozenNodes[1], 1)
+    eq(conv_ce.segmentsBefore, 0)
+    -- the tool's complete street part, ids as the tool made them, nothing filtered
+    eq(#args[1].proposal.addedNodes, 2)
+    eq(#args[1].proposal.addedSegments, 2)
+    eq(args[1].proposal.addedSegments[1].entity, -3)
+    eq(args[2].cleanupStreetGraph, false)
+    eq(args[3], false)
+    eq(args[4], true)
+    t.truthy(codec.conversion_keep ~= nil and codec.conversion_keep.conv ~= nil)
+    t.truthy(table.concat(diags, "\n"):find("prop variant_ok var=station_native", 1, true), table.concat(diags, "\n"))
+    -- the build's own verdict is requested as well
+    eq(#api.callbacks, 2)
+  end)
+
+  test("proposal: a failed conversion falls back to the script station", function()
+    local api = mock.new({ native_api = true })
+    local bytes = snapped_station_bytes(api)
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, {
+      tick = 801,
+      diag = function(l) diags[#diags + 1] = l end,
+      with_scope = function(fn) fn() end,
+    })
+    t.truthy(ok, err)
+    api.callbacks[1]({ proposal = { toAdd = {} } }, false)
+    eq(#api.made, 2)
+    eq(api.made[2].args[1].__struct, "SimpleProposal")
+    eq(#api.made[2].args[1].streetProposal.edgesToAdd, 1) -- the old behaviour: construction segments dropped
+    t.truthy(table.concat(diags, "\n"):find("station_native fallback", 1, true), table.concat(diags, "\n"))
+  end)
+
+  test("proposal: without a replay scope the station keeps the script route", function()
+    local api = mock.new({ native_api = true })
+    local bytes = snapped_station_bytes(api)
+    local ok, err = codec.replay(api, bytes, { tick = 802 })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+    eq(api.made[1].args[1].__struct, "SimpleProposal")
   end)
 
   test("proposal: standalone station omits generated streetProposal; snapped station drops construction segments", function()

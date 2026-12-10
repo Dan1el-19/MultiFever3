@@ -407,4 +407,79 @@ return function(t)
     t.truthy(has_gui_log, "missing MF3BRIDGE replay_gui diagnostic")
     t.truthy(has_pre_log, "missing MF3BRIDGE prop pre diagnostic")
   end)
+
+  test("mf3_replay: the deferred step of a station build re-enters the replay scope (D-121)", function()
+    local mock = require("mock_api")
+    local wire = require("mf3_codec.wire")
+    local schema = require("mf3_codec.schema")
+    local mf3_replay = require("mf3_bridge.content.mf3_replay")
+    local api = mock.new({ native_api = true })
+    local payload = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {
+          { fileName = "station/road/street_station.con", params = { seed = 2 },
+            transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 50,60,0,1 }, playerEntity = 16693, name = "Snapped Bus" },
+        },
+        toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 50, y = 60, z = 0 } } },
+            { entity = -2, comp = { position = { x = 60, y = 60, z = 0 } } },
+          },
+          addedSegments = {
+            { entity = -3, type = 0, comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "::/infrastructure/constructions/station_road.street_template", objects = {},
+                laneConfigs = { { speed = 20, width = 3, height = 0.3, forward = true,
+                                  transportModes = { CAR = true }, offset = 0 } } } },
+            { entity = -4, type = 0, comp = {
+                node0 = -2, node1 = 42,
+                tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = 1,
+                roadTemplate = "standard/town_small_new.lua", objects = {} } },
+          },
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local jobs = { gui = { { job_id = 7, tick = 5, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = payload } }, sim = {} }
+    local scope_depth, max_depth_in_cb = 0, nil
+    local replayer = assert(mf3_replay.new({
+      wire = wire, schema = schema, codec = codec,
+      native = {
+        ping = function() return { protocol = "bridge_v1" } end,
+        poll_replay = function(role)
+          local q = jobs[role]
+          if q and #q > 0 then return table.remove(q, 1) end
+          return nil
+        end,
+        ack_replay = function() return true end,
+        begin_replay_scope = function() scope_depth = scope_depth + 1; return true end,
+        end_replay_scope = function() scope_depth = scope_depth - 1; return true end,
+      },
+      diag = function() end,
+    }))
+    local orig = api.cmd.makeWorldBuildProposalCmd
+    local in_callback = false
+    api.cmd.makeWorldBuildProposalCmd = function(...)
+      if in_callback then max_depth_in_cb = scope_depth end
+      return orig(...)
+    end
+    local n = replayer.pump(api, "gui")
+    eq(n, 1)
+    eq(scope_depth, 0)
+    eq(#api.made, 1) -- the dry run only
+    -- the callback arrives later, outside the scope of the job
+    in_callback = true
+    api.callbacks[1]({ proposal = { toAdd = { { __struct = "ConstructionEntity" } } } }, false)
+    eq(max_depth_in_cb, 1)
+    eq(scope_depth, 0)
+    eq(#api.made, 2)
+    eq(api.made[2].args[1].__struct, "Proposal")
+  end)
 end

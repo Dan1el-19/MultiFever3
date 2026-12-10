@@ -616,10 +616,189 @@ local function format_prop_diag(tag, stage, info, err)
   return base
 end
 
+function M.describe_result(res, success)
+  local parts = { "success=" .. tostring(success) }
+  local function get(o, k)
+    if o == nil then return nil end
+    local ok, v = pcall(function() return o[k] end)
+    if ok then return v end
+    return nil
+  end
+  local rpd = get(res, "resultProposalData")
+  local es = get(rpd, "errorState")
+  local msgs = get(es, "messages")
+  local crit = get(es, "critical")
+  parts[#parts + 1] = "critical=" .. tostring(crit)
+  local n = 0
+  local texts = {}
+  if msgs ~= nil then
+    local okn, len = pcall(function() return #msgs end)
+    n = okn and len or 0
+    for i = 1, math.min(n, 6) do texts[#texts + 1] = tostring(get(msgs, i)) end
+  end
+  parts[#parts + 1] = "messages=" .. n
+  if #texts > 0 then parts[#parts + 1] = "msg=" .. table.concat(texts, "|") end
+  local ents = get(rpd, "entities")
+  if ents ~= nil then
+    local okn, len = pcall(function() return #ents end)
+    if okn then parts[#parts + 1] = "entities=" .. len end
+  end
+  return table.concat(parts, " ")
+end
+
+-- The factory throws without side effects, so the variants of the street part (proposal.REPLAY_VARIANTS)
+-- are tried in order; the first that the engine accepts is built. Every attempt is logged.
+-- Returns the command and the summary of the winning attempt, or nil, nil, error.
+local function script_variants(api, d, ctx, c, maker)
+  local variants = proposal.REPLAY_VARIANTS or { false }
+  local last_err
+  local attempt = 0
+  for vi = 1, #variants do
+    local v = variants[vi] or nil
+    local vctx = ctx
+    if v then vctx = setmetatable({ variant = v }, { __index = ctx }) end
+    local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, vctx)
+    if not built then
+      emit_prop_diag(ctx, format_prop_diag("stage_fail", "pcall", nil, res_args))
+      return nil, nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args)
+    end
+    local args, e2, prop_summary = res_args, stage_err, b_sum
+    if not args then
+      if e2 == proposal.NA then
+        -- the variant does not apply to this proposal: not an attempt
+        emit_prop_diag(ctx, "MF3BRIDGE prop skip var=" .. tostring(v and v.name))
+      elseif v and (v.kind or v.native) then
+        -- engine-form variants may fail to build (missing API, a removal the engine merges differently):
+        -- the next variant is tried
+        emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
+        last_err = e2
+      else
+        emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
+        return nil, nil, e2
+      end
+    else
+      attempt = attempt + 1
+      emit_prop_diag(ctx, format_prop_diag("pre", nil, prop_summary, nil))
+      local ok, made = pcall(maker, unpack(args, 1, args.n))
+      if ok then
+        if attempt > 1 then
+          emit_prop_diag(ctx, "MF3BRIDGE prop variant_ok var=" .. tostring(prop_summary and prop_summary.variant)
+            .. " attempt=" .. attempt)
+        end
+        return made, prop_summary
+      end
+      last_err = made
+      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, made))
+      -- Only a street part has variants: a proposal without one has nothing else to try.
+      if not (prop_summary and prop_summary.variant) then break end
+    end
+  end
+  local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
+  emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
+    .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+  return nil, nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
+end
+
+-- Sends a built command. A type-52 build carries a callback that reports the engine's own verdict (a command that
+-- the factory accepted can still be refused when it executes); where the state does not allow callbacks the
+-- command is sent without one.
+local function send_built(api, c, ctx, cmdobj, prop_summary)
+  local function on_result(res, success)
+    local okr, line = pcall(M.describe_result, res, success)
+    emit_prop_diag(ctx, "MF3BRIDGE prop result " .. (okr and line or ("unreadable: " .. tostring(line))))
+  end
+  local sent, serr
+  if c.custom_proposal then
+    sent, serr = pcall(api.cmd.sendCommand, cmdobj, on_result)
+    if not sent and tostring(serr):lower():find("callback", 1, true) then
+      sent, serr = pcall(api.cmd.sendCommand, cmdobj)
+    end
+  else
+    sent, serr = pcall(api.cmd.sendCommand, cmdobj)
+  end
+  if not sent then
+    if c.custom_proposal then
+      emit_prop_diag(ctx, format_prop_diag("send_fail", "send", prop_summary, serr))
+    end
+    return nil, c.name .. ": sendCommand rzucił błąd: " .. tostring(serr)
+  end
+  return true, c.name
+end
+
+-- References that must outlive the conversion's callback (MPFever `G.convKeep`: the engine's own objects inside the
+-- conversion were collected by Lua before the command that uses them ran, and the command failed now and then).
+M.conversion_keep = nil
+
+-- MPFever's native form for a construction attached to the network (D-121): the engine converts the construction
+-- in a dry run (the first construction twice, a guaranteed collision, so nothing is built); the native proposal is
+-- then made of the converted construction and the tool's complete street part. Returns true when the dry run was
+-- sent (the build follows in its callback, inside the replay scope, with the script variants as the fallback),
+-- or nil, error when it could not start.
+function M.replay_station_native(api, d, ctx, c, maker)
+  local dry_variant = proposal.STATION_DRY
+  local vctx = setmetatable({ variant = dry_variant }, { __index = ctx })
+  local okb, dry_args, derr = pcall(proposal.rebuild_args_staged, api, d.values, vctx)
+  if not okb then return nil, "dry build: " .. tostring(dry_args) end
+  if not dry_args then return nil, derr end
+  local okm, dry = pcall(maker, unpack(dry_args, 1, dry_args.n))
+  if not okm then return nil, "dry factory: " .. tostring(dry) end
+
+  local function fall_back(why)
+    emit_prop_diag(ctx, "MF3BRIDGE prop station_native fallback: " .. short_prop_err(why))
+    local cmdobj, psum = script_variants(api, d, ctx, c, maker)
+    if cmdobj ~= nil then
+      local ok, e = send_built(api, c, ctx, cmdobj, psum)
+      if not ok then emit_prop_diag(ctx, "MF3BRIDGE prop station_native fallback send: " .. short_prop_err(e)) end
+    end
+  end
+
+  local function on_conversion(res, success)
+    ctx.with_scope(function()
+      if success then
+        -- the conversion was built instead of refused: nothing more is sent (the engine has the construction)
+        emit_prop_diag(ctx, "MF3BRIDGE prop station_native conversion_built (the dry run was accepted)")
+        return
+      end
+      local okc, conv = pcall(function() return res.proposal end)
+      local n = 0
+      if okc and conv ~= nil then
+        local okn, len = pcall(function() return #conv.toAdd end)
+        n = okn and len or 0
+      end
+      if n < 1 then return fall_back("no converted construction in the result (" .. tostring(n) .. ")") end
+      local keep = { res = res, conv = conv }
+      pcall(function() keep.p = conv.proposal end)
+      pcall(function() keep.eo = conv.proposal.edgeObjectsToAdd end)
+      pcall(function() keep.ta = conv.toAdd end)
+      M.conversion_keep = keep
+      emit_prop_diag(ctx, "MF3BRIDGE prop station_native conversion cons=" .. n)
+      local nctx = setmetatable({ variant = proposal.STATION_NATIVE, conv = conv }, { __index = ctx })
+      local okr, args, err, psum = pcall(proposal.rebuild_args_staged, api, d.values, nctx)
+      if not okr then return fall_back("build: " .. tostring(args)) end
+      if not args then return fall_back(err) end
+      emit_prop_diag(ctx, format_prop_diag("pre", nil, psum, nil))
+      local okf, cmdobj = pcall(maker, unpack(args, 1, args.n))
+      if not okf then
+        emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", psum, cmdobj))
+        return fall_back("factory: " .. tostring(cmdobj))
+      end
+      local ok_s, e_s = send_built(api, c, ctx, cmdobj, psum)
+      if not ok_s then return fall_back(e_s) end
+      emit_prop_diag(ctx, "MF3BRIDGE prop variant_ok var=station_native attempt=1")
+    end)
+  end
+
+  local sent, serr = pcall(api.cmd.sendCommand, dry, on_conversion)
+  if not sent then return nil, "dry send: " .. tostring(serr) end
+  emit_prop_diag(ctx, "MF3BRIDGE prop station_native dry_sent cons=" .. tostring(dry_args.n and #(d.values.proposal.constructionsToAdd or {})))
+  return true
+end
+
 --- Dekoduje ładunek, tworzy komendę fabryką make*Cmd i wysyła ją api.cmd.sendCommand
 --- (stan silnika wykonuje komendę natychmiast; callbacków nie używamy: w grze 40444
 --- sendCommand z callbackiem w stanie silnika kończy się błędem, docs/spike_40444.md).
 --- Zwraca true, nazwa_komendy albo nil, błąd.
+-- One line about the engine's verdict on a replayed command (`res` is the command's result).
 function M.replay(api, bytes, ctx)
   ctx = default_ctx(ctx)
   local d, err = M.decode(bytes, ctx)
@@ -660,62 +839,28 @@ function M.replay(api, bytes, ctx)
   if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
   local cmdobj, prop_summary
   if c.custom_proposal then
-    -- The factory throws without side effects, so the variants of the street part (proposal.REPLAY_VARIANTS)
-    -- are tried in order; the first that the engine accepts is sent. Every attempt is logged.
-    local variants = proposal.REPLAY_VARIANTS or { false }
-    local last_err
-    for vi = 1, #variants do
-      local v = variants[vi] or nil
-      local vctx = ctx
-      if v then vctx = setmetatable({ variant = v }, { __index = ctx }) end
-      local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, vctx)
-      if not built then
-        emit_prop_diag(ctx, format_prop_diag("stage_fail", "pcall", nil, res_args))
-        return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args)
-      end
-      args, e2, prop_summary = res_args, stage_err, b_sum
-      if not args then
-        emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
-        return nil, e2
-      end
-      emit_prop_diag(ctx, format_prop_diag("pre", nil, prop_summary, nil))
-      local ok, made = pcall(maker, unpack(args, 1, args.n))
-      if ok then
-        cmdobj = made
-        if vi > 1 then
-          emit_prop_diag(ctx, "MF3BRIDGE prop variant_ok var=" .. tostring(prop_summary and prop_summary.variant)
-            .. " attempt=" .. vi)
-        end
-        break
-      end
-      last_err = made
-      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, made))
-      -- Only a street part has variants: a proposal without one has nothing else to try.
-      if not (prop_summary and prop_summary.variant) then break end
+    -- A construction attached to the network (a station on a track) takes the native route of MPFever: the engine
+    -- converts the construction in a refused dry run, then the native proposal is built from that conversion
+    -- (D-121). It needs the replay scope again when the conversion arrives, so it only runs where the caller supplies
+    -- `with_scope`; any failure falls back to the script variants below.
+    if type(ctx.with_scope) == "function" and proposal.station_plan(d.values) then
+      local started, serr0 = M.replay_station_native(api, d, ctx, c, maker)
+      if started then return true, c.name end
+      emit_prop_diag(ctx, "MF3BRIDGE prop station_native not started: " .. short_prop_err(serr0))
     end
-    if cmdobj == nil then
-      local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
-      emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
-        .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
-      return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
-    end
+    local cerr
+    cmdobj, prop_summary, cerr = script_variants(api, d, ctx, c, maker)
+    if cmdobj == nil then return nil, cerr end
   else
     local built, res_args, stage_err = pcall(M.build_args, api, d, ctx)
     if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args) end
-    args, e2 = res_args, stage_err
+    local args, e2 = res_args, stage_err
     if not args then return nil, e2 end
     local ok, made = pcall(maker, unpack(args, 1, args.n))
     if not ok then return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(made) end
     cmdobj = made
   end
-  local sent, serr = pcall(api.cmd.sendCommand, cmdobj)
-  if not sent then
-    if c.custom_proposal then
-      emit_prop_diag(ctx, format_prop_diag("send_fail", "send", prop_summary, serr))
-    end
-    return nil, c.name .. ": sendCommand rzucił błąd: " .. tostring(serr)
-  end
-  return true, c.name
+  return send_built(api, c, ctx, cmdobj, prop_summary)
 end
 
 return M
