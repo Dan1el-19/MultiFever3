@@ -1078,7 +1078,7 @@ return function(t)
     local calls = 0
     good_api.cmd.makeWorldBuildProposalCmd = function(sp, ctx, ign, pi)
       calls = calls + 1
-      if calls <= 3 then error("Unknown exception") end -- the three replay variants
+      if calls <= 4 then error("Unknown exception") end -- the four replay variants
       return orig_maker(sp, ctx, ign, pi)
     end
     local ok_bytes = assert(codec.encode(52, {
@@ -1116,7 +1116,8 @@ return function(t)
     t.truthy(probe_diags[2]:find("MF3BRIDGE prop factory_fail", 1, true))
     t.truthy(probe_diags[3]:find("var=full_native", 1, true), probe_diags[3])
     t.truthy(probe_diags[5]:find("var=dropnew_native", 1, true), probe_diags[5])
-    t.truthy(probe_diags[7]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[7])
+    t.truthy(probe_diags[7]:find("var=nonc_renum", 1, true), probe_diags[7])
+    t.truthy(probe_diags[9]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[9])
   end)
 
   test("mf3_build_capture: builder.proposalApply ignores ReplayScope without clearing host stage", function()
@@ -1238,6 +1239,22 @@ return function(t)
     local joined = table.concat(diags, "\n")
     t.truthy(joined:find("prop variant_ok var=full_native attempt=2", 1, true), joined)
     t.truthy(joined:find("ncs=0/5", 1, true), joined)
+
+    -- The engine refuses the first three variants: the last one sends no configuration at all.
+    local calls3, diags3 = 0, {}
+    api.cmd.makeWorldBuildProposalCmd = function(sp, c, ign, pi)
+      calls3 = calls3 + 1
+      if calls3 <= 3 then error("Unknown exception") end
+      return orig_maker(sp, c, ign, pi)
+    end
+    local before3 = #api.made
+    local ok3, err3 = codec.replay(api, bytes, { tick = 637, diag = function(l) diags3[#diags3 + 1] = l end })
+    t.truthy(ok3, err3)
+    eq(calls3, 4)
+    local ssp3 = api.made[before3 + 1].args[1].streetProposal
+    eq(#ssp3.nodeConfigsToAdd, 0)
+    eq(ssp3.nodesToAdd[1].entity, -5) -- renumbered like the first variant
+    t.truthy(table.concat(diags3, "\n"):find("prop variant_ok var=nonc_renum attempt=4", 1, true), table.concat(diags3, "\n"))
   end)
 
   test("proposal: standalone station omits generated streetProposal; snapped station drops construction segments", function()
@@ -1380,10 +1397,20 @@ return function(t)
       },
       context = nil, ignoreErrors = false, playerInitiated = true,
     }, { api = api }))
+    -- Off by default (a kept stretch made the station vanish in the game); the switch stays testable.
     local diags = {}
     local ok, err = codec.replay(api, bytes, { tick = 12, diag = function(l) diags[#diags + 1] = l end })
     t.truthy(ok, err)
-    local ssp = api.made[1].args[1].streetProposal
+    local ssp0 = api.made[1].args[1].streetProposal
+    eq(#(ssp0 and ssp0.edgesToAdd or {}), 0)
+    t.truthy(table.concat(diags, "\n"):find("conf=3/0/3", 1, true), table.concat(diags, "\n"))
+
+    proposal.KEEP_STRETCH = true
+    diags = {}
+    local ok2, err2 = codec.replay(api, bytes, { tick = 13, diag = function(l) diags[#diags + 1] = l end })
+    proposal.KEEP_STRETCH = false
+    t.truthy(ok2, err2)
+    local ssp = api.made[2].args[1].streetProposal
     eq(#ssp.edgesToAdd, 1)
     eq(ssp.edgesToAdd[1].comp.node0, 77)
     eq(#ssp.nodesToAdd, 1)

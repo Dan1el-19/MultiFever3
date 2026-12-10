@@ -1315,6 +1315,14 @@ local function is_construction_segment(sg)
     or tpl:find("/rail_depot[%w_]*%.street_template") ~= nil
 end
 
+-- Keeping the construction segment that starts at an existing node (D-120) made a snapped station
+-- vanish: in round 6 (fd4ae89, conf=23/1/24) the factory accepted the proposal and the join had no
+-- station at all, while without it (round 5) the station was built, unconnected. The kept node
+-- duplicates the entrance node that MakeProposalAdd regenerates. Off until the connection is made
+-- the way MPFever does it (the engine's own conversion of the construction, then the tool's
+-- complete street part).
+M.KEEP_STRETCH = false
+
 local function filter_construction_street(m)
   local st = m.streetProposal
   if st == nil or #(m.constructionsToAdd or {}) == 0 then
@@ -1348,7 +1356,8 @@ local function filter_construction_street(m)
       -- connected, once these were dropped with the rest). MakeProposalAdd cannot regenerate it, as it
       -- does not know the node, so it is kept; the construction's other segments are still regenerated.
       local c = sg.comp or {}
-      if (type(c.node0) == "number" and c.node0 >= 0) or (type(c.node1) == "number" and c.node1 >= 0) then
+      if M.KEEP_STRETCH
+         and ((type(c.node0) == "number" and c.node0 >= 0) or (type(c.node1) == "number" and c.node1 >= 0)) then
         kept_touch = kept_touch + 1
         keep_edges[#keep_edges + 1] = sg
       else
@@ -1391,16 +1400,23 @@ end
 -- in its script forms (the engine derives it) and keeps native ids in its raw forms. The
 -- factory throws without side effects, so the receiver tries the variants in order and logs
 -- which one the engine accepted.
---   nc  = "drop_new": configurations of new nodes are not sent; "full": every configuration
+--   nc  = "drop_new": configurations of new nodes are not sent; "full": every configuration;
+--         "none": no configuration at all
 --   ids = "renum": edges -1..-M then nodes -(M+1).. ; "native": ids as the host's tool made them
 M.REPLAY_VARIANTS = {
   { name = "dropnew_renum", nc = "drop_new", ids = "renum" },
   { name = "full_native", nc = "full", ids = "native" },
   { name = "dropnew_native", nc = "drop_new", ids = "native" },
+  -- Round 6 (fd4ae89): builds that remove or re-add the configuration of an existing node failed in
+  -- all three variants with one `map_util.h:22` assertion each (a demolition, a road that starts at
+  -- a node of another road). Last resort, MPFever's default script form: no configuration is sent at
+  -- all and the engine derives a plain one for every node whose configuration is removed.
+  { name = "nonc_renum", nc = "none", ids = "renum" },
 }
 
 -- Configurations that are sent for the given variant. Returns the list and the number dropped.
 local function select_node_configs(list, variant, gone_nodes)
+  if variant ~= nil and variant.nc == "none" then return {}, #(list or {}) end
   if variant == nil or variant.nc ~= "drop_new" then return list or {}, 0 end
   local kept, dropped = {}, 0
   for _, m in ipairs(list or {}) do
