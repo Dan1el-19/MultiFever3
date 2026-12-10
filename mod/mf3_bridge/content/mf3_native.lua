@@ -302,6 +302,50 @@ local function make_client(transport)
     return en == "1", nil
   end
 
+  -- Test automation mailbox (config `auto_jobs=1`, D-122). cmd.auto_enabled -> OK:<0|1>: true/false,
+  -- or (nil, err) when the bridge does not answer or does not know the route.
+  function client.auto_enabled()
+    local reply, err = send("cmd.auto_enabled")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
+  -- cmd.auto_take_job -> the oldest job line the test driver queued, "" when there is none, or
+  -- (nil, err).
+  function client.auto_take_job()
+    local reply, err = send("cmd.auto_take_job")
+    if not reply then
+      return nil, err
+    end
+    if reply == "EMPTY" then
+      return "", nil
+    end
+    local text = reply:match("^JOB:(.*)$")
+    if not text then
+      return nil, reply
+    end
+    return text, nil
+  end
+
+  -- cmd.auto_put_res: one result line for the test driver (printable ASCII, cut by the bridge).
+  function client.auto_put_result(text)
+    local line = tostring(text == nil and "" or text):gsub("[%c]", " ")
+    local reply, err = send("cmd.auto_put_res:" .. line)
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   -- Diagnostic line into the bridge log of this process (route "auto.log:", shared with the test
   -- driver). Fire and forget: returns true when the bridge accepted it, never throws.
   function client.log_line(text)

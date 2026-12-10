@@ -28,6 +28,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mf3/bridge/auto_mailbox.hpp"
 #include "mf3/bridge/config.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/sync/lua_replay.hpp"
@@ -56,6 +57,8 @@ struct LuaBridgeConfig {
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
+  // `auto_jobs` of config.txt (D-122): the mailbox of the test automation (`cmd.auto_*`).
+  bool auto_jobs = false;
   // The world must be quiet (no command executed, no replay acknowledged) this long before the
   // Lua side is asked to read it.
   std::uint64_t world_settle_ms = 1000;
@@ -70,6 +73,7 @@ struct LuaBridgeConfig {
   out.build_preview_refuse = config.build_preview_refuse;
   out.build_wire = config.build_wire;
   out.world_sums = config.world_sums;
+  out.auto_jobs = config.auto_jobs;
   return out;
 }
 
@@ -264,6 +268,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   std::uint64_t next_job_id_ = 1;
   std::string schema_fp_;
   mf3::sync::WorldReportBook world_book_;
+  AutoMailbox auto_mailbox_;
 
   std::uint64_t staged_count_ = 0;
   std::uint64_t preview_count_ = 0;

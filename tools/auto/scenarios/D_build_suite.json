@@ -1,0 +1,676 @@
+{
+  "id": "D_build_suite",
+  "group": "D",
+  "instances": 2,
+  "title": "Scripted build suite: roads, road from a node, demolition (host and join), road through buildings, track, balances and world sums",
+  "description": "The driver of each instance plans the same sites, then the host builds and demolishes through the build agent of mf3_bridge (GUI state, D-122), pausing after every build so that the join replays it and the world sums are compared; the host then stays paused while the join builds a road and demolishes a road of the host; both probe the final state. Verdicts: engine verdicts of every build and replay, DESYNC, world sums, equal balances and network sizes in the final paused state. Documentation: docs/testing/BUILD_SUITE.md.",
+  "needs": [
+    "build from CI of the branch under test (-Pr N or -From)",
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), a map with towns for the road through buildings",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 1800,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "build_wire=1",
+        "world_sums=1",
+        "auto_jobs=1",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "mark",
+          "label": "SUITE_START"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 120,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=R2 kind=road len=70 near=site:R1.b dir=site:R1 start=existing plan=1",
+          "timeout": 120,
+          "label": "plan R2"
+        },
+        {
+          "op": "job",
+          "job": "site name=R3 kind=road len=90 through=buildings",
+          "timeout": 120,
+          "label": "plan R3"
+        },
+        {
+          "op": "job",
+          "job": "site name=T1 kind=track len=120 rot=2",
+          "timeout": 120,
+          "label": "plan T1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "mark",
+          "label": "B1_road"
+        },
+        {
+          "op": "job",
+          "job": "build site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "job",
+          "job": "probe label=after_R1 site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 4
+        },
+        {
+          "op": "mark",
+          "label": "B2_road_from_node"
+        },
+        {
+          "op": "job",
+          "job": "build site=R2 start=existing",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "job",
+          "job": "probe label=after_R2 site=R2",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 4
+        },
+        {
+          "op": "mark",
+          "label": "B3_demolish_host"
+        },
+        {
+          "op": "job",
+          "job": "demolish site=R1 pick=mid",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "job",
+          "job": "probe label=after_demolish site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 4
+        },
+        {
+          "op": "mark",
+          "label": "B4_road_through_buildings"
+        },
+        {
+          "op": "job",
+          "job": "build site=R3",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "job",
+          "job": "probe label=after_R3 site=R3",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 4
+        },
+        {
+          "op": "mark",
+          "label": "B5_track"
+        },
+        {
+          "op": "job",
+          "job": "build site=T1",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "job",
+          "job": "probe label=after_T1 site=T1",
+          "timeout": 120
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 4
+        },
+        {
+          "op": "mark",
+          "label": "B6_station"
+        },
+        {
+          "op": "job",
+          "job": "station site=T1",
+          "timeout": 120
+        },
+        {
+          "op": "mark",
+          "label": "B7_join_window"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=RJ timeout=300",
+          "timeout": 320,
+          "label": "join road replayed on the host"
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=R2 gone=1 timeout=200",
+          "timeout": 220,
+          "label": "join demolition replayed on the host"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "mark",
+          "label": "FINAL"
+        },
+        {
+          "op": "job",
+          "job": "probe label=final site=R2",
+          "timeout": 60,
+          "times": 6,
+          "interval_sec": 5
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 3
+        },
+        {
+          "op": "mark",
+          "label": "RESYNC"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 110
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "build_wire=1",
+        "world_sums=1",
+        "auto_jobs=1",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 120,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=R2 kind=road len=70 near=site:R1.b dir=site:R1 start=existing plan=1",
+          "timeout": 120,
+          "label": "plan R2"
+        },
+        {
+          "op": "job",
+          "job": "site name=R3 kind=road len=90 through=buildings",
+          "timeout": 120,
+          "label": "plan R3"
+        },
+        {
+          "op": "job",
+          "job": "site name=T1 kind=track len=120 rot=2",
+          "timeout": 120,
+          "label": "plan T1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ"
+        },
+        {
+          "op": "mark",
+          "label": "J_WAIT_HOST"
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=R3 timeout=600",
+          "timeout": 620
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "mark",
+          "label": "J1_road"
+        },
+        {
+          "op": "job",
+          "job": "build site=RJ",
+          "timeout": 120
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "mark",
+          "label": "J2_demolish_join"
+        },
+        {
+          "op": "job",
+          "job": "demolish site=R2 pick=first",
+          "timeout": 120
+        },
+        {
+          "op": "wait_sec",
+          "sec": 25
+        },
+        {
+          "op": "job",
+          "job": "probe label=final site=R2",
+          "timeout": 60,
+          "times": 3,
+          "interval_sec": 5
+        },
+        {
+          "op": "wait_sec",
+          "sec": 100
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "S.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "session running on both instances"
+    },
+    {
+      "id": "S.agent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT agent on",
+      "slot": "all",
+      "title": "build agent enabled (auto_jobs=1) on both instances"
+    },
+    {
+      "id": "S.plan1",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=site status=ok",
+      "slot": 1,
+      "title": "host planned all 5 sites",
+      "min": 5
+    },
+    {
+      "id": "S.plan2",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=site status=ok",
+      "slot": 2,
+      "title": "join planned all 5 sites",
+      "min": 5
+    },
+    {
+      "id": "S.plan_equal",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT result id=\\S+ op=site status=ok a=(?<val>\\S+ b=\\S+) .*\\bsite=(?<key>\\w+)",
+      "min": 5,
+      "title": "both instances planned the same site coordinates (same save, same algorithm)"
+    },
+    {
+      "id": "B.host_builds",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=build status=ok",
+      "slot": 1,
+      "title": "host: road, road from a node, road through buildings and track accepted by the engine",
+      "min": 4
+    },
+    {
+      "id": "B.host_demolish",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=demolish status=ok",
+      "slot": 1,
+      "title": "host: demolition accepted by the engine",
+      "min": 1
+    },
+    {
+      "id": "B.join_build",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=build status=ok",
+      "slot": 2,
+      "title": "join: road accepted by the engine",
+      "min": 1
+    },
+    {
+      "id": "B.join_demolish",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=demolish status=ok",
+      "slot": 2,
+      "title": "join: demolition (join to host) accepted by the engine",
+      "min": 1
+    },
+    {
+      "id": "B.job_failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=fail",
+      "slot": "any",
+      "title": "no job failed",
+      "max": 0,
+      "note": "a failed job names the reason in why= (see driver.txt and bridge.log)"
+    },
+    {
+      "id": "B.job_unsupported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=unsupported",
+      "slot": "any",
+      "title": "jobs the game or the mod could not run (station, missing API)",
+      "level": "warn",
+      "max": 0
+    },
+    {
+      "id": "B.capture",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build apply id=mf3_auto",
+      "slot": 1,
+      "title": "host: the scripted builds went through the capture path",
+      "min": 4,
+      "level": "warn"
+    },
+    {
+      "id": "R.host_to_join",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result success=true",
+      "slot": 2,
+      "title": "join: the engine confirmed every replayed build and demolition of the host",
+      "min": 5
+    },
+    {
+      "id": "R.join_to_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result success=true",
+      "slot": 1,
+      "title": "host: the engine confirmed the replayed build and demolition of the join",
+      "min": 2
+    },
+    {
+      "id": "R.refused",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result success=false",
+      "slot": "any",
+      "title": "no replayed command refused by the engine",
+      "max": 0
+    },
+    {
+      "id": "E.asserts",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "map_util\\.h:22|ProposalData error|GetComponentDataIndex|Assertion .* failed",
+      "slot": "any",
+      "title": "no engine assertion or proposal error",
+      "max": 0
+    },
+    {
+      "id": "D.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "title": "no DESYNC after the builds",
+      "max": 0
+    },
+    {
+      "id": "D.blind",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "world sums tick=\\d+ accounts=0 edges=0",
+      "slot": "any",
+      "title": "world sums are not blind",
+      "max": 0
+    },
+    {
+      "id": "D.sums_seen",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "world sums tick=\\d+ accounts=[1-9] edges=[1-9]",
+      "slot": "all",
+      "title": "world sums read real data"
+    },
+    {
+      "id": "P.balance",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT result id=\\S+ op=probe status=ok balance=(?<val>-?\\d+) .*\\blabel=(?<key>\\w+)",
+      "min": 1,
+      "title": "company balance equal on both instances in the final paused, settled state"
+    },
+    {
+      "id": "P.edges",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT result id=\\S+ op=probe status=ok balance=\\S+ edges=(?<val>\\d+) label=(?<key>\\w+)",
+      "min": 1,
+      "title": "number of road edges equal on both instances in the final paused, settled state"
+    },
+    {
+      "id": "P.nodes",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT result id=\\S+ op=probe status=ok balance=\\S+ edges=\\d+ label=(?<key>\\w+) loan=\\S+ nodes=(?<val>\\d+)",
+      "min": 1,
+      "title": "number of road nodes equal on both instances in the final paused, settled state"
+    },
+    {
+      "id": "X.resync_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: host resync COMPLETED",
+      "slot": "any",
+      "title": "host resync after the builds completed",
+      "level": "warn"
+    },
+    {
+      "id": "X.resync_client",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client resync COMPLETED",
+      "slot": "any",
+      "title": "join resync after the builds completed",
+      "level": "warn"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) alive on both instances"
+    }
+  ],
+  "manual": [
+    "A station snapped onto a track end is not scripted (it needs the tool's street part, D-121); the placed station and the GUI tools stay a manual item.",
+    "Visual check of the builds is not needed: equal world sums and probes decide."
+  ]
+}

@@ -446,6 +446,74 @@ local function build(env, sc)
     return "done"
   end
 
+  --- job: {job="site name=R1 kind=road len=70", timeout=120}: a build or probe job for the agent of
+  --- mod/mf3_bridge (GUI state, D-122). The line goes through the bridge mailbox (cmd.auto_put_job,
+  --- config auto_jobs=1); the agent answers with one result line (cmd.auto_take_res) that is logged as
+  --- JOBRES (long results continue in lines with part=N). status=ok -> done, unsupported ->
+  --- unsupported, anything else -> fail; the scenario goes on after a failure.
+  local job_seq = 0
+  local job_results = {}
+
+  local function ipc_call(body)
+    local raw = "__MF3_IPC_v1__:" .. #body .. ":" .. body
+    local ok, reply = pcall(os_.getenv, raw)
+    if not ok then return nil, "getenv_error" end
+    if reply == nil then return nil, "bridge_absent_or_ipc_off" end
+    return tostring(reply)
+  end
+
+  local function emit_job_result(text)
+    local id = text:match("id=(%S+)") or "?"
+    local part, args, size = 1, {}, 0
+    local function flush()
+      if #args > 0 then
+        emit("JOBRES", "part", part, unpack_(args))
+        part, args, size = part + 1, {}, 0
+      end
+    end
+    for k, v in text:gmatch("([%w_]+)=(%S*)") do
+      if size + #k + #v + 2 > 120 then flush() end
+      args[#args + 1] = k
+      args[#args + 1] = v
+      size = size + #k + #v + 2
+    end
+    flush()
+    return id
+  end
+
+  function ops.job(step, s)
+    if not s.called then
+      s.called = true
+      s.t0 = now()
+      job_seq = job_seq + 1
+      s.id = "j" .. slot .. "_" .. job_seq
+      local text = s.id .. " " .. tostring(step.job or ""):gsub("%s+", " ")
+      local reply, err = ipc_call("cmd.auto_put_job:" .. text)
+      emit("JOB", "id", s.id, "job", tostring(step.job or ""), "reply", reply or err)
+      if reply == nil then return "unsupported", clean(err) end
+      if reply ~= "OK" then return "unsupported", "mailbox_" .. clean(reply) end
+      return "wait"
+    end
+    local res = job_results[s.id]
+    if res == nil then
+      local reply = ipc_call("cmd.auto_take_res")
+      if reply ~= nil and reply:sub(1, 4) == "RES:" then
+        local text = reply:sub(5)
+        local id = emit_job_result(text)
+        job_results[id] = text
+        res = job_results[s.id]
+      end
+    end
+    if res ~= nil then
+      local status = res:match("status=(%S+)") or "?"
+      if status == "ok" then return "done" end
+      if status == "unsupported" then return "unsupported", clean(res:match("why=(%S+)") or "agent") end
+      return "fail", clean(res:match("why=(%S+)") or res:match("verdict=(%S+)") or ("status_" .. status))
+    end
+    if now() - s.t0 > (tonumber(step.timeout) or 120) then return "fail", "timeout_waiting_for_job_result" end
+    return "wait"
+  end
+
   --- save_game: {name=..., timeout=60}: app.saveGame(name, cb, false, true) i czeka na callback.
   function ops.save_game(step, s)
     if not s.called then

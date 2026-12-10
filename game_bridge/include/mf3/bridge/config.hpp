@@ -107,6 +107,11 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
+  // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
+  // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
+  // tools/mf3_auto.ps1 for the scenarios that build, never by a player.
+  bool auto_jobs = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -156,8 +161,9 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || world_sums || probe_alloc || probe_gametime ||
-           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime;
+           resync_provider || autosave || world_sums || auto_jobs || probe_alloc ||
+           probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
+           det_getlocaltime;
   }
 };
 

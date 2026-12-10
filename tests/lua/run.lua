@@ -23,6 +23,7 @@ local files = {
   "test_menu_compat",
   "test_ui_probe",
   "test_world_sums",
+  "test_auto_agent",
 }
 for _, f in ipairs(files) do
   io.write("== ", f, "\n")

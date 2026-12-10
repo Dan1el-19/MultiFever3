@@ -142,7 +142,8 @@ LuaBridge::LuaBridge(LuaBridgeConfig config, ClockFn clock)
                                           .queue_idle = pending_.empty() && in_flight_.empty(),
                                           .now = now_ms()};
           },
-          cfg_.world_settle_ms) {}
+          cfg_.world_settle_ms),
+      auto_mailbox_(config.auto_jobs) {}
 
 std::uint64_t LuaBridge::now_ms() const noexcept {
   if (clock_) {
@@ -705,6 +706,28 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
   // cmd.build_wire -> OK:<0|1> (config `build_wire`, tree mode of type 52, D-113)
   if (body == "cmd.build_wire") {
     return cfg_.build_wire ? "OK:1" : "OK:0";
+  }
+
+  // Test automation mailbox (D-122, config `auto_jobs`), between the `--script` state (driver) and
+  // the GUI state (build agent). cmd.auto_enabled -> OK:<0|1>; cmd.auto_put_job:<text> and
+  // cmd.auto_put_res:<text> -> OK | ERR:off_or_full; cmd.auto_take_job and cmd.auto_take_res ->
+  // EMPTY | JOB:<text> | RES:<text>.
+  if (body == "cmd.auto_enabled") {
+    return auto_mailbox_.enabled() ? "OK:1" : "OK:0";
+  }
+  if (body.starts_with("cmd.auto_put_job:")) {
+    return auto_mailbox_.put_job(body.substr(17U)) ? "OK" : "ERR:off_or_full";
+  }
+  if (body.starts_with("cmd.auto_put_res:")) {
+    return auto_mailbox_.put_result(body.substr(17U)) ? "OK" : "ERR:off_or_full";
+  }
+  if (body == "cmd.auto_take_job") {
+    const auto job = auto_mailbox_.take_job();
+    return job ? "JOB:" + *job : std::string("EMPTY");
+  }
+  if (body == "cmd.auto_take_res") {
+    const auto res = auto_mailbox_.take_result();
+    return res ? "RES:" + *res : std::string("EMPTY");
   }
 
   // cmd.state_want -> OFF | NONE | WANT:<epoch>

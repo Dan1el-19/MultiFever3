@@ -46,7 +46,9 @@ param(
     [switch]$NoDump,
     [switch]$Restore,
     [switch]$NoRestore,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Comment,
+    [int]$CommentPr
 )
 
 # Parametry zapamiętujemy PRZED wczytaniem mf3_dev.ps1: wczytanie kropką definiuje w tym zakresie
@@ -69,6 +71,8 @@ $script:AutoOption = @{
     Restore = [bool]$Restore
     NoRestore = [bool]$NoRestore
     DryRun = [bool]$DryRun
+    Comment = [bool]$Comment
+    CommentPr = $CommentPr
 }
 
 . (Join-Path $PSScriptRoot 'mf3_dev.ps1')
@@ -80,7 +84,7 @@ function Get-AutoDir { return (Join-Path $PSScriptRoot 'auto') }
 function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
-        'set_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'quit')
+        'set_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job', 'quit')
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -163,6 +167,7 @@ mf3_auto.ps1 <polecenie> [opcje]
         -NoDump | -FullDump         Bez zrzutu pamięci przy zawieszeniu | pełny zrzut (duży plik).
         -Restore | -NoRestore       Wymuś albo pomiń restore na końcu.
         -DryRun                     Tylko pokaż plan (nic nie uruchamia).
+        -Comment [-CommentPr <nr>]  Po testach dodaj komentarz z wynikiem do PR (-CommentPr albo -Pr).
 
 Wspólne: -GameDir <katalog gry>  -UserDataDir <katalog danych>
 Szczegóły: docs/testing/AUTOMATION.md
@@ -213,9 +218,9 @@ function Assert-AutoScenario {
         if ($seen.ContainsKey($checkId)) { throw "Scenariusz '$id': powtórzony check '$checkId'." }
         $seen[$checkId] = $true
         $type = Get-AutoProp -Object $check -Name 'type' -Default 'log'
-        if ($type -notin 'log', 'driver', 'exit', 'abort', 'file', 'common') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
+        if ($type -notin 'log', 'driver', 'exit', 'abort', 'file', 'common', 'pair') { throw "Scenariusz '$id', check '$checkId': nieznany typ '$type'." }
         $pattern = Get-AutoProp -Object $check -Name 'pattern' -Default $null
-        if ($type -in 'log', 'common' -and -not $pattern) { throw "Scenariusz '$id', check '$checkId': brak 'pattern'." }
+        if ($type -in 'log', 'common', 'pair' -and -not $pattern) { throw "Scenariusz '$id', check '$checkId': brak 'pattern'." }
         if ($type -eq 'file' -and -not (Get-AutoProp -Object $check -Name 'glob' -Default '')) {
             throw "Scenariusz '$id', check '$checkId': brak 'glob'."
         }
@@ -838,6 +843,45 @@ function Test-AutoCheck {
         if ($count -gt 0) { $evidence = (@($found | ForEach-Object { "$($_.Name) ($($_.Length) B)" }) -join ', ') }
         $ok = ($count -ge [int]$min)
         if ($null -ne $max -and $count -gt [int]$max) { $ok = $false }
+        $evLines = @($evidence)
+    } elseif ($type -eq 'pair') {
+        # Values of one key that both instances logged must be equal (the pattern has the named groups
+        # 'key' and 'val'; the last value per key and slot counts). Used to compare the balance and the
+        # size of the road network of the two games after a build.
+        $file = [string](Get-AutoProp -Object $Check -Name 'file' -Default 'bridge.log')
+        $regex = [string]$Check.pattern
+        $slots = @(1)
+        if ($Instances -gt 1) { $slots = @(1, 2) }
+        $perSlot = @{}
+        foreach ($n in $slots) {
+            $values = @{}
+            foreach ($line in @(Get-AutoSlotLine -Logs $Logs -File $file -Slot $n -Pids $Pids)) {
+                $m = [regex]::Match([string]$line, $regex)
+                if ($m.Success) { $values[$m.Groups['key'].Value] = $m.Groups['val'].Value }
+            }
+            $perSlot[$n] = $values
+        }
+        $common = @()
+        $differ = @()
+        if ($slots.Count -gt 1) {
+            foreach ($key in @($perSlot[1].Keys | Sort-Object)) {
+                if ($perSlot[2].ContainsKey($key)) {
+                    $common += $key
+                    if ([string]$perSlot[1][$key] -ne [string]$perSlot[2][$key]) {
+                        $differ += "$key slot1=$($perSlot[1][$key]) slot2=$($perSlot[2][$key])"
+                    }
+                }
+            }
+        }
+        $count = $common.Count
+        if ($differ.Count -gt 0) {
+            $evidence = 'differ: ' + ($differ -join '; ')
+        } elseif ($count -gt 0) {
+            $evidence = "equal on both instances: $($common -join ', ')"
+        } else {
+            $evidence = 'no key reported by both instances (slot 1: ' + @($perSlot[1].Keys).Count + $(if ($slots.Count -gt 1) { ', slot 2: ' + @($perSlot[2].Keys).Count } else { '' }) + ')'
+        }
+        $ok = ($count -ge [int]$min) -and ($differ.Count -eq 0)
         $evLines = @($evidence)
     } elseif ($type -eq 'common') {
         $file = [string](Get-AutoProp -Object $Check -Name 'file' -Default 'bridge.log')
@@ -1469,6 +1513,64 @@ function Invoke-AutoScenario {
 # run
 # ----------------------------------------------------------------------------------------------
 
+# Result comment for a pull request (English: the repository is public). Lists the verdict of every
+# scenario and the checks that did not pass, not the full tables (those stay in report.md).
+function Get-AutoGitHead {
+    try {
+        $head = (& git -C (Get-AutoRoot) rev-parse --short HEAD 2>$null | Out-String).Trim()
+        if ($head -match '^[0-9a-f]{7,40}$') { return $head }
+    } catch { Write-Verbose "git not available: $($_.Exception.Message)" }
+    return 'unknown'
+}
+
+function Format-AutoComment {
+    param($Outcome, [string]$Save, [string]$Source, [string]$Head)
+    $lines = @('## In-game test automation result', '')
+    $lines += "- scripts and mods from commit: ``$Head``"
+    $lines += "- DLL source: $Source"
+    $saveText = '(last used save)'
+    if ($Save) { $saveText = $Save }
+    $lines += "- save: $saveText"
+    $lines += ''
+    $lines += '| Scenario | Verdict | Description |'
+    $lines += '| :--- | :--- | :--- |'
+    foreach ($item in @($Outcome)) { $lines += "| $($item.Id) | $($item.Verdict) | $(ConvertTo-AutoTableCell -Text $item.Title) |" }
+    foreach ($item in @($Outcome)) {
+        $rows = @(@(Get-AutoProp -Object $item -Name 'Result' -Default @()) | Where-Object { $_.Status -in 'FAIL', 'WARN' })
+        $total = @(Get-AutoProp -Object $item -Name 'Result' -Default @()).Count
+        if ($total -eq 0) { continue }
+        $lines += ''
+        $lines += "### $($item.Id): $($total - $rows.Count) of $total checks passed or informational"
+        if ($rows.Count -gt 0) {
+            $lines += ''
+            $lines += '| Check | Status | Description | Evidence |'
+            $lines += '| :--- | :--- | :--- | :--- |'
+            foreach ($row in $rows) {
+                $lines += "| $($row.Id) | $($row.Status) | $(ConvertTo-AutoTableCell -Text $row.Title) | $(ConvertTo-AutoTableCell -Text $row.Evidence) |"
+            }
+        }
+    }
+    $lines += ''
+    $lines += '_Posted by tools/mf3_auto.ps1 (-Comment)._'
+    $text = ($lines -join "`n")
+    if ($text.Length -gt 60000) { $text = $text.Substring(0, 60000) + "`n`n_(truncated)_" }
+    return $text
+}
+
+function Send-AutoPrComment {
+    param([string]$Repo, [int]$Number, [string]$Body)
+    $file = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($file, $Body, (New-Object System.Text.UTF8Encoding($false)))
+        Invoke-Gh -Arguments @('pr', 'comment', "$Number", '-R', $Repo, '--body-file', $file) | Out-Null
+        Write-Info "Komentarz z wynikiem dodany do PR #$Number."
+    } catch {
+        Write-Warn "nie udało się dodać komentarza do PR #${Number}: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-AutoRunCommand {
     param([hashtable]$Opt)
     $ctx = Resolve-Option -Raw @{
@@ -1518,6 +1620,21 @@ function Invoke-AutoRunCommand {
             $summary = @('# Podsumowanie testów w grze', '', '| Scenariusz | Werdykt | Opis |', '| :--- | :--- | :--- |')
             foreach ($item in $outcomes) { $summary += "| $($item.Id) | $($item.Verdict) | $(ConvertTo-AutoTableCell -Text $item.Title) |" }
             Write-Mf3Text -Ctx $ctx -Path (Join-Path $runDir 'summary.md') -Text (($summary -join "`r`n") + "`r`n")
+            $source = 'already installed'
+            if ($Opt.Pr -gt 0) { $source = "CI artifact of PR #$($Opt.Pr)" }
+            elseif ($Opt.CiRun -gt 0) { $source = "CI run $($Opt.CiRun)" }
+            elseif ($Opt.From) { $source = "folder or zip $($Opt.From)" }
+            $commentText = Format-AutoComment -Outcome $outcomes -Save $Opt.Save -Source $source -Head (Get-AutoGitHead)
+            Write-Mf3Text -Ctx $ctx -Path (Join-Path $runDir 'comment.md') -Text ($commentText + "`r`n")
+            if ($Opt.Comment) {
+                $target = [int]$Opt.CommentPr
+                if ($target -le 0) { $target = [int]$Opt.Pr }
+                if ($target -gt 0) {
+                    Send-AutoPrComment -Repo $Opt.Repo -Number $target -Body $commentText
+                } else {
+                    Write-Warn '-Comment wymaga -Pr albo -CommentPr (numer PR); komentarz zapisany w comment.md.'
+                }
+            }
             # katalogi pomocnicze z modami nie są wynikiem
             foreach ($staging in @(Get-ChildItem -LiteralPath $runDir -Directory -Filter '_staging_*' -ErrorAction SilentlyContinue)) {
                 Remove-Item -LiteralPath $staging.FullName -Recurse -Force -ErrorAction SilentlyContinue

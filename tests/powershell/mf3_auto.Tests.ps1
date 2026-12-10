@@ -242,6 +242,125 @@ Describe 'Test-AutoCheck' {
     }
 }
 
+Describe 'Test-AutoCheck: pair' {
+    BeforeAll {
+        $script:PairPattern = 'op=probe status=ok balance=(?<val>-?\d+) .*\blabel=(?<key>\w+)'
+        $script:PairPids = @{ '1' = '100'; '2' = '200' }
+        function New-PairLogs {
+            param([string[]]$Host1, [string[]]$Join1)
+            return @{
+                'stdout.txt' = @()
+                'commands.log' = @()
+                'bridge.log' = @($Host1 | ForEach-Object { "t pid=100 $_" }) + @($Join1 | ForEach-Object { "t pid=200 $_" })
+            }
+        }
+    }
+
+    It 'passes when both instances report equal values for a key (the last value per key counts)' {
+        $logs = New-PairLogs -Host1 @(
+            'MF3AGENT result id=j1_1 op=probe status=ok balance=900 label=final',
+            'MF3AGENT result id=j1_2 op=probe status=ok balance=1000 label=final',
+            'MF3AGENT result id=j1_3 op=probe status=ok balance=1000 label=other'
+        ) -Join1 @('MF3AGENT result id=j2_1 op=probe status=ok balance=1000 label=final')
+        $check = [pscustomobject]@{ id = 'X'; type = 'pair'; file = 'bridge.log'; pattern = $script:PairPattern }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids $script:PairPids -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'PASS'
+        $r.Count | Should -Be 1
+        $r.Evidence | Should -BeLike '*final*'
+    }
+
+    It 'fails and names the key when the instances differ' {
+        $logs = New-PairLogs -Host1 @('MF3AGENT result id=j1_1 op=probe status=ok balance=1000 label=final') `
+            -Join1 @('MF3AGENT result id=j2_1 op=probe status=ok balance=-2000 label=final')
+        $check = [pscustomobject]@{ id = 'X'; type = 'pair'; file = 'bridge.log'; pattern = $script:PairPattern }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids $script:PairPids -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'FAIL'
+        $r.Evidence | Should -BeLike '*final slot1=1000 slot2=-2000*'
+    }
+
+    It 'fails when no key was reported by both instances, and honours min' {
+        $logs = New-PairLogs -Host1 @('MF3AGENT result id=j1_1 op=probe status=ok balance=1000 label=a') `
+            -Join1 @('MF3AGENT result id=j2_1 op=probe status=ok balance=1000 label=b')
+        $check = [pscustomobject]@{ id = 'X'; type = 'pair'; file = 'bridge.log'; pattern = $script:PairPattern }
+        $r = Test-AutoCheck -Check $check -Logs $logs -Pids $script:PairPids -Events @() -ExitCodes @{} -Instances 2
+        $r.Status | Should -Be 'FAIL'
+        $r.Evidence | Should -BeLike 'no key reported by both*'
+        $logs2 = New-PairLogs -Host1 @('MF3AGENT result id=j1_1 op=probe status=ok balance=1 label=a') `
+            -Join1 @('MF3AGENT result id=j2_1 op=probe status=ok balance=1 label=a')
+        $two = [pscustomobject]@{ id = 'X'; type = 'pair'; file = 'bridge.log'; pattern = $script:PairPattern; min = 2 }
+        (Test-AutoCheck -Check $two -Logs $logs2 -Pids $script:PairPids -Events @() -ExitCodes @{} -Instances 2).Status | Should -Be 'FAIL'
+    }
+
+    It 'needs a pattern and is accepted by the scenario validator' {
+        $noPattern = '{"id":"X","slots":[{"steps":[{"op":"mark"}]}],"checks":[{"id":"a","type":"pair"}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $noPattern -Source 't' } | Should -Throw '*pattern*'
+        $ok = '{"id":"X","slots":[{"steps":[{"op":"job","job":"caps"}]}],"checks":[{"id":"a","type":"pair","pattern":"(?<key>k)=(?<val>v)"}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $ok -Source 't' } | Should -Not -Throw
+    }
+}
+
+Describe 'D_build_suite scenario' {
+    It 'is shipped in group D for two instances, enables the agent on both and drives it with job steps' {
+        $scenario = Get-Scenario -Id 'D_build_suite'
+        $scenario | Should -Not -BeNullOrEmpty
+        $scenario.group | Should -Be 'D'
+        @($scenario.slots).Count | Should -Be 2
+        foreach ($slot in @($scenario.slots)) {
+            @($slot.config) | Should -Contain 'auto_jobs=1'
+            @($slot.config) | Should -Contain 'world_sums=1'
+            @($slot.steps | Where-Object { $_.op -eq 'job' }).Count | Should -BeGreaterThan 5
+            @($slot.steps | Where-Object { $_.op -eq 'quit' }).Count | Should -Be 1
+        }
+        @($scenario.checks | Where-Object { $_.type -eq 'pair' }).Count | Should -BeGreaterOrEqual 3
+    }
+
+    It 'plans the same sites on both instances before anything is built' {
+        $scenario = Get-Scenario -Id 'D_build_suite'
+        $slots = @($scenario.slots)
+        $hostSteps = @($slots[0].steps)
+        $joinSteps = @($slots[1].steps)
+        $hostPlan = @($hostSteps | Where-Object { $_.op -eq 'job' -and $_.job -like 'site *' } | ForEach-Object { $_.job })
+        $joinPlan = @($joinSteps | Where-Object { $_.op -eq 'job' -and $_.job -like 'site *' } | ForEach-Object { $_.job })
+        $hostPlan.Count | Should -Be 5
+        ($hostPlan -join '|') | Should -Be ($joinPlan -join '|')
+        $firstBuild = @($hostSteps | Where-Object { $_.op -eq 'job' -and $_.job -like 'build *' })[0]
+        $lastPlan = @($hostSteps | Where-Object { $_.op -eq 'job' -and $_.job -like 'site *' })[-1]
+        [array]::IndexOf($hostSteps, $lastPlan) | Should -BeLessThan ([array]::IndexOf($hostSteps, $firstBuild))
+    }
+
+    It 'is selected by group D' {
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D')).Count | Should -Be 1
+    }
+}
+
+Describe 'Format-AutoComment' {
+    It 'lists the scenarios and only the checks that did not pass, in English' {
+        $outcome = @(
+            [pscustomobject]@{ Id = 'D_build_suite'; Title = 'Suite'; Verdict = 'FAIL'; Dir = 'x'; Result = @(
+                    [pscustomobject]@{ Id = 'B.host_builds'; Title = 'builds'; Status = 'PASS'; Count = 4; Evidence = 'e' },
+                    [pscustomobject]@{ Id = 'P.balance'; Title = 'balance'; Status = 'FAIL'; Count = 0; Evidence = 'differ: final slot1=1 slot2=2' },
+                    [pscustomobject]@{ Id = 'X.resync_host'; Title = 'resync'; Status = 'WARN'; Count = 0; Evidence = '' }) },
+            [pscustomobject]@{ Id = 'other'; Title = 'Skipped'; Verdict = 'SKIP'; Dir = 'y'; Result = @() }
+        )
+        $text = Format-AutoComment -Outcome $outcome -Save 'MF3_TEST_B' -Source 'CI artifact of PR #83' -Head 'abc1234'
+        $text | Should -BeLike '*## In-game test automation result*'
+        $text | Should -BeLike '*abc1234*'
+        $text | Should -BeLike '*| D_build_suite | FAIL | Suite |*'
+        $text | Should -BeLike '*| P.balance | FAIL |*differ: final slot1=1 slot2=2*'
+        $text | Should -BeLike '*| X.resync_host | WARN |*'
+        $text | Should -Not -BeLike '*| B.host_builds | PASS |*'
+        $text | Should -BeLike '*1 of 3 checks passed or informational*'
+    }
+
+    It 'truncates an oversized comment' {
+        $rows = 1..2000 | ForEach-Object { [pscustomobject]@{ Id = "c$_"; Title = ('t' * 30); Status = 'FAIL'; Count = 0; Evidence = ('e' * 30) } }
+        $outcome = @([pscustomobject]@{ Id = 'big'; Title = 'Big'; Verdict = 'FAIL'; Dir = 'x'; Result = $rows })
+        $text = Format-AutoComment -Outcome $outcome -Save '' -Source 'already installed' -Head 'abc'
+        $text.Length | Should -BeLessThan 60100
+        $text | Should -BeLike '*(truncated)*'
+    }
+}
+
 Describe 'Test-AutoCheck: common i file' {
     BeforeAll {
         $script:Logs2 = @{

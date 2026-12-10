@@ -40,7 +40,11 @@ local function load_deps()
     if type(native.log_line) == "function" then pcall(native.log_line, msg) end
   end
   local world_sums_mod = try_require("mf3_world_sums", "mf3_bridge_1::/mf3_world_sums.lua")
+  local auto_agent_mod = try_require("mf3_auto_agent", "mf3_bridge_1::/mf3_auto_agent.lua")
+  local proposal_mod = try_require("mf3_codec.proposal", "mf3_bridge_1::/mf3_codec/proposal.lua")
   return {
+    auto_agent_mod = auto_agent_mod,
+    proposal_mod = proposal_mod,
     wire = wire,
     schema = schema,
     codec = codec,
@@ -71,6 +75,7 @@ end
 local replay_driver = nil
 local build_capture = nil
 local world_sums = nil
+local auto_agent = nil
 if deps then
   replay_driver = deps.replay_mod.new(deps)
   if deps.world_sums_mod then
@@ -78,6 +83,14 @@ if deps then
   end
   if deps.build_capture_mod then
     build_capture = deps.build_capture_mod.new(deps)
+  end
+  -- Test automation (config auto_jobs=1, D-122): the agent idles unless the bridge enables it.
+  if deps.auto_agent_mod then
+    auto_agent = deps.auto_agent_mod.new({
+      native = deps.native, codec = deps.codec, proposal = deps.proposal_mod,
+      capture = build_capture, world_sums_mod = deps.world_sums_mod,
+      get_api = deps.get_api, diag = deps.diag,
+    })
   end
 end
 
@@ -302,6 +315,10 @@ mod.guiUpdate = function(...)
   -- and settled, after the replay queue has been drained.
   if world_sums ~= nil and replay_driver ~= nil and replay_driver.connected then
     pcall(world_sums.pump, api)
+  end
+  -- Build jobs of the test automation, after the replays of the other player.
+  if auto_agent ~= nil then
+    pcall(auto_agent.pump)
   end
 end
 
