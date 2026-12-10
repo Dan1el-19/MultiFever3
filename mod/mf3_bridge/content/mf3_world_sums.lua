@@ -3,18 +3,27 @@
 --
 -- Three lanes, each an order-independent digest (the sum of one well mixed 32-bit word per entity,
 -- twice with different seeds, so the iteration order of the engine does not matter):
---   money : the balance of every entity that has an ACCOUNT component,
---   edges : every BASE_EDGE (entity id, node0, node1, type, typeIndex, both tangents),
---   nodes : every BASE_NODE (entity id, position).
+--   money : the balance and loan of the player's company account (ACCOUNT component),
+--   edges : every road/rail segment of the street graph (entity id, node0, node1, type, typeIndex,
+--           both tangents; BASE_EDGE component),
+--   nodes : every node of the street graph (entity id, position; BASE_NODE component).
 -- The entity ids are part of the digest on purpose: a build that gives the two games different
 -- ids is the case this check is for.
 --
--- The component and field names are the ones of the official API (type.BaseEdge / BaseNode,
--- ComponentType.ACCOUNT .balance) and of mf3_codec/schema.lua; none has been read in the game
--- yet [DO WERYFIKACJI]. A lane that cannot be read (missing API, an error while reading) is
--- reported as 0, which the bridge turns into "unsampled": it is skipped, never a false desync.
--- Only fields of that list are read (a failed read of an unknown field of a native object can cost
--- a crash dump, docs/re_notes/prior_art_mpfever_feverlink.md section 4).
+-- Where the data comes from (build 40444, in-game test of 2026-12-09 showed that the first version,
+-- which used `engine.forEachEntityWithComponent` for all three lanes, read nothing):
+--   * the engine enumeration refuses BASE_EDGE and BASE_NODE ("Cannot loop over this component
+--     type"), so the street graph is taken from `api.engine.system.streetSystem
+--     .getNode2SegmentMap()` (node -> segment ids) and the components are read per entity id;
+--   * the account is read from the player entity (`api.engine.util.getPlayer()`).
+--   Both access paths were learned from MPFever (mpfever_refs.lua `R.allEdges`, `R.allNodes`,
+--   mpfever_bridge.script.lua money check, commit a9e75db; no code copied); they are not yet
+--   confirmed by a run of this module in the game [DO WERYFIKACJI]. `M.inventory` lists what the
+--   game offers, so a failed run still shows the right names.
+-- A lane that cannot be read (missing API, an error while reading) is reported as 0, which the
+-- bridge turns into "unsampled": it is skipped, never a false desync. A field that returns nothing
+-- for the first few objects is not read again (a failed read of an unknown field of a native object
+-- can cost a crash dump, docs/re_notes/prior_art_mpfever_feverlink.md section 4).
 
 local M = {}
 
@@ -136,76 +145,357 @@ end
 
 local ZERO = "0000000000000000"
 
+-- A field guard: a failed read of an unknown field of a native object costs a crash dump (about
+-- 0.1 s each, docs/re_notes/prior_art_mpfever_feverlink.md section 4), so a field that returned
+-- nothing for the first FIELD_MISS_LIMIT objects and never a value is not read again in this pass.
+local FIELD_MISS_LIMIT = 3
+
+local function new_guard()
+  return { hits = {}, misses = {}, bad = {}, bad_list = {} }
+end
+
+local function guarded(guard, obj, key)
+  if guard.bad[key] then return nil end
+  local v = safe_get(obj, key)
+  if v == nil then
+    local m = (guard.misses[key] or 0) + 1
+    guard.misses[key] = m
+    if m >= FIELD_MISS_LIMIT and (guard.hits[key] or 0) == 0 then
+      guard.bad[key] = true
+      guard.bad_list[#guard.bad_list + 1] = key
+    end
+  else
+    guard.hits[key] = (guard.hits[key] or 0) + 1
+  end
+  return v
+end
+
 local function feed_vec3(acc, v)
+  if v == nil then
+    for _ = 1, 3 do acc:feed_quantised(nil) end
+    return
+  end
   acc:feed_quantised(safe_get(v, "x"))
   acc:feed_quantised(safe_get(v, "y"))
   acc:feed_quantised(safe_get(v, "z"))
 end
 
--- Goes over the entities that have `component` and calls fn(entity_id, component_value).
-local function each_with(api, component_name, fn)
-  local engine = api ~= nil and api.engine or nil
-  local ctype = api ~= nil and api.type ~= nil and api.type.ComponentType or nil
-  if engine == nil or ctype == nil then return false, "no_api" end
-  local each = engine.forEachEntityWithComponent
-  local get = engine.getComponent
-  local ct = safe_get(ctype, component_name)
-  if type(each) ~= "function" or type(get) ~= "function" or ct == nil then
-    return false, "no_" .. component_name
-  end
-  local ok, err = pcall(each, function(entity)
-    local comp = get(entity, ct)
-    if comp ~= nil then fn(entity, comp) end
-  end, ct)
-  if not ok then return false, "error:" .. tostring(err):sub(1, 80) end
-  return true
+-- The engine functions of build 40444 are not plain Lua functions: `type()` reports "table" for
+-- `getComponent`, `forEachEntityWithComponent`, `getPlayer`, `getNode2SegmentMap` (in-game run of
+-- 2026-12-09, PR 91 `1840f2a`: a `type(fn) == "function"` test made every lane blind). They are
+-- callable objects, so they are only tested for presence and called under `pcall`.
+local function safe_call(fn, ...)
+  if fn == nil then return false, "not_callable" end
+  local ok, a = pcall(fn, ...)
+  if ok then return true, a end
+  return false, "error:" .. tostring(a):sub(1, 80)
 end
 
-local function read_lane(api, component_name, feed)
-  local acc = new_acc()
-  local ok, why = each_with(api, component_name, function(entity, comp)
-    acc:begin(entity)
-    feed(acc, comp)
-    acc:finish()
+local function component_type(api, name)
+  local ctype = api ~= nil and api.type ~= nil and api.type.ComponentType or nil
+  if ctype == nil then return nil end
+  return safe_get(ctype, name)
+end
+
+-- Entities with `component_name` through the engine's own enumeration. The game refuses some
+-- component types ("Cannot loop over this component type": BASE_EDGE and BASE_NODE, which is why
+-- the street graph is read from the street system below). Calls fn(entity_id, component_value).
+-- Tries `forEachEntityWithComponent`, then `getEntitiesWithComponent`.
+local function each_with(api, component_name, fn)
+  local engine = api ~= nil and api.engine or nil
+  if engine == nil then return false, "no_api" end
+  local ct = component_type(api, component_name)
+  local get = safe_get(engine, "getComponent")
+  if get == nil or ct == nil then return false, "no_" .. component_name end
+  local each = safe_get(engine, "forEachEntityWithComponent")
+  local ok, err = false, "no_forEachEntityWithComponent"
+  if each ~= nil then
+    ok, err = safe_call(each, function(entity)
+      local comp = get(entity, ct)
+      if comp ~= nil then fn(entity, comp) end
+    end, ct)
+    if ok then return true end
+  end
+  local list_fn = safe_get(engine, "getEntitiesWithComponent")
+  if list_fn ~= nil then
+    local lok, list = safe_call(list_fn, ct)
+    if lok and type(list) == "table" then
+      local iok, ierr = safe_call(function()
+        for i = 1, #list do
+          local entity = list[i]
+          local comp = get(entity, ct)
+          if comp ~= nil then fn(entity, comp) end
+        end
+      end)
+      if iok then return true end
+      return false, ierr
+    end
+  end
+  return false, err
+end
+
+-- The street graph: node -> list of segment (edge) ids, from the street system. Returns the
+-- sorted list of node ids and the sorted, de-duplicated list of edge ids, or nil and a reason.
+local function street_graph(api)
+  local engine = api ~= nil and api.engine or nil
+  local system = engine ~= nil and safe_get(engine, "system") or nil
+  local street = system ~= nil and safe_get(system, "streetSystem") or nil
+  local getter = street ~= nil and safe_get(street, "getNode2SegmentMap") or nil
+  if getter == nil then return nil, "no_getNode2SegmentMap" end
+  local ok, map = safe_call(getter)
+  if not ok then return nil, map end
+  if map == nil then return nil, "no_map" end
+  local nodes, edges, seen = {}, {}, {}
+  local iok, ierr = safe_call(function()
+    for node, segs in pairs(map) do
+      if type(node) == "number" then nodes[#nodes + 1] = node end
+      local n = 0
+      local lok, len = pcall(function() return #segs end)
+      if lok and type(len) == "number" then n = len end
+      for i = 1, n do
+        local e = segs[i]
+        if type(e) == "number" and not seen[e] then
+          seen[e] = true
+          edges[#edges + 1] = e
+        end
+      end
+    end
   end)
-  if not ok then return ZERO, 0, why end
-  return acc:digest(), acc.count, nil
+  if not iok then return nil, ierr end
+  table.sort(nodes)
+  table.sort(edges)
+  return nodes, edges
 end
 
 -- Reads the three lanes. Returns a table with the lane digests (hex), the counts and `notes`
 -- (why a lane is 0). Never throws.
+--   money : the ACCOUNT of the player's company (`api.engine.util.getPlayer()`; MPFever reads the
+--           same way), falling back to the engine enumeration when that is unavailable,
+--   edges / nodes : the street graph of `streetSystem.getNode2SegmentMap()` with the BASE_EDGE and
+--           BASE_NODE components read per entity (the engine enumeration refuses those types).
 function M.collect(api)
   local report = { money = ZERO, edges = ZERO, nodes = ZERO,
                    accounts = 0, edge_count = 0, node_count = 0, notes = {} }
+  local guard = new_guard()
+
+  local function note(s) report.notes[#report.notes + 1] = s end
 
   local ok = pcall(function()
-    local v, n, why = read_lane(api, "ACCOUNT", function(acc, comp)
-      acc:feed_wide(safe_get(comp, "balance"))
-    end)
-    report.money, report.accounts = v, n
-    if why then report.notes[#report.notes + 1] = "money:" .. why end
+    -- money ---------------------------------------------------------------------------------
+    local engine = api ~= nil and api.engine or nil
+    local get = engine ~= nil and safe_get(engine, "getComponent") or nil
+    local account_ct = component_type(api, "ACCOUNT")
+    local acc = new_acc()
+    local read_money = false
+    if get ~= nil and account_ct ~= nil then
+      local util = safe_get(engine, "util")
+      local player_fn = util ~= nil and safe_get(util, "getPlayer") or nil
+      local pok, player = safe_call(player_fn)
+      if pok and player ~= nil then
+        local cok, comp = safe_call(get, player, account_ct)
+        if cok and comp ~= nil then
+          acc:begin(player)
+          acc:feed_wide(guarded(guard, comp, "balance"))
+          acc:feed_wide(guarded(guard, comp, "loan"))
+          acc:finish()
+          read_money = true
+        else
+          note("money:player_account_" .. (cok and "nil" or tostring(comp)))
+        end
+      else
+        note("money:no_player_" .. tostring(pok and "nil" or player))
+      end
+    end
+    if not read_money then
+      acc = new_acc()
+      local eok, why = each_with(api, "ACCOUNT", function(entity, comp)
+        acc:begin(entity)
+        acc:feed_wide(guarded(guard, comp, "balance"))
+        acc:feed_wide(guarded(guard, comp, "loan"))
+        acc:finish()
+      end)
+      read_money = eok
+      if not eok then note("money:" .. tostring(why)) end
+    end
+    if read_money then
+      report.money, report.accounts = acc:digest(), acc.count
+    end
 
-    v, n, why = read_lane(api, "BASE_EDGE", function(acc, comp)
-      acc:feed(word(safe_get(comp, "node0")))
-      acc:feed(word(safe_get(comp, "node1")))
-      acc:feed(word(safe_get(comp, "type")))
-      acc:feed(word(safe_get(comp, "typeIndex")))
-      feed_vec3(acc, safe_get(comp, "tangent0"))
-      feed_vec3(acc, safe_get(comp, "tangent1"))
-    end)
-    report.edges, report.edge_count = v, n
-    if why then report.notes[#report.notes + 1] = "edges:" .. why end
+    -- streets ------------------------------------------------------------------------------
+    local nodes, edges = street_graph(api)
+    if nodes == nil then
+      note("edges:" .. tostring(edges))
+      note("nodes:" .. tostring(edges))
+      return
+    end
+    local edge_ct = component_type(api, "BASE_EDGE")
+    local node_ct = component_type(api, "BASE_NODE")
 
-    v, n, why = read_lane(api, "BASE_NODE", function(acc, comp)
-      feed_vec3(acc, safe_get(comp, "position"))
-    end)
-    report.nodes, report.node_count = v, n
-    if why then report.notes[#report.notes + 1] = "nodes:" .. why end
+    if get == nil or edge_ct == nil then
+      note("edges:no_BASE_EDGE")
+    else
+      local eacc = new_acc()
+      for i = 1, #edges do
+        local id = edges[i]
+        local cok, comp = safe_call(get, id, edge_ct)
+        if not cok then comp = nil end
+        eacc:begin(id)
+        if comp == nil then
+          eacc:feed(0xFFFFFFFD) -- a segment without a component: distinct from any real value
+        else
+          eacc:feed(word(guarded(guard, comp, "node0")))
+          eacc:feed(word(guarded(guard, comp, "node1")))
+          eacc:feed(word(guarded(guard, comp, "type")))
+          eacc:feed(word(guarded(guard, comp, "typeIndex")))
+          feed_vec3(eacc, guarded(guard, comp, "tangent0"))
+          feed_vec3(eacc, guarded(guard, comp, "tangent1"))
+        end
+        eacc:finish()
+      end
+      report.edges, report.edge_count = eacc:digest(), eacc.count
+    end
+
+    if get == nil or node_ct == nil then
+      note("nodes:no_BASE_NODE")
+    else
+      local nacc = new_acc()
+      for i = 1, #nodes do
+        local id = nodes[i]
+        local cok, comp = safe_call(get, id, node_ct)
+        if not cok then comp = nil end
+        nacc:begin(id)
+        if comp == nil then
+          nacc:feed(0xFFFFFFFD)
+        else
+          feed_vec3(nacc, guarded(guard, comp, "position"))
+        end
+        nacc:finish()
+      end
+      report.nodes, report.node_count = nacc:digest(), nacc.count
+    end
   end)
-  if not ok then
-    report.notes[#report.notes + 1] = "collect_failed"
-  end
+  if not ok then note("collect_failed") end
+  if #guard.bad_list > 0 then note("unreadable_fields:" .. table.concat(guard.bad_list, "/")) end
   return report
+end
+
+-- Diagnostics for a failed or doubtful run: the names the game really offers. Returns a list of
+-- text lines (each at most ~200 characters, well below the cut of one bridge log line). Never throws; every
+-- native access is protected. Run once per process, whatever the lanes did.
+local function key_list(obj)
+  local keys, how = {}, nil
+  if obj == nil then return keys, "nil" end
+  local function add(k)
+    if type(k) == "string" then keys[#keys + 1] = k end
+  end
+  local function from_members(m)
+    if type(m) ~= "table" then return false end
+    local n = 0
+    for k, v in pairs(m) do
+      n = n + 1
+      if type(v) == "string" then add(v) else add(k) end
+    end
+    return n > 0
+  end
+  pcall(function() for k in pairs(obj) do add(k) end end)
+  if #keys > 0 then
+    how = "pairs"
+  else
+    local mok, members = pcall(function() return obj.__members end)
+    if mok and from_members(members) then
+      how = "__members"
+    else
+      local mt_ok, mt = pcall(getmetatable, obj)
+      if mt_ok and type(mt) == "table" then
+        if from_members(mt.__members) then
+          how = "mt.__members"
+        else
+          local idx = mt.__index
+          if type(idx) == "table" then
+            for k in pairs(idx) do add(k) end
+            how = "mt.__index"
+          end
+        end
+      end
+    end
+  end
+  table.sort(keys)
+  return keys, how or ("none:" .. type(obj))
+end
+
+-- The bridge log cuts a line at about 256 characters in the game (the driver adds a prefix of
+-- about 31), so the payload of one line stays well below that.
+local CHUNK_MAX = 190
+
+local function chunked(prefix, keys, how, out)
+  local head = prefix .. "(" .. tostring(#keys) .. "," .. tostring(how) .. ")"
+  if #keys == 0 then
+    out[#out + 1] = head
+    return
+  end
+  local line, part = head .. " ", 1
+  for i = 1, #keys do
+    if #line + #keys[i] + 1 > CHUNK_MAX then
+      out[#out + 1] = line
+      part = part + 1
+      line = prefix .. "#" .. tostring(part) .. " "
+    end
+    line = line .. keys[i] .. ","
+  end
+  out[#out + 1] = line
+end
+
+function M.inventory(api)
+  local out = {}
+  local function add(s) out[#out + 1] = s end
+  local ok, err = pcall(function()
+    local engine = api ~= nil and api.engine or nil
+    local ctype = api ~= nil and api.type ~= nil and api.type.ComponentType or nil
+    add("types api=" .. type(api) .. " engine=" .. type(engine) .. " ComponentType=" .. type(ctype))
+    local keys, how = key_list(ctype)
+    chunked("ComponentType", keys, how, out)
+    local want = { "ACCOUNT", "BASE_EDGE", "BASE_NODE", "GAME_TIME", "BASE_NODE_CONFIG" }
+    local found = {}
+    for _, name in ipairs(want) do
+      found[#found + 1] = name .. "=" .. (safe_get(ctype, name) ~= nil and "yes" or "no")
+    end
+    add("component types " .. table.concat(found, " "))
+    local ekeys, ehow = key_list(engine)
+    chunked("api.engine", ekeys, ehow, out)
+    local util = engine ~= nil and safe_get(engine, "util") or nil
+    local ukeys, uhow = key_list(util)
+    chunked("api.engine.util", ukeys, uhow, out)
+    local system = engine ~= nil and safe_get(engine, "system") or nil
+    local skeys, show = key_list(system)
+    chunked("api.engine.system", skeys, show, out)
+    local street = system ~= nil and safe_get(system, "streetSystem") or nil
+    local stkeys, sthow = key_list(street)
+    chunked("streetSystem", stkeys, sthow, out)
+    add("functions forEachEntityWithComponent=" ..
+      type(engine ~= nil and safe_get(engine, "forEachEntityWithComponent") or nil) ..
+      " getEntitiesWithComponent=" ..
+      type(engine ~= nil and safe_get(engine, "getEntitiesWithComponent") or nil) ..
+      " getComponent=" .. type(engine ~= nil and safe_get(engine, "getComponent") or nil) ..
+      " getPlayer=" .. type(util ~= nil and safe_get(util, "getPlayer") or nil) ..
+      " getNode2SegmentMap=" ..
+      type(street ~= nil and safe_get(street, "getNode2SegmentMap") or nil))
+
+    -- Probes of the two ways to reach the data.
+    local nodes, edges = street_graph(api)
+    if nodes == nil then
+      add("probe street_graph failed: " .. tostring(edges))
+    else
+      add("probe street_graph nodes=" .. tostring(#nodes) .. " edges=" .. tostring(#edges))
+    end
+    for _, name in ipairs({ "ACCOUNT", "BASE_EDGE", "BASE_NODE" }) do
+      local n = 0
+      local eok, why = each_with(api, name, function() n = n + 1 end)
+      add("probe enumeration " .. name .. " ok=" .. tostring(eok) .. " entities=" .. tostring(n) ..
+        (eok and "" or (" why=" .. tostring(why))))
+    end
+  end)
+  if not ok then add("inventory failed: " .. tostring(err):sub(1, 200)) end
+  return out
 end
 
 -- The driver: asks the bridge whether to read (`state_want`), reads once, reports the lanes.
@@ -228,6 +518,12 @@ function M.new(deps)
     end
     if state ~= "want" or epoch == nil or epoch == self.last_epoch then return false end
     self.last_epoch = epoch
+    if not self.inventoried then
+      self.inventoried = true
+      for _, line in ipairs(M.inventory(api)) do
+        diag("MF3BRIDGE world_sums_inventory " .. line)
+      end
+    end
     local report = M.collect(api)
     local ok, err = native.state_report(epoch, report)
     if ok then
