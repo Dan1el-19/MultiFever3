@@ -1481,12 +1481,15 @@ return function(t)
 
     -- the engine answers with its conversion of the construction
     local conv_ce = { __struct = "ConstructionEntity", fileName = "station/road/street_station.con" }
-    api.callbacks[1]({ proposal = { toAdd = { conv_ce } } }, false)
+    -- (the dry run holds the construction twice: the second is the guaranteed collision and must not be built)
+    local conv_dup = { __struct = "ConstructionEntity", fileName = "station/road/street_station.con" }
+    api.callbacks[1]({ proposal = { toAdd = { conv_ce, conv_dup } } }, false)
     eq(scopes, 1)
     eq(#api.made, 2)
     local args = api.made[2].args
     eq(args[1].__struct, "Proposal", table.concat(diags, "\n"))
     eq(args[1].toAdd[1], conv_ce)
+    eq(#args[1].toAdd, 1)
     eq(conv_ce.frozenNodes[1], 1)
     eq(conv_ce.segmentsBefore, 0)
     -- the tool's complete street part, ids as the tool made them, nothing filtered

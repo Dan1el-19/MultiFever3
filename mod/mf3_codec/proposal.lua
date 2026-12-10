@@ -1785,7 +1785,10 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
     -- `C.rebuildNativeWithConstruction`: the conversion numbers the construction's nodes in its own proposal).
     local list = {}
     local ta = safe_get(conv, "toAdd")
-    for i = 1, list_len(ta) do
+    -- only the tool's own constructions: the conversion also holds the first one again (the collision of the dry
+    -- run), which would put its tracks into the build twice (round 7: duplicate base nodes -1 and -50)
+    local n_conv = math.min(list_len(ta), #(m.constructionsToAdd or {}))
+    for i = 1, n_conv do
       local ce = safe_get(ta, i)
       local src = m.constructionsToAdd and m.constructionsToAdd[i]
       if ce ~= nil and src ~= nil and type(src.frozenNodes) == "table"
