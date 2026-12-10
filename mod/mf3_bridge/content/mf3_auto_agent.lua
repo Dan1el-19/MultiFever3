@@ -116,7 +116,8 @@ end
 --- Pure geometry of a straight build (testable without a game): the normalized proposal that
 --- mf3_codec.proposal rebuilds into a native SimpleProposal. `existing` = entity id of an existing
 --- node at `a` (the segment then starts there and only the end node is added).
-function M.straight_data(kind, a, b, existing, template)
+function M.straight_data(kind, a, b, existing, template, opts)
+  opts = opts or {}
   local track = kind == "track"
   local tangent = { x = b.x - a.x, y = b.y - a.y, z = b.z - a.z }
   local nodes = {}
@@ -125,7 +126,11 @@ function M.straight_data(kind, a, b, existing, template)
   end
   nodes[#nodes + 1] = { entity = -2, comp = { position = b, doubleSlipSwitch = false, trafficLightPreference = 0 } }
   local lanes = {}
-  if not track then
+  if track and opts.lanes == "track" then
+    -- last resort, a guess (not read from the game): one lane for trains
+    lanes = { { speed = 100, width = 5, height = 0.3, forward = true, offset = 0,
+      transportModes = { TRAIN = true, ELECTRIC_TRAIN = true } } }
+  elseif not track and opts.lanes ~= "none" then
     lanes = {
       { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { PERSON = true }, offset = -6 },
       { speed = 50, width = 4, height = 0.3, forward = false,
@@ -149,7 +154,7 @@ function M.straight_data(kind, a, b, existing, template)
               type = 0, typeIndex = -1,
               roadType = track and 0 or 1,
               roadTemplate = template or (track and TRACK_TEMPLATE or ROAD_TEMPLATE),
-              roadStyle = "",
+              roadStyle = opts.style or "",
               roadDevelopmentLocked = false,
               objects = {},
               laneConfigs = lanes,
@@ -184,6 +189,8 @@ function M.new(deps)
     jobs_failed = 0,
     sites = {},
     anchor = nil,
+    bbox = nil,
+    profiles = {},
   }
 
   local pumps = 0
@@ -305,7 +312,25 @@ function M.new(deps)
   end
 
   -- Town buildings (centre positions) when the game offers a way to list them; nil, reason otherwise.
-  local function buildings(api)
+  -- Fallback when the town map yields nothing: every CONSTRUCTION entity (the enumeration that the
+  -- reference lookup of mf3_codec already uses on build 40444).
+  local function buildings_by_enumeration(api)
+    local feec = resolve(api, "engine.forEachEntityWithComponent")
+    local ct = ctype(api, "CONSTRUCTION")
+    if feec == nil or ct == nil then return nil, "no_enumeration" end
+    local out = {}
+    local ok, err = call(feec, function(id)
+      if #out >= 4000 then return end
+      local comp = component(api, id, "CONSTRUCTION")
+      local t = comp and safe_get(comp, "transf")
+      local x, y = t and tonumber(safe_get(t, 13)), t and tonumber(safe_get(t, 14))
+      if x and y then out[#out + 1] = { id = id, x = x, y = y, z = tonumber(safe_get(t, 15)) or 0 } end
+    end, ct)
+    if not ok then return nil, "enumeration_" .. short(err) end
+    return out
+  end
+
+  local function buildings_by_map(api)
     local map_fn = resolve(api, "engine.system.townBuildingSystem.getTown2BuildingMap")
     if map_fn == nil then return nil, "no_getTown2BuildingMap" end
     local ok, map = call(map_fn)
@@ -330,6 +355,15 @@ function M.new(deps)
     return out
   end
 
+  local function buildings(api)
+    local out, why = buildings_by_map(api)
+    if out ~= nil and #out > 0 then return out end
+    local out2, why2 = buildings_by_enumeration(api)
+    if out2 ~= nil and #out2 > 0 then return out2 end
+    if out ~= nil or out2 ~= nil then return out2 or out, "none_found" end
+    return nil, tostring(why) .. "+" .. tostring(why2)
+  end
+
   local function buildings_near(list, a, b, tol)
     local n = 0
     for i = 1, #list do
@@ -344,16 +378,26 @@ function M.new(deps)
     local fn = resolve(api, "engine.util.proposal.makeProposalData")
     if fn == nil then return nil, "no_makeProposalData" end
     local ok, data = call(fn, sp, ctx)
-    if not ok or data == nil then return nil, "makeProposalData_" .. short(data) end
+    if not ok then return nil, "raised_" .. short(data) end
+    if data == nil then return nil, "nil_data" end
     local es = safe_get(data, "errorState")
     local crit = es ~= nil and safe_get(es, "critical") == true
     local msgs = es ~= nil and safe_get(es, "messages") or nil
     local n = 0
+    local texts = {}
     if msgs ~= nil then
       local okn, len = pcall(function() return #msgs end)
       if okn and type(len) == "number" then n = len end
+      pcall(function()
+        for i = 1, math.min(n, 3) do
+          local m = msgs[i]
+          local t = type(m) == "string" and m or (safe_get(m, "message") or safe_get(m, "text") or m)
+          texts[#texts + 1] = short(t)
+        end
+      end)
     end
-    return { data = data, critical = crit, costs = tonumber(safe_get(data, "costs")), messages = n }
+    return { data = data, critical = crit, costs = tonumber(safe_get(data, "costs")), messages = n,
+      text = table.concat(texts, ";") }
   end
 
   -- Native proposal + context + flags from a plain table through the codec (schema encode and decode
@@ -458,19 +502,44 @@ function M.new(deps)
     local nodes, edges = graph(api)
     if nodes == nil then return "fail", { why = short(edges) } end
     node_cache = {}
-    -- deterministic across the two instances: the lowest (x, y) node, independent of the map's order
-    local anchor
+    local pts = {}
     for i = 1, #nodes do
       local p = node_position(api, nodes[i])
-      if p and (anchor == nil or p.x < anchor.x or (p.x == anchor.x and p.y < anchor.y)) then anchor = p end
+      if p then pts[#pts + 1] = p end
     end
     node_cache = nil
+    -- Deterministic and inside the map: the node nearest to the centre of the street network (the mean,
+    -- rounded to 50 m, of the nodes in (x, y) order), not the first node of an unordered map.
+    table.sort(pts, function(p, q)
+      if p.x ~= q.x then return p.x < q.x end
+      return p.y < q.y
+    end)
+    local anchor, bbox
+    if #pts > 0 then
+      local sx, sy = 0, 0
+      bbox = { x0 = pts[1].x, y0 = pts[1].y, x1 = pts[1].x, y1 = pts[1].y }
+      for _, p in ipairs(pts) do
+        sx, sy = sx + p.x, sy + p.y
+        if p.x < bbox.x0 then bbox.x0 = p.x end
+        if p.x > bbox.x1 then bbox.x1 = p.x end
+        if p.y < bbox.y0 then bbox.y0 = p.y end
+        if p.y > bbox.y1 then bbox.y1 = p.y end
+      end
+      local cx, cy = floor(sx / #pts / 50 + 0.5) * 50, floor(sy / #pts / 50 + 0.5) * 50
+      local best
+      for _, p in ipairs(pts) do
+        local d = (p.x - cx) ^ 2 + (p.y - cy) ^ 2
+        if best == nil or d < best then anchor, best = p, d end
+      end
+    end
     self.anchor = anchor
+    self.bbox = bbox
     local bal, loan = player_balance(api)
     local bl, berr = buildings(api)
     return "ok", { nodes = #nodes, edges = #edges, anchor = vec_str(anchor),
       balance = bal and fmt("%d", floor(bal)) or "-", loan = loan and fmt("%d", floor(loan)) or "-",
-      buildings = bl and #bl or "-", buildings_why = berr or "-" }
+      buildings = bl and #bl or "-", buildings_why = berr or "-",
+      bbox = bbox and fmt("%.0f,%.0f,%.0f,%.0f", bbox.x0, bbox.y0, bbox.x1, bbox.y1) or "-" }
   end
 
   -- probe label=X : the numbers the two instances are compared on
@@ -515,37 +584,111 @@ function M.new(deps)
     return nil, "bad_near_" .. near
   end
 
-  local function candidate_data(kind, a, b, start_node)
-    return M.straight_data(kind, a, b, start_node)
+  -- The road or track template and style of an existing edge of that kind in this save: the names the
+  -- game itself uses, which the constants below only approximate. Edges are taken in id order so that
+  -- both instances (same save) pick the same one.
+  local function profile(api, kind)
+    if self.profiles[kind] ~= nil then return self.profiles[kind] or nil end
+    local found = false
+    local nodes, edges = graph(api)
+    if nodes ~= nil then
+      local ids = {}
+      for i = 1, #edges do ids[i] = edges[i] end
+      pcall(table.sort, ids)
+      local want = kind == "track" and 0 or 1
+      for i = 1, math.min(#ids, 4000) do
+        local comp = component(api, ids[i], "BASE_EDGE")
+        if comp ~= nil then
+          local rt = tonumber(safe_get(comp, "roadType"))
+          local et = tonumber(safe_get(comp, "type"))
+          local tmpl = safe_get(comp, "roadTemplate")
+          if rt == want and (et == nil or et == 0) and type(tmpl) == "string" and tmpl ~= "" then
+            local style = safe_get(comp, "roadStyle")
+            found = { template = tmpl, style = type(style) == "string" and style or "", edge = ids[i] }
+            break
+          end
+        end
+      end
+    end
+    self.profiles[kind] = found
+    log("profile kind=" .. kind .. " " .. (found and ("template=" .. short(found.template) .. " style=" .. short(found.style) ..
+      " edge=" .. tostring(found.edge)) or "none"))
+    return found or nil
   end
 
-  -- Dry-runs one straight candidate. Returns true when it can be built (or when the game cannot tell).
+  -- Ways to describe the street part, most faithful first: the template of an existing edge with the
+  -- template's own lanes, the same template with explicit lanes (roads), the constants.
+  local function variants(api, kind)
+    local list = {}
+    local pf = profile(api, kind)
+    if pf then
+      list[#list + 1] = { name = "profile", template = pf.template, style = pf.style, lanes = "none" }
+      list[#list + 1] = { name = "profile_lanes", template = pf.template, style = pf.style,
+        lanes = kind == "road" and "default" or "track" }
+    end
+    list[#list + 1] = { name = "const", lanes = kind == "road" and "default" or "none" }
+    if kind == "track" then list[#list + 1] = { name = "const_lanes", lanes = "track" } end
+    return list
+  end
+
+  local function candidate_data(kind, a, b, start_node, variant)
+    variant = variant or {}
+    return M.straight_data(kind, a, b, start_node, variant.template, { style = variant.style, lanes = variant.lanes })
+  end
+
+  -- Dry-runs one straight candidate with each variant. Returns ok, why, check, variant. A game without
+  -- a dry run (function absent) cannot tell: the first variant is taken ("blind").
   local function try_candidate(api, kind, a, b, start_node)
-    local args, err = rebuild(api, candidate_data(kind, a, b, start_node))
-    if not args then return false, err end
-    local chk, cerr = engine_check(api, args[1], args[2])
-    if chk == nil then return true, cerr end -- blind: the game gives no dry run, take the first candidate
-    if chk.critical then return false, "critical" end
-    return true, nil, chk
+    local last = "no_variant"
+    for _, variant in ipairs(variants(api, kind)) do
+      local args, err = rebuild(api, candidate_data(kind, a, b, start_node, variant))
+      if not args then
+        last = variant.name .. ":" .. tostring(err)
+      else
+        local chk, cerr = engine_check(api, args[1], args[2])
+        if chk == nil then
+          if cerr == "no_makeProposalData" then return true, cerr, nil, variant end
+          last = variant.name .. ":" .. tostring(cerr)
+        elseif chk.critical then
+          last = variant.name .. ":critical " .. tostring(chk.text)
+        else
+          return true, nil, chk, variant
+        end
+      end
+    end
+    return false, last
   end
 
-  -- site id=S kind=road|track len=70 near=anchor|x,y|site:NAME.a|b [through=buildings] [start=existing]
+  -- site name=S kind=road|track len=70 near=anchor|x,y|site:NAME.a|b [through=buildings] [start=existing]
+  --      [plan=1] [dir=site:NAME] [rot=N] [max_tries=N]
   function H.site(j, api)
     local kind = j.args.kind == "track" and "track" or "road"
     local len = num(j.args.len, 70)
     local base, berr = resolve_near(j, api)
     if base == nil then return "fail", { why = berr } end
+    local name = j.args.name or j.args.site_id or j.id
     local start_existing = j.args.start == "existing"
     local blds, bwhy = buildings(api)
     local want_through = j.args.through == "buildings"
-    local tries, max_tries = 0, num(j.args.max_tries, 80)
+    local tries, max_tries = 0, num(j.args.max_tries, 300)
     local found
     local blind = false
+    local reasons, logged = {}, 0
+
+    local function reject(reason)
+      local key = tostring(reason):gsub("%d+%.?%d*", "#"):sub(1, 60)
+      reasons[key] = (reasons[key] or 0) + 1
+      if logged < 10 then
+        logged = logged + 1
+        log("reject site=" .. name .. " try=" .. tries .. " why=" .. short(reason))
+      end
+      return false
+    end
 
     local from_site = (j.args.near or ""):match("^site:([%w_]+)%.")
     local function overlaps(a, b)
-      for name, other in pairs(self.sites) do
-        if name ~= from_site then
+      for other_name, other in pairs(self.sites) do
+        if other_name ~= from_site and other_name ~= name then
           local d = math.min(dist_to_segment(a, other.a, other.b), dist_to_segment(b, other.a, other.b),
             dist_to_segment(other.a, a, b), dist_to_segment(other.b, a, b))
           if d < 40 then return true end
@@ -553,28 +696,36 @@ function M.new(deps)
       end
       return false
     end
+    -- the area of the street network plus a margin: nothing is planned at the border of the map
+    local function inside(p)
+      local bb = self.bbox
+      if bb == nil then return true end
+      return p.x >= bb.x0 - 150 and p.x <= bb.x1 + 150 and p.y >= bb.y0 - 150 and p.y <= bb.y1 + 150
+    end
     local function consider(a, b)
       tries = tries + 1
-      if overlaps(a, b) then return false end
+      if not inside(a) or not inside(b) then return reject("outside_network_area") end
+      if overlaps(a, b) then return reject("overlaps_site") end
       local start_node
       if start_existing and j.args.plan ~= "1" then
         start_node = node_near(api, a, 4)
-        if start_node == nil then return false end
+        if start_node == nil then return reject("no_node_at_start") end
       end
-      local ok, why, chk = try_candidate(api, kind, a, b, start_node)
-      if why ~= nil and ok then blind = true end
-      if not ok then return false end
-      if blds ~= nil then
+      local ok, why, chk, variant = try_candidate(api, kind, a, b, start_node)
+      if not ok then return reject(why) end
+      if why ~= nil then blind = true end
+      if blds ~= nil and #blds > 0 then
         local n = buildings_near(blds, a, b, 14)
-        if want_through and n == 0 then return false end
-        if not want_through and n > 0 then return false end
+        if want_through and n == 0 then return reject("no_building_on_the_way") end
+        if not want_through and n > 0 then return reject("buildings_on_the_way") end
       end
-      found = { a = a, b = b, kind = kind, start_node = start_node, costs = chk and chk.costs or nil }
+      found = { a = a, b = b, kind = kind, start_node = start_node, costs = chk and chk.costs or nil,
+        variant = variant }
       return true
     end
 
     if want_through then
-      if blds == nil then return "unsupported", { why = bwhy } end
+      if blds == nil or #blds == 0 then return "unsupported", { why = "no_buildings_" .. tostring(bwhy) } end
       local list = {}
       for i = 1, #blds do list[#list + 1] = blds[i] end
       table.sort(list, function(p, q) return dist2d(p, base) < dist2d(q, base) end)
@@ -605,16 +756,17 @@ function M.new(deps)
         consider(base, b)
       end
     else
-      local rings = { 0, 60, 120, 180, 260, 360, 480, 640, 820 }
+      local rings = { 0, 80, 160, 260, 380, 520, 700, 900, 1200 }
       local shift = (tonumber(j.args.rot) or 0) * pi / 8
       for _, r in ipairs(rings) do
-        for k = 0, 7 do
+        local positions = r == 0 and 1 or 8
+        for k = 0, positions - 1 do
           if found or tries >= max_tries then break end
           local phi = k * pi / 4 + shift
           local a = { x = base.x + cos(phi) * r, y = base.y + sin(phi) * r, z = base.z }
           a.z = terrain_z(api, a.x, a.y, base.z)
           for h = 0, 3 do
-            if found then break end
+            if found or tries >= max_tries then break end
             local hd = h * pi / 2 + shift
             local b = { x = a.x + cos(hd) * len, y = a.y + sin(hd) * len, z = a.z }
             b.z = terrain_z(api, b.x, b.y, a.z)
@@ -625,14 +777,23 @@ function M.new(deps)
       end
     end
     if not found then
-      return "fail", { why = "no_site", tries = tries, buildings = blds and #blds or "-" }
+      local list = {}
+      for key, n in pairs(reasons) do list[#list + 1] = { key = key, n = n } end
+      table.sort(list, function(p, q)
+        if p.n ~= q.n then return p.n > q.n end
+        return p.key < q.key
+      end)
+      local parts = {}
+      for i = 1, math.min(#list, 3) do parts[i] = list[i].n .. "x" .. list[i].key end
+      return "fail", { why = "no_site", tries = tries, buildings = blds and #blds or "-",
+        reasons = table.concat(parts, "|") }
     end
-    found.id = j.args.id or j.id
-    self.sites[j.args.name or j.args.site_id or j.id] = found
-    return "ok", { site = j.args.name or j.args.site_id or j.id, a = vec_str(found.a), b = vec_str(found.b),
-      kind = kind, tries = tries, blind = blind and "1" or "0",
+    found.id = name
+    self.sites[name] = found
+    return "ok", { site = name, a = vec_str(found.a), b = vec_str(found.b),
+      kind = kind, tries = tries, blind = blind and "1" or "0", variant = found.variant and found.variant.name or "-",
       start_node = found.start_node or "-", costs = found.costs and fmt("%d", floor(found.costs)) or "-",
-      buildings_hit = blds and buildings_near(blds, found.a, found.b, 14) or "-" }
+      buildings_hit = (blds and #blds > 0) and buildings_near(blds, found.a, found.b, 14) or "-" }
   end
 
   -- build site=S : builds the site as road or track; completes with the engine's verdict.
@@ -649,7 +810,7 @@ function M.new(deps)
         start_node = node_near(api, site.a, 4)
         if start_node == nil then return "fail", { why = "no_node_at_start" } end
       end
-      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node))
+      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site.variant))
       if not args then return "fail", { why = err } end
       local sub, serr = submit(api, args)
       if not sub then

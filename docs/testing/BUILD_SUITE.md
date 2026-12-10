@@ -41,9 +41,9 @@ A job line is `<op> key=value ...` (values without spaces). The result line is `
 | op | Arguments | Meaning |
 | :--- | :--- | :--- |
 | `caps` | | Which game functions exist (`proposal_data`, `remove_proposal`, `terrain`, `town_buildings`, `build_cmd`, ...), the balance. |
-| `scan` | | Number of street nodes and edges, the anchor (lowest node), balance, number of town buildings. |
+| `scan` | | Number of street nodes and edges, the anchor (the node nearest to the centre of the network), the area of the network, balance, number of buildings (town map, else all constructions). |
 | `probe` | `label=`, `site=` | Balance, loan, node and edge counts, the game's update counter (`uc`), edges at a site. |
-| `site` | `name=`, `kind=road\|track`, `len=`, `near=anchor\|x,y\|site:NAME.a\|b`, `dir=site:NAME`, `start=existing`, `plan=1`, `through=buildings`, `rot=`, `max_tries=` | Searches a straight site the engine accepts in a dry run (`makeProposalData`), at least 40 m from earlier sites, and registers it under `name`. |
+| `site` | `name=`, `kind=road\|track`, `len=`, `near=anchor\|x,y\|site:NAME.a\|b`, `dir=site:NAME`, `start=existing`, `plan=1`, `through=buildings`, `rot=`, `max_tries=` | Searches a straight site the engine accepts in a dry run (`makeProposalData`), inside the area of the street network, at least 40 m from earlier sites, and registers it under `name`. The street part is tried with the template and style of an existing edge of that kind in the save first (the names the game itself uses), then with explicit lanes, then with constants; the variant that passed is stored and used by `build`. A failed search reports `reasons=` (the most frequent rejections) and the first rejections are logged as `MF3AGENT reject ... why=` with the engine's message. |
 | `build` | `site=`, `start=existing` | Builds the site as the game's tool would; completes with the engine's verdict (callback, 30 s timeout). |
 | `demolish` | `site=`, `pick=first\|mid\|last\|all` | Sends the engine's own removal proposal for segments of the site. |
 | `wait_edge` | `site=`, `gone=1`, `min=`, `timeout=` | Waits until the road of the site exists (or is gone) in this world. |
@@ -78,6 +78,7 @@ report.md has the table of checks with evidence; `driver.txt` has every `JOB` an
 - A **station snapped onto a track end** is not scripted: it needs the tool's street part and the engine's conversion (D-121) and cannot be reproduced from a hand-made proposal. `station` reports `unsupported`, shown as a warning. The GUI station tool stays a manual item.
 - The proposals are **built by the agent**, not produced by the game's tools; they are straight segments with fixed templates (`country_new_small.street_template`, `standard.track_template`). They exercise capture, tree or schema wire, replay variants and the engine's acceptance, not every shape a tool can produce.
 - **Unverified on build 40444** (each under `pcall`, reported by `caps` and as `unsupported`/`fail` with a reason, never an exception): `engine.util.proposal.makeProposalData` (dry run), `engine.terrain.getHeightAt`, `engine.system.townBuildingSystem.getTown2BuildingMap` (needed for the road through buildings; without it that site is `unsupported`), the template names, `cmd.sendCommand` with a callback for these proposals.
+- The comparison of balances needs a save in which money matters: with the mod `urbangames_no_costs` active every probe reads `balance=0`, and `P.balance` then proves nothing (the road and node counts and the world sums still do).
 - The world sums, and with them `DESYNC`, are only sampled while the game is paused and settled (D-112); balances and builds are not checked while the game runs.
 - A resync reloads the world; the driver may report a restart afterwards, so the resync is the last step.
 - Timing between the two instances is bounded by waits and by world conditions (`wait_edge`), not by messages; a very slow machine may need `-TimeoutScale`.

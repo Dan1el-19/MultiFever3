@@ -11,7 +11,8 @@
   ],
   "mods": [
     "mod/mf3_bridge",
-    "mod/mf3_resync"
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
   ],
   "timeoutSec": 1800,
   "stallSec": 300,

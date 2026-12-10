@@ -262,7 +262,106 @@ return function(t)
     w.add_node(1, 0, 0)
     local line = run_job(w, "j1 site name=R3 kind=road len=90 through=buildings")
     eq(field(line, "status"), "unsupported")
-    eq(field(line, "why"), "no_getTown2BuildingMap")
+    truthy(field(line, "why"):find("no_buildings_", 1, true))
+  end)
+
+  test("auto_agent: buildings come from the construction enumeration when the town map has none", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.api.type.ComponentType.CONSTRUCTION = "CO"
+    local prev = w.api.engine.getComponent
+    local sites = { [901] = 120, [902] = 400 }
+    w.api.engine.getComponent = function(id, ct)
+      if ct == "CO" then
+        local x = sites[id]
+        if not x then return nil end
+        local t = {}
+        t[13], t[14], t[15] = x, 0, 0
+        return { transf = t }
+      end
+      return prev(id, ct)
+    end
+    w.api.engine.forEachEntityWithComponent = function(cb, ct)
+      if ct ~= "CO" then error("only constructions") end
+      cb(901); cb(902)
+    end
+    local scan = run_job(w, "j1 scan")
+    eq(field(scan, "buildings"), "2")
+    local line = run_job(w, "j2 site name=R3 kind=road len=90 through=buildings")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "buildings_hit"), "1")
+  end)
+
+  test("auto_agent: the anchor is the node nearest to the centre of the network and sites stay inside its area", function()
+    local w = make_world()
+    w.add_node(1, -3000, 0)   -- a node at the border of the map
+    w.add_node(2, 0, 0)
+    w.add_node(3, 100, 0)
+    w.add_node(4, 3000, 0)
+    local scan = run_job(w, "j1 scan")
+    -- mean x = 25, rounded to 50: nodes 2 and 3 are equally near, the first in (x, y) order wins
+    eq(field(scan, "anchor"), "0,0,0")
+    eq(field(scan, "bbox"), "-3000,0,3000,0")
+  end)
+
+  test("auto_agent: a site is searched with the template of an existing edge, tracks without own lanes", function()
+    local w = make_world()
+    w.add_node(1, 0, 0); w.add_node(2, 20, 0)
+    w.edges[10] = { node0 = 1, node1 = 2, roadType = 0, type = 0, roadTemplate = "real/track.template", roadStyle = "real_style" }
+    w.edges[11] = { node0 = 1, node1 = 2, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    local seen = {}
+    w.codec.encode = function(_, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { tmpl = e.comp.roadTemplate, style = e.comp.roadStyle, lanes = #e.comp.laneConfigs }
+      return "BYTES"
+    end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "variant"), "profile")
+    eq(seen[1].tmpl, "real/track.template")
+    eq(seen[1].style, "real_style")
+    eq(seen[1].lanes, 0)
+    seen = {}
+    local road = run_job(w, "j2 site name=R1 kind=road len=70 rot=3")
+    eq(field(road, "status"), "ok")
+    eq(seen[1].tmpl, "real/street.template")
+    eq(seen[1].lanes, 0, "the template's own lanes first")
+  end)
+
+  test("auto_agent: a variant the engine refuses is followed by the next one, and refusals are explained", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    local calls = 0
+    w.api.engine.util.proposal.makeProposalData = function()
+      calls = calls + 1
+      if calls == 1 then error("lane assertion") end
+      if calls == 2 then return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 } end
+      return { errorState = { critical = false, messages = {} }, costs = 7 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "variant"), "const")
+    local logged = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("profile", 1, true) then logged = true end
+    end
+    truthy(logged, "profile is logged")
+
+    local w2 = make_world()
+    w2.add_node(1, 0, 0)
+    w2.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 }
+    end
+    local failed = run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=5")
+    eq(field(failed, "status"), "fail")
+    eq(field(failed, "why"), "no_site")
+    truthy(failed:find("reasons=", 1, true) and failed:find("bad.terrain", 1, true), failed)
+    local rejected = false
+    for _, l in ipairs(w2.diag_lines) do
+      if l:find("MF3AGENT reject", 1, true) and l:find("bad.terrain", 1, true) then rejected = true end
+    end
+    truthy(rejected, "the first rejections are logged with the engine's message")
   end)
 
   test("auto_agent: site with an unknown reference fails with the reason", function()
