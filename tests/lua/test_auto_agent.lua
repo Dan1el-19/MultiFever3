@@ -364,6 +364,82 @@ return function(t)
     truthy(rejected, "the first rejections are logged with the engine's message")
   end)
 
+  test("auto_agent: straight_data carries the positions, the distance, the owner and given lanes", function()
+    local a, b = { x = 0, y = 0, z = 1 }, { x = 30, y = 40, z = 1 }
+    local lane = { speed = 9, width = 3, height = 0.3, forward = true, offset = 1, transportModes = { CAR = true } }
+    local d = agent_mod.straight_data("road", a, b, nil, "tmpl", { player = 16693, lane_list = { lane } })
+    local e = d.proposal.streetProposal.edgesToAdd[1]
+    eq(e.comp.position0, a)
+    eq(e.comp.position1, b)
+    eq(e.comp.distance, 50)
+    eq(e.playerOwned, 16693)
+    eq(#e.comp.laneConfigs, 1)
+    eq(e.comp.laneConfigs[1].speed, 9)
+    eq(agent_mod.straight_data("road", a, b).proposal.streetProposal.edgesToAdd[1].playerOwned, -1)
+  end)
+
+  test("auto_agent: the lanes of the existing edge are tried first and every variant's outcome is logged", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "",
+      laneConfigs = { { speed = 12 } } }
+    w.proposal.extract_lane_configs = function(raw) return { { speed = raw[1].speed } } end
+    local seen = {}
+    w.codec.encode = function(_, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { lanes = #e.comp.laneConfigs, speed = e.comp.laneConfigs[1] and e.comp.laneConfigs[1].speed,
+        owner = e.playerOwned }
+      return "BYTES"
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "variant"), "profile_edge")
+    eq(seen[1].speed, 12)
+    eq(seen[1].owner, 99, "the player's entity")
+
+    local w2 = make_world()
+    w2.add_node(1, 0, 0)
+    w2.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w2.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 }
+    end
+    run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=2")
+    local trail = false
+    for _, l in ipairs(w2.diag_lines) do
+      if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true)
+        and l:find("profile_lanes:critical", 1, true) and l:find("const:critical", 1, true) then trail = true end
+    end
+    truthy(trail, "one reject line names the outcome of each variant")
+  end)
+
+  test("auto_agent: a track without an existing track edge is unsupported and never dry-run", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "unsupported")
+    eq(field(line, "why"), "no_track_profile")
+    eq(dry, 0)
+  end)
+
+  test("auto_agent: after repeated engine assertions the agent stops trying that kind", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; error("assertion") end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "fail")
+    eq(dry, 3, "no dry run after the third assertion")
+    truthy(line:find("raised=3", 1, true), line)
+    local opened = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("circuit_open", 1, true) then opened = true end
+    end
+    truthy(opened)
+  end)
+
   test("auto_agent: site with an unknown reference fails with the reason", function()
     local w = make_world()
     w.add_node(1, 0, 0)

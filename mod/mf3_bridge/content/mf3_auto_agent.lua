@@ -41,6 +41,7 @@ local ROAD_TEMPLATE = "::/infrastructure/street/country/country_new_small.street
 local TRACK_TEMPLATE = "::/infrastructure/track/standard.track_template"
 local TOOL = "mf3_auto"
 local CALLBACK_TIMEOUT_S = 30
+local RAISE_LIMIT = 3 -- raised dry runs (engine assertions) per kind before the agent stops trying
 local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
 
 local function safe_get(obj, key)
@@ -126,7 +127,10 @@ function M.straight_data(kind, a, b, existing, template, opts)
   end
   nodes[#nodes + 1] = { entity = -2, comp = { position = b, doubleSlipSwitch = false, trafficLightPreference = 0 } }
   local lanes = {}
-  if track and opts.lanes == "track" then
+  if type(opts.lane_list) == "table" and #opts.lane_list > 0 then
+    -- the lanes of an existing edge of that kind (read from the game, not guessed)
+    for i, l in ipairs(opts.lane_list) do lanes[i] = l end
+  elseif track and opts.lanes == "track" then
     -- last resort, a guess (not read from the game): one lane for trains
     lanes = { { speed = 100, width = 5, height = 0.3, forward = true, offset = 0,
       transportModes = { TRAIN = true, ELECTRIC_TRAIN = true } } }
@@ -157,11 +161,14 @@ function M.straight_data(kind, a, b, existing, template, opts)
               roadStyle = opts.style or "",
               roadDevelopmentLocked = false,
               objects = {},
+              position0 = a, position1 = b,
+              distance = math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z),
               laneConfigs = lanes,
             },
             precedenceNode0 = -1,
             precedenceNode1 = -1,
-            playerOwned = -1,
+            -- the player's entity, as in a captured segment (-1 = none)
+            playerOwned = tonumber(opts.player) or -1,
           },
         },
       },
@@ -191,6 +198,9 @@ function M.new(deps)
     anchor = nil,
     bbox = nil,
     profiles = {},
+    raised = {},
+    skipped = {},
+    player = nil,
   }
 
   local pumps = 0
@@ -226,6 +236,14 @@ function M.new(deps)
     if ct == nil or get == nil then return nil end
     local ok, comp = call(get, id, ct)
     if ok then return comp end
+    return nil
+  end
+
+  local function player_entity(api)
+    local util = resolve(api, "engine.util")
+    local pfn = util and safe_get(util, "getPlayer")
+    local ok, player = call(pfn)
+    if ok and tonumber(player) ~= nil then return tonumber(player) end
     return nil
   end
 
@@ -604,7 +622,13 @@ function M.new(deps)
           local tmpl = safe_get(comp, "roadTemplate")
           if rt == want and (et == nil or et == 0) and type(tmpl) == "string" and tmpl ~= "" then
             local style = safe_get(comp, "roadStyle")
-            found = { template = tmpl, style = type(style) == "string" and style or "", edge = ids[i] }
+            local lanes
+            if proposal ~= nil and type(proposal.extract_lane_configs) == "function" then
+              local okl, ll = pcall(proposal.extract_lane_configs, safe_get(comp, "laneConfigs"), { api = api })
+              if okl and type(ll) == "table" and #ll > 0 then lanes = ll end
+            end
+            found = { template = tmpl, style = type(style) == "string" and style or "", edge = ids[i],
+              lanes = lanes }
             break
           end
         end
@@ -612,7 +636,8 @@ function M.new(deps)
     end
     self.profiles[kind] = found
     log("profile kind=" .. kind .. " " .. (found and ("template=" .. short(found.template) .. " style=" .. short(found.style) ..
-      " edge=" .. tostring(found.edge)) or "none"))
+      " edge=" .. tostring(found.edge) ..
+      " lanes=" .. tostring(found.lanes and #found.lanes or 0)) or "none"))
     return found or nil
   end
 
@@ -622,41 +647,58 @@ function M.new(deps)
     local list = {}
     local pf = profile(api, kind)
     if pf then
+      -- the lanes of that very edge first: the closest thing to what the game's tool sends
+      if pf.lanes then
+        list[#list + 1] = { name = "profile_edge", template = pf.template, style = pf.style, lane_list = pf.lanes }
+      end
       list[#list + 1] = { name = "profile", template = pf.template, style = pf.style, lanes = "none" }
-      list[#list + 1] = { name = "profile_lanes", template = pf.template, style = pf.style,
-        lanes = kind == "road" and "default" or "track" }
+      -- a guessed lane layout is only tried for roads; a track without lanes asserts in the engine
+      if kind == "road" then
+        list[#list + 1] = { name = "profile_lanes", template = pf.template, style = pf.style, lanes = "default" }
+      end
     end
-    list[#list + 1] = { name = "const", lanes = kind == "road" and "default" or "none" }
-    if kind == "track" then list[#list + 1] = { name = "const_lanes", lanes = "track" } end
+    if kind == "road" then list[#list + 1] = { name = "const", lanes = "default" } end
     return list
   end
 
   local function candidate_data(kind, a, b, start_node, variant)
     variant = variant or {}
-    return M.straight_data(kind, a, b, start_node, variant.template, { style = variant.style, lanes = variant.lanes })
+    return M.straight_data(kind, a, b, start_node, variant.template, { style = variant.style, lanes = variant.lanes,
+      lane_list = variant.lane_list, player = self.player })
   end
 
-  -- Dry-runs one straight candidate with each variant. Returns ok, why, check, variant. A game without
-  -- a dry run (function absent) cannot tell: the first variant is taken ("blind").
+  -- Dry-runs one straight candidate with each variant. Returns ok, why, check, variant. `why` lists the
+  -- outcome of EVERY variant tried (name:reason|name:reason), not only the last. A game without a dry run
+  -- (function absent) cannot tell: the first variant is taken ("blind"). A dry run that raises is an engine
+  -- assertion (each one writes a minidump and stalls the game for seconds): after RAISE_LIMIT of them for
+  -- a kind nothing more is tried for that kind (self.raised[kind]).
   local function try_candidate(api, kind, a, b, start_node)
-    local last = "no_variant"
-    for _, variant in ipairs(variants(api, kind)) do
+    local trail = {}
+    self.player = self.player or player_entity(api)
+    local list = variants(api, kind)
+    if #list == 0 then return false, "no_variant_for_" .. kind end
+    for _, variant in ipairs(list) do
+      if (self.raised[kind] or 0) >= RAISE_LIMIT then
+        trail[#trail + 1] = "circuit_open"
+        break
+      end
       local args, err = rebuild(api, candidate_data(kind, a, b, start_node, variant))
       if not args then
-        last = variant.name .. ":" .. tostring(err)
+        trail[#trail + 1] = variant.name .. ":" .. tostring(err)
       else
         local chk, cerr = engine_check(api, args[1], args[2])
         if chk == nil then
           if cerr == "no_makeProposalData" then return true, cerr, nil, variant end
-          last = variant.name .. ":" .. tostring(cerr)
+          if tostring(cerr):sub(1, 6) == "raised" then self.raised[kind] = (self.raised[kind] or 0) + 1 end
+          trail[#trail + 1] = variant.name .. ":" .. tostring(cerr)
         elseif chk.critical then
-          last = variant.name .. ":critical " .. tostring(chk.text)
+          trail[#trail + 1] = variant.name .. ":critical " .. tostring(chk.text)
         else
           return true, nil, chk, variant
         end
       end
     end
-    return false, last
+    return false, table.concat(trail, "|")
   end
 
   -- site name=S kind=road|track len=70 near=anchor|x,y|site:NAME.a|b [through=buildings] [start=existing]
@@ -668,6 +710,11 @@ function M.new(deps)
     if base == nil then return "fail", { why = berr } end
     local name = j.args.name or j.args.site_id or j.id
     local start_existing = j.args.start == "existing"
+    if kind == "track" and profile(api, "track") == nil then
+      -- no existing track edge to copy the template and the lanes from: a guessed track asserts in the engine
+      self.skipped[name] = "no_track_profile"
+      return "unsupported", { why = "no_track_profile" }
+    end
     local blds, bwhy = buildings(api)
     local want_through = j.args.through == "buildings"
     local tries, max_tries = 0, num(j.args.max_tries, 300)
@@ -676,11 +723,16 @@ function M.new(deps)
     local reasons, logged = {}, 0
 
     local function reject(reason)
-      local key = tostring(reason):gsub("%d+%.?%d*", "#"):sub(1, 60)
+      local key = tostring(reason):gsub("%d+%.?%d*", "#"):sub(1, 110)
       reasons[key] = (reasons[key] or 0) + 1
       if logged < 10 then
         logged = logged + 1
-        log("reject site=" .. name .. " try=" .. tries .. " why=" .. short(reason))
+        local full = tostring(reason):gsub("%s+", "_")
+        log("reject site=" .. name .. " try=" .. tries .. " why=" .. full:sub(1, 200))
+      end
+      if (self.raised[kind] or 0) >= RAISE_LIMIT then
+        log("circuit_open kind=" .. kind .. " raised=" .. tostring(self.raised[kind]))
+        tries = max_tries
       end
       return false
     end
@@ -785,6 +837,9 @@ function M.new(deps)
       end)
       local parts = {}
       for i = 1, math.min(#list, 3) do parts[i] = list[i].n .. "x" .. list[i].key end
+      if (self.raised.road or 0) + (self.raised.track or 0) > 0 then
+        table.insert(parts, 1, "raised=" .. tostring((self.raised.road or 0) + (self.raised.track or 0)))
+      end
       return "fail", { why = "no_site", tries = tries, buildings = blds and #blds or "-",
         reasons = table.concat(parts, "|") }
     end
@@ -796,10 +851,18 @@ function M.new(deps)
       buildings_hit = (blds and #blds > 0) and buildings_near(blds, found.a, found.b, 14) or "-" }
   end
 
+  -- A site that was reported unsupported at planning (a track in a save without one) stays unsupported
+  -- for the steps that use it; any other missing site is a failure of the scenario.
+  local function missing_site(j)
+    local why = self.skipped[j.args.site or ""]
+    if why then return "unsupported", { why = why } end
+    return "fail", { why = "unknown_site" }
+  end
+
   -- build site=S : builds the site as road or track; completes with the engine's verdict.
   function H.build(j, api, st)
     local site = self.sites[j.args.site or ""]
-    if site == nil then return "fail", { why = "unknown_site" } end
+    if site == nil then return missing_site(j) end
     if not st.sent then
       st.bal0 = player_balance(api)
       st.bld0 = nil
@@ -810,6 +873,7 @@ function M.new(deps)
         start_node = node_near(api, site.a, 4)
         if start_node == nil then return "fail", { why = "no_node_at_start" } end
       end
+      self.player = self.player or player_entity(api)
       local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site.variant))
       if not args then return "fail", { why = err } end
       local sub, serr = submit(api, args)
@@ -841,7 +905,7 @@ function M.new(deps)
   function H.demolish(j, api, st)
     if not st.sent then
       local site = self.sites[j.args.site or ""]
-      if site == nil then return "fail", { why = "unknown_site" } end
+      if site == nil then return missing_site(j) end
       local es, err = edges_near(api, site.a, site.b, 8)
       if es == nil then return "fail", { why = err } end
       if #es == 0 then return "fail", { why = "no_edges_at_site" } end
@@ -883,7 +947,7 @@ function M.new(deps)
   -- wait_edge site=S [gone=1] [timeout=120] [min=1]: the road of the site exists (or is gone) in this world.
   function H.wait_edge(j, api, st)
     local site = self.sites[j.args.site or ""]
-    if site == nil then return "fail", { why = "unknown_site" } end
+    if site == nil then return missing_site(j) end
     st.t = st.t or mark()
     st.last = st.last or -1000
     if pumps - st.last < 20 then return "wait" end
@@ -904,7 +968,7 @@ function M.new(deps)
   -- station site=S: a station attached to the end of a track. Not scripted (see the reason below).
   function H.station(j, api)
     local site = self.sites[j.args.site or ""]
-    if site == nil then return "fail", { why = "unknown_site" } end
+    if site == nil then return missing_site(j) end
     local rep = resolve(api, "res.constructionRep")
     if rep == nil then return "unsupported", { why = "no_constructionRep" } end
     return "unsupported", { why = "station_not_scripted",
