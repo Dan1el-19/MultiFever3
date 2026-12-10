@@ -36,3 +36,14 @@ Cleanup: exit both without saving; delete `MF3_TEST_B_PLUS`.
 ## Report
 
 Both `bridge.log` files: the `world_sums_inventory` lines, the `world sums` lines before and after the deliberate difference, any `DESYNC`, and `notes=` lines. Also whether the pause looked longer than before (one read walks the whole street graph on the GUI thread): the read time is not logged yet, so note any visible stall at the quiet pause.
+
+## Results
+
+| Run | Head | Part 1 | Part 2 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-09 | `c444ae3` | lanes blind (`no_ACCOUNT`, `no_BASE_EDGE`, `no_BASE_NODE`) | not run |
+| 2026-12-09 | `1840f2a` | lanes blind (`no_streetSystem`: the engine functions are callable tables, `type()` is `table`) | not executable (`sync_intercept=0` handshake rejected) |
+| 2026-12-09 | `0655580` | **PASS**: `accounts=1 edges=457 nodes=450` equal on both peers, no `DESYNC` | not executable (`sync_intercept=0` on both: the pause is never seen, lanes never sampled) |
+| 2026-12-10 | `4baa48a` | n/a | **PASS**: host `edges=457 nodes=450`, join (second save) `edges=460 nodes=454`; `DESYNC tick=200 lane=road_edges`; automatic resync (about 25 s) leaves both at the host's world |
+
+Observations of the last run: a join that loaded a save written while paused did not start the session for about 170 s (`updateCount` stayed at 745) until the game was set to 1x a few seconds after loading [HYPOTHESIS: the start gate needs a running simulation]; `finance` was equal although the second save has a hand-built road (the cost was not checked); `world_sums_inventory` is logged once per process start and again after a resync reload; a visible stall of one read was not assessed.

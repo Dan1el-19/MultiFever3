@@ -6,7 +6,7 @@ build capture (B3, PR 66 `340c2d4`) the road was not built on the joiner, the ba
 48 081 and no `DESYNC` was raised, because the only lane sampled in the game was `sim_tick` (the
 number of steps the session ordered, equal on every peer by construction).
 
-Status: **Part 1 verified in the game** (`0655580`, 2026-12-09: `accounts=1 edges=457 nodes=450` equal on both instances at every quiet pause, no `DESYNC`, no notes). The negative control (a real difference) is still open, see `docs/testing/world_sums_retest.md` Part 2. History: the first in-game run (`c444ae3`, 2026-12-09) showed the
+Status: **Part 1 verified in the game** (`0655580`, 2026-12-09: `accounts=1 edges=457 nodes=450` equal on both instances at every quiet pause, no `DESYNC`, no notes). **The negative control passed too** (`4baa48a`, 2026-12-10): host on `MF3_TEST_B` (`edges=457 nodes=450`), join on a copy with one more road (`edges=460 nodes=454`) raised `DESYNC tick=200 lane=road_edges`; `road_nodes` also differed, `finance`, `sim_tick` and `exec_digest` were equal; the automatic resync then brought both to the host's world. History: the first in-game run (`c444ae3`, 2026-12-09) showed the
 plumbing works but **all three lanes were blind** (`accounts=0 edges=0 nodes=0`): the first version
 enumerated entities with `engine.forEachEntityWithComponent`, which does not work for these
 components on build 40444 (D-118 fixes the access paths; the fix is **not yet run in the game**,
