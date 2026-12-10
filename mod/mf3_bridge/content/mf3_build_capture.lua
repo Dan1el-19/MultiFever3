@@ -547,8 +547,23 @@ function M.new(deps)
       end
       self.stats.applied = self.stats.applied + 1
       if self.stats.applied <= 50 then
+        -- What the builder's game paid (the proposal data's costs) and how many constructions the build
+        -- removes: the two sides of the money comparison (round 7: the balances of the two instances
+        -- differed after demolitions and a road through buildings).
+        local okc, money = pcall(function()
+          local data = extract_param_data(param)
+          local prop = extract_param_proposal(param)
+          local costs = data ~= nil and tonumber(safe_get(data, "costs")) or nil
+          local rm = prop ~= nil and safe_get(prop, "toRemove") or nil
+          local n_rm = 0
+          if rm ~= nil then
+            local okn, len = pcall(function() return #rm end)
+            if okn and type(len) == "number" then n_rm = len end
+          end
+          return " costs=" .. tostring(costs) .. " to_remove=" .. n_rm
+        end)
         pcall(diag_fn, "MF3BRIDGE build apply id=" .. tool_id ..
-          " n=" .. tostring(self.stats.applied))
+          " n=" .. tostring(self.stats.applied) .. (okc and money or ""))
       end
       return true, "applied"
     end

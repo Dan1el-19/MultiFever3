@@ -1309,7 +1309,7 @@ return function(t)
     -- the engine's verdict is reported through the callback
     eq(#api.callbacks, 1)
     api.callbacks[1]({ resultProposalData = { errorState = { critical = false, messages = {} }, entities = { 1, 2 } } }, true)
-    t.truthy(table.concat(diags, "\n"):find("prop result success=true critical=false messages=0 entities=2", 1, true),
+    t.truthy(table.concat(diags, "\n"):find("prop result success=true balance=nil>nil critical=false messages=0 entities=2", 1, true),
       table.concat(diags, "\n"))
   end)
 

@@ -601,6 +601,7 @@ local function format_prop_diag(tag, stage, info, err)
     .. " n=" .. tostring(info and info.nodes or "?")
     .. " e=" .. tostring(info and info.edges or "?")
     .. " c=" .. tostring(info and info.cons or "?")
+    .. " crm=" .. tostring(info and info.cons_rm or "?")
     .. " nc=" .. tostring(info and info.nca or "?")
     .. " ncr=" .. tostring(info and info.ncr or "?")
     .. " eo=" .. tostring(info and info.eoa or "?")
@@ -616,8 +617,21 @@ local function format_prop_diag(tag, stage, info, err)
   return base
 end
 
-function M.describe_result(res, success)
+-- Balance of the local player (nil where the account cannot be read): logged before a replayed build is sent and
+-- again in its result, so that what a replay cost on this game can be set against the builder's `costs=`.
+local function player_balance(api)
+  local ok, v = pcall(function()
+    local ct = api.type.ComponentType
+    local acc = api.engine.getComponent(api.engine.util.getPlayer(), ct.ACCOUNT)
+    return acc and acc.balance or nil
+  end)
+  if ok and type(v) == "number" then return v end
+  return nil
+end
+
+function M.describe_result(res, success, extra)
   local parts = { "success=" .. tostring(success) }
+  if extra ~= nil then parts[#parts + 1] = extra end
   local function get(o, k)
     if o == nil then return nil end
     local ok, v = pcall(function() return o[k] end)
@@ -625,6 +639,8 @@ function M.describe_result(res, success)
     return nil
   end
   local rpd = get(res, "resultProposalData")
+  local rcosts = get(rpd, "costs")
+  if type(rcosts) == "number" then parts[#parts + 1] = "costs=" .. rcosts end
   local es = get(rpd, "errorState")
   local msgs = get(es, "messages")
   local crit = get(es, "critical")
@@ -703,8 +719,11 @@ end
 -- the factory accepted can still be refused when it executes); where the state does not allow callbacks the
 -- command is sent without one.
 local function send_built(api, c, ctx, cmdobj, prop_summary)
+  local before = c.custom_proposal and player_balance(api) or nil
   local function on_result(res, success)
-    local okr, line = pcall(M.describe_result, res, success)
+    local after = player_balance(api)
+    local extra = "balance=" .. tostring(before) .. ">" .. tostring(after)
+    local okr, line = pcall(M.describe_result, res, success, extra)
     emit_prop_diag(ctx, "MF3BRIDGE prop result " .. (okr and line or ("unreadable: " .. tostring(line))))
   end
   local sent, serr
