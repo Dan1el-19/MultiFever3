@@ -244,7 +244,9 @@ function M.collect(norm, api)
   local shown = {}
   for i = 1, #descs do
     if i > 12 then shown[#shown + 1] = "..." break end
-    shown[#shown + 1] = fmt_desc(descs[i])
+    -- the first slot in which the id was seen (e.g. edgesAdd[3].node0), to tell a street's
+    -- reference from a construction's in the logs
+    shown[#shown + 1] = fmt_desc(descs[i]) .. " via " .. tostring(paths[descs[i].id])
   end
   local und = {}
   for i = 1, #stats.undescribed do

@@ -167,7 +167,10 @@ return function(t)
     eq(codec.encode(52, d.values), bytes)
 
     local api = mock.new()
-    local args, aerr = codec.build_args(api, d, { tick = 77 })
+    -- "full_renum": every configuration is sent and the ids are renumbered (the layout asserted below)
+    local args, aerr = codec.build_args(api, d, {
+      tick = 77, variant = { name = "full_renum", nc = "full", ids = "renum" },
+    })
     t.truthy(args, aerr)
     eq(args.n, 4)
     local sp = args[1]
@@ -1075,7 +1078,7 @@ return function(t)
     local calls = 0
     good_api.cmd.makeWorldBuildProposalCmd = function(sp, ctx, ign, pi)
       calls = calls + 1
-      if calls == 1 then error("Unknown exception") end
+      if calls <= 3 then error("Unknown exception") end -- the three replay variants
       return orig_maker(sp, ctx, ign, pi)
     end
     local ok_bytes = assert(codec.encode(52, {
@@ -1109,8 +1112,11 @@ return function(t)
     eq(#good_api.sent, 0)
     eq(#good_api.made, 1) -- probe called maker once without sendCommand
     t.truthy(probe_diags[1]:find("MF3BRIDGE prop pre", 1, true))
+    t.truthy(probe_diags[1]:find("var=dropnew_renum", 1, true), probe_diags[1])
     t.truthy(probe_diags[2]:find("MF3BRIDGE prop factory_fail", 1, true))
-    t.truthy(probe_diags[3]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[3])
+    t.truthy(probe_diags[3]:find("var=full_native", 1, true), probe_diags[3])
+    t.truthy(probe_diags[5]:find("var=dropnew_native", 1, true), probe_diags[5])
+    t.truthy(probe_diags[7]:find("MF3BRIDGE prop min_edge_probe ok=true lc=4", 1, true), probe_diags[7])
   end)
 
   test("mf3_build_capture: builder.proposalApply ignores ReplayScope without clearing host stage", function()
@@ -1195,7 +1201,8 @@ return function(t)
     local ssp = api.made[1].args[1].streetProposal
     eq(#ssp.edgesToAdd, 4)
     eq(#ssp.nodesToAdd, 5)
-    eq(#ssp.nodeConfigsToAdd, 5)
+    -- First variant: the configurations of the 5 new nodes are not sent (MPFever sends none either).
+    eq(#ssp.nodeConfigsToAdd, 0)
     -- Edges take -1..-4; nodes take -5..-9 (strictly disjoint in CreateShapes boundingVolumes).
     local seen = {}
     for i = 1, 4 do
@@ -1207,10 +1214,30 @@ return function(t)
     for i = 1, 5 do
       eq(ssp.nodesToAdd[i].entity, -(4 + i))
       t.truthy(seen[ssp.nodesToAdd[i].entity] == nil, "node/edge entity collision")
-      eq(ssp.nodeConfigsToAdd[i].entity, -(4 + i))
     end
-    eq(ssp.nodeConfigsToAdd[2].comp.laneConnections[1].segment0, -1)
-    eq(ssp.nodeConfigsToAdd[2].comp.laneConnections[1].segment1, -2)
+
+    -- The engine refuses the first two variants: the third one (no configurations, native ids) is sent.
+    local calls, diags = 0, {}
+    local orig_maker = api.cmd.makeWorldBuildProposalCmd
+    api.cmd.makeWorldBuildProposalCmd = function(sp, c, ign, pi)
+      calls = calls + 1
+      if calls <= 1 then error("Unknown exception") end
+      return orig_maker(sp, c, ign, pi)
+    end
+    local before = #api.made
+    local ok2, err2 = codec.replay(api, bytes, { tick = 636, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok2, err2)
+    eq(calls, 2)
+    local ssp2 = api.made[before + 1].args[1].streetProposal
+    -- "full_native": every configuration, ids exactly as the host's tool numbered them.
+    eq(#ssp2.nodeConfigsToAdd, 5)
+    eq(ssp2.nodesToAdd[1].entity, -1)
+    eq(ssp2.nodeConfigsToAdd[2].entity, -2)
+    eq(ssp2.nodeConfigsToAdd[2].comp.laneConnections[1].segment0, -6)
+    eq(ssp2.edgesToAdd[1].entity, -6)
+    local joined = table.concat(diags, "\n")
+    t.truthy(joined:find("prop variant_ok var=full_native attempt=2", 1, true), joined)
+    t.truthy(joined:find("ncs=0/5", 1, true), joined)
   end)
 
   test("proposal: standalone station omits generated streetProposal; snapped station drops construction segments", function()
@@ -1310,6 +1337,58 @@ return function(t)
     eq(sp2.streetProposal.nodesToAdd[1].entity, -2)
     eq(api.made[2].args[3], true)
     eq(api.made[2].args[4], false)
+  end)
+
+  test("proposal: a construction segment that starts at an existing node is kept as the stretch to the network", function()
+    local api = mock.new({ strict_tf3_proposals = true })
+    local function seg(ent, n0, n1, tmpl)
+      return {
+        entity = ent, type = 0,
+        comp = {
+          node0 = n0, node1 = n1,
+          tangent0 = { x = 10, y = 0, z = 0 }, tangent1 = { x = 10, y = 0, z = 0 },
+          type = 0, typeIndex = -1, roadType = 0, roadTemplate = tmpl, objects = {},
+          laneConfigs = {
+            { speed = 50, width = 4, height = 0.3, forward = true, offset = 0, transportModes = { TRAIN = true } },
+          },
+        },
+      }
+    end
+    local tmpl = "::/infrastructure/track/simple/simple.street_template"
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {
+          { fileName = "station/rail/small.con", params = { seed = 3 }, transf = {
+              1,0,0,0, 0,1,0,0, 0,0,1,0, 50,60,0,1 }, playerEntity = 16693, name = "Rail" },
+        },
+        toRemove = {},
+        proposal = {
+          addedNodes = {
+            { entity = -1, comp = { position = { x = 60, y = 60, z = 0 } } },
+            { entity = -2, comp = { position = { x = 70, y = 60, z = 0 } } },
+            { entity = -3, comp = { position = { x = 80, y = 60, z = 0 } } },
+          },
+          addedSegments = {
+            seg(-4, 77, -1, tmpl), -- starts at the existing track end 77: the stretch
+            seg(-5, -1, -2, tmpl), -- internal to the construction
+            seg(-6, -2, -3, tmpl), -- internal to the construction
+          },
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, { tick = 12, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(ok, err)
+    local ssp = api.made[1].args[1].streetProposal
+    eq(#ssp.edgesToAdd, 1)
+    eq(ssp.edgesToAdd[1].comp.node0, 77)
+    eq(#ssp.nodesToAdd, 1)
+    local joined = table.concat(diags, "\n")
+    t.truthy(joined:find("conf=2/1/3", 1, true), joined)
   end)
 
   test("mf3_build_capture: proposalCreate routes to stage_preview while proposalPrepareForApply uses stage_cmd", function()

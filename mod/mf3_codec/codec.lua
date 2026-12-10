@@ -608,6 +608,9 @@ local function format_prop_diag(tag, stage, info, err)
     .. ":" .. tostring(info and info.lc1_mode or "?")
     .. " rt=" .. tostring(info and info.seg1_rt or "?")
     .. " p=" .. tostring(info and info.ctx_player or "?")
+    .. " var=" .. tostring(info and info.variant or "-")
+    .. " ncs=" .. tostring(info and info.nc_sent or "-") .. "/" .. tostring(info and info.nc_dropped or "-")
+    .. " conf=" .. tostring(info and info.con_filter or "-")
   if stage then base = base .. " st=" .. tostring(stage) end
   if err then base = base .. " err=" .. short_prop_err(err) end
   return base
@@ -652,36 +655,58 @@ function M.replay(api, bytes, ctx)
       emit_prop_diag(ctx, "MF3BRIDGE refs resolve: no descriptors in the payload")
     end
   end
+  local holder = c.debug and api.cmd.debug or api.cmd
+  local maker = holder and holder[c.maker]
+  if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
+  local cmdobj, prop_summary
   if c.custom_proposal then
-    local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, ctx)
-    if not built then
-      emit_prop_diag(ctx, format_prop_diag("stage_fail", "pcall", nil, res_args))
-      return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args)
+    -- The factory throws without side effects, so the variants of the street part (proposal.REPLAY_VARIANTS)
+    -- are tried in order; the first that the engine accepts is sent. Every attempt is logged.
+    local variants = proposal.REPLAY_VARIANTS or { false }
+    local last_err
+    for vi = 1, #variants do
+      local v = variants[vi] or nil
+      local vctx = ctx
+      if v then vctx = setmetatable({ variant = v }, { __index = ctx }) end
+      local built, res_args, stage_err, b_sum = pcall(proposal.rebuild_args_staged, api, d.values, vctx)
+      if not built then
+        emit_prop_diag(ctx, format_prop_diag("stage_fail", "pcall", nil, res_args))
+        return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args)
+      end
+      args, e2, prop_summary = res_args, stage_err, b_sum
+      if not args then
+        emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
+        return nil, e2
+      end
+      emit_prop_diag(ctx, format_prop_diag("pre", nil, prop_summary, nil))
+      local ok, made = pcall(maker, unpack(args, 1, args.n))
+      if ok then
+        cmdobj = made
+        if vi > 1 then
+          emit_prop_diag(ctx, "MF3BRIDGE prop variant_ok var=" .. tostring(prop_summary and prop_summary.variant)
+            .. " attempt=" .. vi)
+        end
+        break
+      end
+      last_err = made
+      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, made))
+      -- Only a street part has variants: a proposal without one has nothing else to try.
+      if not (prop_summary and prop_summary.variant) then break end
     end
-    args, e2, prop_summary = res_args, stage_err, b_sum
-    if not args then
-      emit_prop_diag(ctx, format_prop_diag("stage_fail", "stage", prop_summary, e2))
-      return nil, e2
+    if cmdobj == nil then
+      local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
+      emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
+        .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+      return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
     end
-    emit_prop_diag(ctx, format_prop_diag("pre", nil, prop_summary, nil))
   else
     local built, res_args, stage_err = pcall(M.build_args, api, d, ctx)
     if not built then return nil, c.name .. ": budowa argumentów rzuciła błąd: " .. tostring(res_args) end
     args, e2 = res_args, stage_err
     if not args then return nil, e2 end
-  end
-  local holder = c.debug and api.cmd.debug or api.cmd
-  local maker = holder and holder[c.maker]
-  if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
-  local ok, cmdobj = pcall(maker, unpack(args, 1, args.n))
-  if not ok then
-    if c.custom_proposal then
-      emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", prop_summary, cmdobj))
-      local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
-      emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
-        .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
-    end
-    return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(cmdobj)
+    local ok, made = pcall(maker, unpack(args, 1, args.n))
+    if not ok then return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(made) end
+    cmdobj = made
   end
   local sent, serr = pcall(api.cmd.sendCommand, cmdobj)
   if not sent then

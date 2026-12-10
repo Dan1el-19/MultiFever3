@@ -2,6 +2,12 @@
 
 State: 2026-12-09 (second round after the first in-game run failed at the first native class: no `__members` on the metatable). Task for a local session on Windows with the game (build 40444, GOG, copy of a save), the repository on branch `claude/project-thread-tvzgg5` (base: `fix/b3-gui-subscribe-tf3-proposal`, PR 66). Design and rationale: `docs/DECISIONS.md` D-113, wire format: `docs/CMD_CODEC.md` §9. Nothing of tree mode has run in the game yet. `net/` is not touched by this work.
 
+## Round 6 (after round 5 on `0f0dd73`; change under test: D-120)
+
+Round 5 result: four roads failed in the join factory call (one `map_util.h:22` assertion per node configuration), the track and the station were built, the station was not connected to the track. The join now tries three variants of the street part and logs each attempt, and keeps the construction segment that starts at an existing node. Build, by hand on the host, without stopping after a failure: (1) a road in open terrain, (2) a second road elsewhere, (3) a road through buildings, (4) one track, (5) a station snapped onto the end of that track, (6) a road that starts at a node of road 1.
+
+Log lines to collect on the join: `MF3BRIDGE prop pre ... var=<name> ncs=<sent>/<dropped> conf=<dropped>/<kept>/<total>` (one per attempt), `prop factory_fail`, `prop variant_ok var=<name> attempt=<n>`, `replay_gui ... ok=`, `refs describe ... via <slot>` (host), and the engine errors (`map_util.h:22`, `GetComponentDataIndex`, `ProposalData error`). Questions: which variant does the engine accept for a road (the first line without `factory_fail` after it)? Is road 6 built once road 1 exists? Is the station now connected to the track, and does the join show `ProposalData error` or a doubled track piece at the connection?
+
 ## Round 3 (after the second in-game run, results in PR 90)
 
 Reflection and the wire passed in round 2. The failures were in the join-side replay: builds that referred to an entity built earlier (a station and a second track attached to the first track) failed because entity ids differ between the instances. The change under test is D-119 (`mod/mf3_codec/refs.lua`): referenced existing entities travel as descriptions (positions, file names) and are resolved in the local world. Build the same four things as in round 2, by hand on the host, in this order, and do not stop after a failure: (1) a road, (2) one track, (3) a station connected to that track, (4) a second track connected to the first one, (5) a second road that starts at a node of the first road.

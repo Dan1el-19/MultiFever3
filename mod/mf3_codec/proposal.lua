@@ -1340,14 +1340,25 @@ local function filter_construction_street(m)
     -- omit streetProposal so MakeProposalAdd generates its internal street/track parts once.
     return nil, false
   end
-  local keep_edges, dropped = {}, 0
+  local keep_edges, dropped, kept_touch = {}, 0, 0
   for _, sg in ipairs(st.edgesToAdd or {}) do
     if is_construction_segment(sg) then
-      dropped = dropped + 1
+      -- (D-120) A construction segment that starts at an existing node is the stretch that joins the
+      -- construction to the network (0f0dd73: a station snapped to a track end was built, but not
+      -- connected, once these were dropped with the rest). MakeProposalAdd cannot regenerate it, as it
+      -- does not know the node, so it is kept; the construction's other segments are still regenerated.
+      local c = sg.comp or {}
+      if (type(c.node0) == "number" and c.node0 >= 0) or (type(c.node1) == "number" and c.node1 >= 0) then
+        kept_touch = kept_touch + 1
+        keep_edges[#keep_edges + 1] = sg
+      else
+        dropped = dropped + 1
+      end
     else
       keep_edges[#keep_edges + 1] = sg
     end
   end
+  M.last_con_filter = { dropped = dropped, kept_touch = kept_touch, total = #(st.edgesToAdd or {}) }
   if dropped == 0 then
     return st, true
   end
@@ -1370,6 +1381,36 @@ local function filter_construction_street(m)
   -- Lane connections computed around the construction entrance are left to the engine.
   filtered.nodeConfigsToAdd = {}
   return filtered, true
+end
+
+-- Replay variants of the street part (D-120). In the game the native-id numbering (nodes -1..-N,
+-- edges -(N+1)..) and the node configurations of NEW nodes were never verified against the
+-- engine's script conversion: on 0f0dd73 every street with new-node configurations failed in
+-- the factory with one `map_util.h:22` assertion per configuration (5, 6, 8, 5 for nc=5, 6, 8, 5),
+-- while a track without configurations passed. MPFever sends no configuration for a new node
+-- in its script forms (the engine derives it) and keeps native ids in its raw forms. The
+-- factory throws without side effects, so the receiver tries the variants in order and logs
+-- which one the engine accepted.
+--   nc  = "drop_new": configurations of new nodes are not sent; "full": every configuration
+--   ids = "renum": edges -1..-M then nodes -(M+1).. ; "native": ids as the host's tool made them
+M.REPLAY_VARIANTS = {
+  { name = "dropnew_renum", nc = "drop_new", ids = "renum" },
+  { name = "full_native", nc = "full", ids = "native" },
+  { name = "dropnew_native", nc = "drop_new", ids = "native" },
+}
+
+-- Configurations that are sent for the given variant. Returns the list and the number dropped.
+local function select_node_configs(list, variant, gone_nodes)
+  if variant == nil or variant.nc ~= "drop_new" then return list or {}, 0 end
+  local kept, dropped = {}, 0
+  for _, m in ipairs(list or {}) do
+    if type(m.entity) == "number" and m.entity < 0 then
+      dropped = dropped + 1
+    elseif not (gone_nodes and gone_nodes[m.entity]) then
+      kept[#kept + 1] = m
+    end
+  end
+  return kept, dropped
 end
 
 local function rebuild_node_configs(api, list, node_map, edge_map)
@@ -1544,6 +1585,7 @@ end
 function M.rebuild_args_staged(api, values, opts)
   opts = opts or {}
   local m = values.proposal
+  M.last_con_filter = nil
   local effective_st, combine_ignore_errors = filter_construction_street(m)
   local summary = make_proposal_summary({
     constructionsToAdd = m.constructionsToAdd,
@@ -1552,6 +1594,8 @@ function M.rebuild_args_staged(api, values, opts)
   }, opts)
   local tick = opts.tick or 0
   local sp = nil
+  summary.con_filter = M.last_con_filter
+    and (M.last_con_filter.dropped .. "/" .. M.last_con_filter.kept_touch .. "/" .. M.last_con_filter.total) or "-"
 
   local ok_c, err_c = pcall(function()
     sp = new_struct(api, { "SimpleProposal" })
@@ -1625,7 +1669,10 @@ function M.rebuild_args_staged(api, values, opts)
 
   if effective_st ~= nil then
     local src_st = effective_st
+    local variant = opts.variant or M.REPLAY_VARIANTS[1]
     local node_map, edge_map = renumber_street(src_st)
+    if variant.ids == "native" then node_map, edge_map = {}, {} end
+    summary.variant = variant.name
     local ssp = nil
     local edges = {}
     local gone_nodes = {}
@@ -1851,9 +1898,12 @@ function M.rebuild_args_staged(api, values, opts)
     if not ok_eo then return nil, "edgeObjects: " .. tostring(err_eo), summary end
 
     local ok_nc, err_nc = pcall(function()
-      local built_nc = rebuild_node_configs(api, src_st.nodeConfigsToAdd, node_map, edge_map)
+      local sent_nc, dropped_nc = select_node_configs(src_st.nodeConfigsToAdd, variant, gone_nodes)
+      summary.nc_sent = #sent_nc
+      summary.nc_dropped = dropped_nc
+      local built_nc = rebuild_node_configs(api, sent_nc, node_map, edge_map)
       local guarded_rm = apply_node_config_guard(
-        api, src_st.nodeConfigsToAdd, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
+        api, sent_nc, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
       pcall(function() ssp.nodeConfigsToAdd = built_nc end)
       pcall(function() ssp.nodeConfigsToRemove = guarded_rm end)
     end)
