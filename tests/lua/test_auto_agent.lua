@@ -452,8 +452,12 @@ return function(t)
     w.add_node(1, 0, 0)
     w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
     w.api.res = {
+      -- a crossing and a station resource are no templates; plain file names are no resource paths
+      railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/era_a_eu/era_a_eu.rcr" } end },
       trackTypeRep = { getAll = function() return { [0] = "standard.lua", [1] = "::/infrastructure/track/fast.track_template" } end },
-      streetTypeRep = { getAll = function() return { [0] = "::/infrastructure/street/a.street_template" } end },
+      streetTypeRep = { getAll = function() return {
+        [0] = "::/infrastructure/street/a.street_template",
+        [1] = "::/infrastructure/track/standard.track_template" } end },
     }
     local seen = {}
     local prev = w.codec.encode
@@ -466,16 +470,29 @@ return function(t)
     eq(field(line, "status"), "ok")
     eq(field(line, "variant"), "catalog1_lane")
     truthy(#seen >= 1, "dry run built a proposal")
-    -- full resource paths come before plain file names; the street list is not a track list
+    -- sorted, track templates only
     eq(seen[1].tmpl, "::/infrastructure/track/fast.track_template")
     eq(seen[1].lanes, 1)
-    local logged = false
+    local inventory, first = false, false
     for _, l in ipairs(w.diag_lines) do
-      if l:find("catalog repos=", 1, true) and l:find("trackTypeRep:2", 1, true) and l:find("tracks=2", 1, true) then
-        logged = true
-      end
+      if l:find("catalog repos=3", 1, true) and l:find("tracks=2", 1, true) and not l:find("crossing", 1, true) then inventory = true end
+      if l:find("catalog track1=::/infrastructure/track/fast.track_template", 1, true) then first = true end
+      if l:find("MF3AGENT catalog", 1, true) then truthy(#l < 140, "catalog line short: " .. l) end
     end
-    truthy(logged, "inventory line logged")
+    truthy(inventory, "inventory line logged")
+    truthy(first, "first track template logged")
+  end)
+
+  test("auto_agent: a game with only a crossing resource has no track list and the track is unsupported", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = { railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/a.rcr" } end } }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "unsupported")
+    eq(dry, 0)
   end)
 
   test("auto_agent: after the first engine assertion the agent stops trying that kind", function()

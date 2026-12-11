@@ -811,57 +811,60 @@ function M.new(deps)
   end
 
   -- Track templates that the game itself lists, for a save without a single track edge to copy from (D-138):
-  -- every resource repository under `api.res` that looks like a track list (`getAll` returns index -> name).
-  -- Unverified on build 40444: the inventory line (`catalog`) is how the next run tells which repository and
-  -- which names exist. Names are sorted so that both instances take the same ones.
+  -- every resource repository under `api.res` that answers `getAll` (index -> name) is read, and the names that
+  -- are track templates are kept: a resource path with a `track` folder or a `track_template` name, never a
+  -- crossing (a railroad crossing resource is not a template and makes the engine assert in FindExisting,
+  -- [GRA] 2026-12-11 rail run). Unverified on build 40444: the two `catalog` lines are how the next run tells which
+  -- repositories and names exist. Names are sorted so that both instances take the same ones.
+  local function is_track_template(name)
+    local n = name:lower()
+    if n:find("crossing", 1, true) or n:find("signal", 1, true) or n:find("station", 1, true) then return false end
+    return n:find("/track/", 1, true) ~= nil or n:find("track_template", 1, true) ~= nil
+  end
+
   local function track_catalog(api)
     if self.catalog ~= nil then return self.catalog end
     local names, repos, seen = {}, {}, {}
     local res = resolve(api, "res")
-    local keys = { "trackTypeRep" }
+    local keys = { "trackTypeRep", "streetTypeRep" }
     if res ~= nil then
       pcall(function() for k in pairs(res) do keys[#keys + 1] = tostring(k) end end)
     end
     table.sort(keys)
+    local nrepos = 0
     for _, key in ipairs(keys) do
       if not seen[key] then
         seen[key] = true
         local repo = safe_get(res, key)
         local getall = safe_get(repo, "getAll")
         if getall ~= nil then
+          nrepos = nrepos + 1
           local ok, all = call(getall)
           if not ok or type(all) ~= "table" then ok, all = call(getall, repo) end
-          local count = 0
+          local hits = 0
           if ok and type(all) == "table" then
-            local lower = key:lower()
-            local tracky = lower:find("track", 1, true) or lower:find("rail", 1, true)
             pcall(function()
               for _, v in pairs(all) do
-                count = count + 1
-                if tracky and type(v) == "string" and v ~= "" then names[#names + 1] = v end
+                if type(v) == "string" and is_track_template(v) then
+                  names[#names + 1] = v
+                  hits = hits + 1
+                end
               end
             end)
           end
-          repos[#repos + 1] = key .. ":" .. count
+          if hits > 0 then repos[#repos + 1] = key .. ":" .. hits end
         end
       end
     end
     table.sort(names)
-    -- full resource paths first (the form of the road template of an edge), plain file names after them
-    local pathy, plain, once = {}, {}, {}
+    local list, once = {}, {}
     for _, n in ipairs(names) do
-      if not once[n] then
-        once[n] = true
-        if n:find("/", 1, true) then pathy[#pathy + 1] = n else plain[#plain + 1] = n end
-      end
+      if not once[n] then once[n] = true; list[#list + 1] = n end
     end
-    local list = {}
-    for _, n in ipairs(pathy) do list[#list + 1] = n end
-    for _, n in ipairs(plain) do list[#list + 1] = n end
-    local shown = {}
-    for i = 1, math.min(#list, 6) do shown[i] = list[i] end
-    log("catalog repos=" .. (#repos > 0 and table.concat(repos, ",") or "none") .. " tracks=" .. #list ..
-      " first=" .. (#shown > 0 and table.concat(shown, ",") or "-"))
+    -- two short lines: a long line is cut by the log
+    log("catalog repos=" .. nrepos .. " with_tracks=" .. (#repos > 0 and table.concat(repos, ",") or "none") ..
+      " tracks=" .. #list)
+    for i = 1, math.min(#list, 4) do log("catalog track" .. i .. "=" .. list[i]) end
     self.catalog = list
     return list
   end
