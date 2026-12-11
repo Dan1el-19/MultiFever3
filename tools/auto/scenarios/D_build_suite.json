@@ -3,7 +3,7 @@
   "group": "D",
   "instances": 2,
   "title": "Scripted build suite: roads, road from a node, demolition (host and join), road through buildings, track, balances and world sums",
-  "description": "The driver of each instance plans the same sites, then the host builds and demolishes through the build agent of mf3_bridge (GUI state, D-122), pausing after every build so that the join replays it and the world sums are compared; the host then stays paused while the join builds a road and demolishes a road of the host; both probe the final state. Verdicts: engine verdicts of every build and replay, DESYNC, world sums, equal balances and network sizes in the final paused state. Documentation: docs/testing/BUILD_SUITE.md.",
+  "description": "The driver of each instance plans the same sites, then the host builds and demolishes through the build agent of mf3_bridge (GUI state, D-122), pausing after every build so that the join replays it and the world sums are compared; the host then stays paused while the join builds a road and demolishes a road of the host; both probe the final state. Verdicts: engine verdicts of every build and replay, DESYNC, world sums, equal balances and network sizes in the final paused state. The save MF3_TEST_B runs urbangames_no_costs (balances read 0), so the money checks only show that the cost travels; D_build_suite_costs repeats the suite on a save with costs. Documentation: docs/testing/BUILD_SUITE.md.",
   "needs": [
     "build from CI of the branch under test (-Pr N or -From)",
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), a map with towns for the road through buildings",
@@ -25,6 +25,7 @@
         "resync_provider=1",
         "reseed=1",
         "build_wire=1",
+        "build_costs=1",
         "world_sums=1",
         "auto_jobs=1",
         "sync_save={SAVE_PATH}"
@@ -322,6 +323,7 @@
         "resync_provider=1",
         "reseed=1",
         "build_wire=1",
+        "build_costs=1",
         "world_sums=1",
         "auto_jobs=1",
         "sync_save={SAVE_PATH}"
@@ -610,6 +612,37 @@
       "pattern": "world sums tick=\\d+ accounts=[1-9] edges=[1-9]",
       "slot": "all",
       "title": "world sums read real data"
+    },
+    {
+      "id": "M.carried",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build apply id=mf3_auto\\S* .*sent_costs=-?\\d",
+      "slot": 1,
+      "title": "host: the builder's cost travels with every scripted build (tree mode, D-123)",
+      "min": 3,
+      "level": "warn"
+    },
+    {
+      "id": "M.compared",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result success=true .*host_costs=-?\\d",
+      "slot": 2,
+      "title": "join: every replayed build of the host is compared with the builder's cost",
+      "min": 4,
+      "level": "warn"
+    },
+    {
+      "id": "M.book_failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result .*book=(failed|error|no_scope)",
+      "slot": "any",
+      "title": "no cost difference left unbooked (build_costs=1)",
+      "max": 0,
+      "level": "warn",
+      "note": "this save runs urbangames_no_costs: every cost is 0, so the money path is only exercised by D_build_suite_costs"
     },
     {
       "id": "P.balance",

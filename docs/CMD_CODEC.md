@@ -229,3 +229,5 @@ Sender: `reflect.dump` (member lists from `__members`, per-class cache of data m
 
 Measurements per build are logged (`MF3BRIDGE build wire apply:` / `build wire replay:`, see D-113). Tests: `tests/lua/test_build_wire.lua`.
 
+Root-level extras of the tree, next to the command fields: `mf3refs` (entity references by description, D-119) and `mf3money = { costs = <finite number, |x| <= 1e13>, src = <string, at most 16 bytes> }` (the builder's cost, D-123, `mod/mf3_codec/money.lua`). Both are validated on decode; an invalid value fails the decode, a missing one is allowed. A replaying game with `build_costs=1` books the difference between its own cost and `mf3money.costs`. Tests: `tests/lua/test_money.lua`.
+
