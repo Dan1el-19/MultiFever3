@@ -160,6 +160,10 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.det_free_id_sort = on;
     } else if (key == "det_getlocaltime") {
       config.det_getlocaltime = on;
+    } else if (key == "menu_tile") {
+      config.menu_tile = on;
+    } else if (key == "probe_menu") {
+      config.probe_menu = on;
     }
   }
   return config;

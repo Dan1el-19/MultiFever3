@@ -719,7 +719,8 @@ function Get-KnownConfigKey {
         'sync_steps_per_tick', 'sync_input_delay', 'lua_bridge', 'resync_provider', 'resync_debug',
         'probe_alloc', 'probe_gametime', 'det_script_pool', 'det_sim_step', 'det_free_id_sort',
         'det_getlocaltime', 'sync_verify', 'sync_save', 'sync_mods', 'stage_match', 'stage_ttl_ms',
-        'autosave', 'autosave_interval_min', 'autosave_tag', 'world_sums')
+        'autosave', 'autosave_interval_min', 'autosave_tag', 'world_sums', 'menu_tile',
+        'probe_menu')
 }
 
 function Get-PresetEntry {
