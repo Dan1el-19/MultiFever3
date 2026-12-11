@@ -5,7 +5,7 @@ local agent_mod = require("mf3_bridge.content.mf3_auto_agent")
 
 local function make_world()
   local w = { nodes = {}, edges = {}, results = {}, events = {}, sent = {}, jobs = {}, enabled = true,
-    balance = 1000000, clock = 0, critical = false, removal = {}, builds = 0 }
+    balance = 1000000, clock = 0, critical = false, removal = {}, builds = 0, state = {} }
   w.add_node = function(id, x, y) w.nodes[id] = { x = x, y = y, z = 0 } end
   w.add_edge = function(id, n0, n1) w.edges[id] = { node0 = n0, node1 = n1 } end
   local function sorted_keys(t)
@@ -58,6 +58,9 @@ local function make_world()
       return table.remove(w.jobs, 1) or ""
     end,
     auto_put_result = function(line) w.results[#w.results + 1] = line; return true end,
+    -- the bridge's named slots: they outlive an agent (a reload of the GUI state, D-133)
+    auto_set_state = function(slot, text) w.state[slot] = text ~= "" and text or nil; return true end,
+    auto_get_state = function(slot) return w.state[slot] or "" end,
   }
   w.codec = {
     encode = function(_, data) return "BYTES", nil, data end,
@@ -72,12 +75,15 @@ local function make_world()
     handle_event = function(_, name) w.events[#w.events + 1] = name; return true end,
   }
   w.diag_lines = {}
-  w.agent = agent_mod.new({
-    native = w.native, codec = w.codec, proposal = w.proposal, capture = w.capture,
-    world_sums_mod = w.sums, get_api = function() return w.api end,
-    diag = function(line) w.diag_lines[#w.diag_lines + 1] = line end,
-    clock = function() return w.clock end,
-  })
+  w.new_agent = function()
+    return agent_mod.new({
+      native = w.native, codec = w.codec, proposal = w.proposal, capture = w.capture,
+      world_sums_mod = w.sums, get_api = function() return w.api end,
+      diag = function(line) w.diag_lines[#w.diag_lines + 1] = line end,
+      clock = function() return w.clock end,
+    })
+  end
+  w.agent = w.new_agent()
   return w
 end
 
@@ -199,14 +205,16 @@ return function(t)
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
     eq(field(line, "site"), "R1")
-    eq(field(line, "a"), "0,0,0")
-    eq(field(line, "b"), "70,0,0")
-    eq(field(line, "tries"), "1")
+    -- the anchor is an existing node: a road that starts on it collides (PR 99, R1), so the first four
+    -- candidates (the ring of radius 0) are skipped and the first one of the next ring is planned
+    eq(field(line, "a"), "80,0,0")
+    eq(field(line, "b"), "150,0,0")
+    eq(field(line, "tries"), "5")
     truthy(w.agent.sites.R1)
     -- the same planning on a second instance gives the same coordinates
     local w2 = make_world()
     w2.add_node(1, 0, 0)
-    eq(field(run_job(w2, "j1 site name=R1 kind=road len=70"), "b"), "70,0,0")
+    eq(field(run_job(w2, "j1 site name=R1 kind=road len=70"), "b"), "150,0,0")
   end)
 
   test("auto_agent: site skips candidates the engine refuses and ones that overlap another site", function()
@@ -219,7 +227,7 @@ return function(t)
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "tries"), "3", "two critical dry runs, then a free candidate")
+    eq(field(line, "tries"), "7", "four clearance rejections, two critical dry runs, then a free candidate")
     -- a second site must keep 40 m from the first one
     local second = run_job(w, "j2 site name=R2 kind=road len=70")
     eq(field(second, "status"), "ok")
@@ -236,11 +244,12 @@ return function(t)
   test("auto_agent: a planned continuation starts at the end of a registered site and follows its direction", function()
     local w = make_world()
     w.add_node(1, 0, 0)
+    w.add_node(2, 100, 0) -- widens the area of the network, so that the continuation stays inside it
     run_job(w, "j1 site name=R1 kind=road len=70")
     local line = run_job(w, "j2 site name=R2 kind=road len=70 near=site:R1.b dir=site:R1 start=existing plan=1")
     eq(field(line, "status"), "ok")
-    eq(field(line, "a"), "70,0,0")
-    eq(field(line, "b"), "140,0,0", "first candidate continues straight on")
+    eq(field(line, "a"), "150,0,0")
+    eq(field(line, "b"), "220,0,0", "first candidate continues straight on")
     eq(field(line, "start_node"), "-", "planning does not need the node to exist yet")
   end)
 
@@ -402,7 +411,7 @@ return function(t)
     w2.api.engine.util.proposal.makeProposalData = function()
       return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 }
     end
-    run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=2")
+    run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=6")
     local trail = false
     for _, l in ipairs(w2.diag_lines) do
       if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true)
@@ -464,7 +473,7 @@ return function(t)
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "tries"), "3", "two candidates with a message, then a clean one")
+    eq(field(line, "tries"), "7", "four clearance rejections, two candidates with a message, then a clean one")
     local named = false
     for _, l in ipairs(w.diag_lines) do
       if l:find("reject site=R1", 1, true) and l:find("message_Kolizja", 1, true) then named = true end
@@ -810,5 +819,193 @@ return function(t)
       if l:find("MF3AGENT agent on", 1, true) then seen = true end
     end
     truthy(seen, "agent on is logged for the scenario check S.agent")
+  end)
+  -- ------------------------------------------------------------ clearance (PR 99 run 3: R1 collided)
+
+  test("auto_agent: segment_distance and clearance_problem judge a candidate from the network alone", function()
+    local sd = agent_mod.segment_distance
+    local function v(x, y) return { x = x, y = y, z = 0 } end
+    eq(sd(v(0, 0), v(10, 0), v(5, -5), v(5, 5)), 0, "crossing segments")
+    eq(sd(v(0, 0), v(10, 0), v(0, 7), v(10, 7)), 7, "parallel segments")
+    eq(sd(v(0, 0), v(10, 0), v(13, 4), v(20, 4)), 5, "end to end")
+    local snap = { nodes = { { id = 1, p = v(0, 0) }, { id = 2, p = v(100, 0) } },
+      edges = { { n0 = 1, n1 = 2, p0 = v(0, 0), p1 = v(100, 0) } } }
+    local cp = agent_mod.clearance_problem
+    eq(cp(snap, v(0, 0), v(0, 70), nil), "on_existing_node", "a new node on an existing one")
+    eq(cp(snap, v(50, 80), v(50, 3), nil), "near_existing_road", "ending 3 m from a road")
+    eq(cp(snap, v(50, 100), v(50, 30), nil), nil, "30 m from the road is clear")
+    eq(cp(snap, v(50, 100), v(50, -100), nil), "near_existing_road", "crossing a road without a node")
+    eq(cp(snap, v(100, 50), v(100, 2), nil), "end_on_existing_node", "ending on the node at the end of a road")
+    eq(cp(snap, v(0, 0), v(0, 70), 1), nil, "a road that starts at node 1 may touch its edges")
+    eq(cp(snap, v(0, 0), v(50, 5), 1), nil, "even along the edge of that node")
+    eq(cp(snap, v(0, 0), v(0, 70), 99), "near_existing_road", "but not the edges of other nodes")
+    eq(cp(nil, v(0, 0), v(0, 70), nil), nil, "no network, no judgement (the dry run decides)")
+  end)
+
+  test("auto_agent: site keeps clear of existing roads and nodes before any dry run", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 200, 0)
+    w.add_edge(10, 1, 2)
+    local dry = {}
+    w.api.engine.util.proposal.makeProposalData = function(sp)
+      dry[#dry + 1] = sp
+      return { errorState = { critical = false, messages = {} }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    local s1 = w.agent.sites.R1
+    local function seg_d(p, a, b)
+      local abx, aby = b.x - a.x, b.y - a.y
+      local tt = math.max(0, math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / (abx * abx + aby * aby)))
+      return math.sqrt((p.x - a.x - tt * abx) ^ 2 + (p.y - a.y - tt * aby) ^ 2)
+    end
+    local e0, e1 = { x = 0, y = 0 }, { x = 200, y = 0 }
+    truthy(seg_d(s1.a, e0, e1) >= 10 and seg_d(s1.b, e0, e1) >= 10, "both ends are off the road")
+    -- the ring candidates that start on the road were never dry-run
+    eq(#dry, 1, "only the first clear candidate reached the engine")
+    local reasons = 0
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("MF3AGENT reject site=R1", 1, true) and (l:find("on_existing_node", 1, true)
+        or l:find("near_existing_road", 1, true)) then reasons = reasons + 1 end
+    end
+    truthy(reasons > 0, "the clearance rejections are logged")
+  end)
+
+  test("auto_agent: a road across buildings that the engine flags is unsupported, with the engine's words", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 400, 0)
+    w.api.type.ComponentType.CONSTRUCTION = "CO"
+    local prev = w.api.engine.getComponent
+    local sites = { [901] = 120 }
+    w.api.engine.getComponent = function(id, ct)
+      if ct == "CO" then
+        local x = sites[id]
+        if not x then return nil end
+        local t = {}
+        t[13], t[14], t[15] = x, 0, 0
+        return { transf = t }
+      end
+      return prev(id, ct)
+    end
+    w.api.engine.forEachEntityWithComponent = function(cb) cb(901) end
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R3 kind=road len=90 through=buildings")
+    eq(field(line, "status"), "unsupported")
+    eq(field(line, "why"), "through_buildings_message")
+    truthy(line:find("Kolizja", 1, true), line)
+    -- the build of that site reports the same reason instead of an unknown site
+    local b = run_job(w, "j2 build site=R3")
+    eq(field(b, "status"), "unsupported")
+    eq(field(b, "why"), "through_buildings_message")
+  end)
+
+  -- ------------------------------------------------------------ the plan survives a reload (D-133)
+
+  test("auto_agent: the plan is kept in the bridge's slot and a new agent resumes with it", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 300, 0)
+    run_job(w, "j1 scan")
+    run_job(w, "j2 site name=R1 kind=road len=70")
+    run_job(w, "j3 site name=RJ kind=road len=70 rot=5")
+    truthy(w.state.plan, "the plan slot is written when a site is planned")
+    truthy(w.state.plan:find("S|R1|road|", 1, true), w.state.plan)
+    eq(w.state.job, nil, "no job in flight after the result")
+    local r1 = w.agent.sites.R1
+
+    -- the GUI state is reloaded: a new agent over the same bridge, the same world
+    local fresh = w.new_agent()
+    w.agent = fresh
+    eq(next(fresh.sites), nil, "a new agent knows nothing yet")
+    local probe = run_job(w, "j4 probe label=after site=R1")
+    eq(field(probe, "status"), "ok")
+    local s1 = fresh.sites.R1
+    truthy(s1 and fresh.sites.RJ, "the sites are back")
+    eq(s1.a.x, r1.a.x); eq(s1.b.y, r1.b.y); eq(s1.kind, "road")
+    -- a wait on a site that exists works again instead of failing with unknown_site
+    local wait = run_job(w, "j5 wait_edge site=R1 timeout=1")
+    truthy(field(wait, "why") ~= "unknown_site", wait)
+    local seen = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("MF3AGENT restored sites=2", 1, true) then seen = true end
+    end
+    truthy(seen, "the restore is logged")
+  end)
+
+  test("auto_agent: a restored site is built with the variant read from the game", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "s",
+      laneConfigs = { { speed = 12 } } }
+    w.proposal.extract_lane_configs = function(raw) return { { speed = raw[1].speed } } end
+    local seen = {}
+    w.codec.encode = function(_, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { template = e.comp.roadTemplate, speed = e.comp.laneConfigs[1] and e.comp.laneConfigs[1].speed }
+      return "BYTES"
+    end
+    run_job(w, "j1 site name=R1 kind=road len=70")
+    w.agent = w.new_agent()
+    seen = {}
+    w.jobs[1] = "j2 build site=R1"
+    for _ = 1, 3 do w.agent.pump() end
+    truthy(w.state.plan:find("|profile_edge", 1, true), w.state.plan)
+    eq(seen[#seen].template, "real/street.template", "the template of the existing edge, not the constant")
+    eq(seen[#seen].speed, 12, "its lanes")
+  end)
+
+  test("auto_agent: a job in flight at the reload is asked again when it only reads, and reported when it builds", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.state.job = "j7 probe label=x"
+    w.agent = w.new_agent()
+    w.agent.pump()
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "id"), "j7")
+    eq(field(line, "status"), "ok", "a probe is repeated")
+    eq(w.state.job, nil)
+
+    w.state.job = "j8 build site=R1"
+    w.agent = w.new_agent()
+    w.agent.pump()
+    local b = w.results[#w.results]
+    eq(field(b, "id"), "j8")
+    eq(field(b, "status"), "fail")
+    eq(field(b, "why"), "agent_restarted", "a build is never repeated: whether it ran is unknown")
+    eq(#w.sent, 0)
+    eq(w.state.job, nil)
+  end)
+
+  test("auto_agent: a bridge without state slots leaves the agent working as before", function()
+    local w = make_world()
+    w.native.auto_set_state, w.native.auto_get_state = nil, nil
+    w.agent = w.new_agent()
+    w.add_node(1, 0, 0)
+    eq(field(run_job(w, "j1 site name=R1 kind=road len=70"), "status"), "ok")
+    eq(field(run_job(w, "j2 probe label=x site=R1"), "status"), "ok")
+  end)
+
+  test("auto_agent: plan_text and restore_plan round-trip sites, unsupported sites, the anchor and the area", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 300, 40)
+    run_job(w, "j1 scan")
+    run_job(w, "j2 site name=T1 kind=track len=120")
+    local text = w.agent.plan_text()
+    truthy(text:find("K|T1|no_track_profile", 1, true), text)
+    truthy(text:find("A|", 1, true) and text:find("B|", 1, true), text)
+    local other = w.new_agent()
+    eq(other.restore_plan(text), 0, "no site was planned, only the track was skipped")
+    eq(other.skipped.T1, "no_track_profile")
+    truthy(other.anchor and other.bbox)
+    eq(other.bbox.x1, 300)
+    eq(other.restore_plan("S|R1|road|1.000,2.000,3.000|4.000,5.000,6.000|const;garbage;S|bad|road|x|y"), 1)
+    eq(other.sites.R1.b.y, 5)
+    eq(other.sites.R1.variant.name, "const")
   end)
 end

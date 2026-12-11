@@ -45,6 +45,8 @@ local TOOL = "mf3_auto"
 local CALLBACK_TIMEOUT_S = 30
 local RAISE_LIMIT = 1 -- raised dry runs (engine assertions) per kind before the agent stops trying: each one stalls
                       -- the game for seconds and the join can lose the host (second run, 2026-12-10)
+-- jobs that only read the world: asked again after the agent was reloaded (D-133); the others are not repeated
+local RESUMABLE = { caps = true, scan = true, probe = true, wait_edge = true }
 local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
 
 local function safe_get(obj, key)
@@ -106,6 +108,28 @@ local function dist_to_segment(p, a, b)
   local t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2
   if t < 0 then t = 0 elseif t > 1 then t = 1 end
   return dist2d(p, { x = a.x + t * abx, y = a.y + t * aby })
+end
+
+-- Smallest distance between the segments a-b and c-d in the ground plane (0 when they cross).
+local function cross2(ax, ay, bx, by) return ax * by - ay * bx end
+function M.segment_distance(a, b, c, d)
+  local rx, ry = b.x - a.x, b.y - a.y
+  local sx, sy = d.x - c.x, d.y - c.y
+  local den = cross2(rx, ry, sx, sy)
+  if math.abs(den) > 1e-9 then
+    local qx, qy = c.x - a.x, c.y - a.y
+    local t = cross2(qx, qy, sx, sy) / den
+    local u = cross2(qx, qy, rx, ry) / den
+    if t >= 0 and t <= 1 and u >= 0 and u <= 1 then return 0 end
+  end
+  local best = dist_to_segment(a, c, d)
+  local v = dist_to_segment(b, c, d)
+  if v < best then best = v end
+  v = dist_to_segment(c, a, b)
+  if v < best then best = v end
+  v = dist_to_segment(d, a, b)
+  if v < best then best = v end
+  return best
 end
 
 function M.parse_job(text)
@@ -305,6 +329,7 @@ function M.new(deps)
   local next_ask_pump = 0
   local job = nil
   local node_cache = nil -- per pump: node id -> position (cleared when a job starts a step)
+  local persist_plan, site_variant -- defined with the plan slot below, used by the handlers
 
   local function log(text) pcall(diag, "MF3AGENT " .. text) end
 
@@ -396,6 +421,51 @@ function M.new(deps)
     end
     node_cache = nil
     return out
+  end
+
+  -- The street network as it is now: node positions and edge chords (both ends known), for the clearance
+  -- test of a planned site. nil when the graph cannot be read (the dry run is then the only check).
+  local function network_snapshot(api)
+    local nodes, edges = graph(api)
+    if nodes == nil then return nil end
+    node_cache = {}
+    local snap = { nodes = {}, edges = {} }
+    for i = 1, #nodes do
+      local p = node_position(api, nodes[i])
+      if p then snap.nodes[#snap.nodes + 1] = { id = nodes[i], p = p } end
+    end
+    for i = 1, #edges do
+      local comp = component(api, edges[i], "BASE_EDGE")
+      if comp ~= nil then
+        local n0, n1 = safe_get(comp, "node0"), safe_get(comp, "node1")
+        local p0, p1 = node_position(api, n0), node_position(api, n1)
+        if p0 and p1 then snap.edges[#snap.edges + 1] = { n0 = n0, n1 = n1, p0 = p0, p1 = p1 } end
+      end
+    end
+    node_cache = nil
+    return snap
+  end
+
+  -- Why a straight candidate a-b cannot be built, judged from the network alone (nil = clear): the engine
+  -- reports a collision when a new node lies on an existing node (the scripted candidate at the anchor, which is
+  -- an existing node) or when the new road touches or crosses another one without joining it. A road that starts
+  -- at an existing node (`start_node`) is allowed to touch the edges of that node.
+  function M.clearance_problem(snap, a, b, start_node)
+    if snap == nil then return nil end
+    if start_node == nil then
+      for _, n in ipairs(snap.nodes) do
+        if dist2d(n.p, a) < 9 then return "on_existing_node" end
+      end
+    end
+    for _, n in ipairs(snap.nodes) do
+      if n.id ~= start_node and dist2d(n.p, b) < 9 then return "end_on_existing_node" end
+    end
+    for _, e in ipairs(snap.edges) do
+      if start_node == nil or (e.n0 ~= start_node and e.n1 ~= start_node) then
+        if M.segment_distance(a, b, e.p0, e.p1) < 10 then return "near_existing_road" end
+      end
+    end
+    return nil
   end
 
   local function node_near(api, p, tol)
@@ -826,6 +896,8 @@ function M.new(deps)
     end
     local blds, bwhy = buildings(api)
     local want_through = j.args.through == "buildings"
+    local snap = network_snapshot(api)
+    local engine_messages = 0 -- candidates the engine's dry run refused with a message
     local tries, max_tries = 0, num(j.args.max_tries, 300)
     local found
     local blind = false
@@ -872,8 +944,13 @@ function M.new(deps)
         start_node = node_near(api, a, 4)
         if start_node == nil then return reject("no_node_at_start") end
       end
+      local problem = M.clearance_problem(snap, a, b, start_node)
+      if problem then return reject(problem) end
       local ok, why, chk, variant = try_candidate(api, kind, a, b, start_node)
-      if not ok then return reject(why) end
+      if not ok then
+        if tostring(why):find(":message ", 1, true) then engine_messages = engine_messages + 1 end
+        return reject(why)
+      end
       if why ~= nil then blind = true end
       if blds ~= nil and #blds > 0 then
         local n = buildings_near(blds, a, b, 14)
@@ -949,6 +1026,14 @@ function M.new(deps)
       if (self.raised.road or 0) + (self.raised.track or 0) > 0 then
         table.insert(parts, 1, "raised=" .. tostring((self.raised.road or 0) + (self.raised.track or 0)))
       end
+      if want_through and engine_messages > 0 then
+        -- the engine's dry run puts a message on every road across buildings that it priced: whether the build
+        -- command (which gathers the buildings itself) would still be accepted is not known, and a build that
+        -- is sent anyway is refused on both games. The job is reported as unsupported with the engine's words.
+        self.skipped[name] = "through_buildings_message"
+        return "unsupported", { why = "through_buildings_message", tries = tries, buildings = blds and #blds or "-",
+          engine_messages = engine_messages, reasons = table.concat(parts, "|") }
+      end
       return "fail", { why = "no_site", tries = tries, buildings = blds and #blds or "-",
         reasons = table.concat(parts, "|") }
     end
@@ -983,7 +1068,7 @@ function M.new(deps)
         if start_node == nil then return "fail", { why = "no_node_at_start" } end
       end
       self.player = self.player or player_entity(api)
-      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site.variant))
+      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site_variant(api, site)))
       if not args then return "fail", { why = err } end
       local sub, serr, schk = submit(api, args, { require_clean = true })
       if not sub then
@@ -1202,7 +1287,7 @@ function M.new(deps)
   -- lanes of an existing track edge). Returns the build args and a summary, or nil, why.
   local function station_args(api, site, place, end_node)
     local conv, rd, fit = place.chk.conv, place.chk.rd, place.fit
-    local variant = site.variant or variants(api, "track")[1]
+    local variant = site_variant(api, site) or variants(api, "track")[1]
     local stretch_args, serr = rebuild(api, candidate_data("track", site.b, fit.node.pos, end_node, variant))
     if not stretch_args then return nil, "stretch_" .. tostring(serr) end
     local edge = list_at(safe_get(safe_get(stretch_args[1], "streetProposal"), "edgesToAdd"), 1)
@@ -1271,7 +1356,7 @@ function M.new(deps)
         self.skipped[name] = "station_not_placed"
         return "fail", { why = "not_placed", file = file, trail = perr }
       end
-      self.sites[name] = { a = site.b, b = place.fit.node.pos, kind = "track", variant = site.variant, id = name }
+      self.sites[name] = { a = site.b, b = place.fit.node.pos, kind = "track", variant = site_variant(api, site), id = name }
       local f = { site = j.args.site, name = name, file = file, ori = place.ori, pos = vec_str(place.pos),
         free_end = vec_str(place.fit.node.pos), lat = fmt("%.1f", place.fit.lat), lon = fmt("%.1f", place.fit.lon) }
       if j.args.plan == "1" then return "ok", f end
@@ -1302,6 +1387,92 @@ function M.new(deps)
     return "fail", f
   end
 
+  -- ------------------------------------------------------------------ plan that survives a reload (D-133)
+
+  -- A resync or a change of the world reloads the GUI Lua state, and with it this agent: its planned sites
+  -- and the job in flight would be gone (round 3 of the suite: the join, after the host's resync, answered
+  -- every job with `unknown_site`). The bridge process lives on, so the plan is kept there in two text slots
+  -- (`plan`, `job`) and read back when the agent starts again.
+  local function save_slot(slot, text)
+    if type(native.auto_set_state) ~= "function" then return end
+    pcall(native.auto_set_state, slot, text)
+  end
+
+  local function load_slot(slot)
+    if type(native.auto_get_state) ~= "function" then return nil end
+    local ok, text = pcall(native.auto_get_state, slot)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+  end
+
+  local function num_str(v) return fmt("%.3f", v) end
+  local function vec_text(p) return num_str(p.x) .. "," .. num_str(p.y) .. "," .. num_str(p.z or 0) end
+
+  --- The plan as one line: sites (`S|name|kind|a|b|variant`), reasons of unsupported sites (`K|name|why`),
+  --- the anchor (`A|x,y,z`) and the area of the network (`B|x0,y0,x1,y1`), separated by `;`.
+  function self.plan_text()
+    local rec = {}
+    local names = {}
+    for name in pairs(self.sites) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+      local st = self.sites[name]
+      rec[#rec + 1] = table.concat({ "S", name, st.kind or "road", vec_text(st.a), vec_text(st.b),
+        (st.variant and st.variant.name) or "-" }, "|")
+    end
+    names = {}
+    for name in pairs(self.skipped) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do rec[#rec + 1] = "K|" .. name .. "|" .. short(self.skipped[name]) end
+    if self.anchor then rec[#rec + 1] = "A|" .. vec_text(self.anchor) end
+    if self.bbox then
+      rec[#rec + 1] = fmt("B|%.3f,%.3f,%.3f,%.3f", self.bbox.x0, self.bbox.y0, self.bbox.x1, self.bbox.y1)
+    end
+    return table.concat(rec, ";")
+  end
+
+  persist_plan = function() save_slot("plan", self.plan_text()) end
+
+  --- Reads a plan text back. Returns the number of sites restored.
+  function self.restore_plan(text)
+    local n = 0
+    if type(text) ~= "string" then return 0 end
+    for rec in text:gmatch("[^;]+") do
+      local f = {}
+      for part in (rec .. "|"):gmatch("([^|]*)|") do f[#f + 1] = part end
+      if f[1] == "S" and f[2] and f[3] and f[4] and f[5] then
+        local a, b = parse_vec(f[4]), parse_vec(f[5])
+        if a and b then
+          local vname = f[6]
+          -- the variant (template, style, lanes) is read from the game when a build needs it (site_variant)
+          self.sites[f[2]] = { id = f[2], kind = f[3] == "track" and "track" or "road", a = a, b = b,
+            variant = (vname and vname ~= "-") and { name = vname, pending = true } or nil }
+          n = n + 1
+        end
+      elseif f[1] == "K" and f[2] then
+        self.skipped[f[2]] = f[3] or "unsupported"
+      elseif f[1] == "A" and f[2] then
+        self.anchor = parse_vec(f[2])
+      elseif f[1] == "B" and f[2] then
+        local x0, y0, x1, y1 = f[2]:match("^(-?[%d%.]+),(-?[%d%.]+),(-?[%d%.]+),(-?[%d%.]+)$")
+        if x0 then self.bbox = { x0 = tonumber(x0), y0 = tonumber(y0), x1 = tonumber(x1), y1 = tonumber(y1) } end
+      end
+    end
+    return n
+  end
+
+  -- The variant of a site, read from the game once for a site that came back from the bridge's slot.
+  site_variant = function(api, site)
+    local v = site.variant
+    if v == nil or not v.pending then return v end
+    local list = variants(api, site.kind)
+    for _, cand in ipairs(list) do
+      if cand.name == v.name then site.variant = cand; return cand end
+    end
+    site.variant = list[1]
+    return site.variant
+  end
+
   -- ------------------------------------------------------------------ pump
 
   local function finish(status, fields)
@@ -1313,6 +1484,10 @@ function M.new(deps)
       for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. short(fields[k]) end
     end
     local line = table.concat(parts, " ")
+    -- the plan and the end of the job are kept before the result goes out: a reload of the state between the
+    -- two loses the answer (the driver's timeout reports it), never the other way round (a second answer)
+    if job.op == "site" or job.op == "station" or job.op == "scan" then persist_plan() end
+    save_slot("job", "")
     pcall(native.auto_put_result, line)
     log("result " .. line)
     if status == "ok" then self.jobs_done = self.jobs_done + 1 else self.jobs_failed = self.jobs_failed + 1 end
@@ -1345,6 +1520,26 @@ function M.new(deps)
       end
       if self.enabled ~= true then return end
     end
+    if not self.restored then
+      self.restored = true
+      local n = self.restore_plan(load_slot("plan"))
+      local pending = load_slot("job")
+      if n > 0 or pending then
+        log("restored sites=" .. n .. " job=" .. short(pending or "-"))
+      end
+      if pending then
+        local parsed = M.parse_job(pending)
+        if parsed and RESUMABLE[parsed.op] then
+          job = parsed -- read-only: asked again from the start, the timeout restarts
+        else
+          -- a build or a plan interrupted by the reload: whether it ran is unknown, so it is not repeated
+          save_slot("job", "")
+          pcall(native.auto_put_result, "id=" .. (parsed and parsed.id or "?") .. " op=" ..
+            (parsed and parsed.op or "?") .. " status=fail why=agent_restarted")
+          return
+        end
+      end
+    end
     if job ~= nil then return step() end
     local ok, text = pcall(native.auto_take_job)
     if not ok or type(text) ~= "string" or text == "" then return end
@@ -1354,6 +1549,7 @@ function M.new(deps)
       return
     end
     job = parsed
+    save_slot("job", text)
     log("job " .. text)
     return step()
   end

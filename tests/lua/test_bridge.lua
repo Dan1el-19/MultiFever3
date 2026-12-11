@@ -245,6 +245,33 @@ return function(t)
     eq(aerr, "bridge_absent")
   end)
 
+  test("mf3_native auto state slots: set, get, empty and malformed replies (D-133)", function()
+    local function client_for(reply)
+      local seen = {}
+      local c = mf3_native.with_transport(function(raw)
+        seen[#seen + 1] = raw
+        return reply
+      end)
+      return c, seen
+    end
+    local c1, seen = client_for("OK")
+    eq(c1.auto_set_state("plan", "R1|road\nx"), true)
+    eq(seen[1]:match("cmd%.auto_set:(.*)$"), "plan:R1|road x", "control characters are blanked")
+    local ok, err = client_for("ERR:off_or_full").auto_set_state("plan", "x")
+    eq(ok, false)
+    eq(err, "ERR:off_or_full")
+    local c2, seen2 = client_for("STATE:R1|road|1,2,3")
+    eq(c2.auto_get_state("plan"), "R1|road|1,2,3")
+    eq(seen2[1]:match("cmd%.auto_get:(.*)$"), "plan")
+    eq(client_for("EMPTY").auto_get_state("plan"), "")
+    local bad, berr = client_for("garbage").auto_get_state("plan")
+    eq(bad, nil)
+    eq(berr, "garbage")
+    local absent, aerr = mf3_native.with_transport(function() return nil end).auto_get_state("plan")
+    eq(absent, nil)
+    eq(aerr, "bridge_absent")
+  end)
+
   test("mf3_ui_wrap encodes EntitySetName called with two arguments (forceSameEntity optional)", function()
     local sender_api = make_tf3_like_api()
     local bridge_state, transport = make_fake_bridge()
