@@ -322,6 +322,61 @@ class RecordCompare(Tmp):
         self.assertEqual(code, ld.EXIT_OK)
         self.assertIn("sumy tylko po jednej stronie", out)
 
+    def test_unsampled_world_lane_is_skipped(self):
+        # world_sums=1 (D-112): a lane read only while paused carries kSumUnsampled on the side
+        # that could not read it; DesyncDetector skips it, so the tool must not report a desync.
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({1: 123, 8: 457, 9: 450}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({1: u, 8: 457, 9: u}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("pominięte nieodczytane sumy: 2", out)
+        self.assertIn("pominięto 2 par", out)
+
+    def test_unsampled_on_both_sides_is_skipped(self):
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: u}))
+        code, out, _ = self.compare(a, a)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("pominięte nieodczytane sumy: 1", out)
+
+    def test_sampled_world_lane_difference_is_desync_with_name(self):
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: 457, 9: 450}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({8: 458, 9: 450}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_DESYNC, out)
+        self.assertIn("lane 8 road_edges", out)
+        self.assertNotIn("lane 9", out)
+
+    def test_lane_present_on_one_side_still_differs(self):
+        # Matches core first_mismatch(): a lane missing on one side is a mismatch.
+        a = mutate(session(), 40, lambda t: t["sums"].update({9: 450}))
+        code, out, _ = self.compare(a, session())
+        self.assertEqual(code, ld.EXIT_DESYNC, out)
+        self.assertIn("lane 9 road_nodes", out)
+
+    def test_only_unsampled_sums_warns(self):
+        u = ld.SUM_UNSAMPLED
+        a = [dict(t, sums={8: u} if t["sums"] else {}) for t in session()]
+        b = [dict(t, sums={8: 457} if t["sums"] else {}) for t in session()]
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("wszystkie wspólne sumy nieodczytane", out)
+
+    def test_json_counts_unsampled(self):
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: u}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({8: 457}))
+        pa, pb = self.write("a.mf3l", mf3l_bytes(a)), self.write("b.mf3l", mf3l_bytes(b))
+        code, out, _ = self.run_cli(pa, pb, "--json")
+        j = json.loads(out)
+        self.assertEqual(code, ld.EXIT_OK)
+        self.assertEqual(j["records"]["sums_unsampled"], 1)
+
+    def test_world_lane_names_match_sync_ports(self):
+        self.assertEqual(ld.lane_name(8), "road_edges")
+        self.assertEqual(ld.lane_name(9), "road_nodes")
+
     def test_no_sums_at_all_warns(self):
         a = session(sum_every=1000)
         a = mutate(a, 0, lambda t: t["sums"].clear())

@@ -49,7 +49,7 @@ Reguły wyniku:
 - **OK**: coś porównano (wspólne ticki zapisów) i nic się nie różni. Same logi bez sum też dają OK, ale z ostrzeżeniem (bez sum nie widać rozbieżności stanu).
 - **INCONCLUSIVE**: zapisy bez wspólnych ticków, jeden zapis bez drugiego, albo logi bez działającej sesji lub z nienormalnym końcem sesji.
 - Czarna skrzynka (pierścień) porównywana jest tylko na zakresie wspólnym; luki w tym zakresie, różny nonce, ticki z sumami po jednej stronie to ostrzeżenia, nie DESYNC.
-- Lane porównywane są po `sum_id` (`finance 1`, `entities 2`, `sim_tick 3`, `vehicles 4`, `lines 5`, `construction 6`, `lua 7`, `exec_digest 0x100`); nieznany numer dostaje nazwę `unknown`. Suma tylko po jednej stronie dla danego `sum_id` na wspólnym ticku liczy się jako różnica.
+- Lane porównywane są po `sum_id` (`finance 1`, `entities 2`, `sim_tick 3`, `vehicles 4`, `lines 5`, `construction 6`, `lua 7`, `road_edges 8`, `road_nodes 9`, `exec_digest 0x100`); nieznany numer dostaje nazwę `unknown`. Suma tylko po jednej stronie dla danego `sum_id` na wspólnym ticku liczy się jako różnica. Wartość `kSumUnsampled` (`0xFFFFFFFFFFFFFFFF`, sumy świata odczytywane tylko w pauzie, D-112, `docs/WORLD_SUMS.md`) po którejkolwiek stronie oznacza lane nieodczytany: narzędzie go pomija, jak `DesyncDetector`, i podaje ich liczbę w podstawie wyniku (`sums_unsampled` w `--json`).
 
 ## 3. Wersjonowanie formatu
 
