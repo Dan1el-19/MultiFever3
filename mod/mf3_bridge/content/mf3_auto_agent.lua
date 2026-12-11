@@ -1477,8 +1477,10 @@ function M.new(deps)
     local parts = { "id=" .. job.id, "op=" .. job.op, "status=" .. status }
     if type(fields) == "table" then
       local keys = {}
-      for k in pairs(fields) do keys[#keys + 1] = k end
+      for k in pairs(fields) do if k ~= "why" then keys[#keys + 1] = k end end
       table.sort(keys)
+      -- the reason comes first: the runner's report keeps only the start of the line of a failed job
+      if fields.why ~= nil then parts[#parts + 1] = "why=" .. short(fields.why) end
       for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. short(fields[k]) end
     end
     local line = table.concat(parts, " ")

@@ -698,6 +698,15 @@
       "title": "world sums read real data"
     },
     {
+      "id": "D.ids_equal",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE world_sums ids epoch=\\d+ edges=(?<key>\\d+) newest_edges=(?<val>\\S+) nodes=",
+      "min": 1,
+      "title": "the newest road edge ids per edge count on both instances (informational: the games are not stepped, so the ids can differ while the road is the same, D-135)",
+      "level": "warn"
+    },
+    {
       "id": "M.carried",
       "type": "log",
       "file": "bridge.log",
@@ -779,6 +788,25 @@
       "slot": "any",
       "title": "join resync after the builds completed",
       "level": "warn"
+    },
+    {
+      "id": "X.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=RUNNING",
+      "slot": 1,
+      "title": "host: the game ran again after each pause (ensure_running)",
+      "min": 1,
+      "level": "warn"
+    },
+    {
+      "id": "X.not_running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=STEP_DONE .*status=fail .*game_not_running",
+      "slot": 1,
+      "title": "host: the game did not run again after a pause (a world loaded by a resync stays paused)",
+      "max": 0
     },
     {
       "id": "L.bridge_alive",
