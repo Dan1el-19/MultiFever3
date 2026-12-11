@@ -807,6 +807,17 @@ return function(t)
     eq(select(2, agent_mod.read_conversion({})), "no_street_part")
   end)
 
+  test("auto_agent: the game's rail stations under stations/rail/ are found", function()
+    local w = station_world({ files = { "::/stations/road/bus/bus.con", "::/stations/rail/modular_station/modular_station.con",
+      "::/stations/rail/modular_station/modular_station.mdl" } })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(w.conversions[1].file, "::/stations/rail/modular_station/modular_station.con")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station inventory total=3 rail=1 pick=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
+    truthy(logs:find("station inventory rail1=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
+  end)
+
   test("auto_agent: station is placed in line beyond the track end and built in the tool's form", function()
     local w = station_world()
     local line

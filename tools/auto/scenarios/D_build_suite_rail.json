@@ -545,8 +545,8 @@
       "file": "bridge.log",
       "pattern": "ev=JOBRES .*op=build status=ok",
       "slot": 1,
-      "title": "host: road, road from a node and road through buildings (and the track, when the save has one) accepted by the engine",
-      "min": 4
+      "title": "host: road, road from a node and the track accepted by the engine (the road across buildings is unsupported, D-133)",
+      "min": 3
     },
     {
       "id": "B.host_demolish",
@@ -589,9 +589,9 @@
       "id": "B.job_unsupported",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=JOBRES .*status=unsupported",
+      "pattern": "ev=JOBRES .*status=unsupported(?!.*through_buildings_message)",
       "slot": "any",
-      "title": "no job reported unsupported (this save has a track and towns)",
+      "title": "no job reported unsupported, except the road across buildings that the engine flags (D-133)",
       "max": 0
     },
     {
@@ -654,7 +654,7 @@
       "pattern": "MF3BRIDGE prop result success=true",
       "slot": 2,
       "title": "join: the engine confirmed every replayed build of the host (roads, demolition, track, station)",
-      "min": 6
+      "min": 4
     },
     {
       "id": "R.join_to_host",

@@ -1302,7 +1302,12 @@ function M.new(deps)
             for _, v in pairs(all) do
               total = total + 1
               local name = type(v) == "string" and v or tostring(safe_get(v, "fileName") or "")
-              if name:find("station/rail/", 1, true) and name:sub(-4) == ".con" then names[#names + 1] = name end
+              -- the game's rail stations live under `stations/rail/` ([GRA] 2026-12-11: no name contained
+              -- `station/rail/`, 584 constructions, 0 matches)
+              local low = name:lower()
+              if (low:find("stations/rail/", 1, true) or low:find("station/rail/", 1, true)) and low:sub(-4) == ".con" then
+                names[#names + 1] = name
+              end
             end
           end)
           if total > 0 then break end
@@ -1320,6 +1325,7 @@ function M.new(deps)
     self.station_pick_why = pick and "constructionRep" or why
     log("station inventory total=" .. total .. " rail=" .. #names .. " pick=" .. tostring(pick or "-") ..
       " why=" .. self.station_pick_why)
+    for i = 1, math.min(#names, 3) do log("station inventory rail" .. i .. "=" .. names[i]) end
     return pick, self.station_pick_why
   end
 
