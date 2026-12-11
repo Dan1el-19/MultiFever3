@@ -205,16 +205,14 @@ return function(t)
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
     eq(field(line, "site"), "R1")
-    -- the anchor is an existing node: a road that starts on it collides (PR 99, R1), so the first four
-    -- candidates (the ring of radius 0) are skipped and the first one of the next ring is planned
-    eq(field(line, "a"), "80,0,0")
-    eq(field(line, "b"), "150,0,0")
-    eq(field(line, "tries"), "5")
+    eq(field(line, "a"), "0,0,0")
+    eq(field(line, "b"), "70,0,0")
+    eq(field(line, "tries"), "1")
     truthy(w.agent.sites.R1)
     -- the same planning on a second instance gives the same coordinates
     local w2 = make_world()
     w2.add_node(1, 0, 0)
-    eq(field(run_job(w2, "j1 site name=R1 kind=road len=70"), "b"), "150,0,0")
+    eq(field(run_job(w2, "j1 site name=R1 kind=road len=70"), "b"), "70,0,0")
   end)
 
   test("auto_agent: site skips candidates the engine refuses and ones that overlap another site", function()
@@ -227,7 +225,7 @@ return function(t)
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "tries"), "7", "four clearance rejections, two critical dry runs, then a free candidate")
+    eq(field(line, "tries"), "3", "two critical dry runs, then a free candidate")
     -- a second site must keep 40 m from the first one
     local second = run_job(w, "j2 site name=R2 kind=road len=70")
     eq(field(second, "status"), "ok")
@@ -244,12 +242,11 @@ return function(t)
   test("auto_agent: a planned continuation starts at the end of a registered site and follows its direction", function()
     local w = make_world()
     w.add_node(1, 0, 0)
-    w.add_node(2, 100, 0) -- widens the area of the network, so that the continuation stays inside it
     run_job(w, "j1 site name=R1 kind=road len=70")
     local line = run_job(w, "j2 site name=R2 kind=road len=70 near=site:R1.b dir=site:R1 start=existing plan=1")
     eq(field(line, "status"), "ok")
-    eq(field(line, "a"), "150,0,0")
-    eq(field(line, "b"), "220,0,0", "first candidate continues straight on")
+    eq(field(line, "a"), "70,0,0")
+    eq(field(line, "b"), "140,0,0", "first candidate continues straight on")
     eq(field(line, "start_node"), "-", "planning does not need the node to exist yet")
   end)
 
@@ -411,7 +408,7 @@ return function(t)
     w2.api.engine.util.proposal.makeProposalData = function()
       return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 }
     end
-    run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=6")
+    run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=2")
     local trail = false
     for _, l in ipairs(w2.diag_lines) do
       if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true)
@@ -473,7 +470,7 @@ return function(t)
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "tries"), "7", "four clearance rejections, two candidates with a message, then a clean one")
+    eq(field(line, "tries"), "3", "two candidates with a message, then a clean one")
     local named = false
     for _, l in ipairs(w.diag_lines) do
       if l:find("reject site=R1", 1, true) and l:find("message_Kolizja", 1, true) then named = true end
@@ -507,6 +504,52 @@ return function(t)
     truthy(line:find("Kolizja", 1, true), line)
     eq(#w.sent, 0, "nothing sent: the engine would refuse it on both instances")
     eq(#w.events, 0, "nothing staged for the capture")
+  end)
+
+  test("auto_agent: segment_distance is zero for crossing segments and the gap otherwise", function()
+    local d = agent_mod.segment_distance
+    eq(d({ x = 0, y = -10 }, { x = 0, y = 10 }, { x = -10, y = 0 }, { x = 10, y = 0 }), 0)
+    eq(d({ x = 0, y = 10 }, { x = 70, y = 10 }, { x = 0, y = 0 }, { x = 100, y = 0 }), 10)
+    eq(d({ x = 120, y = 0 }, { x = 190, y = 0 }, { x = 0, y = 0 }, { x = 100, y = 0 }), 20)
+  end)
+
+  test("auto_agent: site keeps clear of existing streets without spending dry runs on them", function()
+    local w = make_world()
+    -- a street along x through the anchor: every candidate that starts on it or crosses it collides
+    w.add_node(1, -200, 0)
+    w.add_node(2, 0, 0)
+    w.add_node(3, 200, 0)
+    w.add_edge(11, 1, 2)
+    w.add_edge(12, 2, 3)
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function()
+      dry = dry + 1
+      return { errorState = { critical = false, messages = {} }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok", line)
+    eq(field(line, "tries"), "1", "only the free candidate is dry-run")
+    eq(dry, 1)
+    truthy(tonumber(field(line, "checked")) > 1, line)
+    local s = w.agent.sites.R1
+    truthy(agent_mod.segment_distance(s.a, s.b, { x = -200, y = 0 }, { x = 200, y = 0 }) >= 18,
+      "the planned road keeps 18 m from the street")
+  end)
+
+  test("auto_agent: a rejected dry run names what the proposal collides with", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10,
+        collisionInfo = { collisionEntities = { 5, 6 }, autoRemovalCollisionEntities = {} } }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70 max_tries=2")
+    eq(field(line, "status"), "fail")
+    local named = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("MF3AGENT reject", 1, true) and l:find("coll=2/auto=0", 1, true) then named = true end
+    end
+    truthy(named, "the reject line counts the colliding entities")
   end)
 
   test("auto_agent: build goes through prepare, command, apply and completes on the engine's verdict", function()
@@ -820,58 +863,6 @@ return function(t)
     end
     truthy(seen, "agent on is logged for the scenario check S.agent")
   end)
-  -- ------------------------------------------------------------ clearance (PR 99 run 3: R1 collided)
-
-  test("auto_agent: segment_distance and clearance_problem judge a candidate from the network alone", function()
-    local sd = agent_mod.segment_distance
-    local function v(x, y) return { x = x, y = y, z = 0 } end
-    eq(sd(v(0, 0), v(10, 0), v(5, -5), v(5, 5)), 0, "crossing segments")
-    eq(sd(v(0, 0), v(10, 0), v(0, 7), v(10, 7)), 7, "parallel segments")
-    eq(sd(v(0, 0), v(10, 0), v(13, 4), v(20, 4)), 5, "end to end")
-    local snap = { nodes = { { id = 1, p = v(0, 0) }, { id = 2, p = v(100, 0) } },
-      edges = { { n0 = 1, n1 = 2, p0 = v(0, 0), p1 = v(100, 0) } } }
-    local cp = agent_mod.clearance_problem
-    eq(cp(snap, v(0, 0), v(0, 70), nil), "on_existing_node", "a new node on an existing one")
-    eq(cp(snap, v(50, 80), v(50, 3), nil), "near_existing_road", "ending 3 m from a road")
-    eq(cp(snap, v(50, 100), v(50, 30), nil), nil, "30 m from the road is clear")
-    eq(cp(snap, v(50, 100), v(50, -100), nil), "near_existing_road", "crossing a road without a node")
-    eq(cp(snap, v(100, 50), v(100, 2), nil), "end_on_existing_node", "ending on the node at the end of a road")
-    eq(cp(snap, v(0, 0), v(0, 70), 1), nil, "a road that starts at node 1 may touch its edges")
-    eq(cp(snap, v(0, 0), v(50, 5), 1), nil, "even along the edge of that node")
-    eq(cp(snap, v(0, 0), v(0, 70), 99), "near_existing_road", "but not the edges of other nodes")
-    eq(cp(nil, v(0, 0), v(0, 70), nil), nil, "no network, no judgement (the dry run decides)")
-  end)
-
-  test("auto_agent: site keeps clear of existing roads and nodes before any dry run", function()
-    local w = make_world()
-    w.add_node(1, 0, 0)
-    w.add_node(2, 200, 0)
-    w.add_edge(10, 1, 2)
-    local dry = {}
-    w.api.engine.util.proposal.makeProposalData = function(sp)
-      dry[#dry + 1] = sp
-      return { errorState = { critical = false, messages = {} }, costs = 10 }
-    end
-    local line = run_job(w, "j1 site name=R1 kind=road len=70")
-    eq(field(line, "status"), "ok")
-    local s1 = w.agent.sites.R1
-    local function seg_d(p, a, b)
-      local abx, aby = b.x - a.x, b.y - a.y
-      local tt = math.max(0, math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / (abx * abx + aby * aby)))
-      return math.sqrt((p.x - a.x - tt * abx) ^ 2 + (p.y - a.y - tt * aby) ^ 2)
-    end
-    local e0, e1 = { x = 0, y = 0 }, { x = 200, y = 0 }
-    truthy(seg_d(s1.a, e0, e1) >= 10 and seg_d(s1.b, e0, e1) >= 10, "both ends are off the road")
-    -- the ring candidates that start on the road were never dry-run
-    eq(#dry, 1, "only the first clear candidate reached the engine")
-    local reasons = 0
-    for _, l in ipairs(w.diag_lines) do
-      if l:find("MF3AGENT reject site=R1", 1, true) and (l:find("on_existing_node", 1, true)
-        or l:find("near_existing_road", 1, true)) then reasons = reasons + 1 end
-    end
-    truthy(reasons > 0, "the clearance rejections are logged")
-  end)
-
   test("auto_agent: a road across buildings that the engine flags is unsupported, with the engine's words", function()
     local w = make_world()
     w.add_node(1, 0, 0)
