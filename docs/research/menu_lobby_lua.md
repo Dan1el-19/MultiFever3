@@ -77,8 +77,8 @@ Limits: 65536 bytes, 4096 lines, depth 8, integers within 2^53, no floats. Route
 | :--- | :--- | :--- | :--- |
 | 1 | The prefix statement hands `app`, `api`, `_react`, `api.gui.react.detail` to `install`; `_react.recipeReplace` is writable from a required file | `mf3_menu.lua` env | M4 |
 | 2 | Calling convention of `_react.originalRecipeFn[id]` (assumed: same arguments as the replacement) and stable recipe identity of the returned tree | `mf3_menu_page.lua` | M5 |
-| 3 | The `ui` adapter: floating layout with anchors, `CardButton`, text field primitive, panel | `mf3_menu_ui_game.lua` (missing) | M5, measured by the UI framework probe (`docs/research/ui_framework_probe.md`, D-108) |
-| 4 | Per-step callback (`engine_react_util.useStepState`) for `step()`; without it the controller steps once per draw | `env.use_step` | M5 |
+| 3 | The `ui` adapter: floating layout with anchors, `CardButton`, text field primitive, panel | `mf3_menu_ui_game.lua` (D-132, written before M5) | M5, measured by the UI framework probe (`docs/research/ui_framework_probe.md`, D-108) |
+| 4 | Per-step callback for `step()`: with the game adapter the page recipe uses `react.onStepTimer` (0.25 s) and a `useState` counter to draw again (D-132); without the adapter the controller steps once per draw | `mf3_menu_page.lua`, `mf3_menu_ui_game.lua` | M5 |
 | 5 | Shape of `SaveGameData` and `GameModDesc` fields (tolerant readers with several candidate names), asynchronous `getSavegameInfo` | `mf3_menu_manifest.lua`, `mf3_menu_ports.lua` | M7 |
 | 6 | `api.modhub` constructor locations (`SubscribeModRequest`, `ModId` wrapper), enum values of `InstallState`, visibility of new mods in `ModRep` | `mf3_menu_ports.lua`, `Downloader` | M6 |
 | 7 | `details.mods` element type (string vs `Mod.ModId`), effect of `modParams`, behaviour of a ProgressPage that we did not start through `setPage` | `mf3_menu_loader.lua` | M8 |
@@ -87,6 +87,8 @@ Limits: 65536 bytes, 4096 lines, depth 8, integers within 2^53, no floats. Route
 Every seam fails closed: a missing piece at install time installs nothing (report `reason`), a failure at run time returns the original page.
 
 Seam 1, partly answered by probe M4 (`docs/testing/menu_tile_probes.md`, 2026-12-09, [GAME]): `app`, `api`, `_react`, `api.gui.react.detail` and `getmetatable` are visible and `_react.recipeReplace` is writable, but `type(api.gui.react.detail.makeRecipeId)` is `"table"`, not `"function"`. A check for a plain function would have stopped `install` at `no_makeRecipeId` once a UI adapter exists. The page, the start gate and the menu host of the UI probe therefore accept a table or userdata whose metatable has `__call` (the engine functions of the game state are such tables too, D-118); one whose metatable is hidden is refused and reported as `makeRecipeId_not_callable` [HYPOTHESIS: the `__call` metatable is visible; the next menu run shows it].
+
+Seams 2 to 4, the game binding (D-132, not run in the game): `mf3_menu_ui_game.lua` loads `react.lua`, `builtin.lua` and `menu_icon_react_util.tl` through `ug_require` and builds the page's primitives from the builtin components that MPFever's menu page and the UI probe use in the same state [THEIR CODE]. The replacement no longer draws inline when the adapter is present: it returns an element of a recipe of its own, registered on the first draw, and that recipe calls `_react.originalRecipeFn[id]` with the replacement's arguments, as MPFever's `MPFeverMainPage` does; react hooks then belong to that recipe. Probe M5 checks the shapes; the tile itself shows whether the card appears and the lobby page opens.
 
 ## 6. Installation
 

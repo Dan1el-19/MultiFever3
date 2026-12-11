@@ -1,13 +1,293 @@
--- mf3_menu_ui_game: binds the ui interface of mf3_menu_page to the game's react primitives and the
--- helpers of menu_icon_react_util (CardButton, makeCardLabelBottomComponent, makePage,
--- makeMainOuterCard, makeTabAnalogue, FloatingLayout). NOT WRITTEN YET: the constructor calls, the
--- anchor convention and the text input primitive need probe M5 (docs/research/menu_tile.md §7). Until
--- then build() reports why, the entry installs nothing and the game's menu stays as it is.
+-- mf3_menu_ui_game: binds the ui interface of mf3_menu_page and of the UI kit to the game's react
+-- framework in the main-menu state (D-132).
+--
+-- Status: written before probe M5 and NOT run in the game. Every constructor call and every property
+-- below has the shape that MPFever's menu page (mod/mpfever_1/content/mpfever_menu.lua, commit a9e75db;
+-- API shapes only, no code copied) and our own UI probe (mod/mf3_ui_probe, D-108) use in the same
+-- state: `ug_require` of `::/gui/main/react.lua`, `::/gui/main/builtin.lua` and
+-- `::/gui/menu/menu_icon_react_util.tl`; builtin.TextView / Component / BoxLayout / FloatingLayout /
+-- FloatingLayoutChild{h,v,item} / Button{meta,content,onClick} / TextInputField{value,placeholderText,
+-- onTyping} / ProgressBar{value}; api.gui.StyleSheet with Vec2f / Vec4f values; menuUi.CardButton with
+-- makeCardLabelBottomComponent; react.RegisterRecipe / useState / onStepTimer [THEIR CODE]. How these
+-- draw in build 40444 is [TO VERIFY] in probe M5 (docs/testing/prompts/ui_probe_m5.md). Run the probe
+-- first; when it shows a different shape, only this file changes.
+--
+-- build(env) -> ui | nil, reason. Fail closed: a missing module or a required constructor that cannot
+-- be called returns nil and the reason, and mf3_menu.install then installs nothing. Optional pieces
+-- (the card helper, the progress bar, style sheets) degrade to plainer drawing instead.
+--
+-- env.ug_require   the game's module loader; when absent, the global `ug_require` of the menu state is
+--                  used (probe M4: ug_req=function [GAME])
+-- env.api          the menu state's api table (StyleSheet, Vec2f, Vec4f)
+-- env.log          optional logger
+--
+-- Besides the drawing primitives the returned table carries three react helpers for the page:
+--   ui.recipe(name, fn)   registers a page recipe (react.RegisterRecipe)
+--   ui.use_refresh()      inside a recipe: a function that makes the recipe draw again
+--   ui.use_step(fn)       inside a recipe: fn runs every REFRESH_S seconds (react.onStepTimer)
 
 local M = {}
 
-function M.build(_env)
-  return nil, "adapter_not_implemented (probe M5)"
+local pcall, type, tostring, tonumber, ipairs, getmetatable, rawget = pcall, type, tostring, tonumber, ipairs, getmetatable, rawget
+
+M.PATHS = {
+  react = "::/gui/main/react.lua",
+  builtin = "::/gui/main/builtin.lua",
+  menu = "::/gui/menu/menu_icon_react_util.tl",
+}
+
+-- Seconds between two steps of the lobby controller while the page is shown (the bridge answers
+-- without blocking, so a quarter second keeps the lobby current without drawing every frame).
+M.REFRESH_S = 0.25
+
+-- Base layout unit of the menu: one spacing unit of the theme is this many layout units [HYPOTHESIS].
+M.UNIT = 6
+
+-- Text colours of the tones (RGBA). "normal" keeps the class colour of the game.
+M.TONE_COLOR = {
+  muted = { 0.62, 0.62, 0.62, 1 },
+  ok = { 0.45, 0.80, 0.45, 1 },
+  warn = { 0.95, 0.75, 0.25, 1 },
+  error = { 0.95, 0.40, 0.35, 1 },
+  accent = { 0.40, 0.70, 1.00, 1 },
+}
+
+-- Pictures of the card: the game's own menu pictures, as MPFever's card shows them [THEIR CODE].
+M.CARD_IMAGES = {
+  "::/gui/menu/images/temperate_ingame.tga",
+  "::/gui/menu/images/subarctic_ingame.tga",
+  "::/gui/menu/images/tropical_ingame.tga",
+  "::/gui/menu/images/dry_ingame.tga",
+}
+
+-- [GAME] probe M4: the game's functions may be callable tables; a __call metatable counts.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+M.callable = callable
+
+local function field(t, k)
+  if type(t) ~= "table" and type(t) ~= "userdata" then return nil end
+  local ok, v = pcall(function() return t[k] end)
+  if ok then return v end
+  return nil
+end
+
+local function find_loader(env)
+  if callable(env.ug_require) then return env.ug_require end
+  local ok, g = pcall(function() return rawget(_G, "ug_require") end)
+  if ok and callable(g) then return g end
+  return nil
+end
+
+local function load(ug, path)
+  local ok, mod = pcall(ug, path)
+  if ok and (type(mod) == "table" or type(mod) == "userdata") then return mod end
+  return nil, ok and ("nil module " .. path) or ("load " .. path .. ": " .. tostring(mod))
+end
+
+-- Required pieces: the drawing does not work without any of them.
+M.REQUIRED_BUILTIN = { "TextView", "Component", "BoxLayout", "FloatingLayout", "FloatingLayoutChild", "Button", "TextInputField" }
+M.REQUIRED_REACT = { "RegisterRecipe", "useState", "onStepTimer" }
+
+-- Loads the game's modules and checks them. Returns { react, builtin, menu, api, V, H } or nil, reason.
+function M.resolve(env)
+  if type(env) ~= "table" then return nil, "no_env" end
+  local ug = find_loader(env)
+  if not ug then return nil, "no_ug_require" end
+  local react, rerr = load(ug, M.PATHS.react)
+  if not react then return nil, "no_react: " .. tostring(rerr) end
+  local builtin, berr = load(ug, M.PATHS.builtin)
+  if not builtin then return nil, "no_builtin: " .. tostring(berr) end
+  for _, k in ipairs(M.REQUIRED_REACT) do
+    if not callable(field(react, k)) then return nil, "missing_react:" .. k end
+  end
+  for _, k in ipairs(M.REQUIRED_BUILTIN) do
+    if not callable(field(builtin, k)) then return nil, "missing_builtin:" .. k end
+  end
+  local orient = field(field(builtin, "type"), "Orientation")
+  local V, H = field(orient, "Vertical"), field(orient, "Horizontal")
+  if V == nil or H == nil then return nil, "missing_builtin:type.Orientation" end
+  -- the card helper is optional: without it the card is a plain button
+  local menu = load(ug, M.PATHS.menu)
+  return { react = react, builtin = builtin, menu = menu, api = env.api, V = V, H = H, log = env.log }
+end
+
+-- Builds the ui table over resolved game modules (M.resolve). Exposed for tests.
+function M.make(g)
+  local b, react, api, log = g.builtin, g.react, g.api, g.log or function() end
+  local ui = {}
+
+  -- style sheets: each property on its own, a refused one only loses that property
+  local gui_t, type_t = field(api, "gui"), field(api, "type")
+  local style_new = field(field(gui_t, "StyleSheet"), "new")
+  local vec2, vec4 = field(field(type_t, "Vec2f"), "new"), field(field(type_t, "Vec4f"), "new")
+  local has_style = callable(style_new) and callable(vec2) and callable(vec4)
+  local function style(t)
+    if not has_style then return nil end
+    local ok, s = pcall(style_new)
+    if not ok or s == nil then return nil end
+    local function set(k, f)
+      local sok, err = pcall(f)
+      if not sok then log("ui_game: style " .. k .. " refused: " .. tostring(err)) end
+    end
+    local function v4(x) return vec4(x[1], x[2], x[3], x[4]) end
+    if t.size then set("size", function() s.size = vec2(t.size[1], t.size[2]) end) end
+    if t.padding then set("padding", function() s.padding = v4(t.padding) end) end
+    if t.color then set("color", function() s.color = v4(t.color) end) end
+    if t.background then set("backgroundColor", function() s.backgroundColor = v4(t.background) end) end
+    return s
+  end
+  ui.has_style = has_style
+
+  local function text_view(s, class, tone)
+    local color = M.TONE_COLOR[tone]
+    return b.TextView({
+      meta = { class = class or "font-scale-body", styleSheet = color and style({ color = color }) or nil },
+      text = tostring(s),
+    })
+  end
+
+  local function box(orientation, children, st)
+    return b.Component({
+      meta = { styleSheet = st and style(st) or nil },
+      layout = b.BoxLayout({ orientation = orientation, children = children }),
+    })
+  end
+
+  local function spaced(children, gap, horizontal)
+    local out = {}
+    local px = (tonumber(gap) or 0) * M.UNIT
+    for i, c in ipairs(children or {}) do
+      if i > 1 and px > 0 and has_style then
+        out[#out + 1] = b.Component({ meta = { styleSheet = style({ size = horizontal and { px, 1 } or { 1, px } }) } })
+      end
+      if c ~= nil then out[#out + 1] = c end
+    end
+    return out
+  end
+
+  -- primitives of the UI kit (docs/research/menu_ui_kit.md §4) -----------------------------------
+  function ui.text(a) return text_view(a.text, "font-scale-body", a.tone) end
+  function ui.row(a) return box(g.H, spaced(a.children, a.gap, true)) end
+  function ui.column(a) return box(g.V, spaced(a.children, a.gap, false)) end
+  if has_style then
+    function ui.dot(a)
+      local c = M.TONE_COLOR[a.tone] or { 0.85, 0.85, 0.85, 1 }
+      return b.Component({ meta = { styleSheet = style({ size = { 10, 10 }, background = c }) } })
+    end
+  end
+  if callable(field(b, "ProgressBar")) then
+    function ui.bar(a)
+      local max = tonumber(a.max) or 0
+      local v = max > 0 and (tonumber(a.value) or 0) / max or 0
+      if v < 0 then v = 0 elseif v > 1 then v = 1 end
+      return b.ProgressBar({ meta = { class = "font-scale-annotation", styleSheet = style({ size = { 120, 12 } }) }, value = v })
+    end
+  end
+
+  -- primitives of the page (mf3_menu_page header) ------------------------------------------------
+  -- parts: { { node, anchor = {h, v} | fill = true }... }; h = 0 left, 1 right; v = 0 top, 1 bottom
+  function ui.floating(parts)
+    local kids = {}
+    for _, p in ipairs(parts) do
+      if p.node ~= nil then
+        local h, v = -1, -1
+        if not p.fill and type(p.anchor) == "table" then h, v = p.anchor[1], p.anchor[2] end
+        kids[#kids + 1] = b.FloatingLayoutChild({
+          h = h, v = v,
+          item = b.Component({ mouseTransparent = true, layout = b.BoxLayout({ children = { p.node } }) }),
+        })
+      end
+    end
+    return b.FloatingLayout({ children = kids })
+  end
+
+  local menu = g.menu
+  local card_ok = callable(field(menu, "CardButton")) and callable(field(menu, "makeCardLabelBottomComponent"))
+  function ui.card_button(a)
+    if card_ok then
+      local ok, card = pcall(function()
+        return menu.CardButton({
+          bottomComponent = menu.makeCardLabelBottomComponent(a.title, a.subtitle or "", nil, nil, true),
+          onClick = a.onClick,
+          tooltip = a.subtitle,
+          images = M.CARD_IMAGES,
+          initialImageIndex = 1,
+          displayDurationSeconds = 12,
+          class = "small-rectangle-card",
+        })
+      end)
+      if ok and card ~= nil then return card end
+      log("ui_game: CardButton failed, plain button used: " .. tostring(card))
+      card_ok = false
+    end
+    return b.Button({
+      meta = { class = "primary", tooltip = a.subtitle },
+      content = text_view(a.title, "font-scale-title-4"),
+      onClick = a.onClick,
+    })
+  end
+
+  function ui.button(a)
+    return b.Button({
+      meta = { class = "secondary", enabled = a.enabled ~= false },
+      content = text_view(a.label, "font-scale-body"),
+      onClick = a.onClick,
+    })
+  end
+
+  function ui.text_field(a)
+    local onChange = a.onChange
+    local input = b.TextInputField({
+      meta = { class = "font-scale-body", styleSheet = style({ size = { 360, 34 } }) },
+      placeholderText = a.label,
+      value = a.value ~= nil and tostring(a.value) or "",
+      onTyping = function(v) if onChange then onChange(v) end end,
+    })
+    return box(g.H, spaced({ text_view(a.label, "font-scale-body"), input }, 2, true))
+  end
+
+  function ui.list_item(a)
+    return b.Button({
+      meta = { class = a.selected and "primary" or "secondary" },
+      content = text_view(a.text, "font-scale-body"),
+      onClick = a.onClick,
+    })
+  end
+
+  function ui.panel(a)
+    local kids = { text_view(a.title or "", "font-scale-title-4") }
+    if a.message then kids[#kids + 1] = text_view(a.message, "font-scale-body", "warn") end
+    for _, c in ipairs(a.children or {}) do kids[#kids + 1] = c end
+    return box(g.V, spaced(kids, 1, false), { padding = { 24, 24, 24, 24 }, background = { 0.06, 0.06, 0.07, 0.94 } })
+  end
+
+  function ui.banner(a)
+    return box(g.H, { text_view(a.text, "font-scale-title-4") }, { padding = { 12, 24, 12, 24 }, background = { 0.06, 0.06, 0.07, 0.94 } })
+  end
+
+  -- react helpers of the page --------------------------------------------------------------------
+  function ui.recipe(name, fn) return react.RegisterRecipe(name, fn) end
+  function ui.use_refresh()
+    local n = react.useState(0)
+    return function() n:set(n:old() + 1) end
+  end
+  function ui.use_step(fn) react.onStepTimer(fn, M.REFRESH_S) end
+
+  return ui
+end
+
+function M.build(env)
+  local g, why = M.resolve(env)
+  if not g then return nil, why end
+  local ok, ui = pcall(M.make, g)
+  if not ok then return nil, "make: " .. tostring(ui) end
+  return ui
 end
 
 return M

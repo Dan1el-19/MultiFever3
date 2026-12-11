@@ -19,6 +19,7 @@ local files = {
   "test_menu",
   "test_menu_prefix",
   "test_menu_ui",
+  "test_menu_ui_game",
   "test_menu_compat",
   "test_ui_probe",
   "test_world_sums",
