@@ -46,6 +46,12 @@ local CALLBACK_TIMEOUT_S = 30
 local RAISE_LIMIT = 1 -- raised dry runs (engine assertions) per kind before the agent stops trying: each one stalls
                       -- the game for seconds and the join can lose the host (second run, 2026-12-10)
 local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
+-- Least distance in metres between a planned build and the centre line of any existing street or track. A
+-- scripted proposal adds a free-standing edge: it does not split a street it crosses into a junction as the
+-- game's tool does, and a new node on an existing one collides ([GRA] 2026-12-11, fourth run: no planned
+-- candidate near the town centre was free of a message).
+local STREET_CLEARANCE = 18
+local STREET_CLEARANCE_THROUGH = 12 -- a road through town buildings: those stand next to streets
 
 local function safe_get(obj, key)
   if obj == nil then return nil end
@@ -106,6 +112,21 @@ local function dist_to_segment(p, a, b)
   local t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2
   if t < 0 then t = 0 elseif t > 1 then t = 1 end
   return dist2d(p, { x = a.x + t * abx, y = a.y + t * aby })
+end
+
+local function cross(o, a, b)
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+end
+
+--- Distance between the segments a-b and c-d in the ground plane (0 when they cross).
+function M.segment_distance(a, b, c, d)
+  local d1, d2 = cross(c, d, a), cross(c, d, b)
+  local d3, d4 = cross(a, b, c), cross(a, b, d)
+  if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)) then
+    return 0
+  end
+  return math.min(dist_to_segment(a, c, d), dist_to_segment(b, c, d), dist_to_segment(c, a, b),
+    dist_to_segment(d, a, b))
 end
 
 function M.parse_job(text)
@@ -398,6 +419,24 @@ function M.new(deps)
     return out
   end
 
+  -- Chords (node0 to node1) of the existing streets and tracks, for the clearance of planned builds.
+  local function street_segments(api)
+    local nodes, edges = graph(api)
+    if nodes == nil then return {} end
+    node_cache = {}
+    local out = {}
+    for i = 1, #edges do
+      local comp = component(api, edges[i], "BASE_EDGE")
+      if comp ~= nil then
+        local p0 = node_position(api, safe_get(comp, "node0"))
+        local p1 = node_position(api, safe_get(comp, "node1"))
+        if p0 and p1 then out[#out + 1] = { a = p0, b = p1 } end
+      end
+    end
+    node_cache = nil
+    return out
+  end
+
   local function node_near(api, p, tol)
     local nodes, err = graph(api)
     if nodes == nil then return nil, err end
@@ -511,6 +550,14 @@ function M.new(deps)
           texts[#texts + 1] = short(t)
         end
       end)
+    end
+    -- what the proposal collides with ([HYPOTHESIS] field names of the ProposalData of the earlier game,
+    -- not verified on build 40444; absent fields read as nothing)
+    local ci = safe_get(data, "collisionInfo")
+    if ci ~= nil then
+      local coll = list_len(safe_get(ci, "collisionEntities"))
+      local auto = list_len(safe_get(ci, "autoRemovalCollisionEntities"))
+      if coll + auto > 0 then texts[#texts + 1] = fmt("coll=%d/auto=%d", coll, auto) end
     end
     return { data = data, critical = crit, costs = tonumber(safe_get(data, "costs")), messages = n,
       text = table.concat(texts, ";") }
@@ -826,15 +873,19 @@ function M.new(deps)
     end
     local blds, bwhy = buildings(api)
     local want_through = j.args.through == "buildings"
-    local tries, max_tries = 0, num(j.args.max_tries, 300)
+    -- tries = dry runs (bounded by max_tries); checked = every candidate, also the ones dropped by geometry
+    local tries, max_tries, checked = 0, num(j.args.max_tries, 300), 0
+    local clearance = want_through and STREET_CLEARANCE_THROUGH or STREET_CLEARANCE
+    local streets = street_segments(api)
     local found
     local blind = false
     local reasons, logged = {}, 0
 
-    local function reject(reason)
+    -- quiet: a candidate dropped by geometry alone (no dry run), counted but not logged one by one
+    local function reject(reason, quiet)
       local key = tostring(reason):gsub("%d+%.?%d*", "#"):sub(1, 110)
       reasons[key] = (reasons[key] or 0) + 1
-      if logged < 10 then
+      if not quiet and logged < 10 then
         logged = logged + 1
         local full = tostring(reason):gsub("%s+", "_")
         log("reject site=" .. name .. " try=" .. tries .. " why=" .. full:sub(1, 200))
@@ -863,23 +914,38 @@ function M.new(deps)
       if bb == nil then return true end
       return p.x >= bb.x0 - 150 and p.x <= bb.x1 + 150 and p.y >= bb.y0 - 150 and p.y <= bb.y1 + 150
     end
+    -- distance to the nearest existing street; a build that starts at an existing node may touch the
+    -- streets of that node (they meet at the node)
+    local function street_gap(a, b)
+      local best = math.huge
+      for i = 1, #streets do
+        local sg = streets[i]
+        if not (start_existing and (dist2d(sg.a, a) < 1 or dist2d(sg.b, a) < 1)) then
+          local d = M.segment_distance(a, b, sg.a, sg.b)
+          if d < best then best = d end
+        end
+      end
+      return best
+    end
     local function consider(a, b)
-      tries = tries + 1
-      if not inside(a) or not inside(b) then return reject("outside_network_area") end
-      if overlaps(a, b) then return reject("overlaps_site") end
+      checked = checked + 1
+      if not inside(a) or not inside(b) then return reject("outside_network_area", true) end
+      if overlaps(a, b) then return reject("overlaps_site", true) end
+      if street_gap(a, b) < clearance then return reject("near_street", true) end
+      if blds ~= nil and #blds > 0 then
+        local n = buildings_near(blds, a, b, 14)
+        if want_through and n == 0 then return reject("no_building_on_the_way", true) end
+        if not want_through and n > 0 then return reject("buildings_on_the_way", true) end
+      end
       local start_node
       if start_existing and j.args.plan ~= "1" then
         start_node = node_near(api, a, 4)
         if start_node == nil then return reject("no_node_at_start") end
       end
+      tries = tries + 1
       local ok, why, chk, variant = try_candidate(api, kind, a, b, start_node)
       if not ok then return reject(why) end
       if why ~= nil then blind = true end
-      if blds ~= nil and #blds > 0 then
-        local n = buildings_near(blds, a, b, 14)
-        if want_through and n == 0 then return reject("no_building_on_the_way") end
-        if not want_through and n > 0 then return reject("buildings_on_the_way") end
-      end
       found = { a = a, b = b, kind = kind, start_node = start_node, costs = chk and chk.costs or nil,
         variant = variant }
       return true
@@ -893,8 +959,8 @@ function M.new(deps)
       for i = 1, #list do
         if found or tries >= max_tries then break end
         local c = list[i]
-        for h = 0, 1 do
-          local dx, dy = cos(h * pi / 2), sin(h * pi / 2)
+        for h = 0, 3 do
+          local dx, dy = cos(h * pi / 4), sin(h * pi / 4)
           local a = { x = c.x - dx * len / 2, y = c.y - dy * len / 2, z = c.z }
           local b = { x = c.x + dx * len / 2, y = c.y + dy * len / 2, z = c.z }
           a.z = terrain_z(api, a.x, a.y, c.z)
@@ -917,7 +983,7 @@ function M.new(deps)
         consider(base, b)
       end
     else
-      local rings = { 0, 80, 160, 260, 380, 520, 700, 900, 1200 }
+      local rings = { 0, 80, 160, 260, 380, 520, 700, 900, 1200, 1500, 1800, 2200 }
       local shift = (tonumber(j.args.rot) or 0) * pi / 8
       for _, r in ipairs(rings) do
         local positions = r == 0 and 1 or 8
@@ -949,13 +1015,13 @@ function M.new(deps)
       if (self.raised.road or 0) + (self.raised.track or 0) > 0 then
         table.insert(parts, 1, "raised=" .. tostring((self.raised.road or 0) + (self.raised.track or 0)))
       end
-      return "fail", { why = "no_site", tries = tries, buildings = blds and #blds or "-",
+      return "fail", { why = "no_site", tries = tries, checked = checked, buildings = blds and #blds or "-",
         reasons = table.concat(parts, "|") }
     end
     found.id = name
     self.sites[name] = found
     return "ok", { site = name, a = vec_str(found.a), b = vec_str(found.b),
-      kind = kind, tries = tries, blind = blind and "1" or "0", variant = found.variant and found.variant.name or "-",
+      kind = kind, tries = tries, checked = checked, blind = blind and "1" or "0", variant = found.variant and found.variant.name or "-",
       start_node = found.start_node or "-", costs = found.costs and fmt("%d", floor(found.costs)) or "-",
       buildings_hit = (blds and #blds > 0) and buildings_near(blds, found.a, found.b, 14) or "-" }
   end

@@ -500,6 +500,52 @@ return function(t)
     eq(#w.events, 0, "nothing staged for the capture")
   end)
 
+  test("auto_agent: segment_distance is zero for crossing segments and the gap otherwise", function()
+    local d = agent_mod.segment_distance
+    eq(d({ x = 0, y = -10 }, { x = 0, y = 10 }, { x = -10, y = 0 }, { x = 10, y = 0 }), 0)
+    eq(d({ x = 0, y = 10 }, { x = 70, y = 10 }, { x = 0, y = 0 }, { x = 100, y = 0 }), 10)
+    eq(d({ x = 120, y = 0 }, { x = 190, y = 0 }, { x = 0, y = 0 }, { x = 100, y = 0 }), 20)
+  end)
+
+  test("auto_agent: site keeps clear of existing streets without spending dry runs on them", function()
+    local w = make_world()
+    -- a street along x through the anchor: every candidate that starts on it or crosses it collides
+    w.add_node(1, -200, 0)
+    w.add_node(2, 0, 0)
+    w.add_node(3, 200, 0)
+    w.add_edge(11, 1, 2)
+    w.add_edge(12, 2, 3)
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function()
+      dry = dry + 1
+      return { errorState = { critical = false, messages = {} }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok", line)
+    eq(field(line, "tries"), "1", "only the free candidate is dry-run")
+    eq(dry, 1)
+    truthy(tonumber(field(line, "checked")) > 1, line)
+    local s = w.agent.sites.R1
+    truthy(agent_mod.segment_distance(s.a, s.b, { x = -200, y = 0 }, { x = 200, y = 0 }) >= 18,
+      "the planned road keeps 18 m from the street")
+  end)
+
+  test("auto_agent: a rejected dry run names what the proposal collides with", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10,
+        collisionInfo = { collisionEntities = { 5, 6 }, autoRemovalCollisionEntities = {} } }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70 max_tries=2")
+    eq(field(line, "status"), "fail")
+    local named = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("MF3AGENT reject", 1, true) and l:find("coll=2/auto=0", 1, true) then named = true end
+    end
+    truthy(named, "the reject line counts the colliding entities")
+  end)
+
   test("auto_agent: build goes through prepare, command, apply and completes on the engine's verdict", function()
     local w = make_world()
     w.add_node(1, 0, 0)
