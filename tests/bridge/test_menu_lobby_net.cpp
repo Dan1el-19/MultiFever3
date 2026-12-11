@@ -17,6 +17,7 @@
 #include "mf3/bridge/menu_lobby_net.hpp"
 #include "mf3/core/modset/mod_sync_codec.hpp"
 #include "mf3/net/memory_transport.hpp"
+#include "package_fixture.hpp"
 
 using namespace mf3::bridge;
 using mf3::bridge::test::MemNet;
@@ -79,6 +80,7 @@ mf3::net::ClientConfig client_base() {
 }
 
 constexpr std::uint16_t kPort = 27150;
+const mf3::test::FoldSha kFoldSha;
 const Hash256 kSaveHash = make_hash(0xC3);
 
 struct Rig {
@@ -89,8 +91,11 @@ struct Rig {
 
   Rig() { host = make(host_saves); }
 
-  std::unique_ptr<NetMenuLobby> make(std::map<std::string, std::optional<Hash256>>& saves) {
+  std::unique_ptr<NetMenuLobby> make(std::map<std::string, std::optional<Hash256>>& saves,
+                                     IMenuSaveSink* sink = nullptr) {
     NetMenuLobby::Options o;
+    o.lobby_save_sink = sink;
+    o.lobby_save_sha256 = sink != nullptr ? &kFoldSha : nullptr;
     o.host_config = host_base();
     o.client_config = client_base();
     o.save_sha256 = [&saves](const std::string& name) -> std::optional<Hash256> {
@@ -102,8 +107,9 @@ struct Rig {
     return std::make_unique<NetMenuLobby>(std::make_unique<MemTransport>(mem), std::move(o));
   }
 
-  NetMenuLobby& add_join(std::map<std::string, std::optional<Hash256>>& saves) {
-    joins.push_back(make(saves));
+  NetMenuLobby& add_join(std::map<std::string, std::optional<Hash256>>& saves,
+                         IMenuSaveSink* sink = nullptr) {
+    joins.push_back(make(saves, sink));
     return *joins.back();
   }
 
@@ -459,4 +465,38 @@ TEST_CASE("the pump threads run a lobby over loopback TCP", "[menulobbynet][tcp]
   bob.loaded();
   host.loaded();
   REQUIRE(wait_for([&] { return bob.state().session_start && host.state().session_start; }));
+}
+
+TEST_CASE("a join requests a differing save once and retries on request", "[menulobbynet]") {
+  Rig rig;  // the host has no save source: every request is refused
+  rig.open_host();
+  mf3::test::PackageDir dir;
+  FolderLobbySaveSink sink(dir.path() / "save");
+  std::map<std::string, std::optional<Hash256>> saves{{"Lakeside", make_hash(0x01)}};
+  NetMenuLobby& bob = rig.add_join(saves, &sink);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return bob.state().save_transfer.state == "failed"; }));
+  auto st = bob.state();
+  CHECK(st.save_match == "mismatch");
+  CHECK(st.save_transfer.error == "unavailable");
+  CHECK(st.save_stored_name.empty());
+  rig.pump_for(500);
+  CHECK(bob.state().save_transfer.state == "failed");  // no automatic second request
+
+  REQUIRE_FALSE(bob.fetch_save().has_value());
+  CHECK(bob.state().save_transfer.state == "requested");
+  const auto busy = bob.fetch_save();
+  REQUIRE(busy.has_value());
+  CHECK(busy->code == "busy");
+  REQUIRE(rig.pump_until([&] { return bob.state().save_transfer.state == "failed"; }));
+  CHECK_FALSE(std::filesystem::exists(dir.path() / "save" / "Lakeside.sav"));
+
+  // A host without the transfer is never asked by a lobby that has no sink.
+  std::map<std::string, std::optional<Hash256>> other{{"Lakeside", make_hash(0x02)}};
+  NetMenuLobby& cid = rig.add_join(other);
+  REQUIRE_FALSE(cid.join("Cid", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return cid.state().save_match == "mismatch"; }));
+  rig.pump_for(200);
+  CHECK(cid.state().save_transfer.state.empty());
+  REQUIRE(cid.fetch_save().has_value());
 }

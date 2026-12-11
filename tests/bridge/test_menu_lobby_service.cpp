@@ -3,6 +3,9 @@
 // creates it for `sync=menu` (D-127). Two services run on the in-memory transport without threads.
 
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "mem_lobby_transport.hpp"
@@ -42,10 +45,13 @@ struct Machine {
   PackageDir dir;
   std::unique_ptr<MenuLobbyService> service;
 
+  // An empty `save_content`: no "My save.sav" on this machine.
   Machine(mf3::bridge::test::MemNet& mem, const std::string& save_content) {
     dir.package("modhub", "111", "h_1", "one");
     dir.package("game/dlcs", "pack", "dlc_1", "dlc");
-    dir.write("save/My save.sav", save_content);
+    if (!save_content.empty()) {
+      dir.write("save/My save.sav", save_content);
+    }
     MenuLobbyService::Options o;
     o.sha = &kSha;
     o.hasher = &kHasher;
@@ -165,4 +171,67 @@ TEST_CASE("two services run a lobby from the menu's requests to the started sess
   CHECK(join_session.client->state() == mf3::net::ClientState::Running);
   CHECK_FALSE(ann.service->session_pending());
   CHECK_FALSE(bob.service->session_pending());
+}
+
+TEST_CASE("a join without the host's save downloads it into its save folder",
+          "[menulobbyservice]") {
+  mf3::bridge::test::MemNet mem;
+  Machine ann(mem, "the host world");
+  Machine bob(mem, "another world");  // same name, other content
+  Machine cid(mem, "");               // no such save
+  const auto pump = [&](int steps) {
+    for (int s = 0; s < steps; ++s) {
+      mem.net.advance_by(10);
+      ann.service->pump_once(mem.net.now_ms());
+      bob.service->pump_once(mem.net.now_ms());
+      cid.service->pump_once(mem.net.now_ms());
+    }
+  };
+  ipc::Reply host = ann.call(kHostBody);
+  for (int i = 0; i < 10 && !host.ok; ++i) {
+    pump(1);
+    host = ann.call(kHostBody);
+  }
+  REQUIRE(host.ok);
+  for (int i = 0; i < 100 && field(ann.call("lobby.snapshot").fields, "phase") != "lobby"; ++i) {
+    pump(1);
+  }
+  REQUIRE(bob.call("lobby.join\nname=s:Bob\naddress=s:host\nport=i:27150").ok);
+  REQUIRE(cid.call("lobby.join\nname=s:Cid\naddress=s:host\nport=i:27150").ok);
+
+  const auto save_of = [](Machine& m) {
+    const ipc::Reply snap = m.call("lobby.snapshot");
+    const ipc::Value* save = snap.fields.find("save");
+    return save != nullptr ? *save : ipc::Value{};
+  };
+  bool done = false;
+  bool saw_transfer = false;
+  for (int i = 0; i < 400 && !done; ++i) {
+    pump(1);
+    const ipc::Value bs = save_of(bob);
+    saw_transfer = saw_transfer || bs.find("transfer") != nullptr;
+    done = field(bs, "match") == "match" && field(save_of(cid), "match") == "match";
+  }
+  REQUIRE(done);
+  CHECK(saw_transfer);
+
+  // Bob keeps his own world and loads the copy; Cid gets the host's name.
+  const ipc::Value bs = save_of(bob);
+  CHECK(field(bs, "name") == "My save");
+  CHECK(field(bs, "stored") == "My save (mf3)");
+  REQUIRE(bs.find("transfer") != nullptr);
+  CHECK(field(*bs.find("transfer"), "state") == "done");
+  const auto slurp = [](const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  CHECK(slurp(bob.dir.path() / "save" / "My save.sav") == "another world");
+  CHECK(slurp(bob.dir.path() / "save" / "My save (mf3).sav") == "the host world");
+  CHECK(field(save_of(cid), "stored").empty());
+  CHECK(slurp(cid.dir.path() / "save" / "My save.sav") == "the host world");
+
+  // Nothing left to fetch.
+  const ipc::Reply again = bob.call("lobby.fetch_save");
+  CHECK_FALSE(again.ok);
+  CHECK(again.code == "bad_request");
 }

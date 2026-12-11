@@ -15,6 +15,9 @@
 --   lobby.start      {}                                                       -> snapshot
 --   lobby.mod_status {state, completed, total, active, errors{...}}           -> snapshot
 --   lobby.loaded     {}                                                       -> snapshot
+--   lobby.fetch_save {}                                                       -> snapshot
+--                    join: download the host's save again (the bridge requests it by itself once when the
+--                    local copy differs or is missing; this is the retry after a failure, D-129)
 --   lobby.hashes     {mods{...}, mp_mods{...}}
 --                    -> {pending=bool, hashes{[mod_id]=hex}, mp_self=hex, unavailable{...}}
 --                    `mods`: ids whose own content hash is wanted; `mp_mods`: the MF3 mods whose aggregate
@@ -49,6 +52,7 @@ function M:set_ready(ready) return self:call("lobby.ready", { ready = ready and 
 function M:start() return self:call("lobby.start") end
 function M:report_mod_status(status) return self:call("lobby.mod_status", status) end
 function M:report_loaded() return self:call("lobby.loaded") end
+function M:fetch_save() return self:call("lobby.fetch_save") end
 function M:hashes(mod_ids, mp_ids)
   return self:call("lobby.hashes", { mods = mod_ids or {}, mp_mods = mp_ids or {} })
 end

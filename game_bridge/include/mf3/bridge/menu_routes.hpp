@@ -7,8 +7,9 @@
 // Implemented here: `lobby.hashes` (complete), `lobby.host` (validation, the host manifest with its
 // blockers, retried on every call while a hash is pending), `lobby.mod_status` (typed, kept as the
 // local player's last status), `lobby.snapshot`. The routes that need the network layer (`join`,
-// `leave`, `ready`, `start`, `loaded`) and the player list go through `IMenuLobbyNet`, whose
-// implementation belongs to the `net/` work: without one they answer `err:NET_UNAVAILABLE`.
+// `leave`, `ready`, `start`, `loaded`, `fetch_save`) and the player list go through
+// `IMenuLobbyNet`, whose implementation belongs to the `net/` work: without one they answer
+// `err:NET_UNAVAILABLE`.
 //
 // Portable, no game headers. Nothing here has run in the game.
 
@@ -49,7 +50,19 @@ class IMenuLobbyNet {
     std::optional<LobbyError> error;
     std::vector<Player> players;  // the host first
     std::string save_name;
-    std::string save_match;                              // "", "match" or "mismatch"
+    std::string save_match;  // "", "match" or "mismatch"
+    // Join: the local save to load when it is not `save_name` (a save received in the lobby
+    // under another name because a save of that name already exists, D-129).
+    std::string save_stored_name;
+    // Join: the save transfer in the lobby (D-128, D-129). `state` is "", "requested",
+    // "receiving", "done" or "failed"; `error` a lobby_save_error_name() when failed.
+    struct SaveTransfer {
+      std::string state;
+      std::uint64_t received = 0;
+      std::uint64_t total = 0;
+      std::string error;
+    };
+    SaveTransfer save_transfer;
     std::optional<mf3::core::ModSyncManifest> manifest;  // join: received from the host
     std::uint32_t manifest_rev = 0;                      // changes when a new manifest arrived
     bool start_requested = false;
@@ -81,6 +94,11 @@ class IMenuLobbyNet {
   virtual void loaded() = 0;
   // Join side: the local diff state, to be sent to the host as MOD_SYNC_STATUS.
   virtual void report_mod_status(const mf3::core::ModSyncStatus& status) = 0;
+  // Join side: asks the host for its save again (the first request is automatic when the local
+  // save differs or is missing). The default refuses: a layer without the save transfer.
+  [[nodiscard]] virtual std::optional<LobbyError> fetch_save() {
+    return LobbyError{"bad_request", "save transfer"};
+  }
   [[nodiscard]] virtual State state() const = 0;
 };
 

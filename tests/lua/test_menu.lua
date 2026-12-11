@@ -740,6 +740,46 @@ return function(t)
     t.truthy(failed)
   end)
 
+  t.test("lobby: a join waits for the host's save, retries a failed download and loads the copy", function()
+    local ctl, h = make_ctl({ installed = {} })
+    h.fb.fetch_save = function() h.fb.calls[#h.fb.calls + 1] = { name = "fetch_save" }; return h.fb.snap end
+    ctl:act("go_join"); ctl.form.address = "h"
+    ctl:join()
+    local man = { rev = 1, dlcs = {}, mods = {} }
+    h.fb.snap = { phase = "lobby", role = "join", manifest = man, players = { { name = "Host", ready = true }, { name = "Me", self = true } },
+      save = { name = "Alpha", match = "mismatch", transfer = { state = "receiving", received = 25, total = 100 } } }
+    h.now(1); ctl:step()
+    t.eq(ctl.diff.ready, true)
+    t.eq(ctl:can_ready(), false) -- a differing save would desync
+    local vm = M.view.build(ctl)
+    local seen
+    for _, l in ipairs(vm.lines) do if l.text:find("Downloading the host's save: 25%", 1, true) then seen = true end end
+    t.truthy(seen, "progress line")
+    t.eq(M.ui_model.session_summary(h.fb.snap).save_warn, "downloading the host's save")
+
+    h.fb.snap.save.transfer = { state = "failed", received = 0, total = 100, error = "timeout" }
+    h.now(2); ctl:step()
+    vm = M.view.build(ctl)
+    local retry
+    for _, b in ipairs(vm.buttons) do if b.id == "fetch_save" then retry = b end end
+    t.truthy(retry, "retry button")
+    ctl:act("fetch_save")
+    t.eq(h.fb.calls[#h.fb.calls].name, "fetch_save")
+
+    -- the copy is stored next to the player's own "Alpha" and loaded by its own name
+    h.env.saves.find = function(name) if name == "Alpha (mf3)" then return { ref = "copy" } end end
+    h.fb.snap.save = { name = "Alpha", match = "match", stored = "Alpha (mf3)", transfer = { state = "done", received = 100, total = 100 } }
+    h.now(3); ctl:step()
+    t.eq(ctl:can_ready(), true)
+    vm = M.view.build(ctl)
+    seen = nil
+    for _, l in ipairs(vm.lines) do if l.text == "Downloaded as: Alpha (mf3)" then seen = true end end
+    t.truthy(seen, "stored name line")
+    h.fb.snap.phase, h.fb.snap.start_requested = "loading", true
+    h.now(4); ctl:step()
+    t.eq(ctl.load_state, "begun")
+  end)
+
   t.test("lobby: a rebuilt menu picks the running session up again", function()
     local ctl, h = make_ctl()
     h.fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true } }, save = { name = "Alpha" } }
