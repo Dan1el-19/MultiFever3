@@ -1380,8 +1380,37 @@ function M.new(deps)
     local fname = safe_get(ref, "fileName")
     if type(fname) ~= "string" or fname == "" then return remember(nil, "no_createTemplateScript") end
     local spec = fname:find("@", 1, true) and fname or (fname .. "@createTemplateFn")
-    local usefn = resolve(api, "util.useFn") or resolve(api, "useFn")
-    if usefn == nil then return remember(nil, "no_useFn") end
+    local usefn
+    local searched = {}
+    for _, where in ipairs({ "util.useFn", "useFn", "engine.util.useFn", "engine.useFn", "game.util.useFn" }) do
+      usefn = resolve(api, where)
+      if usefn ~= nil then break end
+    end
+    if usefn == nil and type(_G) == "table" then
+      usefn = resolve(_G, "util.useFn") or resolve(_G, "useFn")
+    end
+    if usefn == nil then
+      -- where the function could live: the names with `use` or `fn` in the likely tables ([GRA] 2026-12-11: none of
+      -- the paths above exists), and the script reference as the game gave it
+      for _, where in ipairs({ "util", "engine.util", "engine" }) do
+        local t = resolve(api, where)
+        local names = {}
+        if t ~= nil then
+          pcall(function()
+            for k in pairs(t) do
+              local low = tostring(k):lower()
+              if low:find("use", 1, true) or low:find("fn", 1, true) or low:find("script", 1, true) then
+                names[#names + 1] = tostring(k)
+              end
+            end
+          end)
+        end
+        table.sort(names)
+        searched[#searched + 1] = where .. "=" .. (t == nil and "absent" or (#names > 0 and table.concat(names, "+") or "none"))
+      end
+      log("station params ref=" .. short(fname) .. " " .. table.concat(searched, " "))
+      return remember(nil, "no_useFn")
+    end
     local okfn, fn = call(usefn, spec)
     if not okfn or fn == nil then return remember(nil, "useFn_" .. short(fn)) end
     local params = {}
