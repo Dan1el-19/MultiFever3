@@ -50,7 +50,11 @@ local function money_api(world, opts)
   end
   api.type.Vec3f = { new = function(x, y, z) return { x = x, y = y, z = z } end }
   if not opts.no_journal then
-    api.type.JournalEntry = { new = function() return { amount = 0, category = { type = 0 } } end }
+    api.type.JournalEntry = { new = function() return { amount = 0, time = 0, category = { type = 0 } } end }
+    if opts.mpfever_form then
+      api.type.JournalEntry.Type = { CONSTRUCTION = 3, OTHER = 9 }
+      api.type.JournalEntry.Construction = { STREET = 11, TRACK = 12 }
+    end
     api.type.enum = api.type.enum or {}
     api.type.enum.JournalEntryType = { CONSTRUCTION = 7 }
     api.cmd.makeJournalBookAssetCmd = function(player, entry, pos)
@@ -68,6 +72,7 @@ local function money_api(world, opts)
     elseif cb then
       world.balance = world.balance - world.charge
       local costs = world.charge
+      if opts.engine_costs ~= nil then costs = opts.engine_costs end
       if opts.no_engine_cost then costs = nil end
       cb({ resultProposalData = { costs = costs } }, world.success ~= false)
     end
@@ -265,11 +270,14 @@ return function(t)
     eq(world.balance, 1000000 - 4000)
   end)
 
-  test("money: a difference of exactly MIN_CORRECTION is booked, a smaller one is rounding", function()
+  test("money: the difference is rounded to a whole unit; a rounded difference below MIN_CORRECTION is rounding", function()
     eq(money.correction(1000, 1000 + money.MIN_CORRECTION), money.MIN_CORRECTION)
     eq(money.correction(1000, 1000 - money.MIN_CORRECTION), -money.MIN_CORRECTION)
-    eq(money.correction(1000, 1000.999), nil)
-    eq(money.correction(-0.5, 0.25), nil)
+    eq(money.correction(1000, 1000.4), nil)
+    eq(money.correction(1000, 1000.6), 1)
+    eq(money.correction(100, 250.7), 151)
+    eq(money.correction(250.7, 100), -151)
+    eq(money.correction(-0.5, -0.25), nil)
     local world = new_world(1001)
     local api = money_api(world)
     codec.replay(api, encode_with(1000), { api = api, build_wire = build_wire.new(), build_costs = true,
@@ -343,6 +351,64 @@ return function(t)
     local ok2, why2 = money.book(api, 5)
     eq(ok2, nil)
     truthy(tostring(why2):find("journal_book_asset:send_", 1, true), why2)
+  end)
+
+  test("money: a replay on a game where building is free books nothing (D-126)", function()
+    -- the engine prices the build at 4000, the balance does not move (a no-costs mod)
+    local world = new_world(0)
+    local api = money_api(world, { engine_costs = 4000 })
+    local diags = {}
+    codec.replay(api, encode_with(-800), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function(m) diags[#diags + 1] = m end })
+    eq(#world.booked, 0)
+    eq(world.balance, 1000000)
+    truthy(find(diags, "book=free_build"))
+    eq(money.free_build(4000, "engine", 10, 10), true)
+    eq(money.free_build(4000, "engine", 10, 6), false)
+    eq(money.free_build(0, "engine", 10, 10), false, "a build that costs nothing is not a sign")
+    eq(money.free_build(4000, "balance", 10, 10), false)
+    eq(money.free_build(4000, "engine", nil, 10), false, "without a reading before, nothing is assumed")
+  end)
+
+  test("money: kind_of names the journal construction category of a build", function()
+    local function v(p) return { proposal = p } end
+    eq(money.kind_of(v({ streetProposal = { edgesToAdd = { { type = 0 } } } })), "STREET")
+    eq(money.kind_of(v({ streetProposal = { edgesToAdd = { { type = 0 }, { type = 1 } } } })), "TRACK")
+    eq(money.kind_of(v({ constructionsToAdd = { { fileName = "station/rail/small.con" } },
+      streetProposal = { edgesToAdd = { { type = 1 } } } })), "STATION")
+    eq(money.kind_of(v({ constructionsToAdd = { { fileName = "depot/train_depot.con" } } })), "DEPOT")
+    eq(money.kind_of(v({ constructionsToAdd = { { fileName = "asset/warehouse_small.con" } } })), "WAREHOUSE")
+    eq(money.kind_of(v({ constructionsToAdd = { { fileName = "asset/tree_group.con" } } })), "OTHER")
+    eq(money.kind_of(v({ constructionsToAdd = { { fileName = "building/era_a/res_1.con" } },
+      streetProposal = { edgesToAdd = { { type = 0 } } } })), "STREET", "a town building is not the build's own")
+    eq(money.kind_of(v({ streetProposal = { edgeObjectsToAdd = { { model = "station/street/small_stops/bus.con" } } } })),
+      "STATION")
+    eq(money.kind_of(v({ streetProposal = { edgeObjectsToAdd = { { model = "railroad/signal.mdl" } } } })), "SIGNAL")
+    eq(money.kind_of(v({ streetProposal = { edgesToRemove = { 7 } } })), "BULLDOZER")
+    eq(money.kind_of(v({ constructionsToRemove = { 9 } })), "BULLDOZER")
+    eq(money.kind_of(v({})), nil)
+    eq(money.kind_of(nil), nil)
+  end)
+
+  test("money: the booking uses MPFever's journal form: construction category of the build's kind, time -1", function()
+    local world = new_world(4000)
+    local api = money_api(world, { mpfever_form = true })
+    local diags = {}
+    codec.replay(api, encode_with(1000), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function(m) diags[#diags + 1] = m end })
+    local e = world.booked[1].entry
+    eq(e.amount, 3000)
+    eq(e.time, -1)
+    eq(e.category.type, 3, "JournalEntry.Type.CONSTRUCTION")
+    eq(e.category.construction, 11, "JournalEntry.Construction.STREET")
+    local line = find(diags, "MF3BRIDGE money book sent=true")
+    truthy(line:find("kind=STREET", 1, true), line)
+    truthy(line:find("cat=construction:STREET", 1, true), line)
+    -- a kind the game does not name falls back to OTHER
+    local api2 = money_api(new_world(0), { mpfever_form = true })
+    api2.type.JournalEntry.Construction = {}
+    local ok, via, cat = money.book(api2, 5, { kind = "STREET" })
+    eq(ok, true); eq(via, "journal_book_asset"); eq(cat, "other")
   end)
 
   test("money: inventory lists what the game offers for booking", function()

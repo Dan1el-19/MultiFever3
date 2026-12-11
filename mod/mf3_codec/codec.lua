@@ -722,7 +722,7 @@ end
 -- `build_costs=1` (`ctx.build_costs`) and a replay scope can be re-entered (`ctx.with_scope`). Returns the extra
 -- words of the `prop result` line; the outcome of the booking itself is logged as `MF3BRIDGE money book`.
 local money_inventory_logged = false
-local function settle_money(api, ctx, mny, success, rcosts, before, after, where)
+local function settle_money(api, ctx, mny, success, rcosts, before, after, where, kind)
   if mny == nil then return " host_costs=- book=no_cost_carried" end
   local lc, lsrc = money.local_costs(rcosts, before, after)
   local amount = money.correction(mny.costs, lc)
@@ -731,6 +731,9 @@ local function settle_money(api, ctx, mny, success, rcosts, before, after, where
   if not success then return words .. " book=no_build" end
   if lc == nil then return words .. " book=no_local_cost" end
   if amount == nil then return words .. " book=equal" end
+  -- building is free on this game (the engine prices the build, the balance does not move): the builder's game
+  -- moved no money either, so a booked difference would be the divergence (D-126)
+  if money.free_build(lc, lsrc, before, after) then return words .. " book=free_build" end
   if ctx.build_costs ~= true then return words .. " book=off" end
   if type(ctx.with_scope) ~= "function" then return words .. " book=no_scope" end
   if not money_inventory_logged then
@@ -738,10 +741,11 @@ local function settle_money(api, ctx, mny, success, rcosts, before, after, where
     local oki, inv = pcall(money.inventory, api)
     emit_prop_diag(ctx, "MF3BRIDGE money inventory " .. (oki and inv or ("failed: " .. tostring(inv))))
   end
-  local booked, via = false, nil
+  local booked, via, cat = false, nil, nil
   ctx.with_scope(function()
-    booked, via = money.book(api, amount, {
+    booked, via, cat = money.book(api, amount, {
       position = where,
+      kind = kind,
       balance = function() return player_balance(api) end,
       on_done = function(ok, line)
         emit_prop_diag(ctx, "MF3BRIDGE money book done ok=" .. tostring(ok) .. " amount=" .. tostring(amount)
@@ -750,7 +754,8 @@ local function settle_money(api, ctx, mny, success, rcosts, before, after, where
     })
   end)
   emit_prop_diag(ctx, "MF3BRIDGE money book sent=" .. tostring(booked == true) .. " amount=" .. tostring(amount)
-    .. " " .. (booked and ("via=" .. tostring(via)) or ("why=" .. tostring(via))))
+    .. " kind=" .. tostring(kind or "-")
+    .. " " .. (booked and ("via=" .. tostring(via) .. " cat=" .. tostring(cat)) or ("why=" .. tostring(via))))
   return words .. " book=" .. (booked and "sent" or "failed")
 end
 
@@ -766,7 +771,7 @@ end
 -- Sends a built command. A type-52 build carries a callback that reports the engine's own verdict (a command that
 -- the factory accepted can still be refused when it executes); where the state does not allow callbacks the
 -- command is sent without one. `mny` (type 52 only) is the builder's cost carried with the build (D-123).
-local function send_built(api, c, ctx, cmdobj, prop_summary, mny, where)
+local function send_built(api, c, ctx, cmdobj, prop_summary, mny, where, kind)
   local before = c.custom_proposal and player_balance(api) or nil
   local function on_result(res, success)
     local after = player_balance(api)
@@ -774,7 +779,7 @@ local function send_built(api, c, ctx, cmdobj, prop_summary, mny, where)
     local okr, line = pcall(M.describe_result, res, success, extra)
     local rcosts = nil
     pcall(function() rcosts = res.resultProposalData.costs end)
-    local okm, mline = pcall(settle_money, api, ctx, mny, success == true, tonumber(rcosts), before, after, where)
+    local okm, mline = pcall(settle_money, api, ctx, mny, success == true, tonumber(rcosts), before, after, where, kind)
     if not okm then mline = " book=error:" .. tostring(mline) end
     emit_prop_diag(ctx, "MF3BRIDGE prop result " .. (okr and line or ("unreadable: " .. tostring(line))) .. mline)
   end
@@ -818,7 +823,7 @@ function M.replay_station_native(api, d, ctx, c, maker)
     emit_prop_diag(ctx, "MF3BRIDGE prop station_native fallback: " .. short_prop_err(why))
     local cmdobj, psum = script_variants(api, d, ctx, c, maker)
     if cmdobj ~= nil then
-      local ok, e = send_built(api, c, ctx, cmdobj, psum, d.money, build_position(d.values))
+      local ok, e = send_built(api, c, ctx, cmdobj, psum, d.money, build_position(d.values), money.kind_of(d.values))
       if not ok then emit_prop_diag(ctx, "MF3BRIDGE prop station_native fallback send: " .. short_prop_err(e)) end
     end
   end
@@ -853,7 +858,8 @@ function M.replay_station_native(api, d, ctx, c, maker)
         emit_prop_diag(ctx, format_prop_diag("factory_fail", "factory", psum, cmdobj))
         return fall_back("factory: " .. tostring(cmdobj))
       end
-      local ok_s, e_s = send_built(api, c, ctx, cmdobj, psum, d.money, build_position(d.values))
+      local ok_s, e_s = send_built(api, c, ctx, cmdobj, psum, d.money, build_position(d.values),
+        money.kind_of(d.values))
       if not ok_s then return fall_back(e_s) end
       emit_prop_diag(ctx, "MF3BRIDGE prop variant_ok var=station_native attempt=1")
     end)
@@ -931,7 +937,7 @@ function M.replay(api, bytes, ctx)
     if not ok then return nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(made) end
     cmdobj = made
   end
-  return send_built(api, c, ctx, cmdobj, prop_summary, d.money, build_position(d.values))
+  return send_built(api, c, ctx, cmdobj, prop_summary, d.money, build_position(d.values), money.kind_of(d.values))
 end
 
 return M

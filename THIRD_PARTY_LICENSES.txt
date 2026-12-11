@@ -36,6 +36,13 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
     `distance`, `edgeDecorations`, domyślny `Context.new()` oraz wyłączna ścieżka odtwarzania budowy na Main Thread w `guiUpdate`)
     zaadaptowane z `mod/mpfever_1/content/mpfever_common.lua` (linie 738-920, 1004-1084, 1545-1695, 2385-2400) i
     `mpfever_bridge.script.lua` (linie 5919, 7134-7140, 8640-8660, commit `a9e75db`, GPL-3.0-or-later). Serializacja binarna pozostaje własna MF3.
+  - mod/mf3_codec/money.lua (2026-12-11, D-126): `kind_of`/`file_kind` (rodzaj budowy dla kategorii wpisu dziennika:
+    DEPOT, WAREHOUSE, STATION, OTHER, SIGNAL, TRACK, STREET, BULLDOZER; pominięcie budynków miasta i przemysłu) zaadaptowane
+    z `G.costKind` w `mod/mpfever_1/content/mpfever_bridge.script.lua` (linie 23884-23908, commit `035b8c2`,
+    GPL-3.0-or-later), przepisane na znormalizowane wartości dekodera MF3 (`constructionsToAdd`, `streetProposal.edgesToAdd`,
+    `edgeObjectsToAdd[].model` zamiast `category`, `edgesToRemove`/`nodesToRemove`/`constructionsToRemove`). Forma wpisu
+    księgowania (`JournalEntry.Type.CONSTRUCTION` + `JournalEntry.Construction[rodzaj]`, inaczej `Type.OTHER`, `time = -1`,
+    kwota zaokrąglona do pełnej jednostki) wg `REFUND.book` (linie 634-672 tego pliku); kod własny.
   Zaadaptowane pomysły i reguły (MF3 pisze własną implementację):
   - zamknięcie sesji po wyjściu do menu: bez zwalniania odroczonych wywołań CommandList::Add po rozładowaniu świata, brak
     wykrywania zniknięcia świata podczas resyncu, który wczytuje zapis (PR 29);

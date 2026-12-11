@@ -654,7 +654,18 @@
       "title": "no cost difference left unbooked (build_costs=1)",
       "max": 0,
       "level": "warn",
-      "note": "this save runs urbangames_no_costs: every cost is 0, so the money path is only exercised by D_build_suite_costs"
+      "note": "this save runs urbangames_no_costs, so the money path is only exercised by D_build_suite_costs"
+    },
+    {
+      "id": "M.free_no_book",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE money book sent=true",
+      "slot": "any",
+      "title": "nothing booked on a save where building is free (D-126)",
+      "max": 0,
+      "level": "warn",
+      "note": "urbangames_no_costs: the engine may still price a build, the balance does not move; the result line says book=free_build or book=equal"
     },
     {
       "id": "P.balance",
