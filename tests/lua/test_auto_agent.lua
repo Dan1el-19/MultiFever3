@@ -468,7 +468,7 @@ return function(t)
       seen[#seen + 1] = { tmpl = e.comp.roadTemplate, lanes = #e.comp.laneConfigs }
       return prev and prev(a, data) or "BYTES"
     end
-    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    local line = run_job(w, "j1 site name=T1 kind=track len=120 catalog=1")
     eq(field(line, "status"), "ok")
     eq(field(line, "variant"), "catalog1_lane")
     truthy(#seen >= 1, "dry run built a proposal")
@@ -485,6 +485,19 @@ return function(t)
     truthy(first, "first track template logged")
   end)
 
+  test("auto_agent: the game's track list is not used unless the job asks for it (catalog=1)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = { streetTemplateRep = { getAll = function() return { [0] = "::/infrastructure/track/standard/standard.street_template" } end } }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "unsupported")
+    eq(field(line, "why"), "no_track_profile")
+    eq(dry, 0)
+  end)
+
   test("auto_agent: a game with only a crossing resource has no track list and the track is unsupported", function()
     local w = make_world()
     w.add_node(1, 0, 0)
@@ -492,7 +505,7 @@ return function(t)
     w.api.res = { railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/a.rcr" } end } }
     local dry = 0
     w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
-    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    local line = run_job(w, "j1 site name=T1 kind=track len=120 catalog=1")
     eq(field(line, "status"), "unsupported")
     eq(dry, 0)
   end)

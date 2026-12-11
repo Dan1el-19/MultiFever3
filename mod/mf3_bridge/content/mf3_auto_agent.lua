@@ -905,7 +905,7 @@ function M.new(deps)
     -- A track in a save without one: the game's own track list. A lane layout of one train lane is tried before
     -- the lane-less form, which asserts in the engine (D-134). At most three entries, the first one that the
     -- engine's dry run accepts is taken; the circuit breaker stops after the first engine assertion.
-    if kind == "track" and #list == 0 then
+    if kind == "track" and #list == 0 and self.allow_catalog then
       local cat = track_catalog(api)
       for i = 1, math.min(#cat, 3) do
         list[#list + 1] = { name = "catalog" .. i .. "_lane", template = cat[i], style = "", lanes = "track" }
@@ -968,6 +968,9 @@ function M.new(deps)
     if base == nil then return "fail", { why = berr } end
     local name = j.args.name or j.args.site_id or j.id
     local start_existing = j.args.start == "existing"
+    -- the game's own track list is used only when the job asks for it (catalog=1, scenario D_build_suite_rail): an
+    -- unverified track attempt can assert in the engine and must not disturb the other scenarios (D-138)
+    if kind == "track" and j.args.catalog == "1" then self.allow_catalog = true end
     if kind == "track" and #variants(api, "track") == 0 then
       -- no existing track edge to copy the template and the lanes from: a guessed track asserts in the engine
       self.skipped[name] = "no_track_profile"
@@ -1542,6 +1545,7 @@ function M.new(deps)
         local a, b = parse_vec(f[4]), parse_vec(f[5])
         if a and b then
           local vname = f[6]
+          if vname and vname:find("^catalog") then self.allow_catalog = true end
           -- the variant (template, style, lanes) is read from the game when a build needs it (site_variant)
           self.sites[f[2]] = { id = f[2], kind = f[3] == "track" and "track" or "road", a = a, b = b,
             variant = (vname and vname ~= "-") and { name = vname, pending = true } or nil }

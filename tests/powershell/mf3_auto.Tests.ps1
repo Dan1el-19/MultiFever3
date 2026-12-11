@@ -394,7 +394,8 @@ Describe 'D_build_suite_rail scenario' {
         $railSlots = @($rail.slots)
         $railSlots.Count | Should -Be $baseSlots.Count
         for ($i = 0; $i -lt $baseSlots.Count; $i++) {
-            ($railSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
+            # the rail scenario asks the agent for the game's own track list in the plan of T1 (D-138); nothing else differs
+            (($railSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) -replace ' catalog=1', '') | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
             (@($railSlots[$i].config) -join '|') | Should -Be (@($baseSlots[$i].config) -join '|')
         }
     }
