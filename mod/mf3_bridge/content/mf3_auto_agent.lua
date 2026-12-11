@@ -825,6 +825,14 @@ function M.new(deps)
     return n:find("/track/", 1, true) ~= nil
   end
 
+  -- The style of a track template is the resource of the same name without `_template`
+  -- (`standard.street_template` names `standard.street` as its `streetStyle`, confirmed in the game's files
+  -- 2026-12-11). A template sent with an empty style made the engine assert in `StreetStyleRep::GetIndexExact`
+  -- ([GRA] 2026-12-11, rail run on `98bfead`).
+  local function style_of(template)
+    return template:sub(1, -10)
+  end
+
   local function track_catalog(api)
     if self.catalog ~= nil then return self.catalog end
     local names, repos, seen = {}, {}, {}
@@ -876,12 +884,18 @@ function M.new(deps)
     end)
     local list, once = {}, {}
     for _, n in ipairs(names) do
-      if not once[n] then once[n] = true; list[#list + 1] = n end
+      if not once[n] then
+        once[n] = true
+        list[#list + 1] = { template = n, style = style_of(n) }
+      end
     end
     -- two short lines: a long line is cut by the log
     log("catalog repos=" .. nrepos .. " with_tracks=" .. (#repos > 0 and table.concat(repos, ",") or "none") ..
       " tracks=" .. #list)
-    for i = 1, math.min(#list, 4) do log("catalog track" .. i .. "=" .. list[i]) end
+    for i = 1, math.min(#list, 4) do
+      log("catalog track" .. i .. "=" .. list[i].template)
+      log("catalog style" .. i .. "=" .. list[i].style)
+    end
     self.catalog = list
     return list
   end
@@ -911,8 +925,9 @@ function M.new(deps)
     if kind == "track" and #list == 0 and self.allow_catalog then
       local cat = track_catalog(api)
       for i = 1, math.min(#cat, 3) do
-        list[#list + 1] = { name = "catalog" .. i .. "_lane", template = cat[i], style = "", lanes = "track" }
-        list[#list + 1] = { name = "catalog" .. i, template = cat[i], style = "", lanes = "none" }
+        list[#list + 1] = { name = "catalog" .. i .. "_lane", template = cat[i].template, style = cat[i].style,
+          lanes = "track" }
+        list[#list + 1] = { name = "catalog" .. i, template = cat[i].template, style = cat[i].style, lanes = "none" }
       end
     end
     return list

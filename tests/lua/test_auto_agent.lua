@@ -468,7 +468,7 @@ return function(t)
     local prev = w.codec.encode
     w.codec.encode = function(a, data)
       local e = data.proposal.streetProposal.edgesToAdd[1]
-      seen[#seen + 1] = { tmpl = e.comp.roadTemplate, lanes = #e.comp.laneConfigs }
+      seen[#seen + 1] = { tmpl = e.comp.roadTemplate, style = e.comp.roadStyle, lanes = #e.comp.laneConfigs }
       return prev and prev(a, data) or "BYTES"
     end
     local line = run_job(w, "j1 site name=T1 kind=track len=120 catalog=1")
@@ -477,6 +477,9 @@ return function(t)
     truthy(#seen >= 1, "dry run built a proposal")
     -- the plain standard track first, track templates only
     eq(seen[1].tmpl, "::/infrastructure/track/standard/standard.street_template")
+    -- the template's own style: the same name without `_template` (an empty style asserted in the engine)
+    eq(seen[1].style, "::/infrastructure/track/standard/standard.street")
+    for _, one in ipairs(seen) do truthy(one.style ~= "", "every catalog variant carries a style") end
     eq(seen[1].lanes, 1)
     local inventory, first = false, false
     for _, l in ipairs(w.diag_lines) do
