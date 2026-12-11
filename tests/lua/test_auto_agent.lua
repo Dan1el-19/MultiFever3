@@ -838,12 +838,35 @@ return function(t)
     truthy(logs:find("station params module1 slot=7401000", 1, true), logs)
   end)
 
+  test("auto_agent: without useFn on the api the function is found through loaderHelper and game", function()
+    local saved_lh, saved_game = _G.loaderHelper, _G.game
+    local loaded
+    _G.loaderHelper = { useFn = function(self, file) loaded = file end }
+    _G.game = { ["construction/station/modular"] = { createTemplateFn = function(capture, params)
+      return { [7401000] = "platform_passenger_era_c.module" }
+    end } }
+    local w = station_world({ no_usefn = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    _G.loaderHelper, _G.game = saved_lh, saved_game
+    eq(loaded, "construction/station/modular")
+    eq(w.sent_params.modules[7401000].name, "platform_passenger_era_c.module")
+  end)
+
+  test("auto_agent: a missing useFn logs which globals exist", function()
+    local w = station_world({ no_usefn = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station params ref=construction/station/modular@createTemplateFn globals loaderHelper=", 1, true), logs)
+  end)
+
   test("auto_agent: a station whose parameters cannot be built is unsupported with the reason", function()
     for _, c in ipairs({
       { opts = { no_description = true }, why = "no_description" },
       { opts = { no_script = true }, why = "no_createTemplateScript" },
       { opts = { no_usefn = true }, why = "no_useFn" },
-      { opts = { usefn_error = true }, why = "useFn_" },
+      { opts = { usefn_error = true }, why = "no_useFn" },
       { opts = { modules = {} }, why = "createTemplateFn_empty" },
     }) do
       local w = station_world(c.opts)

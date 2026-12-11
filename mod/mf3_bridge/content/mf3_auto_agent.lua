@@ -1353,6 +1353,52 @@ function M.new(deps)
     return { name = name, variant = 0, metadata = meta }
   end
 
+  -- `util.useFn("file@name.sub")` of the game's script module `util` (`scripts/util.tl`): it asks the global
+  -- `loaderHelper` to load the file and walks the global `game` along `file`, then the dotted parts of the name
+  -- (the coordinator's reading of the game's scripts, 2026-12-11; [GRA]: `util` and `useFn` are not on `api`).
+  -- Tried in order: a `useFn` on `api`, the module through `ug_require`, `loaderHelper` and `game` by hand.
+  -- Returns the function, or nil and a line saying which globals exist and what failed.
+  local function use_fn(api, spec)
+    local g = type(_G) == "table" and _G or {}
+    local api_fail
+    for _, where in ipairs({ "util.useFn", "useFn", "engine.util.useFn" }) do
+      local f = resolve(api, where)
+      if f ~= nil then
+        local ok, fn = call(f, spec)
+        if ok and fn ~= nil then return fn end
+        api_fail = "api." .. where .. "_" .. short(fn)
+      end
+    end
+    local notes = { api_fail }
+    local function have(name) return safe_get(g, name) ~= nil and "1" or "0" end
+    notes[#notes + 1] = "globals loaderHelper=" .. have("loaderHelper") .. " ug_require=" .. have("ug_require") ..
+      " require=" .. have("require") .. " game=" .. have("game") .. " util=" .. have("util")
+    local ugr = safe_get(g, "ug_require") or safe_get(g, "require")
+    if ugr ~= nil then
+      local ok, util = call(ugr, "::/scripts/util.tl")
+      if not ok or util == nil then ok, util = call(ugr, "scripts/util") end
+      local f = ok and safe_get(util, "useFn") or nil
+      if f ~= nil then
+        local ok2, fn = call(f, spec)
+        if ok2 and fn ~= nil then return fn end
+        notes[#notes + 1] = "util.useFn_" .. short(fn)
+      else
+        notes[#notes + 1] = "util_" .. (ok and "no_useFn" or short(util))
+      end
+    end
+    local lh = safe_get(g, "loaderHelper")
+    local file, name = tostring(spec):match("^(.-)@(.+)$")
+    if lh ~= nil and file ~= nil then
+      local f = safe_get(lh, "useFn")
+      local ok = call(f, lh, file)
+      local node = safe_get(safe_get(g, "game"), file)
+      for part in name:gmatch("[^.]+") do node = safe_get(node, part) end
+      if node ~= nil then return node end
+      notes[#notes + 1] = "loaderHelper_" .. (ok and "walk_empty" or "failed")
+    end
+    return nil, table.concat(notes, " ")
+  end
+
   local function station_params(api, file)
     self.station_params_cache = self.station_params_cache or {}
     local cached = self.station_params_cache[file]
@@ -1380,39 +1426,11 @@ function M.new(deps)
     local fname = safe_get(ref, "fileName")
     if type(fname) ~= "string" or fname == "" then return remember(nil, "no_createTemplateScript") end
     local spec = fname:find("@", 1, true) and fname or (fname .. "@createTemplateFn")
-    local usefn
-    local searched = {}
-    for _, where in ipairs({ "util.useFn", "useFn", "engine.util.useFn", "engine.useFn", "game.util.useFn" }) do
-      usefn = resolve(api, where)
-      if usefn ~= nil then break end
-    end
-    if usefn == nil and type(_G) == "table" then
-      usefn = resolve(_G, "util.useFn") or resolve(_G, "useFn")
-    end
-    if usefn == nil then
-      -- where the function could live: the names with `use` or `fn` in the likely tables ([GRA] 2026-12-11: none of
-      -- the paths above exists), and the script reference as the game gave it
-      for _, where in ipairs({ "util", "engine.util", "engine" }) do
-        local t = resolve(api, where)
-        local names = {}
-        if t ~= nil then
-          pcall(function()
-            for k in pairs(t) do
-              local low = tostring(k):lower()
-              if low:find("use", 1, true) or low:find("fn", 1, true) or low:find("script", 1, true) then
-                names[#names + 1] = tostring(k)
-              end
-            end
-          end)
-        end
-        table.sort(names)
-        searched[#searched + 1] = where .. "=" .. (t == nil and "absent" or (#names > 0 and table.concat(names, "+") or "none"))
-      end
-      log("station params ref=" .. short(fname) .. " " .. table.concat(searched, " "))
+    local fn, ufail = use_fn(api, spec)
+    if fn == nil then
+      log("station params ref=" .. short(fname) .. " " .. ufail)
       return remember(nil, "no_useFn")
     end
-    local okfn, fn = call(usefn, spec)
-    if not okfn or fn == nil then return remember(nil, "useFn_" .. short(fn)) end
     local params = {}
     for k, v in pairs(STATION_PARAMS) do params[k] = v end
     local okrun, mods = call(fn, {}, params)
