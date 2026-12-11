@@ -316,6 +316,18 @@
           "interval_sec": 5
         },
         {
+          "op": "mark",
+          "label": "RESYNC_PAUSED"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
           "op": "set_speed",
           "speed": 1
         },
@@ -476,7 +488,7 @@
         },
         {
           "op": "wait_sec",
-          "sec": 100
+          "sec": 320
         },
         {
           "op": "quit"
@@ -760,8 +772,9 @@
       "file": "bridge.log",
       "pattern": "sync: host resync COMPLETED",
       "slot": "any",
-      "title": "host resync after the builds completed",
-      "level": "warn"
+      "title": "host resync after the builds (one with the world paused, D-136, one while running) completed",
+      "level": "warn",
+      "min": 2
     },
     {
       "id": "X.resync_client",
@@ -769,8 +782,9 @@
       "file": "bridge.log",
       "pattern": "sync: client resync COMPLETED",
       "slot": "any",
-      "title": "join resync after the builds completed",
-      "level": "warn"
+      "title": "join resync after the builds (one with the world paused, D-136, one while running) completed",
+      "level": "warn",
+      "min": 2
     },
     {
       "id": "X.running",
