@@ -7,7 +7,7 @@
 --
 -- Bridge snapshot (reply of every lobby.* route; docs/research/menu_lobby_lua.md §3):
 --   rev, phase = idle|hosting|connecting|lobby|loading|started|closed, role = host|join,
---   error{code,detail}, players{ {name, ready, loaded, self} }, save{id,name,match,stored,transfer}, manifest{rev,...},
+--   error{code,detail}, players{ {name, ready, loaded, self, id} } (id: host only, for lobby.kick), save{id,name,match,stored,transfer}, manifest{rev,...},
 --   start_requested (LOBBY_START seen), session_start (SESSION_START seen: the barrier is open).
 --   save.stored: the name a join stored the host's save under when its own save of that name differs;
 --   save.transfer{state=requested|receiving|done|failed, received, total, error}: the download of the
@@ -178,6 +178,18 @@ function M:can_ready()
   if s == nil or s.role ~= "join" or self.diff == nil or self.diff.ready ~= true then return false end
   -- a differing save desyncs the first tick: wait for the host's copy (D-129)
   return not (type(s.save) == "table" and s.save.match == "mismatch")
+end
+
+function M:can_kick()
+  local s = self.snapshot
+  return s ~= nil and s.role == "host" and s.phase == "lobby" and not s.start_requested
+end
+
+function M:kick(id)
+  if not self:can_kick() or type(id) ~= "number" then return nil, "not_allowed" end
+  local snap, err = self.deps.bridge:kick(id)
+  if snap then self.snapshot = snap else self.message = "Could not remove the player: " .. tostring(err) end
+  return snap ~= nil
 end
 
 function M:fetch_save()
@@ -409,6 +421,10 @@ function M:step()
 
   if self.in_session and (snap.phase == "idle" or snap.phase == "closed") then
     local e = snap.error
+    if e and type(e.detail) == "string" and e.detail:sub(1, 6) == "KICKED" then
+      self:_end_session("The host removed you from the lobby.")
+      return
+    end
     self:_end_session(e and ("Session ended: " .. tostring(e.code) .. (e.detail and (" (" .. tostring(e.detail) .. ")") or ""))
       or "The session ended.")
     return
@@ -461,6 +477,7 @@ function M:act(id, arg)
   elseif id == "ready" then self:set_ready(true)
   elseif id == "unready" then self:set_ready(false)
   elseif id == "fetch_save" then self:fetch_save()
+  elseif id == "kick" then self:kick(arg)
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()

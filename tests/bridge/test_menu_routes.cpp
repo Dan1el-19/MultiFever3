@@ -39,7 +39,7 @@ class FakeNet final : public IMenuLobbyNet {
     current.phase = "lobby";
     current.role = "host";
     current.save_name = p.save_name;
-    current.players = {Player{p.name, false, false, true, -1, std::nullopt}};
+    current.players = {Player{p.name, false, false, true, -1, std::nullopt, 0}};
     return std::nullopt;
   }
   std::optional<LobbyError> join(const std::string& name, const std::string& address,
@@ -60,6 +60,10 @@ class FakeNet final : public IMenuLobbyNet {
   }
   void loaded() override { ++loaded_calls; }
   void report_mod_status(const ModSyncStatus& s) override { reported.push_back(s); }
+  std::optional<LobbyError> kick(std::uint32_t id) override {
+    kicked.push_back(id);
+    return kick_error;
+  }
   [[nodiscard]] State state() const override { return current; }
 
   State current;
@@ -74,6 +78,8 @@ class FakeNet final : public IMenuLobbyNet {
   std::optional<LobbyError> host_error;
   std::optional<LobbyError> start_error;
   std::vector<ModSyncStatus> reported;
+  std::vector<std::uint32_t> kicked;
+  std::optional<LobbyError> kick_error;
 };
 
 ipc::Reply call(MenuRoutes& routes, std::string_view body) {
@@ -403,8 +409,8 @@ TEST_CASE("lobby.mod_status: typed, forwarded and echoed in the snapshot", "[men
   FakeNet net;
   net.current.phase = "lobby";
   net.current.role = "join";
-  net.current.players = {IMenuLobbyNet::Player{"Host", false, false, false, 12, std::nullopt},
-                         IMenuLobbyNet::Player{"Me", false, false, true, -1, std::nullopt}};
+  net.current.players = {IMenuLobbyNet::Player{"Host", false, false, false, 12, std::nullopt, 0},
+                         IMenuLobbyNet::Player{"Me", false, false, true, -1, std::nullopt, 0}};
   MenuRoutes routes(kSha, index, &net);
 
   const ipc::Reply r =
@@ -441,8 +447,8 @@ TEST_CASE("lobby.mod_status: bad input and the state of other players", "[menuro
   theirs.issues.push_back(SyncIssue{SyncError::HashMismatch, "x_1", 0});
   net.current.phase = "lobby";
   net.current.role = "host";
-  net.current.players = {IMenuLobbyNet::Player{"Me", false, false, true, -1, std::nullopt},
-                         IMenuLobbyNet::Player{"Them", true, false, false, -1, theirs}};
+  net.current.players = {IMenuLobbyNet::Player{"Me", false, false, true, -1, std::nullopt, 0},
+                         IMenuLobbyNet::Player{"Them", true, false, false, -1, theirs, 7}};
   MenuRoutes routes(kSha, index, &net);
   REQUIRE(call(routes, "lobby.mod_status\nstate=s:NOPE").code == "bad_request");
   REQUIRE(call(routes, "lobby.mod_status").code == "bad_request");
@@ -454,6 +460,29 @@ TEST_CASE("lobby.mod_status: bad input and the state of other players", "[menuro
   REQUIRE(them != nullptr);
   REQUIRE(str(*them, "state") == "READY");
   REQUIRE(them->find("errors")->find(std::int64_t{1})->as_string() == "HASH_MISMATCH");
+  // the host's own row has no id; another player's id is what lobby.kick takes
+  REQUIRE(snap.fields.find("players")->find(std::int64_t{1})->find("id") == nullptr);
+  REQUIRE(snap.fields.find("players")->find(std::int64_t{2})->find("id")->as_integer() == 7);
+}
+
+TEST_CASE("lobby.kick: checked id, forwarded, refusals answered", "[menuroutes]") {
+  const PackageDir d;
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+  {
+    MenuRoutes routes(kSha, index);
+    REQUIRE(call(routes, "lobby.kick\nid=i:7").code == "NET_UNAVAILABLE");
+  }
+  FakeNet net;
+  MenuRoutes routes(kSha, index, &net);
+  REQUIRE(call(routes, "lobby.kick").code == "bad_request");
+  REQUIRE(call(routes, "lobby.kick\nid=i:0").code == "bad_request");
+  REQUIRE(call(routes, "lobby.kick\nid=i:4294967296").code == "bad_request");
+  REQUIRE(call(routes, "lobby.kick\nid=s:7").code == "bad_request");
+  REQUIRE(net.kicked.empty());
+  REQUIRE(call(routes, "lobby.kick\nid=i:7").ok);
+  net.kick_error = LobbyError{"bad_request", "player"};
+  REQUIRE(call(routes, "lobby.kick\nid=i:8").code == "bad_request");
+  REQUIRE(net.kicked == std::vector<std::uint32_t>{7, 8});
 }
 
 TEST_CASE("lobby.mod_status: without a network layer the status is kept", "[menuroutes]") {

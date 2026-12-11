@@ -151,6 +151,13 @@ local function lobby_page(c, vm, kit)
     end
   else
     vm.buttons[#vm.buttons + 1] = btn("start", "Start", c:can_start())
+    if c.can_kick and c:can_kick() then
+      for _, p in ipairs(snap.players or {}) do
+        if not p.self and type(p.id) == "number" then
+          vm.buttons[#vm.buttons + 1] = btn("kick", "Remove " .. tostring(p.name or "?"), true, p.id)
+        end
+      end
+    end
   end
   vm.buttons[#vm.buttons + 1] = btn("leave", "Leave")
 end

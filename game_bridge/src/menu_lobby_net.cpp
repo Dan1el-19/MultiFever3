@@ -392,6 +392,19 @@ void NetMenuLobby::loaded() {
   }
 }
 
+std::optional<LobbyError> NetMenuLobby::kick(std::uint32_t id) {
+  const std::lock_guard lock(mutex_);
+  if (role_ != Role::Host || phase_ != Phase::Lobby || start_requested_ || !host_ || handed_off_) {
+    return LobbyError{"bad_request", "not in a lobby"};
+  }
+  if (!roster_.contains(id) ||
+      !host_->kick(id, DisconnectReason::Kicked, "kicked by the host", now())) {
+    return LobbyError{"bad_request", "player"};
+  }
+  roster_.erase(id);
+  return std::nullopt;
+}
+
 std::optional<LobbyError> NetMenuLobby::fetch_save() {
   const std::lock_guard lock(mutex_);
   return request_save_locked(true, now());
@@ -486,6 +499,7 @@ IMenuLobbyNet::State NetMenuLobby::state() const {
     st.players.push_back(std::move(self));
     for (const auto& [id, peer] : roster_) {
       Player p;
+      p.id = id;
       p.name = peer.name;
       p.loaded = peer.loaded;
       p.mod_status = peer.status;

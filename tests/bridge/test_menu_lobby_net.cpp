@@ -500,3 +500,32 @@ TEST_CASE("a join requests a differing save once and retries on request", "[menu
   CHECK(cid.state().save_transfer.state.empty());
   REQUIRE(cid.fetch_save().has_value());
 }
+
+TEST_CASE("the host kicks a join from the lobby", "[menulobbynet]") {
+  Rig rig;
+  rig.open_host();
+  auto saves = matching_saves();
+  NetMenuLobby& bob = rig.add_join(saves);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.host->state().players.size() == 2; }));
+  const auto hs = rig.host->state();
+  CHECK(hs.players[0].id == 0);  // the host itself
+  const std::uint32_t bob_id = hs.players[1].id;
+  REQUIRE(bob_id != 0);
+
+  const auto from_join = bob.kick(bob_id);
+  REQUIRE(from_join.has_value());
+  CHECK(from_join->code == "bad_request");
+  const auto unknown = rig.host->kick(bob_id + 100);
+  REQUIRE(unknown.has_value());
+  CHECK(unknown->detail == "player");
+
+  REQUIRE_FALSE(rig.host->kick(bob_id).has_value());
+  CHECK(rig.host->state().players.size() == 1);
+  REQUIRE(rig.pump_until([&] { return bob.state().phase == "closed"; }));
+  REQUIRE(bob.state().error.has_value());
+  CHECK(bob.state().error->code == "disconnected");
+  CHECK(bob.state().error->detail.starts_with("KICKED"));
+  CHECK(rig.host->state().phase == "lobby");
+  CHECK(rig.host->kick(bob_id).has_value());  // gone
+}

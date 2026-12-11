@@ -780,6 +780,35 @@ return function(t)
     t.eq(ctl.load_state, "begun")
   end)
 
+  t.test("lobby: the host removes a player, the removed join is told why", function()
+    local ctl, h = make_ctl()
+    h.fb.kick = function(_, id) h.fb.calls[#h.fb.calls + 1] = { name = "kick", arg = id }; return h.fb.snap end
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    h.fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true }, { name = "Bob", id = 3 } } }
+    h.now(1); ctl:step()
+    local vm = M.view.build(ctl)
+    local kick
+    for _, b in ipairs(vm.buttons) do if b.id == "kick" then kick = b end end
+    t.truthy(kick, "remove button")
+    t.eq(kick.label, "Remove Bob")
+    t.eq(kick.arg, 3)
+    ctl:act("kick", kick.arg)
+    t.eq(h.fb.calls[#h.fb.calls].name, "kick")
+    t.eq(h.fb.calls[#h.fb.calls].arg, 3)
+    h.fb.snap.start_requested = true
+    t.eq(ctl:can_kick(), false)
+    t.eq(select(2, ctl:kick(3)), "not_allowed")
+
+    local jc, jh = make_ctl()
+    jc:act("go_join"); jc.form.address = "h"
+    jc:join()
+    jh.fb.snap = { phase = "closed", role = "join", error = { code = "disconnected", detail = "KICKED kicked by the host" }, players = {} }
+    jh.now(1); jc:step()
+    t.eq(jc.page, "home")
+    t.eq(jc.message, "The host removed you from the lobby.")
+  end)
+
   t.test("lobby: a rebuilt menu picks the running session up again", function()
     local ctl, h = make_ctl()
     h.fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true } }, save = { name = "Alpha" } }

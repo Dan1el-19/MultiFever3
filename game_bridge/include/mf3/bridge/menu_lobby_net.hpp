@@ -122,6 +122,7 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   void loaded() override;
   void report_mod_status(const mf3::core::ModSyncStatus& status) override;
   [[nodiscard]] std::optional<LobbyError> fetch_save() override;
+  [[nodiscard]] std::optional<LobbyError> kick(std::uint32_t id) override;
   [[nodiscard]] State state() const override;
 
   // One step of the pump: pending connect or hash job, accept, poll, events. Thread safe.
