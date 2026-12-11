@@ -45,6 +45,7 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
 | **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch (contains PRs 65, 69, 82, 84 and `main`) | merge to `main` only after the in-game re-test and on the owner's explicit instruction |
+| **109** | `claude/project-thread-vp5kz7-resync-test-steps` | open (draft), base: PR 37 branch; test only: the two-instance resync tests wait for both peers to complete instead of a fixed step count (one windows-msvc run stalled and failed) | review; merge into the PR 37 branch on the owner's instruction |
 | **91** | `claude/project-thread-95h2t8` | open, base: PR 37 branch (task 14: world sums read paths, D-118, `world_sums_inventory` diagnostics, negative control `docs/testing/world_sums_retest.md`); CI green on `4baa48a`; in-game Part 1 and Part 2 PASS | merge into the PR 37 branch only on the owner's instruction |
 | **66** | `fix/b3-gui-subscribe-tf3-proposal` | open, base: PR 37 branch (task 7, B3 build capture and replay, D-101, D-116, D-117, `CODEC_VERSION 4`); synchronized with the PR 37 branch 2026-12-09 (its former decisions D-103 and D-104 were renumbered to D-116 and D-117 because they collided with the autosave decisions); CI green | in-game re-test (`docs/testing/b3_retest.md`) |
 | **83** | `claude/project-thread-tvzgg5` | open, base: PR 66 branch (tree mode of type 52, `build_wire=1`, D-113); CI green | in-game probe and re-test; follows PR 66 |
