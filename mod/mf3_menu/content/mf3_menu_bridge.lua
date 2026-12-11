@@ -16,6 +16,9 @@
 --   lobby.mod_status {state, completed, total, active, errors{...}}           -> snapshot
 --   lobby.loaded     {}                                                       -> snapshot
 --   lobby.kick       {id}  host: remove the player with players[i].id from the lobby (D-130) -> snapshot
+--   lobby.change_save {save{name}, manifest{...}}                            -> snapshot
+--                    host, in the open lobby: select another save (D-131); while the bridge checks it the
+--                    snapshot has save.changing, a refusal comes back as save.change_error{code, detail}
 --   lobby.fetch_save {}                                                       -> snapshot
 --                    join: download the host's save again (the bridge requests it by itself once when the
 --                    local copy differs or is missing; this is the retry after a failure, D-129)
@@ -55,6 +58,7 @@ function M:report_mod_status(status) return self:call("lobby.mod_status", status
 function M:report_loaded() return self:call("lobby.loaded") end
 function M:fetch_save() return self:call("lobby.fetch_save") end
 function M:kick(id) return self:call("lobby.kick", { id = id }) end
+function M:change_save(args) return self:call("lobby.change_save", args) end
 function M:hashes(mod_ids, mp_ids)
   return self:call("lobby.hashes", { mods = mod_ids or {}, mp_mods = mp_ids or {} })
 end

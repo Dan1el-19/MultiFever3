@@ -809,6 +809,80 @@ return function(t)
     t.eq(jc.message, "The host removed you from the lobby.")
   end)
 
+  t.test("lobby: the host changes the save in the open lobby", function()
+    local ctl, h = make_ctl()
+    h.fb.change_save = function(_, arg) h.fb.calls[#h.fb.calls + 1] = { name = "change_save", arg = arg }; return h.fb.snap end
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    h.fb.snap = { phase = "lobby", role = "host", save = { name = "Alpha" },
+      players = { { name = "Me", self = true }, { name = "Bob", id = 3, ready = true } } }
+    h.now(1); ctl:step()
+    local function button(vm, id) for _, b in ipairs(vm.buttons) do if b.id == id then return b end end end
+    t.truthy(button(M.view.build(ctl), "change_save"), "change button")
+    ctl:act("change_save")
+    t.eq(ctl.page, "host")
+    t.eq(ctl.in_session, true)
+    local vm = M.view.build(ctl)
+    t.eq(vm.title, "Change the save")
+    t.eq(button(vm, "host").label, "Use this save")
+    -- back keeps the lobby and its save
+    ctl:act("back")
+    t.eq(ctl.page, "lobby")
+    t.eq(ctl.in_session, true)
+    ctl:act("change_save"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    local call = h.fb.calls[#h.fb.calls]
+    t.eq(call.name, "change_save")
+    t.eq(call.arg.save.name, "Alpha")
+    t.eq(call.arg.manifest.mods[1].mod_id, "hub_1")
+    t.eq(ctl.page, "lobby")
+    -- the bridge checks the save, then reports a refusal
+    h.fb.snap.save = { name = "Alpha", changing = true }
+    h.now(2); ctl:step()
+    vm = M.view.build(ctl)
+    t.eq(button(vm, "start").enabled, false)
+    t.eq(button(vm, "change_save").enabled, false)
+    local seen
+    for _, l in ipairs(vm.lines) do if l.text == "Checking the selected save..." then seen = true end end
+    t.truthy(seen, "checking line")
+    h.fb.snap.save = { name = "Alpha", change_error = { code = "save_unreadable", detail = "Beta" } }
+    h.now(3); ctl:step()
+    seen = nil
+    for _, l in ipairs(M.view.build(ctl).lines) do
+      if l.text == "The save could not be changed (save_unreadable: Beta)." then seen = l.tone end
+    end
+    t.eq(seen, "error")
+    -- the load uses the save the bridge kept, not the last one picked
+    h.fb.snap = { phase = "loading", role = "host", start_requested = true, save = { name = "Alpha" },
+      manifest = { rev = 1, mods = {}, dlcs = {} }, players = { { name = "Me", self = true }, { name = "Bob" } } }
+    h.now(4); ctl:step()
+    t.eq(ctl.load_state, "begun")
+    t.eq(ctl:can_change_save(), false)
+  end)
+
+  t.test("lobby: a join reports again when the host selects another save", function()
+    local ctl, h = make_ctl({ installed = { dlc_a = {}, b_1 = {} } })
+    ctl:act("go_join"); ctl.form.address = "h"
+    t.truthy(ctl:join())
+    local man = { rev = 1, mp_self = { content_hash = "mphash" }, dlcs = { "dlc_a" }, mods = { { mod_id = "b_1", kind = "builtin" } } }
+    h.fb.snap = { phase = "lobby", role = "join", manifest = man, save = { name = "Alpha", match = "match" },
+      players = { { name = "Host" }, { name = "Me", self = true } } }
+    h.now(1); ctl:step()
+    local function count_status()
+      local n = 0
+      for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" then n = n + 1 end end
+      return n
+    end
+    t.eq(count_status(), 1)
+    h.now(2); ctl:step()
+    t.eq(count_status(), 1) -- unchanged
+    h.fb.snap.manifest = { rev = 2, mp_self = man.mp_self, dlcs = man.dlcs, mods = man.mods }
+    h.fb.snap.save = { name = "Beta", match = "match" }
+    h.now(3); ctl:step()
+    t.eq(count_status(), 2) -- the same result is reported again: the host cleared it
+    t.eq(ctl.message, "The host selected another save.")
+  end)
+
   t.test("lobby: a rebuilt menu picks the running session up again", function()
     local ctl, h = make_ctl()
     h.fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true } }, save = { name = "Alpha" } }

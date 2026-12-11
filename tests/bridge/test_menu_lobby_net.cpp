@@ -529,3 +529,65 @@ TEST_CASE("the host kicks a join from the lobby", "[menulobbynet]") {
   CHECK(rig.host->state().phase == "lobby");
   CHECK(rig.host->kick(bob_id).has_value());  // gone
 }
+
+TEST_CASE("the host selects another save in the open lobby", "[menulobbynet][lobbychange]") {
+  Rig rig;
+  const Hash256 harbor = make_hash(0xE1);
+  rig.host_saves["Harbor"] = harbor;
+  rig.open_host();
+  auto saves = matching_saves();
+  saves["Harbor"] = harbor;
+  NetMenuLobby& bob = rig.add_join(saves);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return bob.state().save_match == "match"; }));
+  bob.report_mod_status(status(SyncState::Ready));
+  bob.set_ready(true);
+  rig.host->set_ready(true);
+  REQUIRE(rig.pump_until([&] { return find_player(rig.host->state(), "Bob")->ready; }));
+  const std::uint32_t rev_before = bob.state().manifest_rev;
+
+  // Refused outside a hosted lobby and without a name.
+  CHECK(bob.change_save("Harbor", make_manifest()).has_value());
+  CHECK(rig.host->change_save("", make_manifest()).has_value());
+
+  ModSyncManifest manifest = make_manifest();
+  manifest.mods.front().revision = 5;
+  REQUIRE_FALSE(rig.host->change_save("Harbor", manifest).has_value());
+  auto hs = rig.host->state();
+  CHECK(hs.save_changing);
+  CHECK(hs.save_name == "Lakeside");  // until the new save is hashed
+  CHECK_FALSE(hs.players[0].ready);
+  const auto refused = rig.host->start();
+  REQUIRE(refused.has_value());
+  CHECK(refused->detail == "save change");
+
+  REQUIRE(rig.pump_until([&] {
+    const auto st = bob.state();
+    return st.save_name == "Harbor" && st.save_match == "match" && st.manifest_rev != rev_before;
+  }));
+  hs = rig.host->state();
+  CHECK_FALSE(hs.save_changing);
+  CHECK_FALSE(hs.save_change_error.has_value());
+  CHECK(hs.save_name == "Harbor");
+  REQUIRE(hs.manifest.has_value());
+  CHECK(hs.manifest->mods.front().revision == 5);
+  const auto* bob_row = find_player(hs, "Bob");
+  REQUIRE(bob_row != nullptr);
+  CHECK_FALSE(bob_row->ready);
+  CHECK_FALSE(bob_row->mod_status.has_value());
+  const auto bs = bob.state();
+  REQUIRE(bs.manifest.has_value());
+  CHECK(bs.manifest->mods.front().revision == 5);
+  CHECK_FALSE(bs.players[1].ready);  // the join's own mark was cleared too
+  rig.pump_for(200);
+  CHECK_FALSE(find_player(rig.host->state(), "Bob")->ready);
+
+  // A save the host cannot read keeps the selected one.
+  REQUIRE_FALSE(rig.host->change_save("Missing", make_manifest()).has_value());
+  REQUIRE(rig.pump_until([&] { return !rig.host->state().save_changing; }));
+  hs = rig.host->state();
+  REQUIRE(hs.save_change_error.has_value());
+  CHECK(hs.save_change_error->code == "save_unreadable");
+  CHECK(hs.save_name == "Harbor");
+  CHECK(hs.phase == "lobby");
+}

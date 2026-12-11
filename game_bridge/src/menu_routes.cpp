@@ -391,6 +391,7 @@ ipc::Reply MenuRoutes::dispatch(const ipc::Request& request) {
   }
   if (route == "lobby.snapshot") {
     advance_host();
+    advance_change();
     return ipc::Reply{true, {}, snapshot()};
   }
   if (route == "lobby.leave") {
@@ -413,6 +414,9 @@ ipc::Reply MenuRoutes::dispatch(const ipc::Request& request) {
       return failure(err->code, err->detail);
     }
     return ipc::Reply{true, {}, snapshot()};
+  }
+  if (route == "lobby.change_save") {
+    return route_change_save(fields);
   }
   if (route == "lobby.fetch_save") {
     if (net_ == nullptr) {
@@ -598,6 +602,84 @@ void MenuRoutes::clear_session() {
   last_error_.reset();
   last_blockers_.clear();
   self_status_.reset();
+  change_.reset();
+  change_error_.reset();
+}
+
+ipc::Reply MenuRoutes::route_change_save(const Value& fields) {
+  Reader r;
+  ChangeState change;
+  if (const Value* save = fields.find("save"); save != nullptr && save->is_table()) {
+    r.string(*save, "name", "save", change.save_name, true, false);
+  } else {
+    r.fail("save");
+  }
+  const Value* manifest = fields.find("manifest");
+  if (manifest == nullptr || !manifest->is_table()) {
+    r.fail("manifest");
+  }
+  if (r.failed() || manifest == nullptr) {
+    return failure("bad_request", r.error());
+  }
+  ManifestParse parsed = manifest_from_value(*manifest);
+  if (!parsed.manifest) {
+    return failure("bad_request", "manifest." + parsed.error);
+  }
+  change.menu = std::move(*parsed.manifest);
+  if (!to_host_request(change.menu).has_value()) {
+    return failure("MANIFEST_INVALID", "mods");
+  }
+  if (net_ == nullptr) {
+    return failure("NET_UNAVAILABLE");
+  }
+  const IMenuLobbyNet::State st = net_->state();
+  if (!host_.has_value() || !host_->started || st.role != "host" || st.phase != "lobby" ||
+      st.start_requested) {
+    return failure("bad_request", "not in a lobby");
+  }
+  change_ = std::move(change);
+  change_error_.reset();
+  advance_change();
+  if (!change_.has_value() && change_error_.has_value()) {
+    ipc::Reply reply = failure(change_error_->code, change_error_->detail);
+    change_error_.reset();
+    return reply;
+  }
+  return ipc::Reply{true, {}, snapshot()};
+}
+
+void MenuRoutes::advance_change() {
+  if (!change_.has_value()) {
+    return;
+  }
+  const auto request = to_host_request(change_->menu);
+  if (!request.has_value() || net_ == nullptr) {
+    change_error_ = LobbyError{request.has_value() ? "NET_UNAVAILABLE" : "MANIFEST_INVALID",
+                               request.has_value() ? "" : "mods"};
+    change_.reset();
+    return;
+  }
+  mf3::core::BuildOutcome outcome = mf3::core::build_host_manifest(sha_, index_, *request);
+  if (!outcome.blockers.empty()) {
+    const mf3::core::SyncIssue& first = outcome.blockers.front();
+    change_error_ = LobbyError{std::string(mf3::core::to_string(first.code)), first.mod_id};
+    change_.reset();
+    return;
+  }
+  if (outcome.pending) {
+    return;  // asked again on the next call, while the index worker hashes
+  }
+  if (const auto err = net_->change_save(change_->save_name, outcome.manifest)) {
+    change_error_ = *err;
+    change_.reset();
+    return;
+  }
+  if (host_.has_value()) {
+    host_->menu = std::move(change_->menu);
+    host_->params.save_name = change_->save_name;
+    host_->built = std::move(outcome.manifest);
+  }
+  change_.reset();
 }
 
 void MenuRoutes::advance_host() {
@@ -716,13 +798,27 @@ Value MenuRoutes::snapshot() const {
       }
       save.set("transfer", std::move(transfer));
     }
+    const bool changing = change_.has_value() || st.save_changing;
+    if (changing) {
+      save.set("changing", Value::boolean(true));
+    }
+    const std::optional<LobbyError>& change_error =
+        change_error_ ? change_error_ : st.save_change_error;
+    if (change_error && !changing) {
+      Value e;
+      e.set("code", Value::string(change_error->code));
+      if (!change_error->detail.empty()) {
+        e.set("detail", Value::string(change_error->detail));
+      }
+      save.set("change_error", std::move(e));
+    }
     out.set("save", std::move(save));
   }
 
-  if (host_.has_value() && host_->started && host_->built) {
-    out.set("manifest", to_value(to_menu_manifest(*host_->built, 1)));
-  } else if (st.manifest) {
+  if (st.manifest) {  // join: received; host: its own, replaced by a save change (D-131)
     out.set("manifest", to_value(to_menu_manifest(*st.manifest, st.manifest_rev)));
+  } else if (host_.has_value() && host_->started && host_->built) {
+    out.set("manifest", to_value(to_menu_manifest(*host_->built, 1)));
   }
   out.set("start_requested", Value::boolean(st.start_requested));
   out.set("session_start", Value::boolean(st.session_start));

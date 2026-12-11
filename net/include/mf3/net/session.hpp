@@ -328,6 +328,17 @@ class LockstepHost {
   [[nodiscard]] mf3::core::Result<void> set_mod_manifest(
       const mf3::core::ModSyncManifest& manifest);
   [[nodiscard]] bool has_mod_manifest() const noexcept { return mod_manifest_.has_value(); }
+  // The host selects another save while the lobby is open (D-131): replaces the save hash
+  // (HostConfig::save_sha256, never all zeros) and the manifest, cancels every lobby save
+  // transfer, clears the ready mark and the status of every lobby client and sends them the new
+  // MOD_MANIFEST followed by LOBBY_STATE at once. Fails with OutOfOrder without a manifest set,
+  // after lobby_start() or while a client outside the lobby is connected (it was told the old save
+  // in HELLO_ACCEPT); with BadValue for an all-zero hash; with BadValue / TooLarge for a manifest
+  // set_mod_manifest() would refuse. On failure nothing changes. Clients that connect later get
+  // the new save and manifest.
+  [[nodiscard]] mf3::core::Result<void> set_lobby_save(const mf3::core::Hash256& save_sha256,
+                                                       const mf3::core::ModSyncManifest& manifest,
+                                                       TimeMs now_ms);
 
   // Clients in the lobby phase (accepted, not yet started).
   [[nodiscard]] std::size_t lobby_client_count() const noexcept;
@@ -660,9 +671,13 @@ struct ClientHandshakeAccepted {
   friend bool operator==(const ClientHandshakeAccepted&, const ClientHandshakeAccepted&) = default;
 };
 
-// MOD_MANIFEST arrived (once per connection). The state is Lobby; report with send_mod_status().
+// MOD_MANIFEST arrived. The state is Lobby; report with send_mod_status(). `replaced` is true
+// when the host selected another save in the open lobby (D-131): the manifest replaces the
+// previous one, the host cleared the ready mark and the status of this client, and the
+// LOBBY_STATE that follows names the new save.
 struct ClientModManifest {
   mf3::core::ModSyncManifest manifest;
+  bool replaced = false;
 };
 
 // LOBBY_START arrived: the state is LoadingSave; load the save and call notify_save_loaded().
