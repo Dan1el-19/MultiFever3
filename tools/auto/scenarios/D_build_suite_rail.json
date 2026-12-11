@@ -123,6 +123,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -151,6 +156,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -183,6 +193,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -213,6 +228,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -241,6 +261,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -293,6 +318,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -685,6 +715,16 @@
       "slot": 2,
       "title": "join: every replayed build of the host is compared with the builder's cost",
       "min": 4,
+      "level": "warn"
+    },
+    {
+      "id": "M.wire_money",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build wire money:",
+      "slot": 2,
+      "title": "join: the replayed build arrived in tree form and carries the builder's cost (D-134)",
+      "min": 2,
       "level": "warn"
     },
     {

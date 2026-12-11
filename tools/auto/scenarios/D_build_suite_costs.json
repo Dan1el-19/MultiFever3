@@ -123,6 +123,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -151,6 +156,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -183,6 +193,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -213,6 +228,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -241,6 +261,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -293,6 +318,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -478,7 +508,7 @@
       "pattern": "ev=JOBRES .*op=site status=ok",
       "slot": 1,
       "title": "host planned the 4 road sites (the track site needs a track edge in the save)",
-      "min": 4
+      "min": 3
     },
     {
       "id": "S.plan2",
@@ -487,14 +517,14 @@
       "pattern": "ev=JOBRES .*op=site status=ok",
       "slot": 2,
       "title": "join planned the 4 road sites (the track site needs a track edge in the save)",
-      "min": 4
+      "min": 3
     },
     {
       "id": "S.plan_equal",
       "type": "pair",
       "file": "bridge.log",
       "pattern": "MF3AGENT result id=\\S+ op=site status=ok a=(?<val>\\S+ b=\\S+) .*\\bsite=(?<key>\\w+)",
-      "min": 4,
+      "min": 3,
       "title": "both instances planned the same site coordinates (same save, same algorithm)"
     },
     {
@@ -504,7 +534,7 @@
       "pattern": "ev=JOBRES .*op=build status=ok",
       "slot": 1,
       "title": "host: road, road from a node and road through buildings (and the track, when the save has one) accepted by the engine",
-      "min": 3
+      "min": 2
     },
     {
       "id": "B.host_demolish",
@@ -632,7 +662,7 @@
       "pattern": "MF3BRIDGE build apply id=mf3_auto\\S* .*sent_costs=-?\\d",
       "slot": 1,
       "title": "host: the builder's cost travels with every scripted build (tree mode, D-123)",
-      "min": 3
+      "min": 2
     },
     {
       "id": "M.compared",
@@ -641,7 +671,17 @@
       "pattern": "MF3BRIDGE prop result success=true .*host_costs=-?\\d",
       "slot": 2,
       "title": "join: every replayed build of the host is compared with the builder's cost",
-      "min": 4
+      "min": 2
+    },
+    {
+      "id": "M.wire_money",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build wire money:",
+      "slot": 2,
+      "title": "join: the replayed build arrived in tree form and carries the builder's cost (D-134)",
+      "min": 2,
+      "level": "warn"
     },
     {
       "id": "M.not_free",

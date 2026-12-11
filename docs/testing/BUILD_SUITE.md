@@ -104,3 +104,10 @@ report.md has the table of checks with evidence; `driver.txt` has every `JOB` an
 - The world sums, and with them `DESYNC`, are only sampled while the game is paused and settled (D-112); balances and builds are not checked while the game runs.
 - A resync reloads the world; the driver may report a restart afterwards, so the resync is the last step.
 - Timing between the two instances is bounded by waits and by world conditions (`wait_edge`), not by messages; a very slow machine may need `-TimeoutScale`.
+
+## Run of 2026-12-11 (`bf9c0ac`) and the fixes of D-134
+
+- The join received the schema form of a scripted build, not the tree form: `mf3_ui_wrap` also wraps the Lua factory and `sendCommand`, so a type-52 command made by the agent was staged a second time, in the schema form, over the capture's tree-form bytes. The wrapper now leaves a build staged by the capture's Prepare event alone (`kept_prepared` in its statistics). Check `M.wire_money` (warning) shows the join's `build wire money:` line, which must name the builder's cost.
+- The road across buildings is reported `unsupported` when the engine flags it, so the plan checks expect the three plannable roads (R1, R2, RJ).
+- The driver op `ensure_running {timeout, probe_sec}` repeats the speed command until the game's update counter advances; the host steps use it after every `set_speed 1` because a world loaded by a resync starts paused.
+- `MF3BRIDGE world_sums ids` logs the newest edge and node ids next to the counts; compare the two instances when `DESYNC lane=road_edges` appears with equal counts.

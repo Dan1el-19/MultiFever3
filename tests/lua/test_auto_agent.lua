@@ -337,17 +337,18 @@ return function(t)
   test("auto_agent: a variant the engine refuses is followed by the next one, and refusals are explained", function()
     local w = make_world()
     w.add_node(1, 0, 0)
-    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "",
+      laneConfigs = { { speed = 12 } } }
+    w.proposal.extract_lane_configs = function(raw) return { { speed = raw[1].speed } } end
     local calls = 0
     w.api.engine.util.proposal.makeProposalData = function()
       calls = calls + 1
       if calls == 1 then return { errorState = { critical = true, messages = { "bad.slope" } }, costs = 1 } end
-      if calls == 2 then return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 } end
       return { errorState = { critical = false, messages = {} }, costs = 7 }
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "variant"), "const")
+    eq(field(line, "variant"), "profile")
     local logged = false
     for _, l in ipairs(w.diag_lines) do
       if l:find("profile", 1, true) then logged = true end
@@ -411,10 +412,11 @@ return function(t)
     run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=2")
     local trail = false
     for _, l in ipairs(w2.diag_lines) do
-      if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true)
-        and l:find("profile_lanes:critical", 1, true) and l:find("const:critical", 1, true) then trail = true end
+      if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true) then trail = true end
+      eq(l:find("profile_lanes", 1, true), nil, "no guessed lane layout beside a profile (D-134)")
+      eq(l:find("const:", 1, true), nil, "no guessed layout beside a profile (D-134)")
     end
-    truthy(trail, "one reject line names the outcome of each variant")
+    truthy(trail, "the reject line names the outcome of the variant")
   end)
 
   test("auto_agent: a track without an existing track edge is unsupported and never dry-run", function()

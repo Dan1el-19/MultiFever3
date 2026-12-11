@@ -86,6 +86,15 @@ local function safe_get(obj, key)
   return nil
 end
 
+-- The highest ids of a sorted id list as text ("1,2,3"): the entities that a build has just created, logged next to
+-- the lanes so that a DESYNC on a lane that includes the ids can be read as "the two games numbered a new entity
+-- differently" or not (D-134).
+function M.tail_ids(list, n)
+  local out = {}
+  for i = math.max(1, #list - n + 1), #list do out[#out + 1] = tostring(list[i]) end
+  return table.concat(out, ",")
+end
+
 -- One entity: a two-word digest of a list of words, started from the entity id.
 local Acc = {}
 Acc.__index = Acc
@@ -356,6 +365,7 @@ function M.collect(api)
         eacc:finish()
       end
       report.edges, report.edge_count = eacc:digest(), eacc.count
+      report.edge_tail = M.tail_ids(edges, 4)
     end
 
     if get == nil or node_ct == nil then
@@ -375,6 +385,7 @@ function M.collect(api)
         nacc:finish()
       end
       report.nodes, report.node_count = nacc:digest(), nacc.count
+      report.node_tail = M.tail_ids(nodes, 4)
     end
   end)
   if not ok then note("collect_failed") end
@@ -533,6 +544,13 @@ function M.new(deps)
       self.reports = self.reports + 1
     else
       self.rejected = self.rejected + 1
+    end
+    local tail = tostring(report.edge_tail) .. "/" .. tostring(report.node_tail)
+    if tail ~= self.last_tail then
+      self.last_tail = tail
+      diag("MF3BRIDGE world_sums ids epoch=" .. tostring(epoch) .. " edges=" .. tostring(report.edge_count) ..
+        " newest_edges=" .. tostring(report.edge_tail) .. " nodes=" .. tostring(report.node_count) ..
+        " newest_nodes=" .. tostring(report.node_tail))
     end
     if #report.notes > 0 or not ok then
       diag("MF3BRIDGE world_sums epoch=" .. tostring(epoch) .. " reported=" .. tostring(ok) ..

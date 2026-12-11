@@ -83,6 +83,8 @@ if deps then
   end
   if deps.build_capture_mod then
     build_capture = deps.build_capture_mod.new(deps)
+    -- the command wrapper asks it whether a type-52 build was already staged by the capture (D-134)
+    deps.capture = build_capture
   end
   -- Test automation (config auto_jobs=1, D-122): the agent idles unless the bridge enables it.
   if deps.auto_agent_mod then

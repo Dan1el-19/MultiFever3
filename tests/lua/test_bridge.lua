@@ -502,6 +502,29 @@ return function(t)
     eq(replayer.replayed_fail, 0)
   end)
 
+  test("mf3_ui_wrap leaves a build that the capture prepared staged in its own form (D-134)", function()
+    local unpack = table.unpack or unpack
+    local spec
+    for _, c in ipairs(schema.commands) do if c.id == 52 then spec = c end end
+    assert(spec, "type 52 in the schema")
+    local rng = t.rng(52052)
+    for _, prepared in ipairs({ true, false }) do
+      local sender_api = make_tf3_like_api()
+      local bridge_state, transport = make_fake_bridge()
+      local native = mf3_native.with_transport(transport)
+      local capture = { has_prepared_stage = function() return prepared end }
+      local stats = assert(mf3_ui_wrap.install(sender_api,
+        { codec = codec, schema = schema, native = native, capture = capture }))
+      local raw = assert(codec.encode(52, samples.make(t, rng, spec)))
+      local args = assert(codec.build_args(sender_api, assert(codec.decode(raw)), { api = sender_api }))
+      local before = #bridge_state.staged_history
+      local cmd_obj = sender_api.cmd[spec.maker](unpack(args, 1, args.n))
+      sender_api.cmd.sendCommand(cmd_obj)
+      eq(#bridge_state.staged_history, before + (prepared and 0 or 1), "staged when prepared=" .. tostring(prepared))
+      eq(stats.kept_prepared or 0, prepared and 1 or 0)
+    end
+  end)
+
   test("mf3_native exposes trigger_resync, resync_status, and force_desync over framed IPC", function()
     local replies = { "OK:queued", "OK:queued", "OK:state=running", "OK:armed" }
     local sent = {}

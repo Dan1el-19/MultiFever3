@@ -807,12 +807,14 @@ function M.new(deps)
         list[#list + 1] = { name = "profile_edge", template = pf.template, style = pf.style, lane_list = pf.lanes }
       end
       list[#list + 1] = { name = "profile", template = pf.template, style = pf.style, lanes = "none" }
-      -- a guessed lane layout is only tried for roads; a track without lanes asserts in the engine
-      if kind == "road" then
-        list[#list + 1] = { name = "profile_lanes", template = pf.template, style = pf.style, lanes = "default" }
-      end
     end
-    if kind == "road" then list[#list + 1] = { name = "const", lanes = "default" } end
+    -- A guessed lane layout is only a last resort for a road in a save without an edge to copy from: with a
+    -- profile it asserted in `transport::MakeArcEdge` (edge_geometry_util.cpp:103) for a candidate that the copied
+    -- layouts had only refused with a message ([GRA] 2026-12-11, PR 112 run: 2 minidumps and a stalled planning),
+    -- and a track without lanes asserts in the engine as well (D-134)
+    if kind == "road" and #list == 0 then
+      list[#list + 1] = { name = "const", lanes = "default" }
+    end
     return list
   end
 
