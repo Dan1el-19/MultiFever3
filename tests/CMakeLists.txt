@@ -114,6 +114,7 @@ endif()
 add_executable(mf3_syncbridge_tests
   bridge/test_deferred_add.cpp
   bridge/test_flight_dump.cpp
+  bridge/test_menu_lobby_net.cpp
   bridge/test_sync_ports.cpp
   bridge/test_sync_runtime.cpp)
 target_link_libraries(mf3_syncbridge_tests PRIVATE mf3::syncbridge mf3_warnings

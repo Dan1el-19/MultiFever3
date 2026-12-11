@@ -1,6 +1,7 @@
 // Wire messages of the lobby phase (docs/PROTOCOL.md §3.1, docs/MOD_SYNC.md §5): MOD_MANIFEST
-// (0x000B), MOD_SYNC_STATUS (0x000C) and LOBBY_START (0x000D). The payload layouts of the first
-// two are the ones of mod_sync_codec.hpp; these tests check the framing around them.
+// (0x000B), MOD_SYNC_STATUS (0x000C), LOBBY_START (0x000D), LOBBY_STATE (0x000E) and LOBBY_READY
+// (0x000F). The payload layouts of the first two are the ones of mod_sync_codec.hpp; these tests
+// check the framing around them and the layouts of the last two.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -42,14 +43,16 @@ ModSyncManifest sample_manifest() {
 
 }  // namespace
 
-TEST_CASE("lobby message types are known and numbered 0x000B..0x000D", "[protocol][lobby]") {
+TEST_CASE("lobby message types are known and numbered 0x000B..0x000F", "[protocol][lobby]") {
   CHECK(static_cast<std::uint16_t>(MsgType::ModManifest) == 0x000B);
   CHECK(static_cast<std::uint16_t>(MsgType::ModSyncStatus) == 0x000C);
   CHECK(static_cast<std::uint16_t>(MsgType::LobbyStart) == 0x000D);
-  CHECK(is_known_msg_type(0x000B));
-  CHECK(is_known_msg_type(0x000C));
-  CHECK(is_known_msg_type(0x000D));
-  CHECK_FALSE(is_known_msg_type(0x000E));
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbyState) == 0x000E);
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbyReady) == 0x000F);
+  for (std::uint16_t t = 0x000B; t <= 0x000F; ++t) {
+    CHECK(is_known_msg_type(t));
+  }
+  CHECK_FALSE(is_known_msg_type(0x0010));
 }
 
 TEST_CASE("MOD_MANIFEST payload is exactly encode_manifest bytes", "[protocol][lobby]") {
@@ -148,4 +151,113 @@ TEST_CASE("lobby messages travel in established frames", "[protocol][lobby]") {
   REQUIRE(r->has_value());
   CHECK((*r)->header.msg_type == MsgType::ModManifest);
   CHECK(ModManifestMsg::decode((*r)->payload).has_value());
+}
+
+namespace {
+
+LobbyStateMsg sample_lobby_state() {
+  LobbyStateMsg m;
+  m.save_name = "Lakeside 1900";
+  m.save_sha256 = filled(0xC3);
+  LobbyPlayer host;
+  host.client_id = 0;
+  host.player_name = "Host";
+  host.ready = true;
+  host.status.state = SyncState::Ready;
+  LobbyPlayer join;
+  join.client_id = 1;
+  join.player_name = "Join";
+  join.status.state = SyncState::Failed;
+  join.status.completed = 1;
+  join.status.total = 3;
+  join.status.active_mod = "alpha_1";
+  join.status.issues = {SyncIssue{SyncError::HashMismatch, "alpha_1", 0}};
+  join.issue_count = 20;  // cut by the host to the issues carried here
+  m.players = {host, join};
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("LOBBY_STATE round-trips and rejects every truncation", "[protocol][lobby]") {
+  const LobbyStateMsg msg = sample_lobby_state();
+  const auto payload = encode_payload(msg);
+  REQUIRE(payload.has_value());
+  const auto back = LobbyStateMsg::decode(*payload);
+  REQUIRE(back.has_value());
+  CHECK(*back == msg);
+
+  for (std::size_t n = 0; n < payload->size(); ++n) {
+    REQUIRE_FALSE(LobbyStateMsg::decode(std::span<const std::uint8_t>(*payload).first(n)));
+  }
+  Bytes longer = *payload;
+  longer.push_back(0);
+  CHECK(LobbyStateMsg::decode(longer).error() == Errc::TrailingBytes);
+
+  const auto frame = encode_message(msg);
+  REQUIRE(frame.has_value());
+  FrameDecoder d;
+  d.set_phase(Phase::Established);
+  d.feed(*frame);
+  const auto r = d.poll();
+  REQUIRE(r.has_value());
+  REQUIRE(r->has_value());
+  CHECK((*r)->header.msg_type == MsgType::LobbyState);
+}
+
+TEST_CASE("LOBBY_STATE encoder refuses what the decoder would refuse", "[protocol][lobby]") {
+  LobbyStateMsg msg = sample_lobby_state();
+  msg.save_name.assign(kMaxLobbySaveName + 1, 'x');
+  CHECK_FALSE(encode_payload(msg).has_value());
+
+  msg = sample_lobby_state();
+  msg.players[1].player_name.assign(kMaxPlayerName + 1, 'x');
+  CHECK_FALSE(encode_payload(msg).has_value());
+
+  msg = sample_lobby_state();
+  msg.players[1].status.issues.assign(kMaxLobbyIssuesPerPlayer + 1,
+                                      SyncIssue{SyncError::HashMismatch, "a", 0});
+  CHECK_FALSE(encode_payload(msg).has_value());
+
+  msg = sample_lobby_state();
+  msg.players.assign(kMaxLobbyPlayers + 1, msg.players[0]);
+  CHECK_FALSE(encode_payload(msg).has_value());
+}
+
+TEST_CASE("LOBBY_STATE decoder checks counts, flags and the issue total", "[protocol][lobby]") {
+  LobbyStateMsg msg = sample_lobby_state();
+  msg.players[1].issue_count = 0;  // fewer than the issues carried
+  auto payload = encode_payload(msg);
+  REQUIRE(payload.has_value());
+  CHECK(LobbyStateMsg::decode(*payload).error() == Errc::BadValue);
+
+  // A player count above the limit fails before any allocation.
+  Bytes huge;
+  ByteWriter w(huge);
+  w.string("s");
+  w.hash(filled(1));
+  w.u32(static_cast<std::uint32_t>(kMaxLobbyPlayers + 1));
+  CHECK(LobbyStateMsg::decode(huge).error() == Errc::TooLarge);
+
+  // The ready flag must be 0 or 1: client_id(4), name "Host"(2+4), then the flag.
+  payload = encode_payload(sample_lobby_state());
+  REQUIRE(payload.has_value());
+  const std::size_t flag_at = 2 + 13 + 32 + 4 + 4 + 2 + 4;
+  REQUIRE((*payload)[flag_at] == 1);
+  (*payload)[flag_at] = 2;
+  CHECK(LobbyStateMsg::decode(*payload).error() == Errc::BadValue);
+}
+
+TEST_CASE("LOBBY_READY is one strict boolean byte", "[protocol][lobby]") {
+  for (const bool ready : {false, true}) {
+    const auto payload = encode_payload(LobbyReady{.ready = ready});
+    REQUIRE(payload.has_value());
+    REQUIRE(payload->size() == 1);
+    const auto back = LobbyReady::decode(*payload);
+    REQUIRE(back.has_value());
+    CHECK(back->ready == ready);
+  }
+  CHECK(LobbyReady::decode(Bytes{2}).error() == Errc::BadValue);
+  CHECK(LobbyReady::decode(Bytes{}).error() == Errc::Truncated);
+  CHECK(LobbyReady::decode(Bytes{1, 0}).error() == Errc::TrailingBytes);
 }

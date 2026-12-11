@@ -233,6 +233,49 @@ struct LobbyStart {
   friend bool operator==(const LobbyStart&, const LobbyStart&) = default;
 };
 
+inline constexpr std::size_t kMaxLobbySaveName = 256;  // bytes, LOBBY_STATE save name
+// Players in one LOBBY_STATE: the host plus every client HELLO_ACCEPT can describe.
+inline constexpr std::size_t kMaxLobbyPlayers = kMaxPeersInHello + 1;
+// Issues per player carried in LOBBY_STATE; the host keeps the complete list, the copy for the
+// other players is cut to this many (with the total in `issue_count`), so the message stays far
+// below the 1 MiB established-frame limit at kMaxLobbyPlayers.
+inline constexpr std::size_t kMaxLobbyIssuesPerPlayer = 16;
+
+struct LobbyPlayer {
+  ClientId client_id = 0;  // LockstepHost::kHostClientId (0) is the host
+  std::string player_name;
+  bool ready = false;    // the player's own ready mark (LOBBY_READY; the host's from the host)
+  ModSyncStatus status;  // issues cut to kMaxLobbyIssuesPerPlayer
+  std::uint32_t issue_count = 0;  // issues the player reported, before the cut
+
+  friend bool operator==(const LobbyPlayer&, const LobbyPlayer&) = default;
+};
+
+// Host to every lobby client: the lobby as the host sees it. Sent after MOD_MANIFEST to a new lobby
+// client and to all of them whenever a player, a ready mark, a status or the save changes. Each
+// message replaces the previous one completely.
+struct LobbyStateMsg {
+  static constexpr MsgType kType = MsgType::LobbyState;
+  std::string save_name;  // the save the host selected (display name / file stem), may be empty
+  Hash256 save_sha256{};  // the hash JOIN_READY is checked against (equal to HELLO_ACCEPT's)
+  std::vector<LobbyPlayer> players;  // the host first, then clients by client id
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbyStateMsg> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbyStateMsg&, const LobbyStateMsg&) = default;
+};
+
+// Client to host while in the lobby: the player's ready mark (the menu's toggle). Independent of
+// MOD_SYNC_STATUS; the host's start gate (LockstepHost::lobby_ready) is still the Ready status.
+struct LobbyReady {
+  static constexpr MsgType kType = MsgType::LobbyReady;
+  bool ready = false;
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbyReady> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbyReady&, const LobbyReady&) = default;
+};
+
 // ---- Lockstep --------------------------------------------------------------
 
 // Raw u16 on the wire. 0 is invalid; unknown values are accepted by the codec

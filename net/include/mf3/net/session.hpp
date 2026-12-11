@@ -283,6 +283,28 @@ class LockstepHost {
   // applies); afterwards new lobby clients are rejected with SessionInProgress.
   [[nodiscard]] mf3::core::Result<void> lobby_start(TimeMs now_ms);
 
+  // What LOBBY_STATE carries besides the clients: the host's name, its own ready mark and the
+  // save it selected (the save hash is HostConfig::save_sha256). A change is broadcast on the
+  // next poll() (at most every kLobbyStateIntervalMs).
+  struct LobbyDetails {
+    std::string host_name;
+    std::string save_name;
+    bool host_ready = false;
+
+    friend bool operator==(const LobbyDetails&, const LobbyDetails&) = default;
+  };
+  static constexpr TimeMs kLobbyStateIntervalMs = 200;
+  void set_lobby_details(LobbyDetails details);
+  [[nodiscard]] const LobbyDetails& lobby_details() const noexcept { return lobby_details_; }
+  // The lobby as LOBBY_STATE describes it: the host first (status Ready), then the lobby clients
+  // by client id with their ready mark (LOBBY_READY) and their complete last status.
+  [[nodiscard]] std::vector<mf3::core::LobbyPlayer> lobby_players() const;
+  // The ready mark of a lobby client (false until it sends LOBBY_READY); nullopt when the client
+  // is not in the lobby.
+  [[nodiscard]] std::optional<bool> lobby_ready_mark(mf3::core::ClientId client_id) const;
+  // Round-trip time of a client's last heartbeat answer in milliseconds (0 before the first).
+  [[nodiscard]] std::optional<std::uint32_t> client_rtt_ms(mf3::core::ClientId client_id) const;
+
   // Registers a newly accepted TCP or in-memory stream. Fails with TooLarge
   // (closing the stream immediately) when max_pending_handshakes is reached.
   [[nodiscard]] mf3::core::Result<ConnectionId> accept_connection(
@@ -372,6 +394,7 @@ class LockstepHost {
     std::uint64_t last_client_seq = 0;
     std::uint32_t last_rtt_ms = 0;
     mf3::core::ModSyncStatus sync_status;  // Lobby phase; Checking until the client reports
+    bool lobby_ready_mark = false;         // Lobby phase; LOBBY_READY
     TimeMs status_window_start_ms = 0;
     std::uint32_t statuses_in_window = 0;
 
@@ -396,6 +419,13 @@ class LockstepHost {
                          bool& dropped);
   void handle_mod_sync_status(PeerSlot& slot, const mf3::core::ModSyncStatusMsg& msg, TimeMs now_ms,
                               bool& dropped);
+  void handle_lobby_ready(PeerSlot& slot, const mf3::core::LobbyReady& msg, TimeMs now_ms,
+                          bool& dropped);
+  // Counts one lobby message of `slot` against lobby_max_status_per_second; false (and the peer
+  // dropped) on a flood.
+  [[nodiscard]] bool lobby_rate_ok(PeerSlot& slot, TimeMs now_ms, bool& dropped);
+  [[nodiscard]] mf3::core::LobbyStateMsg lobby_state_message() const;
+  void pump_lobby_state(TimeMs now_ms);
   void handle_cmd_submit(PeerSlot& slot, const mf3::core::CmdSubmit& msg);
   void handle_sim_control_req(PeerSlot& slot, const mf3::core::SimControlReq& msg);
   void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, TimeMs now_ms,
@@ -465,6 +495,9 @@ class LockstepHost {
   const mf3::core::ISha256* sha256_ = nullptr;
 
   std::optional<mf3::core::ModManifestMsg> mod_manifest_;
+  LobbyDetails lobby_details_;
+  bool lobby_state_dirty_ = false;
+  std::optional<TimeMs> last_lobby_state_ms_;
   bool lobby_started_ = false;
   bool session_started_ = false;
   bool desync_detected_ = false;
@@ -675,6 +708,13 @@ class LockstepClient {
   [[nodiscard]] const mf3::core::ModSyncManifest* mod_manifest() const noexcept {
     return manifest_ ? &*manifest_ : nullptr;
   }
+  // Lobby phase: sends the player's ready mark (LOBBY_READY). Same rules as send_mod_status.
+  [[nodiscard]] mf3::core::Result<void> send_lobby_ready(bool ready);
+  // The last LOBBY_STATE received, or nullptr; the revision grows with every one received.
+  [[nodiscard]] const mf3::core::LobbyStateMsg* lobby_state() const noexcept {
+    return lobby_state_ ? &*lobby_state_ : nullptr;
+  }
+  [[nodiscard]] std::uint32_t lobby_state_revision() const noexcept { return lobby_state_rev_; }
 
   // Confirms local verification/loading of the shared save. When `ok` is false,
   // sends JoinReady(ok=false), flushes & closes the transport, transitions to
@@ -773,6 +813,8 @@ class LockstepClient {
   std::uint8_t sim_speed_ = 1;
   mf3::core::Hash256 expected_save_sha256_{};
   std::optional<mf3::core::ModSyncManifest> manifest_;
+  std::optional<mf3::core::LobbyStateMsg> lobby_state_;
+  std::uint32_t lobby_state_rev_ = 0;
 
   std::uint64_t next_client_seq_ = 1;
   TimeMs phase_entered_ms_ = 0;
