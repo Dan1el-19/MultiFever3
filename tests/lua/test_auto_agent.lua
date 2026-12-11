@@ -447,6 +447,37 @@ return function(t)
     eq(dry, 0)
   end)
 
+  test("auto_agent: a track in a save without one uses the game's own track list (D-138)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = {
+      trackTypeRep = { getAll = function() return { [0] = "standard.lua", [1] = "::/infrastructure/track/fast.track_template" } end },
+      streetTypeRep = { getAll = function() return { [0] = "::/infrastructure/street/a.street_template" } end },
+    }
+    local seen = {}
+    local prev = w.codec.encode
+    w.codec.encode = function(a, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { tmpl = e.comp.roadTemplate, lanes = #e.comp.laneConfigs }
+      return prev and prev(a, data) or "BYTES"
+    end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "variant"), "catalog1_lane")
+    truthy(#seen >= 1, "dry run built a proposal")
+    -- full resource paths come before plain file names; the street list is not a track list
+    eq(seen[1].tmpl, "::/infrastructure/track/fast.track_template")
+    eq(seen[1].lanes, 1)
+    local logged = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("catalog repos=", 1, true) and l:find("trackTypeRep:2", 1, true) and l:find("tracks=2", 1, true) then
+        logged = true
+      end
+    end
+    truthy(logged, "inventory line logged")
+  end)
+
   test("auto_agent: after the first engine assertion the agent stops trying that kind", function()
     local w = make_world()
     w.add_node(1, 0, 0)

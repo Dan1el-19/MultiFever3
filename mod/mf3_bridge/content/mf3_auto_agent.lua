@@ -810,6 +810,62 @@ function M.new(deps)
     return found or nil
   end
 
+  -- Track templates that the game itself lists, for a save without a single track edge to copy from (D-138):
+  -- every resource repository under `api.res` that looks like a track list (`getAll` returns index -> name).
+  -- Unverified on build 40444: the inventory line (`catalog`) is how the next run tells which repository and
+  -- which names exist. Names are sorted so that both instances take the same ones.
+  local function track_catalog(api)
+    if self.catalog ~= nil then return self.catalog end
+    local names, repos, seen = {}, {}, {}
+    local res = resolve(api, "res")
+    local keys = { "trackTypeRep" }
+    if res ~= nil then
+      pcall(function() for k in pairs(res) do keys[#keys + 1] = tostring(k) end end)
+    end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+      if not seen[key] then
+        seen[key] = true
+        local repo = safe_get(res, key)
+        local getall = safe_get(repo, "getAll")
+        if getall ~= nil then
+          local ok, all = call(getall)
+          if not ok or type(all) ~= "table" then ok, all = call(getall, repo) end
+          local count = 0
+          if ok and type(all) == "table" then
+            local lower = key:lower()
+            local tracky = lower:find("track", 1, true) or lower:find("rail", 1, true)
+            pcall(function()
+              for _, v in pairs(all) do
+                count = count + 1
+                if tracky and type(v) == "string" and v ~= "" then names[#names + 1] = v end
+              end
+            end)
+          end
+          repos[#repos + 1] = key .. ":" .. count
+        end
+      end
+    end
+    table.sort(names)
+    -- full resource paths first (the form of the road template of an edge), plain file names after them
+    local pathy, plain, once = {}, {}, {}
+    for _, n in ipairs(names) do
+      if not once[n] then
+        once[n] = true
+        if n:find("/", 1, true) then pathy[#pathy + 1] = n else plain[#plain + 1] = n end
+      end
+    end
+    local list = {}
+    for _, n in ipairs(pathy) do list[#list + 1] = n end
+    for _, n in ipairs(plain) do list[#list + 1] = n end
+    local shown = {}
+    for i = 1, math.min(#list, 6) do shown[i] = list[i] end
+    log("catalog repos=" .. (#repos > 0 and table.concat(repos, ",") or "none") .. " tracks=" .. #list ..
+      " first=" .. (#shown > 0 and table.concat(shown, ",") or "-"))
+    self.catalog = list
+    return list
+  end
+
   -- Ways to describe the street part, most faithful first: the template of an existing edge with the
   -- template's own lanes, the same template with explicit lanes (roads), the constants.
   local function variants(api, kind)
@@ -828,6 +884,16 @@ function M.new(deps)
     -- and a track without lanes asserts in the engine as well (D-134)
     if kind == "road" and #list == 0 then
       list[#list + 1] = { name = "const", lanes = "default" }
+    end
+    -- A track in a save without one: the game's own track list. A lane layout of one train lane is tried before
+    -- the lane-less form, which asserts in the engine (D-134). At most three entries, the first one that the
+    -- engine's dry run accepts is taken; the circuit breaker stops after the first engine assertion.
+    if kind == "track" and #list == 0 then
+      local cat = track_catalog(api)
+      for i = 1, math.min(#cat, 3) do
+        list[#list + 1] = { name = "catalog" .. i .. "_lane", template = cat[i], style = "", lanes = "track" }
+        list[#list + 1] = { name = "catalog" .. i, template = cat[i], style = "", lanes = "none" }
+      end
     end
     return list
   end
@@ -885,7 +951,7 @@ function M.new(deps)
     if base == nil then return "fail", { why = berr } end
     local name = j.args.name or j.args.site_id or j.id
     local start_existing = j.args.start == "existing"
-    if kind == "track" and profile(api, "track") == nil then
+    if kind == "track" and #variants(api, "track") == 0 then
       -- no existing track edge to copy the template and the lanes from: a guessed track asserts in the engine
       self.skipped[name] = "no_track_profile"
       return "unsupported", { why = "no_track_profile" }

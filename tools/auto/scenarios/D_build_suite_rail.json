@@ -2,11 +2,11 @@
   "id": "D_build_suite_rail",
   "group": "D_rail",
   "instances": 2,
-  "title": "Scripted build suite on a save with a track: the track and the station attached to its end are strict",
-  "description": "The steps and the config of D_build_suite on a save that has at least one track edge (-Save MF3_TEST_R): the track site T1 is planned with the template and the lanes of that edge, built by the host and replayed by the join; the station is placed beyond the end of T1 from the engine's conversion of the construction and built in the tool's form with a stretch from the end node of T1 (D-125); the join plans the same stretch and waits for it. The checks of D_build_suite apply, and the track, the station and the stretch must pass. Documentation: docs/testing/BUILD_SUITE.md.",
+  "title": "Scripted build suite with a track built from scratch: the track and the station attached to its end are strict",
+  "description": "The steps and the config of D_build_suite on a save with towns, such as MF3_TEST_B. The track site T1 is planned with the template and the lanes of an existing track edge when the save has one, otherwise with a track type from the game's own track list (D-138; the `MF3AGENT catalog` line of bridge.log shows which repository and names the game offered). The host builds T1, the join replays it; the station is placed beyond the end of T1 from the engine's conversion of the construction and built in the tool's form with a stretch from the end node of T1 (D-125); the join plans the same stretch and waits for it. The checks of D_build_suite apply, and the track, the station and the stretch must pass. Documentation: docs/testing/BUILD_SUITE.md.",
   "needs": [
     "build from CI of the branch under test (-Pr N or -From)",
-    "a copy of a save with at least one track edge, the mods mf3_bridge_1 and mf3_resync_1 enabled and a map with towns (-Save MF3_TEST_R)",
+    "a copy of a save with towns (-Save MF3_TEST_B), the mods mf3_bridge_1 and mf3_resync_1 enabled; no track is needed",
     "the repository tree on the same branch (the mods are installed from it)"
   ],
   "mods": [
