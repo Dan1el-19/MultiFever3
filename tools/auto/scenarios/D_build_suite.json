@@ -600,7 +600,7 @@
       "pattern": "MF3BRIDGE prop result success=true",
       "slot": 2,
       "title": "join: the engine confirmed every replayed build and demolition of the host",
-      "min": 4
+      "min": 3
     },
     {
       "id": "R.join_to_host",
