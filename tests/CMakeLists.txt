@@ -23,6 +23,7 @@ catch_discover_tests(mf3_core_tests)
 
 add_executable(mf3_net_tests
   net/test_framed_connection.cpp
+  net/test_lobby_save.cpp
   net/test_memory_transport.cpp
   net/test_mod_sync_lobby.cpp
   net/test_peer_loop.cpp
