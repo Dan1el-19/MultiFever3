@@ -90,6 +90,8 @@ Seam 1, partly answered by probe M4 (`docs/testing/menu_tile_probes.md`, 2026-12
 
 Seams 2 to 4, the game binding (D-132, not run in the game): `mf3_menu_ui_game.lua` loads `react.lua`, `builtin.lua` and `menu_icon_react_util.tl` through `ug_require` and builds the page's primitives from the builtin components that MPFever's menu page and the UI probe use in the same state [THEIR CODE]. The replacement no longer draws inline when the adapter is present: it returns an element of a recipe of its own, registered on the first draw, and that recipe calls `_react.originalRecipeFn[id]` with the replacement's arguments, as MPFever's `MPFeverMainPage` does; react hooks then belong to that recipe. Probe M5 checks the shapes; the tile itself shows whether the card appears and the lobby page opens.
 
+Seam 5, open: neither the prefix of D-109 nor the game binding supplies `env.await_info`, so `saves.info` reports `async_adapter_missing` and `select_save` leaves `host_check` at `SAVE_INFO_FAILED`. Until an adapter exists, the lobby page can open but no save can be hosted. The adapter waits for probe M7, which fixes how the `Async` returned by `app.getSavegameInfo` is completed and read (MPFever's save tile polls `isCompleted()` and reads `get()` once per step [THEIR CODE]; not checked on build 40444).
+
 ## 6. Installation
 
 The mod is not yet part of the installer (`tools/mf3_dev.ps1` on the PR 37 branch copies `mod/mf3_*`; verify that the new folder is picked up, and that the menu state resolves `mf3_menu_1::/mf3_menu.lua`, probe M4). The native prefix is specified in `docs/testing/prompts/menu_tile_bridge.md`.
