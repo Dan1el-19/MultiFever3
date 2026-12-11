@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "mf3/core/modset/mod_sync.hpp"
@@ -475,6 +476,83 @@ struct ResyncAbort {
   void encode(ByteWriter& w) const;
   static Result<ResyncAbort> decode(std::span<const std::uint8_t> payload);
   friend bool operator==(const ResyncAbort&, const ResyncAbort&) = default;
+};
+
+// ---- Lobby save transfer (D-128) --------------------------------------------
+// The host streams the save it selected for the lobby to a client that asks for it, before
+// LOBBY_START, so a join without that save can still take part. The stream is one zstd frame,
+// as in a resync, but the client only writes the file and never loads it. Legal only in the lobby
+// phase (a client that set kCapModhubSync and was sent MOD_MANIFEST, before LOBBY_START).
+
+enum class LobbySaveError : std::uint8_t {
+  Unavailable = 1,   // the host offers no save, or not the one asked for
+  TooLarge = 2,      // over the host's or the client's size limit
+  ReadFailed = 3,    // the host cannot read its save
+  HashMismatch = 4,  // the bytes do not hash to the announced save_sha256
+  WriteFailed = 5,   // the client cannot store the save
+  Timeout = 6,       // no progress within the stall limit
+  Cancelled = 7,     // the lobby started, the save changed or a peer gave up
+  BadStream = 8,     // malformed or out-of-order transfer data
+};
+inline constexpr std::uint8_t kMaxLobbySaveError = 8;
+[[nodiscard]] std::string_view lobby_save_error_name(LobbySaveError error) noexcept;
+
+// Client to host: send the lobby save whose hash is `save_sha256` (LOBBY_STATE's save hash).
+struct LobbySaveReq {
+  static constexpr MsgType kType = MsgType::LobbySaveReq;
+  Hash256 save_sha256{};
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbySaveReq> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbySaveReq&, const LobbySaveReq&) = default;
+};
+
+// Host to client: a transfer starts; LOBBY_SAVE_CHUNK messages with the same transfer id follow.
+struct LobbySaveStart {
+  static constexpr MsgType kType = MsgType::LobbySaveStart;
+  std::uint64_t transfer_id = 0;
+  ResyncCodec codec = ResyncCodec::ZstdFrame;
+  std::uint64_t uncompressed_bytes = 0;
+  Hash256 save_sha256{};
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbySaveStart> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbySaveStart&, const LobbySaveStart&) = default;
+};
+
+// Host to client: compressed bytes at `byte_offset` of the zstd frame (contiguous, in order).
+struct LobbySaveChunk {
+  static constexpr MsgType kType = MsgType::LobbySaveChunk;
+  std::uint64_t transfer_id = 0;
+  std::uint64_t byte_offset = 0;
+  Bytes data;  // 1 .. kMaxResyncChunk bytes
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbySaveChunk> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbySaveChunk&, const LobbySaveChunk&) = default;
+};
+
+// Host to client: the stream is complete.
+struct LobbySaveEnd {
+  static constexpr MsgType kType = MsgType::LobbySaveEnd;
+  std::uint64_t transfer_id = 0;
+  std::uint64_t compressed_bytes = 0;
+  Hash256 save_sha256{};
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbySaveEnd> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbySaveEnd&, const LobbySaveEnd&) = default;
+};
+
+// Either direction: the transfer `transfer_id` ends without a save. The connection stays open.
+struct LobbySaveAbort {
+  static constexpr MsgType kType = MsgType::LobbySaveAbort;
+  std::uint64_t transfer_id = 0;
+  LobbySaveError error = LobbySaveError::Cancelled;
+
+  void encode(ByteWriter& w) const;
+  static Result<LobbySaveAbort> decode(std::span<const std::uint8_t> payload);
+  friend bool operator==(const LobbySaveAbort&, const LobbySaveAbort&) = default;
 };
 
 // ---- Helpers ---------------------------------------------------------------

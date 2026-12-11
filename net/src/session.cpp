@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "lobby_save_transfer.hpp"
 #include "mf3/core/modset/mod_sync_codec.hpp"
 
 namespace mf3::net {
@@ -38,6 +39,12 @@ using mf3::core::ISha256Stream;
 using mf3::core::JoinReady;
 using mf3::core::LobbyPlayer;
 using mf3::core::LobbyReady;
+using mf3::core::LobbySaveAbort;
+using mf3::core::LobbySaveChunk;
+using mf3::core::LobbySaveEnd;
+using mf3::core::LobbySaveError;
+using mf3::core::LobbySaveReq;
+using mf3::core::LobbySaveStart;
 using mf3::core::LobbyStart;
 using mf3::core::LobbyStateMsg;
 using mf3::core::ModManifestMsg;
@@ -127,7 +134,34 @@ WorldNonce derive_resync_nonce(WorldNonce old_nonce, std::uint64_t transfer_id) 
   return z;
 }
 
+detail::LobbySaveLimits lobby_save_limits(const HostConfig& cfg) noexcept {
+  detail::LobbySaveLimits l;
+  l.chunk_bytes = cfg.resync_chunk_bytes;
+  l.max_save_bytes = cfg.max_resync_save_bytes;
+  l.max_compressed_bytes = cfg.max_resync_compressed_bytes;
+  l.compression_level = cfg.resync_compression_level;
+  return l;
+}
+
+detail::LobbySaveLimits lobby_save_limits(const ClientConfig& cfg) noexcept {
+  detail::LobbySaveLimits l;
+  l.max_save_bytes = cfg.max_resync_save_bytes;
+  l.max_compressed_bytes = cfg.max_resync_compressed_bytes;
+  return l;
+}
+
+bool is_zero_hash(const Hash256& h) noexcept {
+  return std::ranges::all_of(h, [](std::uint8_t b) { return b == 0; });
+}
+
 }  // namespace
+
+struct LockstepHost::LobbySaveOut {
+  std::unique_ptr<detail::LobbySaveSender> sender;
+  std::uint64_t transfer_id = 0;
+  TimeMs last_progress_ms = 0;
+  mf3::core::Bytes buf;
+};
 
 struct LockstepHost::ActiveResyncState {
   enum class Stage : std::uint8_t {
@@ -322,6 +356,7 @@ void LockstepHost::poll(TimeMs now_ms) {
 
   check_timeouts_and_heartbeats(now_ms);
   pump_lobby_state(now_ms);
+  pump_lobby_saves(now_ms);
 
   if (resync_pending_start_ && !resync_in_progress() && save_provider_ != nullptr) {
     (void)start_resync(now_ms);
@@ -388,6 +423,26 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         return;
       }
       handle_lobby_ready(slot, *msg, now_ms, dropped);
+      return;
+    }
+    case MsgType::LobbySaveReq: {
+      const auto msg = LobbySaveReq::decode(frame.payload);
+      if (!msg) {
+        drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad LobbySaveReq", now_ms);
+        dropped = true;
+        return;
+      }
+      handle_lobby_save_req(slot, *msg, now_ms, dropped);
+      return;
+    }
+    case MsgType::LobbySaveAbort: {
+      const auto msg = LobbySaveAbort::decode(frame.payload);
+      if (!msg) {
+        drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad LobbySaveAbort", now_ms);
+        dropped = true;
+        return;
+      }
+      handle_lobby_save_abort(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::CmdSubmit: {
@@ -489,6 +544,9 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
     case MsgType::ModManifest:
     case MsgType::LobbyStart:
     case MsgType::LobbyState:
+    case MsgType::LobbySaveStart:
+    case MsgType::LobbySaveChunk:
+    case MsgType::LobbySaveEnd:
     case MsgType::CmdAck:
     case MsgType::TickBundle:
     case MsgType::DesyncNotice:
@@ -660,6 +718,180 @@ void LockstepHost::handle_lobby_ready(PeerSlot& slot, const LobbyReady& msg, Tim
   if (slot.lobby_ready_mark != msg.ready) {
     slot.lobby_ready_mark = msg.ready;
     lobby_state_dirty_ = true;
+  }
+}
+
+void LockstepHost::handle_lobby_save_req(PeerSlot& slot, const LobbySaveReq& msg, TimeMs now_ms,
+                                         bool& dropped) {
+  if (slot.phase != PeerPhase::Lobby) {
+    if (!lobby_started_) {
+      drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected LobbySaveReq",
+                now_ms);
+      dropped = true;
+    }
+    return;  // sent before the client saw LOBBY_START: the lobby is over, nothing to send
+  }
+  if (!lobby_rate_ok(slot, now_ms, dropped)) {
+    return;
+  }
+  lobby_saves_.erase(slot.conn_id);  // a new request replaces a running transfer
+
+  const auto refuse = [&](LobbySaveError error) {
+    (void)slot.conn.send_message(Priority::Control,
+                                 LobbySaveAbort{.transfer_id = 0, .error = error});
+    (void)slot.conn.flush(now_ms);
+    events_.emplace_back(HostLobbySaveFailed{
+        .client_id = slot.client_id, .transfer_id = 0, .error = error, .by_client = false});
+  };
+  if (lobby_save_source_ == nullptr || is_zero_hash(cfg_.save_sha256) ||
+      msg.save_sha256 != cfg_.save_sha256) {
+    refuse(LobbySaveError::Unavailable);
+    return;
+  }
+  auto file = lobby_save_source_->open(msg.save_sha256);
+  if (!file) {
+    refuse(file.error() == Errc::NotFound ? LobbySaveError::Unavailable
+                                          : LobbySaveError::ReadFailed);
+    return;
+  }
+  const std::uint64_t size = file->uncompressed_bytes;
+  auto sender = detail::LobbySaveSender::create(std::move(*file), msg.save_sha256, sha256_,
+                                                lobby_save_limits(cfg_));
+  if (!sender) {
+    refuse(sender.error() == Errc::TooLarge ? LobbySaveError::TooLarge
+                                            : LobbySaveError::ReadFailed);
+    return;
+  }
+  auto out = std::make_unique<LobbySaveOut>();
+  out->sender = std::move(*sender);
+  out->transfer_id = next_transfer_id_++;
+  out->last_progress_ms = now_ms;
+  (void)slot.conn.send_message(Priority::Control, LobbySaveStart{.transfer_id = out->transfer_id,
+                                                                 .codec = ResyncCodec::ZstdFrame,
+                                                                 .uncompressed_bytes = size,
+                                                                 .save_sha256 = msg.save_sha256});
+  (void)slot.conn.flush(now_ms);
+  lobby_saves_.emplace(slot.conn_id, std::move(out));
+}
+
+void LockstepHost::handle_lobby_save_abort(PeerSlot& slot, const LobbySaveAbort& msg, TimeMs now_ms,
+                                           bool& dropped) {
+  if (slot.phase != PeerPhase::Lobby) {
+    if (!lobby_started_) {
+      drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected LobbySaveAbort",
+                now_ms);
+      dropped = true;
+    }
+    return;
+  }
+  if (!lobby_rate_ok(slot, now_ms, dropped)) {
+    return;
+  }
+  const auto it = lobby_saves_.find(slot.conn_id);
+  if (it == lobby_saves_.end() || it->second->transfer_id != msg.transfer_id) {
+    return;  // stale: the transfer already ended or was replaced
+  }
+  fail_lobby_save(slot.conn_id, msg.error, true, now_ms);
+}
+
+void LockstepHost::fail_lobby_save(ConnectionId conn_id, LobbySaveError error, bool by_client,
+                                   TimeMs now_ms) {
+  const auto it = lobby_saves_.find(conn_id);
+  if (it == lobby_saves_.end()) {
+    return;
+  }
+  const std::uint64_t tid = it->second->transfer_id;
+  lobby_saves_.erase(it);
+  const auto peer = peers_.find(conn_id);
+  if (peer == peers_.end()) {
+    return;
+  }
+  if (!by_client) {
+    (void)peer->second.conn.send_message(Priority::Control,
+                                         LobbySaveAbort{.transfer_id = tid, .error = error});
+    (void)peer->second.conn.flush(now_ms);
+  }
+  events_.emplace_back(HostLobbySaveFailed{.client_id = peer->second.client_id,
+                                           .transfer_id = tid,
+                                           .error = error,
+                                           .by_client = by_client});
+}
+
+std::size_t LockstepHost::lobby_save_transfer_count() const noexcept { return lobby_saves_.size(); }
+
+void LockstepHost::pump_lobby_saves(TimeMs now_ms) {
+  std::vector<ConnectionId> ids;
+  ids.reserve(lobby_saves_.size());
+  for (const auto& entry : lobby_saves_) {
+    ids.push_back(entry.first);
+  }
+  for (const ConnectionId conn_id : ids) {
+    const auto peer = peers_.find(conn_id);
+    const auto it = lobby_saves_.find(conn_id);
+    if (it == lobby_saves_.end()) {
+      continue;
+    }
+    if (peer == peers_.end() || peer->second.phase != PeerPhase::Lobby) {
+      lobby_saves_.erase(it);
+      continue;
+    }
+    PeerSlot& slot = peer->second;
+    LobbySaveOut& out = *it->second;
+
+    const std::size_t prev_queued = slot.conn.queued_bytes();
+    (void)slot.conn.flush(now_ms);
+    if (slot.conn.queued_bytes() < prev_queued) {
+      out.last_progress_ms = now_ms;
+    }
+
+    std::optional<LobbySaveError> failure;
+    bool finished = false;
+    std::uint32_t chunks = 0;
+    while (chunks < cfg_.resync_max_chunks_per_poll &&
+           slot.conn.queued_bytes() < cfg_.resync_send_high_water_bytes) {
+      const std::uint64_t offset = out.sender->compressed_sent();
+      const auto step = out.sender->next(out.buf);
+      if (step == detail::LobbySaveSender::Step::Failed) {
+        failure = out.sender->error();
+        break;
+      }
+      if (step == detail::LobbySaveSender::Step::End) {
+        (void)slot.conn.send_message(Priority::Bulk,
+                                     LobbySaveEnd{.transfer_id = out.transfer_id,
+                                                  .compressed_bytes = out.sender->compressed_sent(),
+                                                  .save_sha256 = cfg_.save_sha256});
+        (void)slot.conn.flush(now_ms);
+        finished = true;
+        break;
+      }
+      LobbySaveChunk chunk;
+      chunk.transfer_id = out.transfer_id;
+      chunk.byte_offset = offset;
+      chunk.data = out.buf;
+      if (!slot.conn.send_message(Priority::Bulk, chunk)) {
+        failure = LobbySaveError::Cancelled;
+        break;
+      }
+      out.last_progress_ms = now_ms;
+      ++chunks;
+      (void)slot.conn.flush(now_ms);
+    }
+
+    if (finished) {
+      events_.emplace_back(HostLobbySaveSent{.client_id = slot.client_id,
+                                             .transfer_id = out.transfer_id,
+                                             .uncompressed_bytes = out.sender->uncompressed_bytes(),
+                                             .compressed_bytes = out.sender->compressed_sent()});
+      lobby_saves_.erase(conn_id);
+      continue;
+    }
+    if (!failure && cfg_.lobby_save_stall_timeout_ms != 0 && now_ms >= out.last_progress_ms &&
+        now_ms - out.last_progress_ms >= cfg_.lobby_save_stall_timeout_ms) {
+      failure = LobbySaveError::Timeout;
+    }
+    if (failure) {
+      fail_lobby_save(conn_id, *failure, false, now_ms);
+    }
   }
 }
 
@@ -1224,6 +1456,14 @@ std::optional<std::uint32_t> LockstepHost::client_rtt_ms(mf3::core::ClientId cli
 Result<void> LockstepHost::lobby_start(TimeMs now_ms) {
   if (!lobby_ready()) {
     return fail(Errc::OutOfOrder);
+  }
+  std::vector<ConnectionId> transfers;
+  transfers.reserve(lobby_saves_.size());
+  for (const auto& entry : lobby_saves_) {
+    transfers.push_back(entry.first);
+  }
+  for (const ConnectionId conn_id : transfers) {
+    fail_lobby_save(conn_id, LobbySaveError::Cancelled, false, now_ms);
   }
   lobby_started_ = true;
   for (auto& entry : peers_) {
@@ -1825,6 +2065,7 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
   if (old_phase == PeerPhase::Lobby) {
     lobby_state_dirty_ = true;
   }
+  lobby_saves_.erase(conn_id);
 
   if (active_resync_ != nullptr && is_resync_phase(old_phase)) {
     active_resync_->streams.erase(conn_id);
@@ -2043,6 +2284,7 @@ void LockstepClient::poll(TimeMs now_ms) {
       return;
     }
     send_heartbeat_if_due(now_ms);
+    pump_lobby_save(now_ms);
     return;
   }
 
@@ -2217,6 +2459,42 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
       ++lobby_state_rev_;
       return;
     }
+    case MsgType::LobbySaveStart: {
+      const auto msg = LobbySaveStart::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed LobbySaveStart", now_ms);
+        return;
+      }
+      handle_lobby_save_start(*msg, now_ms);
+      return;
+    }
+    case MsgType::LobbySaveChunk: {
+      const auto msg = LobbySaveChunk::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed LobbySaveChunk", now_ms);
+        return;
+      }
+      handle_lobby_save_chunk(*msg, now_ms);
+      return;
+    }
+    case MsgType::LobbySaveEnd: {
+      const auto msg = LobbySaveEnd::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed LobbySaveEnd", now_ms);
+        return;
+      }
+      handle_lobby_save_end(*msg, now_ms);
+      return;
+    }
+    case MsgType::LobbySaveAbort: {
+      const auto msg = LobbySaveAbort::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed LobbySaveAbort", now_ms);
+        return;
+      }
+      handle_lobby_save_abort(*msg, now_ms);
+      return;
+    }
     case MsgType::TickBundle: {
       auto msg = TickBundle::decode(frame.payload);
       if (!msg) {
@@ -2378,6 +2656,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::JoinReady:
     case MsgType::ModSyncStatus:
     case MsgType::LobbyReady:
+    case MsgType::LobbySaveReq:
     case MsgType::CmdSubmit:
     case MsgType::TickDone:
     case MsgType::SimControlReq:
@@ -2450,6 +2729,8 @@ void LockstepClient::handle_lobby_start(TimeMs now_ms) {
     fail_protocol("unexpected LobbyStart", now_ms);
     return;
   }
+  // The host cancelled every lobby save transfer before LOBBY_START.
+  fail_lobby_save(LobbySaveError::Cancelled, true, false);
   state_ = ClientState::LoadingSave;
   phase_entered_ms_ = now_ms;
   events_.emplace_back(ClientLobbyStarted{});
@@ -2802,6 +3083,158 @@ Result<void> LockstepClient::send_lobby_ready(bool ready) {
   return {};
 }
 
+namespace {
+bool lobby_save_running(const LobbySaveProgress& p) noexcept {
+  return p.state == LobbySaveProgress::State::Requested ||
+         p.state == LobbySaveProgress::State::Receiving;
+}
+}  // namespace
+
+Result<void> LockstepClient::request_lobby_save(TimeMs now_ms) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value() || !lobby_state_.has_value() ||
+      is_zero_hash(lobby_state_->save_sha256) || lobby_save_running(lobby_save_progress_)) {
+    return fail(Errc::OutOfOrder);
+  }
+  if (lobby_save_sink_ == nullptr || lobby_save_sha256_ == nullptr) {
+    return fail(Errc::BadValue);
+  }
+  const Hash256 sha = lobby_state_->save_sha256;
+  if (const auto res = conn_.send_message(Priority::Control, LobbySaveReq{.save_sha256 = sha});
+      !res) {
+    return fail(res.error());
+  }
+  (void)conn_.flush(now_ms);
+  lobby_save_progress_ = LobbySaveProgress{};
+  lobby_save_progress_.state = LobbySaveProgress::State::Requested;
+  lobby_save_progress_.save_sha256 = sha;
+  lobby_save_last_ms_ = now_ms;
+  return {};
+}
+
+void LockstepClient::cancel_lobby_save(TimeMs now_ms) {
+  if (!lobby_save_running(lobby_save_progress_)) {
+    return;
+  }
+  fail_lobby_save(LobbySaveError::Cancelled, false, true);
+  (void)conn_.flush(now_ms);
+}
+
+void LockstepClient::fail_lobby_save(LobbySaveError error, bool by_host, bool notify_host) {
+  if (!lobby_save_running(lobby_save_progress_)) {
+    return;
+  }
+  const std::uint64_t tid = lobby_save_progress_.transfer_id;
+  lobby_save_rx_.reset();  // removes the partial file
+  if (notify_host && conn_.is_open()) {
+    (void)conn_.send_message(Priority::Control, LobbySaveAbort{.transfer_id = tid, .error = error});
+  }
+  lobby_save_progress_.state = LobbySaveProgress::State::Failed;
+  lobby_save_progress_.error = error;
+  events_.emplace_back(
+      ClientLobbySaveFailed{.transfer_id = tid, .error = error, .by_host = by_host});
+}
+
+void LockstepClient::handle_lobby_save_start(const LobbySaveStart& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+    fail_protocol("unexpected LobbySaveStart", now_ms);
+    return;
+  }
+  if (msg.transfer_id == 0) {
+    fail_protocol("invalid LobbySaveStart", now_ms);
+    return;
+  }
+  if (lobby_save_progress_.state != LobbySaveProgress::State::Requested ||
+      msg.save_sha256 != lobby_save_progress_.save_sha256) {
+    // Answers a request this client cancelled or replaced: refuse it, keep the connection.
+    (void)conn_.send_message(Priority::Control, LobbySaveAbort{.transfer_id = msg.transfer_id,
+                                                               .error = LobbySaveError::Cancelled});
+    (void)conn_.flush(now_ms);
+    return;
+  }
+  lobby_save_progress_.transfer_id = msg.transfer_id;
+  lobby_save_progress_.total_bytes = msg.uncompressed_bytes;
+  lobby_save_last_ms_ = now_ms;
+  std::unique_ptr<detail::LobbySaveReceiver> rx;
+  const auto error =
+      lobby_save_sink_ == nullptr || lobby_save_sha256_ == nullptr
+          ? std::optional<LobbySaveError>{LobbySaveError::WriteFailed}
+          : detail::LobbySaveReceiver::create(msg, *lobby_save_sink_, *lobby_save_sha256_,
+                                              lobby_save_limits(cfg_), rx);
+  if (error) {
+    fail_lobby_save(*error, false, true);
+    (void)conn_.flush(now_ms);
+    return;
+  }
+  lobby_save_rx_ = std::move(rx);
+  lobby_save_progress_.state = LobbySaveProgress::State::Receiving;
+}
+
+void LockstepClient::handle_lobby_save_chunk(const LobbySaveChunk& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+    fail_protocol("unexpected LobbySaveChunk", now_ms);
+    return;
+  }
+  if (lobby_save_progress_.state != LobbySaveProgress::State::Receiving ||
+      lobby_save_rx_ == nullptr || msg.transfer_id != lobby_save_rx_->transfer_id()) {
+    return;  // the rest of a transfer this client cancelled
+  }
+  if (const auto error = lobby_save_rx_->on_chunk(msg)) {
+    fail_lobby_save(*error, false, true);
+    (void)conn_.flush(now_ms);
+    return;
+  }
+  lobby_save_progress_.received_bytes = lobby_save_rx_->received_bytes();
+  lobby_save_last_ms_ = now_ms;
+}
+
+void LockstepClient::handle_lobby_save_end(const LobbySaveEnd& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+    fail_protocol("unexpected LobbySaveEnd", now_ms);
+    return;
+  }
+  if (lobby_save_progress_.state != LobbySaveProgress::State::Receiving ||
+      lobby_save_rx_ == nullptr || msg.transfer_id != lobby_save_rx_->transfer_id()) {
+    return;
+  }
+  if (const auto error = lobby_save_rx_->on_end(msg)) {
+    fail_lobby_save(*error, false, true);
+    (void)conn_.flush(now_ms);
+    return;
+  }
+  const std::uint64_t bytes = lobby_save_rx_->uncompressed_bytes();
+  lobby_save_rx_.reset();
+  lobby_save_progress_.state = LobbySaveProgress::State::Done;
+  lobby_save_progress_.received_bytes = bytes;
+  events_.emplace_back(ClientLobbySaveReceived{
+      .transfer_id = msg.transfer_id, .save_sha256 = msg.save_sha256, .uncompressed_bytes = bytes});
+}
+
+void LockstepClient::handle_lobby_save_abort(const LobbySaveAbort& msg, TimeMs now_ms) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+    fail_protocol("unexpected LobbySaveAbort", now_ms);
+    return;
+  }
+  const bool match =
+      (lobby_save_progress_.state == LobbySaveProgress::State::Requested && msg.transfer_id == 0) ||
+      (lobby_save_progress_.state == LobbySaveProgress::State::Receiving &&
+       msg.transfer_id == lobby_save_progress_.transfer_id);
+  if (!match) {
+    return;  // stale
+  }
+  fail_lobby_save(msg.error, true, false);
+}
+
+void LockstepClient::pump_lobby_save(TimeMs now_ms) {
+  if (!lobby_save_running(lobby_save_progress_) || cfg_.lobby_save_stall_timeout_ms == 0) {
+    return;
+  }
+  if (now_ms >= lobby_save_last_ms_ &&
+      now_ms - lobby_save_last_ms_ >= cfg_.lobby_save_stall_timeout_ms) {
+    fail_lobby_save(LobbySaveError::Timeout, false, true);
+    (void)conn_.flush(now_ms);
+  }
+}
+
 Result<void> LockstepClient::notify_save_loaded(const mf3::core::Hash256& loaded_save_sha256,
                                                 bool ok) {
   if (state_ != ClientState::LoadingSave) {
@@ -2973,6 +3406,14 @@ void LockstepClient::fail_protocol(std::string_view message, std::optional<TimeM
 
 void LockstepClient::transition_disconnected(DisconnectReason reason, std::string_view message,
                                              bool graceful_close, std::optional<TimeMs> now_ms) {
+  if (lobby_save_rx_ != nullptr) {
+    lobby_save_rx_.reset();  // removes the partial file
+  }
+  if (lobby_save_progress_.state == LobbySaveProgress::State::Requested ||
+      lobby_save_progress_.state == LobbySaveProgress::State::Receiving) {
+    lobby_save_progress_.state = LobbySaveProgress::State::Failed;
+    lobby_save_progress_.error = LobbySaveError::Cancelled;
+  }
   state_ = ClientState::Disconnected;
   if (graceful_close) {
     conn_.close_gracefully(now_ms, cfg_.eof_drain_timeout_ms);
