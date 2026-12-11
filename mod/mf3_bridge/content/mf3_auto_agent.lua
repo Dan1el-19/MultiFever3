@@ -856,7 +856,21 @@ function M.new(deps)
         end
       end
     end
-    table.sort(names)
+    -- the plain standard track first, the electrified and the fast ones last (the track folder of the base game
+    -- holds standard, simple and high_speed templates, each with a catenary variant)
+    local function rank(n)
+      local l = n:lower()
+      local r = l:find("catenary", 1, true) and 10 or 0
+      if l:find("/standard/standard.", 1, true) then return r end
+      if l:find("/standard", 1, true) then return r + 1 end
+      if l:find("/simple", 1, true) then return r + 2 end
+      return r + 3
+    end
+    table.sort(names, function(p, q)
+      local rp, rq = rank(p), rank(q)
+      if rp ~= rq then return rp < rq end
+      return p < q
+    end)
     local list, once = {}, {}
     for _, n in ipairs(names) do
       if not once[n] then once[n] = true; list[#list + 1] = n end

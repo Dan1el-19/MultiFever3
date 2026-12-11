@@ -454,10 +454,12 @@ return function(t)
     w.api.res = {
       -- a crossing and a station resource are no templates; plain file names are no resource paths
       railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/era_a_eu/era_a_eu.rcr" } end },
-      trackTypeRep = { getAll = function() return { [0] = "standard.lua", [1] = "::/infrastructure/track/fast.track_template" } end },
-      streetTypeRep = { getAll = function() return {
+      trackTypeRep = { getAll = function() return { [0] = "standard.lua" } end },
+      streetTemplateRep = { getAll = function() return {
         [0] = "::/infrastructure/street/a.street_template",
-        [1] = "::/infrastructure/track/standard.track_template" } end },
+        [1] = "::/infrastructure/track/high_speed/high_speed.street_template",
+        [2] = "::/infrastructure/track/standard/standard_catenary.street_template",
+        [3] = "::/infrastructure/track/standard/standard.street_template" } end },
     }
     local seen = {}
     local prev = w.codec.encode
@@ -470,13 +472,13 @@ return function(t)
     eq(field(line, "status"), "ok")
     eq(field(line, "variant"), "catalog1_lane")
     truthy(#seen >= 1, "dry run built a proposal")
-    -- sorted, track templates only
-    eq(seen[1].tmpl, "::/infrastructure/track/fast.track_template")
+    -- the plain standard track first, track templates only
+    eq(seen[1].tmpl, "::/infrastructure/track/standard/standard.street_template")
     eq(seen[1].lanes, 1)
     local inventory, first = false, false
     for _, l in ipairs(w.diag_lines) do
-      if l:find("catalog repos=3", 1, true) and l:find("tracks=2", 1, true) and not l:find("crossing", 1, true) then inventory = true end
-      if l:find("catalog track1=::/infrastructure/track/fast.track_template", 1, true) then first = true end
+      if l:find("catalog repos=3", 1, true) and l:find("streetTemplateRep:3", 1, true) and l:find("tracks=3", 1, true) and not l:find("crossing", 1, true) then inventory = true end
+      if l:find("catalog track1=::/infrastructure/track/standard/standard.street_template", 1, true) then first = true end
       if l:find("MF3AGENT catalog", 1, true) then truthy(#l < 140, "catalog line short: " .. l) end
     end
     truthy(inventory, "inventory line logged")
