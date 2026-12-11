@@ -40,7 +40,7 @@ local pi = math.pi
 local fmt = string.format
 
 local ROAD_TEMPLATE = "::/infrastructure/street/country/country_new_small.street_template"
-local TRACK_TEMPLATE = "::/infrastructure/track/standard.track_template"
+local TRACK_TEMPLATE = "::/infrastructure/track/standard/standard.street_template" -- [GRA] 2026-12-11: the game's own name
 local TOOL = "mf3_auto"
 local CALLBACK_TIMEOUT_S = 30
 local RAISE_LIMIT = 1 -- raised dry runs (engine assertions) per kind before the agent stops trying: each one stalls
@@ -812,14 +812,17 @@ function M.new(deps)
 
   -- Track templates that the game itself lists, for a save without a single track edge to copy from (D-138):
   -- every resource repository under `api.res` that answers `getAll` (index -> name) is read, and the names that
-  -- are track templates are kept: a resource path with a `track` folder or a `track_template` name, never a
+  -- are track templates are kept: a `.street_template` resource of a `track` folder, never a
   -- crossing (a railroad crossing resource is not a template and makes the engine assert in FindExisting,
   -- [GRA] 2026-12-11 rail run). Unverified on build 40444: the two `catalog` lines are how the next run tells which
   -- repositories and names exist. Names are sorted so that both instances take the same ones.
   local function is_track_template(name)
     local n = name:lower()
+    -- only the street templates of the track folder: styles (`standard.street`), models, textures and the like live
+    -- in the same folder and are no templates ([GRA] 2026-12-11: `FindExisting` asserted on `standard.street`)
+    if n:sub(-16) ~= ".street_template" then return false end
     if n:find("crossing", 1, true) or n:find("signal", 1, true) or n:find("station", 1, true) then return false end
-    return n:find("/track/", 1, true) ~= nil or n:find("track_template", 1, true) ~= nil
+    return n:find("/track/", 1, true) ~= nil
   end
 
   local function track_catalog(api)

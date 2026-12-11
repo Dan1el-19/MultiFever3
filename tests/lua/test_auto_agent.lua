@@ -459,7 +459,10 @@ return function(t)
         [0] = "::/infrastructure/street/a.street_template",
         [1] = "::/infrastructure/track/high_speed/high_speed.street_template",
         [2] = "::/infrastructure/track/standard/standard_catenary.street_template",
-        [3] = "::/infrastructure/track/standard/standard.street_template" } end },
+        [3] = "::/infrastructure/track/standard/standard.street_template",
+        [4] = "::/infrastructure/track/standard/standard.street",
+        [5] = "::/infrastructure/track/standard/16m_standard.mdl",
+        [6] = "::/infrastructure/track/standard/standard.track_template" } end },
     }
     local seen = {}
     local prev = w.codec.encode
