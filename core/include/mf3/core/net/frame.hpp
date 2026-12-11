@@ -28,6 +28,8 @@ enum class MsgType : std::uint16_t {
   ModManifest = 0x000B,    // host to client, lobby phase (docs/MOD_SYNC.md)
   ModSyncStatus = 0x000C,  // client to host, lobby phase
   LobbyStart = 0x000D,     // host to client, lobby phase
+  LobbyState = 0x000E,     // host to client, lobby phase (players, ready marks, save)
+  LobbyReady = 0x000F,     // client to host, lobby phase (ready mark)
   CmdSubmit = 0x0101,
   CmdAck = 0x0102,
   TickBundle = 0x0103,

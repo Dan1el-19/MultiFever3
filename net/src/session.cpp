@@ -37,7 +37,10 @@ using mf3::core::ISaveReader;
 using mf3::core::ISaveWriter;
 using mf3::core::ISha256Stream;
 using mf3::core::JoinReady;
+using mf3::core::LobbyPlayer;
+using mf3::core::LobbyReady;
 using mf3::core::LobbyStart;
+using mf3::core::LobbyStateMsg;
 using mf3::core::ModManifestMsg;
 using mf3::core::ModSyncManifest;
 using mf3::core::ModSyncStatus;
@@ -354,6 +357,7 @@ void LockstepHost::poll(TimeMs now_ms) {
   }
 
   check_timeouts_and_heartbeats(now_ms);
+  pump_lobby_state(now_ms);
 
   if (resync_pending_start_ && !resync_in_progress() && save_provider_ != nullptr) {
     (void)start_resync(now_ms);
@@ -410,6 +414,16 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
         return;
       }
       handle_mod_sync_status(slot, *msg, now_ms, dropped);
+      return;
+    }
+    case MsgType::LobbyReady: {
+      const auto msg = LobbyReady::decode(frame.payload);
+      if (!msg) {
+        drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "bad LobbyReady", now_ms);
+        dropped = true;
+        return;
+      }
+      handle_lobby_ready(slot, *msg, now_ms, dropped);
       return;
     }
     case MsgType::CmdSubmit: {
@@ -510,6 +524,7 @@ void LockstepHost::process_peer_frame(PeerSlot& slot, const Frame& frame, TimeMs
     case MsgType::SessionStart:
     case MsgType::ModManifest:
     case MsgType::LobbyStart:
+    case MsgType::LobbyState:
     case MsgType::CmdAck:
     case MsgType::TickBundle:
     case MsgType::DesyncNotice:
@@ -563,6 +578,9 @@ void LockstepHost::handle_hello(PeerSlot& slot, const HelloReq& req, TimeMs now_
   (void)slot.conn.send_message(Priority::Control, accept, FrameLimits{}.pre_handshake_max_payload);
   if (lobby && mod_manifest_.has_value()) {  // check_hello() guarantees the manifest is set
     (void)slot.conn.send_message(Priority::Control, *mod_manifest_);
+    // The newcomer gets the lobby at once; the others on the next broadcast.
+    (void)slot.conn.send_message(Priority::Control, lobby_state_message());
+    lobby_state_dirty_ = true;
   }
   (void)slot.conn.flush(now_ms);
 
@@ -640,6 +658,17 @@ void LockstepHost::handle_mod_sync_status(PeerSlot& slot, const ModSyncStatusMsg
     dropped = true;
     return;
   }
+  if (!lobby_rate_ok(slot, now_ms, dropped)) {
+    return;
+  }
+  if (slot.sync_status != msg.status) {
+    lobby_state_dirty_ = true;
+  }
+  slot.sync_status = msg.status;
+  events_.emplace_back(HostClientSyncStatus{.client_id = slot.client_id, .status = msg.status});
+}
+
+bool LockstepHost::lobby_rate_ok(PeerSlot& slot, TimeMs now_ms, bool& dropped) {
   constexpr TimeMs kStatusWindowMs = 1000;
   if (now_ms < slot.status_window_start_ms ||
       now_ms - slot.status_window_start_ms >= kStatusWindowMs) {
@@ -647,12 +676,27 @@ void LockstepHost::handle_mod_sync_status(PeerSlot& slot, const ModSyncStatusMsg
     slot.statuses_in_window = 0;
   }
   if (++slot.statuses_in_window > cfg_.lobby_max_status_per_second) {
-    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "ModSyncStatus flood", now_ms);
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "lobby message flood", now_ms);
+    dropped = true;
+    return false;
+  }
+  return true;
+}
+
+void LockstepHost::handle_lobby_ready(PeerSlot& slot, const LobbyReady& msg, TimeMs now_ms,
+                                      bool& dropped) {
+  if (slot.phase != PeerPhase::Lobby) {
+    drop_peer(slot.conn_id, DisconnectReason::ProtoError, true, "unexpected LobbyReady", now_ms);
     dropped = true;
     return;
   }
-  slot.sync_status = msg.status;
-  events_.emplace_back(HostClientSyncStatus{.client_id = slot.client_id, .status = msg.status});
+  if (!lobby_rate_ok(slot, now_ms, dropped)) {
+    return;
+  }
+  if (slot.lobby_ready_mark != msg.ready) {
+    slot.lobby_ready_mark = msg.ready;
+    lobby_state_dirty_ = true;
+  }
 }
 
 void LockstepHost::handle_cmd_submit(PeerSlot& slot, const CmdSubmit& msg) {
@@ -1116,6 +1160,108 @@ bool LockstepHost::lobby_ready() const noexcept {
     return entry.second.phase != PeerPhase::Lobby ||
            entry.second.sync_status.state == mf3::core::SyncState::Ready;
   });
+}
+
+void LockstepHost::set_lobby_details(LobbyDetails details) {
+  if (details.save_name.size() > mf3::core::kMaxLobbySaveName) {
+    details.save_name.resize(mf3::core::kMaxLobbySaveName);
+  }
+  if (details.host_name.size() > mf3::core::kMaxPlayerName) {
+    details.host_name.resize(mf3::core::kMaxPlayerName);
+  }
+  if (details != lobby_details_) {
+    lobby_details_ = std::move(details);
+    lobby_state_dirty_ = true;
+  }
+}
+
+std::vector<LobbyPlayer> LockstepHost::lobby_players() const {
+  std::vector<LobbyPlayer> out;
+  LobbyPlayer host;
+  host.client_id = kHostClientId;
+  host.player_name = lobby_details_.host_name;
+  host.ready = lobby_details_.host_ready;
+  host.status.state = mf3::core::SyncState::Ready;  // the manifest is the host's own mod set
+  out.push_back(std::move(host));
+  std::vector<const PeerSlot*> lobby;
+  for (const auto& entry : peers_) {
+    if (entry.second.phase == PeerPhase::Lobby) {
+      lobby.push_back(&entry.second);
+    }
+  }
+  std::ranges::sort(lobby, {}, [](const PeerSlot* slot) { return slot->client_id; });
+  for (const PeerSlot* slot : lobby) {
+    LobbyPlayer p;
+    p.client_id = slot->client_id;
+    p.player_name = slot->player_name;
+    p.ready = slot->lobby_ready_mark;
+    p.status = slot->sync_status;
+    p.issue_count = static_cast<std::uint32_t>(slot->sync_status.issues.size());
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+
+LobbyStateMsg LockstepHost::lobby_state_message() const {
+  LobbyStateMsg msg;
+  msg.save_name = lobby_details_.save_name;
+  msg.save_sha256 = cfg_.save_sha256;
+  msg.players = lobby_players();
+  if (msg.players.size() > mf3::core::kMaxLobbyPlayers) {
+    msg.players.resize(mf3::core::kMaxLobbyPlayers);
+  }
+  for (LobbyPlayer& p : msg.players) {
+    if (p.status.issues.size() > mf3::core::kMaxLobbyIssuesPerPlayer) {
+      p.status.issues.resize(mf3::core::kMaxLobbyIssuesPerPlayer);
+    }
+  }
+  return msg;
+}
+
+void LockstepHost::pump_lobby_state(TimeMs now_ms) {
+  if (!lobby_state_dirty_ || lobby_started_) {
+    return;
+  }
+  if (last_lobby_state_ms_ && now_ms >= *last_lobby_state_ms_ &&
+      now_ms - *last_lobby_state_ms_ < kLobbyStateIntervalMs) {
+    return;
+  }
+  lobby_state_dirty_ = false;
+  last_lobby_state_ms_ = now_ms;
+  const auto encoded = mf3::core::encode_message(lobby_state_message());
+  if (!encoded) {
+    return;
+  }
+  for (auto& entry : peers_) {
+    if (entry.second.phase == PeerPhase::Lobby) {
+      (void)entry.second.conn.enqueue_frame(Priority::Control, *encoded);
+      (void)entry.second.conn.flush(now_ms);
+    }
+  }
+}
+
+std::optional<bool> LockstepHost::lobby_ready_mark(mf3::core::ClientId client_id) const {
+  const auto conn = client_to_conn_.find(client_id);
+  if (conn == client_to_conn_.end()) {
+    return std::nullopt;
+  }
+  const auto peer = peers_.find(conn->second);
+  if (peer == peers_.end() || peer->second.phase != PeerPhase::Lobby) {
+    return std::nullopt;
+  }
+  return peer->second.lobby_ready_mark;
+}
+
+std::optional<std::uint32_t> LockstepHost::client_rtt_ms(mf3::core::ClientId client_id) const {
+  const auto conn = client_to_conn_.find(client_id);
+  if (conn == client_to_conn_.end()) {
+    return std::nullopt;
+  }
+  const auto peer = peers_.find(conn->second);
+  if (peer == peers_.end()) {
+    return std::nullopt;
+  }
+  return peer->second.last_rtt_ms;
 }
 
 Result<void> LockstepHost::lobby_start(TimeMs now_ms) {
@@ -1748,6 +1894,9 @@ void LockstepHost::drop_peer(ConnectionId conn_id, DisconnectReason reason, bool
   const mf3::core::ClientId cid = it->second.client_id;
   const PeerPhase old_phase = it->second.phase;
   const bool was_active = is_active_session_phase(old_phase);
+  if (old_phase == PeerPhase::Lobby) {
+    lobby_state_dirty_ = true;
+  }
 
   if (active_resync_ != nullptr && is_resync_phase(old_phase)) {
     active_resync_->streams.erase(conn_id);
@@ -2126,6 +2275,20 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
       handle_lobby_start(now_ms);
       return;
     }
+    case MsgType::LobbyState: {
+      auto msg = LobbyStateMsg::decode(frame.payload);
+      if (!msg) {
+        fail_protocol("malformed LobbyState", now_ms);
+        return;
+      }
+      if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+        fail_protocol("unexpected LobbyState", now_ms);
+        return;
+      }
+      lobby_state_ = std::move(*msg);
+      ++lobby_state_rev_;
+      return;
+    }
     case MsgType::TickBundle: {
       auto msg = TickBundle::decode(frame.payload);
       if (!msg) {
@@ -2286,6 +2449,7 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
     case MsgType::HelloReject:
     case MsgType::JoinReady:
     case MsgType::ModSyncStatus:
+    case MsgType::LobbyReady:
     case MsgType::CmdSubmit:
     case MsgType::TickDone:
     case MsgType::SimControlReq:
@@ -2718,6 +2882,17 @@ Result<void> LockstepClient::send_mod_status(const ModSyncStatus& status) {
   }
   if (const auto res = conn_.send_message(Priority::Control, ModSyncStatusMsg{.status = status});
       !res) {
+    return fail(res.error());
+  }
+  (void)conn_.flush();
+  return {};
+}
+
+Result<void> LockstepClient::send_lobby_ready(bool ready) {
+  if (state_ != ClientState::Lobby || !manifest_.has_value()) {
+    return fail(Errc::OutOfOrder);
+  }
+  if (const auto res = conn_.send_message(Priority::Control, LobbyReady{.ready = ready}); !res) {
     return fail(res.error());
   }
   (void)conn_.flush();
