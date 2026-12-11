@@ -28,6 +28,9 @@
 --                    digest is wanted (reply field mp_self, absent until all are ready). `hashes` holds every
 --                    ready id even while `pending` is true; `unavailable` lists ids the bridge cannot hash
 --                    (not installed as far as it can see, installed twice, unreadable).
+--   lobby.refresh_index {}                                                    -> {pending=true}
+--                    forget the package scan and every hash, so that mods installed since (Mod Hub
+--                    downloads in the lobby) are found; lobby.hashes answers pending until the rescan is done
 
 local M = {}
 M.__index = M
@@ -59,6 +62,7 @@ function M:report_loaded() return self:call("lobby.loaded") end
 function M:fetch_save() return self:call("lobby.fetch_save") end
 function M:kick(id) return self:call("lobby.kick", { id = id }) end
 function M:change_save(args) return self:call("lobby.change_save", args) end
+function M:refresh_index() return self:call("lobby.refresh_index") end
 function M:hashes(mod_ids, mp_ids)
   return self:call("lobby.hashes", { mods = mod_ids or {}, mp_mods = mp_ids or {} })
 end

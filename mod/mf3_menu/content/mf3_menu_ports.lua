@@ -113,6 +113,12 @@ function M.local_port(app, bridge, mod_ids_provider)
     if listed(res, id) then return "unavailable" end
     return "pending"
   end
+  -- After mods were installed (Mod Hub downloads): drop the cached hashes and have the bridge rescan
+  -- its package index, so the new packages are hashed instead of reported unavailable.
+  function lp.forget()
+    cache = {}
+    if bridge.refresh_index then bridge:refresh_index() end
+  end
   -- Aggregate digest of the MF3 mods `ids` (the manifest's mp_self entries). Not cached: it is cheap
   -- once the bridge has hashed the packages.
   function lp.mp_hash(ids)

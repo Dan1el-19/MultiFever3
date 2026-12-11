@@ -190,6 +190,7 @@ return function(t)
       source = function(id) return (st.installed or {})[id] and st.installed[id].source or nil end,
       content_hash = function(id) return st.hashes and st.hashes[id] or (st.installed or {})[id] and st.installed[id].hash end,
       mp_hash = function(ids) if st.mp_seen then st.mp_seen[#st.mp_seen + 1] = ids end return st.mp end,
+      forget = function() st.forgets = (st.forgets or 0) + 1 end,
     }
   end
   local manifest = {
@@ -342,6 +343,22 @@ return function(t)
     reply = { pending = true, hashes = {} }
     lp.mp_hash() -- without ids it falls back to the provider
     t.deep_eq(calls[#calls].mp, { "fallback_1" })
+  end)
+
+  t.test("ports: forget drops the cached hashes and asks the bridge to rescan", function()
+    local refreshes, reply = 0, { pending = false, hashes = { a_1 = "AA" } }
+    local bridge = {
+      hashes = function() return reply end,
+      refresh_index = function() refreshes = refreshes + 1; return { pending = true } end,
+    }
+    local lp = M.ports.local_port({}, bridge)
+    t.eq(lp.content_hash("a_1"), "AA")
+    lp.forget()
+    t.eq(refreshes, 1)
+    reply = { pending = true, hashes = {} }
+    t.eq(lp.content_hash("a_1"), "pending") -- asked again, not answered from the cache
+    reply = { pending = false, hashes = { a_1 = "BB" } }
+    t.eq(lp.content_hash("a_1"), "BB")
   end)
 
   t.test("bridge client: lobby.hashes carries both lists through the codec", function()
@@ -561,7 +578,8 @@ return function(t)
     local env = load_env()
     local fb = over.bridge or fake_bridge()
     local installed = over.installed or {}
-    local lp = local_port({ mp = "mphash", installed = installed })
+    local lp_state = { mp = "mphash", installed = installed }
+    local lp = local_port(lp_state)
     local hub = fake_hub()
     local app_calls = { start = 0 }
     env.app.startReadyGame = function() app_calls.start = app_calls.start + 1 end
@@ -576,7 +594,7 @@ return function(t)
       gate = M.gate.new(env.app), saves = saves, lp = lp, hub = hub, clock = function() return now end,
       mp_ids = { "mf3_menu_1" }, defaults = { name = "Me" },
     })
-    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed }
+    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed, lp_state = lp_state }
   end
 
   t.test("lobby: home, host page lists saves without autosaves and checks the selected one", function()
@@ -677,6 +695,7 @@ return function(t)
     h.now(5); ctl:step()
     t.eq(ctl.diff.ready, true)
     t.eq(ctl:can_ready(), true)
+    t.eq(h.lp_state.forgets, 1) -- the bridge rescans its packages once after the download
     local found
     for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" and c.arg.state == "READY" then found = true end end
     t.truthy(found, "READY reported")

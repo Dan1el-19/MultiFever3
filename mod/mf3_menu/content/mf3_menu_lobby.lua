@@ -409,7 +409,13 @@ function M:_tick_downloads()
     if it.state == "visible" then self.verified[id] = true end
   end
   if dl.state ~= "running" then
-    -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY)
+    -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY); the bridge scanned its
+    -- packages before the download, so it rescans first and the diff stays pending until then
+    local installed = false
+    for _, it in pairs(sum.items) do
+      if it.state == "visible" then installed = true end
+    end
+    if installed and self.deps.lp.forget then self.deps.lp.forget() end
     self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
     if dl.state == "restart_required" then self.restart_required = true end
   end
