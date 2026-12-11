@@ -746,9 +746,24 @@ return function(t)
     w.add_node(1, 0, 0); w.add_node(2, 120, 0)
     w.edges[10] = { node0 = 1, node1 = 2, roadType = 0, type = 0, roadTemplate = "real/track.template", roadStyle = "" }
     w.agent.sites.T1 = { a = { x = 0, y = 0, z = 0 }, b = { x = 120, y = 0, z = 0 }, kind = "track" }
-    w.api.res = { constructionRep = { getAll = function()
-      return opts.files or { "station/rail/modular_station.con", "station/road/bus.con", "station/rail/small.con" }
-    end } }
+    local files = opts.files or { "station/rail/modular_station.con", "station/road/bus.con", "station/rail/small.con" }
+    w.template_calls = {}
+    w.api.res = { constructionRep = {
+      getAll = function() return files end,
+      get = function(i)
+        if opts.no_description then return nil end
+        return { createTemplateScript = opts.no_script and {} or { fileName = "construction/station/modular@createTemplateFn" } }
+      end } }
+    if not opts.no_usefn then
+      w.api.util = { useFn = function(spec)
+        w.template_calls[#w.template_calls + 1] = spec
+        if opts.usefn_error then error("no such function") end
+        return function(capture, params)
+          w.template_params = params
+          return opts.modules or { [7401000] = "platform_passenger_era_c.module", [8402000] = "::/trainstation___/track.street_template" }
+        end
+      end }
+    end
     local last
     w.codec.encode = function(_, data) last = data; return "BYTES" end
     w.codec.decode = function() return { values = last } end
@@ -769,6 +784,7 @@ return function(t)
         if opts.axis == "y" then return { x = px - sn * lx, y = py + c * lx, z = 0 } end
         return { x = px + c * lx, y = py + sn * lx, z = 0 }
       end
+      w.sent_params = con.params
       local conv = {
         toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 } },
         proposal = {
@@ -805,6 +821,39 @@ return function(t)
     eq(nr, nil)
     eq(why, "no_station_nodes")
     eq(select(2, agent_mod.read_conversion({})), "no_street_part")
+  end)
+
+  test("auto_agent: a modular station gets modules from the construction's own createTemplateFn", function()
+    local w = station_world()
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(w.template_calls[1], "construction/station/modular@createTemplateFn")
+    eq(w.template_params.tracks, 1)
+    eq(w.sent_params.modules[7401000].name, "platform_passenger_era_c.module")
+    truthy(w.sent_params.modules[7401000].metadata.platform, "a passenger platform is marked")
+    truthy(w.sent_params.modules[8402000].metadata.track, "a track module is marked")
+    eq(w.sent_params.modules[7401000].variant, 0)
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station params file=station/rail/small.con ok", 1, true), logs)
+    truthy(logs:find("station params module1 slot=7401000", 1, true), logs)
+  end)
+
+  test("auto_agent: a station whose parameters cannot be built is unsupported with the reason", function()
+    for _, c in ipairs({
+      { opts = { no_description = true }, why = "no_description" },
+      { opts = { no_script = true }, why = "no_createTemplateScript" },
+      { opts = { no_usefn = true }, why = "no_useFn" },
+      { opts = { usefn_error = true }, why = "useFn_" },
+      { opts = { modules = {} }, why = "createTemplateFn_empty" },
+    }) do
+      local w = station_world(c.opts)
+      w.jobs[1] = "j1 station site=T1"
+      for _ = 1, 5 do w.agent.pump() end
+      local line = w.results[#w.results]
+      eq(field(line, "status"), "unsupported", c.why)
+      truthy((field(line, "why") or ""):find("station_params_" .. c.why, 1, true), line)
+      eq(#w.conversions, 0, "no conversion is sent with guessed parameters")
+    end
   end)
 
   test("auto_agent: the game's rail stations under stations/rail/ are found", function()

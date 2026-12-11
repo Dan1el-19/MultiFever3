@@ -1329,13 +1329,91 @@ function M.new(deps)
     return pick, self.station_pick_why
   end
 
+  -- The parameters of a modular station (D-139). The game's only rail construction, `modular_station`, builds
+  -- itself from `params.modules` (slot id -> module), which the game's tool fills by running the construction's
+  -- own `createTemplateFn`; a conversion with empty params raised a Lua error in the construction script
+  -- (`pairs(params.modules)`, nil; [GRA] 2026-12-11, rail run on `f18cdce`). The function is resolved the way the
+  -- game does (`createTemplateScript` of the construction's description, `util.useFn("file@function")`),
+  -- called with the parameters of the smallest passenger through station (one track) and its result is wrapped
+  -- into module tables. All of it is unverified on build 40444 (the description's field names, `useFn`, the
+  -- parameter indices): every step reports why it failed, and a station whose parameters cannot be built is
+  -- `unsupported` (`station_params_<why>`) instead of sending a guess.
+  local STATION_PARAMS = { templateIndex = 0, year = 2000, tracks = 1, length = 2, trackType = 2, catenary = 1 }
+
+  local function module_entry(name)
+    local low = tostring(name):lower()
+    local meta = {}
+    if low:find("platform_cargo", 1, true) then
+      meta.platform = true; meta.cargo_platform = true
+    elseif low:find("platform_passenger", 1, true) and not low:find("roof", 1, true) then
+      meta.platform = true; meta.passenger_platform = true
+    elseif low:find(".street_template", 1, true) then
+      meta.track = true
+    end
+    return { name = name, variant = 0, metadata = meta }
+  end
+
+  local function station_params(api, file)
+    self.station_params_cache = self.station_params_cache or {}
+    local cached = self.station_params_cache[file]
+    if cached ~= nil then return cached[1], cached[2] end
+    local function remember(params, why)
+      self.station_params_cache[file] = { params, why }
+      log("station params file=" .. file .. " " .. (params and "ok" or ("why=" .. tostring(why))))
+      return params, why
+    end
+    local rep = resolve(api, "res.constructionRep")
+    if rep == nil then return remember(nil, "no_constructionRep") end
+    local okall, all = call(safe_get(rep, "getAll"))
+    if not okall or all == nil then return remember(nil, "no_getAll") end
+    local index
+    pcall(function()
+      for k, v in pairs(all) do
+        if v == file then index = k; break end
+      end
+    end)
+    if index == nil then return remember(nil, "file_not_listed") end
+    local okget, desc = call(safe_get(rep, "get"), index)
+    if not okget or desc == nil then okget, desc = call(safe_get(rep, "get"), rep, index) end
+    if not okget or desc == nil then return remember(nil, "no_description") end
+    local ref = safe_get(desc, "createTemplateScript")
+    local fname = safe_get(ref, "fileName")
+    if type(fname) ~= "string" or fname == "" then return remember(nil, "no_createTemplateScript") end
+    local spec = fname:find("@", 1, true) and fname or (fname .. "@createTemplateFn")
+    local usefn = resolve(api, "util.useFn") or resolve(api, "useFn")
+    if usefn == nil then return remember(nil, "no_useFn") end
+    local okfn, fn = call(usefn, spec)
+    if not okfn or fn == nil then return remember(nil, "useFn_" .. short(fn)) end
+    local params = {}
+    for k, v in pairs(STATION_PARAMS) do params[k] = v end
+    local okrun, mods = call(fn, {}, params)
+    if not okrun then return remember(nil, "createTemplateFn_" .. short(mods)) end
+    if type(mods) ~= "table" then return remember(nil, "createTemplateFn_returned_" .. type(mods)) end
+    local modules, n, keys = {}, 0, {}
+    for slot, m in pairs(mods) do
+      modules[slot] = type(m) == "table" and m or module_entry(m)
+      n = n + 1
+      keys[#keys + 1] = slot
+    end
+    if n == 0 then return remember(nil, "createTemplateFn_empty") end
+    table.sort(keys, function(p, q) return tostring(p) < tostring(q) end)
+    for i = 1, math.min(#keys, 3) do
+      local m = modules[keys[i]]
+      log("station params module" .. i .. " slot=" .. tostring(keys[i]) .. " name=" .. short(m.name))
+    end
+    params.modules = modules
+    return remember(params, nil)
+  end
+
   -- The engine's conversion of one construction at a placement, without building it (D-125): the dry
   -- run `makeProposalData` of a SimpleProposal with only the construction. Returns the check (with
   -- `.conv` = ProposalData.proposal and `.rd` = its street part) or nil, why.
   local function convert_station(api, file, theta, p)
+    local station_params_for, pwhy = station_params(api, file)
+    if station_params_for == nil then return nil, "params_" .. tostring(pwhy) end
     local data = {
       proposal = {
-        constructionsToAdd = { { fileName = file, params = {}, transf = M.station_transf(theta, p),
+        constructionsToAdd = { { fileName = file, params = station_params_for, transf = M.station_transf(theta, p),
           playerEntity = self.player or -1, name = "" } },
         constructionsToRemove = {},
       },
@@ -1474,6 +1552,11 @@ function M.new(deps)
       if file == nil then
         self.skipped[name] = fwhy
         return "unsupported", { why = fwhy }
+      end
+      local sparams, spwhy = station_params(api, file)
+      if sparams == nil then
+        self.skipped[name] = "station_params_" .. tostring(spwhy)
+        return "unsupported", { why = "station_params_" .. tostring(spwhy), file = file }
       end
       local gap = num(j.args.gap, 20)
       local place, perr = place_station(api, site, file, gap)
