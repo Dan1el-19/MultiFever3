@@ -550,12 +550,17 @@ function M.new(deps)
 
   -- Sends the build like the game's tool does. Returns a state table that `poll_submit` completes.
   -- opts.skip_check: no dry run (a native `Proposal`, which `makeProposalData` is not known to take).
+  -- opts.require_clean: a dry run with any message stops the build before anything is staged or sent
+  -- (returns nil, "dry_run_message", check): the engine refuses it when it executes (ignoreErrors=false).
   local function submit(api, args, opts)
     if capture == nil then return nil, "no_capture" end
     local sp, ctx = args[1], args[2]
     local before_bal = player_balance(api)
     local chk = nil
     if not (opts and opts.skip_check) then chk = engine_check(api, sp, ctx) end
+    if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
+      return nil, "dry_run_message", chk
+    end
     local pd = chk and chk.data or nil
     local st = { before = before_bal, check = chk, done = false, t = mark() }
     local prep_ok, prep_why = capture.handle_event(TOOL, "builder.proposalPrepareForApply", { sp, pd })
@@ -793,6 +798,10 @@ function M.new(deps)
           trail[#trail + 1] = variant.name .. ":" .. tostring(cerr)
         elseif chk.critical then
           trail[#trail + 1] = variant.name .. ":critical " .. tostring(chk.text)
+        elseif (chk.messages or 0) > 0 then
+          -- not critical, but the build goes out with ignoreErrors=false (as every replay does) and the engine
+          -- refuses it when it executes ([GRA] 2026-12-11: critical=false messages=1 msg=Kolizja on both games)
+          trail[#trail + 1] = variant.name .. ":message " .. tostring(chk.text)
         else
           return true, nil, chk, variant
         end
@@ -976,9 +985,13 @@ function M.new(deps)
       self.player = self.player or player_entity(api)
       local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site.variant))
       if not args then return "fail", { why = err } end
-      local sub, serr = submit(api, args)
+      local sub, serr, schk = submit(api, args, { require_clean = true })
       if not sub then
         if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
+        if serr == "dry_run_message" and schk ~= nil then
+          return "fail", { why = serr, site = j.args.site, check_critical = schk.critical and "1" or "0",
+            check_messages = tostring(schk.messages or 0), check_text = short(schk.text) }
+        end
         return "fail", { why = serr }
       end
       st.sent = sub
@@ -988,6 +1001,7 @@ function M.new(deps)
     if not sub.done and not sub.no_callback and elapsed(sub.t) < CALLBACK_TIMEOUT_S then return "wait" end
     if sub.no_callback and elapsed(sub.t) < 3 then return "wait" end
     local f = { site = j.args.site, check_critical = sub.check and (sub.check.critical and "1" or "0") or "-",
+      check_messages = sub.check and tostring(sub.check.messages or 0) or "-",
       costs = sub.check and sub.check.costs and fmt("%d", floor(sub.check.costs)) or "-",
       balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
         (sub.after and fmt("%d", floor(sub.after)) or "-"),

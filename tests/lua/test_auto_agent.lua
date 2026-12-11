@@ -451,6 +451,55 @@ return function(t)
     eq(field(run_job(w, "j2 site name=Y near=garbage"), "why"), "bad_near_garbage")
   end)
 
+  -- In-game (2026-12-11, PR 99, D_build_suite): the dry run of R1 was not critical, but the executed build was
+  -- refused on both instances with critical=false messages=1 msg=Kolizja. The build is sent with ignoreErrors=false
+  -- (as a replay is), so a candidate with any message cannot be built: planning keeps looking.
+  test("auto_agent: site rejects a candidate whose dry run carries a non-critical message", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    local n = 0
+    w.api.engine.util.proposal.makeProposalData = function()
+      n = n + 1
+      return { errorState = { critical = false, messages = n <= 2 and { "Kolizja" } or {} }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "tries"), "3", "two candidates with a message, then a clean one")
+    local named = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("reject site=R1", 1, true) and l:find("message_Kolizja", 1, true) then named = true end
+    end
+    truthy(named, "the reject line names the message")
+  end)
+
+  test("auto_agent: site that only finds candidates with messages fails and names the message", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70 max_tries=5")
+    eq(field(line, "status"), "fail")
+    eq(field(line, "why"), "no_site")
+    truthy(line:find("message", 1, true) and line:find("Kolizja", 1, true), line)
+  end)
+
+  test("auto_agent: build does not send a proposal whose fresh dry run carries a message", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    run_job(w, "j1 site name=R1 kind=road len=70")
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10 }
+    end
+    local line = run_job(w, "j2 build site=R1")
+    eq(field(line, "status"), "fail")
+    eq(field(line, "why"), "dry_run_message")
+    eq(field(line, "check_messages"), "1")
+    truthy(line:find("Kolizja", 1, true), line)
+    eq(#w.sent, 0, "nothing sent: the engine would refuse it on both instances")
+    eq(#w.events, 0, "nothing staged for the capture")
+  end)
+
   test("auto_agent: build goes through prepare, command, apply and completes on the engine's verdict", function()
     local w = make_world()
     w.add_node(1, 0, 0)
