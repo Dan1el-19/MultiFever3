@@ -298,6 +298,22 @@ return function(t)
     eq(field(line, "buildings_hit"), "1")
   end)
 
+  test("auto_agent: a site is never planned over water (terrain below the land threshold)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0); w.add_node(2, 20, 0)
+    w.api.type = w.api.type or {}
+    w.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w.api.engine.terrain = { getHeightAt = function(v) return v.x > 30 and -5 or 10 end }
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "low"), "10.0")
+    local a, b = field(line, "a"), field(line, "b")
+    for _, p in ipairs({ a, b }) do
+      local x = tonumber(p:match("^(-?[%d%.]+)"))
+      truthy(x <= 30, line)
+    end
+  end)
+
   test("auto_agent: the anchor is the node nearest to the centre of the network and sites stay inside its area", function()
     local w = make_world()
     w.add_node(1, -3000, 0)   -- a node at the border of the map

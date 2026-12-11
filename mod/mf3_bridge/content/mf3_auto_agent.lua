@@ -53,6 +53,7 @@ local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
 -- game's tool does, and a new node on an existing one collides ([GRA] 2026-12-11, fourth run: no planned
 -- candidate near the town centre was free of a message).
 local STREET_CLEARANCE = 18
+local LAND_MIN_HEIGHT = 0.5 -- [HYPOTHESIS] terrain below this is water: the engine refuses a road there ("place on land")
 local STREET_CLEARANCE_THROUGH = 12 -- a road through town buildings: those stand next to streets
 
 local function safe_get(obj, key)
@@ -467,6 +468,19 @@ function M.new(deps)
       end
     end
     return fallback or 0
+  end
+
+  -- Lowest terrain height at five points of the segment a-b; nil when the game offers no height lookup.
+  local function lowest_terrain(api, a, b)
+    local fn = resolve(api, "engine.terrain.getHeightAt")
+    if fn == nil or resolve(api, "type.Vec2f.new") == nil then return nil end
+    local lowest
+    for k = 0, 4 do
+      local t = k / 4
+      local h = terrain_z(api, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, nil)
+      if h ~= nil and h ~= 0 and (lowest == nil or h < lowest) then lowest = h end
+    end
+    return lowest
   end
 
   -- Town buildings (centre positions) when the game offers a way to list them; nil, reason otherwise.
@@ -943,6 +957,8 @@ function M.new(deps)
         if want_through and n == 0 then return reject("no_building_on_the_way", true) end
         if not want_through and n > 0 then return reject("buildings_on_the_way", true) end
       end
+      local low = lowest_terrain(api, a, b)
+      if low ~= nil and low < LAND_MIN_HEIGHT then return reject("water_on_the_way", true) end
       local start_node
       if start_existing and j.args.plan ~= "1" then
         start_node = node_near(api, a, 4)
@@ -956,7 +972,7 @@ function M.new(deps)
       end
       if why ~= nil then blind = true end
       found = { a = a, b = b, kind = kind, start_node = start_node, costs = chk and chk.costs or nil,
-        variant = variant }
+        variant = variant, low = low }
       return true
     end
 
@@ -1038,7 +1054,8 @@ function M.new(deps)
     found.id = name
     self.sites[name] = found
     return "ok", { site = name, a = vec_str(found.a), b = vec_str(found.b),
-      kind = kind, tries = tries, checked = checked, blind = blind and "1" or "0", variant = found.variant and found.variant.name or "-",
+      kind = kind, tries = tries, checked = checked, blind = blind and "1" or "0",
+      low = found.low and fmt("%.1f", found.low) or "-", variant = found.variant and found.variant.name or "-",
       start_node = found.start_node or "-", costs = found.costs and fmt("%d", floor(found.costs)) or "-",
       buildings_hit = (blds and #blds > 0) and buildings_near(blds, found.a, found.b, 14) or "-" }
   end
@@ -1083,7 +1100,7 @@ function M.new(deps)
     local sub = st.sent
     if not sub.done and not sub.no_callback and elapsed(sub.t) < CALLBACK_TIMEOUT_S then return "wait" end
     if sub.no_callback and elapsed(sub.t) < 3 then return "wait" end
-    local f = { site = j.args.site, check_critical = sub.check and (sub.check.critical and "1" or "0") or "-",
+    local f = { site = j.args.site, low = site.low and fmt("%.1f", site.low) or "-", check_critical = sub.check and (sub.check.critical and "1" or "0") or "-",
       check_messages = sub.check and tostring(sub.check.messages or 0) or "-",
       costs = sub.check and sub.check.costs and fmt("%d", floor(sub.check.costs)) or "-",
       balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
