@@ -11,12 +11,24 @@
 
 local M = {}
 
-local pcall, type, tostring = pcall, type, tostring
+local pcall, type, tostring, getmetatable = pcall, type, tostring, getmetatable
+
+-- [GAME] probe M4 (docs/testing/menu_tile_probes.md, 2026-12-09): `api.gui.react.detail.makeRecipeId` is a
+-- table in the menu state, so the game's functions may be callable tables: a __call metatable counts.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+M.callable = callable
 
 local function install_replacement(env, run, report)
   local sink = report.sink
   local detail, internal = env.detail, env.react_internal
-  if type(detail) ~= "table" or type(detail.makeRecipeId) ~= "function" then return false, "no_makeRecipeId" end
+  if type(detail) ~= "table" or detail.makeRecipeId == nil then return false, "no_makeRecipeId" end
+  if not callable(detail.makeRecipeId) then return false, "makeRecipeId_not_callable" end
   if type(internal) ~= "table" or type(internal.recipeReplace) ~= "table" then return false, "no_recipeReplace" end
 
   local gallery, main_probe
@@ -38,7 +50,7 @@ local function install_replacement(env, run, report)
       end
       local orig = internal.originalRecipeFn and internal.originalRecipeFn[id]
       local children = {}
-      if type(orig) == "function" then
+      if callable(orig) then
         children[#children + 1] = b.FloatingLayoutChild({ h = -1, v = -1,
           item = b.Component({ mouseTransparent = true, layout = b.BoxLayout({ children = { orig(p) } }) }) })
       end
