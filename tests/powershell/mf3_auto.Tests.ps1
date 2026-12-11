@@ -372,6 +372,45 @@ Describe 'D_build_suite_costs scenario' {
     }
 }
 
+Describe 'D_build_suite_rail scenario' {
+    It 'repeats the steps and the config of D_build_suite on a save with a track' {
+        $base = Get-Scenario -Id 'D_build_suite'
+        $rail = Get-Scenario -Id 'D_build_suite_rail'
+        $rail | Should -Not -BeNullOrEmpty
+        $rail.group | Should -Be 'D_rail'
+        $baseSlots = @($base.slots)
+        $railSlots = @($rail.slots)
+        $railSlots.Count | Should -Be $baseSlots.Count
+        for ($i = 0; $i -lt $baseSlots.Count; $i++) {
+            ($railSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
+            (@($railSlots[$i].config) -join '|') | Should -Be (@($baseSlots[$i].config) -join '|')
+        }
+    }
+
+    It 'builds the station on the host and plans and waits for its stretch on the join (D-125)' {
+        $base = Get-Scenario -Id 'D_build_suite'
+        $hostJobs = @($base.slots[0].steps | Where-Object { $_.op -eq 'job' } | ForEach-Object { $_.job })
+        $joinJobs = @($base.slots[1].steps | Where-Object { $_.op -eq 'job' } | ForEach-Object { $_.job })
+        $hostJobs | Should -Contain 'station site=T1 name=TS'
+        $joinJobs | Should -Contain 'station site=T1 name=TS plan=1'
+        $joinJobs | Should -Contain 'wait_edge site=TS timeout=150'
+    }
+
+    It 'makes the track, the station and the stretch strict' {
+        $rail = Get-Scenario -Id 'D_build_suite_rail'
+        foreach ($id in @('T.track', 'T.station_plan', 'T.station_equal', 'T.station_built', 'T.stretch_join', 'B.job_unsupported')) {
+            $check = @($rail.checks | Where-Object { $_.id -eq $id })
+            $check.Count | Should -Be 1
+            (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Not -Be 'warn'
+        }
+    }
+
+    It 'is not run by group D (it needs another save)' {
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D') | ForEach-Object { $_.id }) | Should -Not -Contain 'D_build_suite_rail'
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D_rail')).Count | Should -Be 1
+    }
+}
+
 Describe 'New-AutoExtraMod' {
     BeforeEach {
         $script:Repo = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))

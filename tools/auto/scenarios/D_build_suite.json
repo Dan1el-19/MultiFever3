@@ -2,8 +2,8 @@
   "id": "D_build_suite",
   "group": "D",
   "instances": 2,
-  "title": "Scripted build suite: roads, road from a node, demolition (host and join), road through buildings, track, balances and world sums",
-  "description": "The driver of each instance plans the same sites, then the host builds and demolishes through the build agent of mf3_bridge (GUI state, D-122), pausing after every build so that the join replays it and the world sums are compared; the host then stays paused while the join builds a road and demolishes a road of the host; both probe the final state. Verdicts: engine verdicts of every build and replay, DESYNC, world sums, equal balances and network sizes in the final paused state. The save MF3_TEST_B runs urbangames_no_costs (balances read 0), so the money checks only show that the cost travels; D_build_suite_costs repeats the suite on a save with costs. Documentation: docs/testing/BUILD_SUITE.md.",
+  "title": "Scripted build suite: roads, road from a node, demolition (host and join), road through buildings, track and station, balances and world sums",
+  "description": "The driver of each instance plans the same sites (the station's stretch included, D-125), then the host builds and demolishes through the build agent of mf3_bridge (GUI state, D-122), pausing after every build so that the join replays it and the world sums are compared; the host then stays paused while the join builds a road and demolishes a road of the host; both probe the final state. Verdicts: engine verdicts of every build and replay, DESYNC, world sums, equal balances and network sizes in the final paused state. The save MF3_TEST_B runs urbangames_no_costs (balances read 0), so the money checks only show that the cost travels; D_build_suite_costs repeats the suite on a save with costs. Documentation: docs/testing/BUILD_SUITE.md.",
   "needs": [
     "build from CI of the branch under test (-Pr N or -From)",
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), a map with towns for the road through buildings",
@@ -252,7 +252,7 @@
         },
         {
           "op": "job",
-          "job": "station site=T1",
+          "job": "station site=T1 name=TS",
           "timeout": 120
         },
         {
@@ -382,6 +382,12 @@
         },
         {
           "op": "job",
+          "job": "station site=T1 name=TS plan=1",
+          "timeout": 120,
+          "label": "plan TS"
+        },
+        {
+          "op": "job",
           "job": "site name=RJ kind=road len=70 rot=5",
           "timeout": 120,
           "label": "plan RJ"
@@ -394,6 +400,12 @@
           "op": "job",
           "job": "wait_edge site=R3 timeout=600",
           "timeout": 620
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=TS timeout=150",
+          "timeout": 170,
+          "label": "station stretch replayed on the join"
         },
         {
           "op": "wait_sec",
@@ -537,7 +549,7 @@
       "file": "bridge.log",
       "pattern": "ev=JOBRES .*status=unsupported",
       "slot": "any",
-      "title": "jobs the game or the mod could not run (station, missing API)",
+      "title": "jobs the game or the mod could not run (track and station in a save without a track, missing API)",
       "level": "warn",
       "max": 0
     },
@@ -696,7 +708,7 @@
     }
   ],
   "manual": [
-    "A station snapped onto a track end is not scripted (it needs the tool's street part, D-121); the placed station and the GUI tools stay a manual item.",
+    "The station is scripted from the engine's conversion of the construction (D-125) and only runs in a save with a track edge; D_build_suite_rail makes it strict. The GUI tools themselves stay a manual item.",
     "Visual check of the builds is not needed: equal world sums and probes decide."
   ]
 }

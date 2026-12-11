@@ -16,6 +16,8 @@
 --   proposal) -> mf3_build_capture `builder.proposalPrepareForApply` (reflection / schema, stage) ->
 --   api.cmd.sendCommand (CommandList::Add takes the stage and ships it to the other player) ->
 --   `builder.proposalApply`. The engine's verdict comes back in the command's callback.
+--   A station (D-125) is the engine's own conversion of the construction (a dry run), placed in line beyond
+--   the end of a track site and joined to it by a stretch of track, in the form the game's station tool sends.
 --
 -- Everything the agent asks of the game is unverified on build 40444 except what the rest of the mod
 -- already uses (getComponent, getNode2SegmentMap, the build command factory); each such call is under
@@ -178,6 +180,101 @@ function M.straight_data(kind, a, b, existing, template, opts)
     ignoreErrors = false,
     playerInitiated = true,
   }
+end
+
+-- ------------------------------------------------------------------ station geometry (pure, D-125)
+
+-- Row-major 4x4 of a rotation about z by `theta` and a translation to `p`, in the order the game's
+-- construction scripts write a `transf` (the translation in elements 13..15).
+function M.station_transf(theta, p)
+  local c, s = cos(theta), sin(theta)
+  return { c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, p.x, p.y, p.z or 0, 1 }
+end
+
+local function list_len(v)
+  if v == nil then return 0 end
+  local ok, n = pcall(function() return #v end)
+  if ok and type(n) == "number" then return n end
+  return 0
+end
+
+local function list_at(v, i)
+  local ok, x = pcall(function() return v[i] end)
+  if ok then return x end
+  return nil
+end
+
+local function vec_of(p)
+  if p == nil then return nil end
+  local x = tonumber(safe_get(p, "x")) or tonumber(list_at(p, 1))
+  local y = tonumber(safe_get(p, "y")) or tonumber(list_at(p, 2))
+  local z = tonumber(safe_get(p, "z")) or tonumber(list_at(p, 3))
+  if x == nil or y == nil then return nil end
+  return { x = x, y = y, z = z or 0 }
+end
+
+--- The street part of an engine conversion of a construction (`ProposalData.proposal`, a native
+--- `Proposal`): its added nodes (id, position, 0-based index) and segments (id, end nodes). Field names
+--- are those of the native proposals the codec already builds (`proposal.addedNodes/addedSegments`,
+--- `toAdd`); unverified as a result of `makeProposalData` on build 40444. Returns the table or nil, why.
+function M.read_conversion(conv)
+  if conv == nil then return nil, "no_conversion" end
+  local sp = safe_get(conv, "proposal")
+  if sp == nil then return nil, "no_street_part" end
+  local raw_nodes = safe_get(sp, "addedNodes") or safe_get(sp, "nodesToAdd")
+  local raw_segs = safe_get(sp, "addedSegments") or safe_get(sp, "edgesToAdd")
+  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(safe_get(conv, "toAdd")) }
+  for i = 1, list_len(raw_nodes) do
+    local n = list_at(raw_nodes, i)
+    local id = tonumber(safe_get(n, "entity"))
+    local pos = vec_of(safe_get(safe_get(n, "comp") or n, "position"))
+    if id ~= nil and pos ~= nil then
+      local rec = { id = id, pos = pos, idx0 = i - 1, degree = 0 }
+      out.nodes[#out.nodes + 1] = rec
+      out.by_id[id] = rec
+    end
+  end
+  for i = 1, list_len(raw_segs) do
+    local sg = list_at(raw_segs, i)
+    local comp = safe_get(sg, "comp") or sg
+    local id = tonumber(safe_get(sg, "entity"))
+    local n0, n1 = tonumber(safe_get(comp, "node0")), tonumber(safe_get(comp, "node1"))
+    if id ~= nil and n0 ~= nil and n1 ~= nil then
+      out.segs[#out.segs + 1] = { id = id, n0 = n0, n1 = n1 }
+      if out.by_id[n0] then out.by_id[n0].degree = out.by_id[n0].degree + 1 end
+      if out.by_id[n1] then out.by_id[n1].degree = out.by_id[n1].degree + 1 end
+    end
+  end
+  if #out.nodes == 0 then return nil, "no_station_nodes" end
+  return out
+end
+
+--- Where the station's track ends relative to the track end `b`, heading `d` (unit, ground plane):
+--- the free end (a node of one segment of the station) nearest to `b`, its distance along `d` (`lon`)
+--- and across it (`lat`), and how parallel the station's track at that end is to `d` (`par`, |cos|).
+function M.station_fit(rd, b, d)
+  local best, best_dist
+  for _, n in ipairs(rd.nodes) do
+    if n.degree == 1 or #rd.segs == 0 then
+      local dd = dist2d(n.pos, b)
+      if best_dist == nil or dd < best_dist then best, best_dist = n, dd end
+    end
+  end
+  if best == nil then return nil, "no_free_end" end
+  local vx, vy = best.pos.x - b.x, best.pos.y - b.y
+  local fit = { node = best, lon = vx * d.x + vy * d.y, lat = d.x * vy - d.y * vx, par = 0 }
+  for _, sg in ipairs(rd.segs) do
+    if sg.n0 == best.id or sg.n1 == best.id then
+      local other = rd.by_id[sg.n0 == best.id and sg.n1 or sg.n0]
+      if other then
+        local ux, uy = other.pos.x - best.pos.x, other.pos.y - best.pos.y
+        local l = sqrt(ux * ux + uy * uy)
+        if l > 1e-6 then fit.par = math.abs((ux * d.x + uy * d.y) / l) end
+      end
+      break
+    end
+  end
+  return fit
 end
 
 function M.new(deps)
@@ -452,11 +549,13 @@ function M.new(deps)
   end
 
   -- Sends the build like the game's tool does. Returns a state table that `poll_submit` completes.
-  local function submit(api, args)
+  -- opts.skip_check: no dry run (a native `Proposal`, which `makeProposalData` is not known to take).
+  local function submit(api, args, opts)
     if capture == nil then return nil, "no_capture" end
     local sp, ctx = args[1], args[2]
     local before_bal = player_balance(api)
-    local chk = engine_check(api, sp, ctx)
+    local chk = nil
+    if not (opts and opts.skip_check) then chk = engine_check(api, sp, ctx) end
     local pd = chk and chk.data or nil
     local st = { before = before_bal, check = chk, done = false, t = mark() }
     local prep_ok, prep_why = capture.handle_event(TOOL, "builder.proposalPrepareForApply", { sp, pd })
@@ -966,14 +1065,227 @@ function M.new(deps)
     return "wait"
   end
 
-  -- station site=S: a station attached to the end of a track. Not scripted (see the reason below).
-  function H.station(j, api)
-    local site = self.sites[j.args.site or ""]
-    if site == nil then return missing_site(j) end
+  -- A rail station file of this game: `file=` when given, otherwise the construction resources of the
+  -- game (`res.constructionRep`, unverified on 40444), rail stations only, a small one first, in name
+  -- order (both instances pick the same). Logged once with the counts.
+  local function station_file(api, wanted)
+    if type(wanted) == "string" and wanted ~= "" then return wanted, "arg" end
+    if self.station_pick ~= nil then return self.station_pick or nil, self.station_pick_why end
     local rep = resolve(api, "res.constructionRep")
-    if rep == nil then return "unsupported", { why = "no_constructionRep" } end
-    return "unsupported", { why = "station_not_scripted",
-      note = "a snapped station needs the tool's street part and the engine conversion (D-121)" }
+    local names, total = {}, 0
+    local why = "no_constructionRep"
+    if rep ~= nil then
+      why = "no_rail_station"
+      for _, getter in ipairs({ "getAll", "getFileNames" }) do
+        local fn = safe_get(rep, getter)
+        local ok, all = call(fn)
+        if ok and all ~= nil and (type(all) == "table" or type(all) == "userdata") then
+          pcall(function()
+            for _, v in pairs(all) do
+              total = total + 1
+              local name = type(v) == "string" and v or tostring(safe_get(v, "fileName") or "")
+              if name:find("station/rail/", 1, true) and name:sub(-4) == ".con" then names[#names + 1] = name end
+            end
+          end)
+          if total > 0 then break end
+        end
+      end
+      if total == 0 then why = "constructionRep_unreadable" end
+    end
+    table.sort(names, function(p, q)
+      local ps, qs = p:find("small", 1, true) ~= nil, q:find("small", 1, true) ~= nil
+      if ps ~= qs then return ps end
+      return p < q
+    end)
+    local pick = names[1]
+    self.station_pick = pick or false
+    self.station_pick_why = pick and "constructionRep" or why
+    log("station inventory total=" .. total .. " rail=" .. #names .. " pick=" .. tostring(pick or "-") ..
+      " why=" .. self.station_pick_why)
+    return pick, self.station_pick_why
+  end
+
+  -- The engine's conversion of one construction at a placement, without building it (D-125): the dry
+  -- run `makeProposalData` of a SimpleProposal with only the construction. Returns the check (with
+  -- `.conv` = ProposalData.proposal and `.rd` = its street part) or nil, why.
+  local function convert_station(api, file, theta, p)
+    local data = {
+      proposal = {
+        constructionsToAdd = { { fileName = file, params = {}, transf = M.station_transf(theta, p),
+          playerEntity = self.player or -1, name = "" } },
+        constructionsToRemove = {},
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }
+    local args, err = rebuild(api, data)
+    if not args then return nil, err end
+    local chk, cerr = engine_check(api, args[1], args[2])
+    if chk == nil then
+      if tostring(cerr):sub(1, 6) == "raised" then self.raised.station = (self.raised.station or 0) + 1 end
+      return nil, cerr
+    end
+    chk.conv = safe_get(chk.data, "proposal")
+    local rd, rerr = M.read_conversion(chk.conv)
+    if rd == nil then return nil, rerr end
+    chk.rd, chk.ctx = rd, args[2]
+    return chk
+  end
+
+  -- Placement of the station beyond the end `b` of the track site, its track in line with the site's
+  -- and its nearest free end `gap` metres from `b`: one conversion per orientation (the station's
+  -- track may run along either axis of its model), the parallel one is shifted and converted again.
+  local function place_station(api, site, file, gap)
+    local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
+    local l = sqrt(dx * dx + dy * dy)
+    if l < 1 then return nil, "degenerate_site" end
+    local d = { x = dx / l, y = dy / l }
+    local heading = math.atan2 and math.atan2(dy, dx) or math.atan(dy, dx)
+    local p0 = { x = site.b.x + d.x * 150, y = site.b.y + d.y * 150 }
+    p0.z = terrain_z(api, p0.x, p0.y, site.b.z)
+    local trail = {}
+    for k, ori in ipairs({ 0, pi / 2 }) do
+      if (self.raised.station or 0) >= RAISE_LIMIT then
+        trail[#trail + 1] = "circuit_open"
+        break
+      end
+      local theta = heading + ori
+      local chk, err = convert_station(api, file, theta, p0)
+      if chk == nil then
+        trail[#trail + 1] = "o" .. k .. ":" .. short(err)
+      else
+        local fit, ferr = M.station_fit(chk.rd, site.b, d)
+        log(fmt("station conv try=%d nodes=%d segs=%d cons=%d critical=%s %s", k, #chk.rd.nodes, #chk.rd.segs,
+          chk.rd.cons, chk.critical and "1" or "0", fit and fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat,
+          fit.par) or ("why=" .. tostring(ferr))))
+        if fit == nil then
+          trail[#trail + 1] = "o" .. k .. ":" .. tostring(ferr)
+        elseif fit.par < 0.95 then
+          trail[#trail + 1] = fmt("o%d:not_parallel_%.2f", k, fit.par)
+        else
+          local p1 = { x = p0.x - fit.lat * -d.y + (gap - fit.lon) * d.x,
+            y = p0.y - fit.lat * d.x + (gap - fit.lon) * d.y }
+          p1.z = terrain_z(api, p1.x, p1.y, p0.z)
+          local chk2, err2 = convert_station(api, file, theta, p1)
+          if chk2 == nil then return nil, table.concat(trail, "|") .. "|o" .. k .. "_shifted:" .. short(err2) end
+          local fit2, ferr2 = M.station_fit(chk2.rd, site.b, d)
+          if fit2 == nil then return nil, "shifted_" .. tostring(ferr2) end
+          log(fmt("station shifted lon=%.1f lat=%.1f par=%.2f critical=%s costs=%s text=%s", fit2.lon, fit2.lat,
+            fit2.par, chk2.critical and "1" or "0", tostring(chk2.costs), short(chk2.text)))
+          if math.abs(fit2.lat) > 1 or math.abs(fit2.lon - gap) > 2 then
+            return nil, fmt("misplaced_lon%.1f_lat%.1f", fit2.lon, fit2.lat)
+          end
+          return { chk = chk2, fit = fit2, theta = theta, pos = p1, ori = k }
+        end
+      end
+    end
+    return nil, table.concat(trail, "|")
+  end
+
+  -- The tool's form of a station snapped onto a track end (the shape captured from the game's tool,
+  -- tests/lua/test_proposal.lua): the engine's conversion of the construction, with the stretch from the
+  -- existing end node of the track to the station's free end first in the street part, and that free end
+  -- frozen in the construction. The stretch is a segment rebuilt like a scripted track (the template and
+  -- lanes of an existing track edge). Returns the build args and a summary, or nil, why.
+  local function station_args(api, site, place, end_node)
+    local conv, rd, fit = place.chk.conv, place.chk.rd, place.fit
+    local variant = site.variant or variants(api, "track")[1]
+    local stretch_args, serr = rebuild(api, candidate_data("track", site.b, fit.node.pos, end_node, variant))
+    if not stretch_args then return nil, "stretch_" .. tostring(serr) end
+    local edge = list_at(safe_get(safe_get(stretch_args[1], "streetProposal"), "edgesToAdd"), 1)
+    if edge == nil then return nil, "stretch_no_edge" end
+    local min_id = 0
+    for _, n in ipairs(rd.nodes) do if n.id < min_id then min_id = n.id end end
+    for _, sg in ipairs(rd.segs) do if sg.id < min_id then min_id = sg.id end end
+    local sid = min_id - 1
+    local sp = safe_get(conv, "proposal")
+    local con = list_at(safe_get(conv, "toAdd"), 1)
+    if sp == nil or con == nil then return nil, "conversion_without_construction" end
+    local sb0 = tonumber(safe_get(con, "segmentsBefore")) or 0
+    local fz0 = {}
+    local raw_fz = safe_get(con, "frozenNodes")
+    for i = 1, list_len(raw_fz) do fz0[#fz0 + 1] = tonumber(list_at(raw_fz, i)) end
+    local ok, err = pcall(function()
+      edge.entity = sid
+      local comp = edge.comp
+      comp.node1 = fit.node.id
+      edge.comp = comp -- a struct field may come back as a copy
+      local segs = { edge }
+      local raw = sp.addedSegments
+      for i = 1, list_len(raw) do segs[#segs + 1] = list_at(raw, i) end
+      sp.addedSegments = segs
+      conv.proposal = sp
+      local fz = {}
+      for i, v in ipairs(fz0) do fz[i] = v end
+      local seen = false
+      for _, v in ipairs(fz) do if v == fit.node.idx0 then seen = true end end
+      if not seen then fz[#fz + 1] = fit.node.idx0 end
+      con.frozenNodes = fz
+      con.segmentsBefore = sb0 + 1
+      conv.toAdd = { con }
+    end)
+    if not ok then return nil, "assemble_" .. short(err) end
+    local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s", sid, tostring(end_node), fit.node.id, sb0,
+      sb0 + 1, table.concat(fz0, "+"), fit.node.idx0)
+    return { n = 4, conv, place.chk.ctx, false, true }, summary
+  end
+
+  -- station site=S [name=N] [file=F] [gap=20] [plan=1]: a rail station attached to the end `b` of the
+  -- track site S (built earlier) through a stretch of track (D-125). Registers the stretch as site N
+  -- (default S_st) for `wait_edge`. plan=1 only computes the placement and registers N (the other
+  -- instance, which replays the station instead of building it).
+  function H.station(j, api, st)
+    local site = self.sites[j.args.site or ""]
+    local name = j.args.name or ((j.args.site or "") .. "_st")
+    if site == nil then
+      -- the stretch site shares the fate of the track site (a save without a track: unsupported)
+      self.skipped[name] = self.skipped[j.args.site or ""] or "unknown_site"
+      return missing_site(j)
+    end
+    if not st.sent then
+      if site.kind ~= "track" then return "fail", { why = "site_not_track" } end
+      if (self.raised.station or 0) >= RAISE_LIMIT then return "unsupported", { why = "circuit_open" } end
+      if codec == nil or proposal == nil then return "unsupported", { why = "no_codec" } end
+      self.player = self.player or player_entity(api)
+      local file, fwhy = station_file(api, j.args.file)
+      if file == nil then
+        self.skipped[name] = fwhy
+        return "unsupported", { why = fwhy }
+      end
+      local gap = num(j.args.gap, 20)
+      local place, perr = place_station(api, site, file, gap)
+      if place == nil then
+        self.skipped[name] = "station_not_placed"
+        return "fail", { why = "not_placed", file = file, trail = perr }
+      end
+      self.sites[name] = { a = site.b, b = place.fit.node.pos, kind = "track", variant = site.variant, id = name }
+      local f = { site = j.args.site, name = name, file = file, ori = place.ori, pos = vec_str(place.pos),
+        free_end = vec_str(place.fit.node.pos), lat = fmt("%.1f", place.fit.lat), lon = fmt("%.1f", place.fit.lon) }
+      if j.args.plan == "1" then return "ok", f end
+      local end_node = node_near(api, site.b, 4)
+      if end_node == nil then return "fail", { why = "no_node_at_track_end", file = file } end
+      local args, aerr = station_args(api, site, place, end_node)
+      if not args then return "fail", { why = aerr, file = file } end
+      log("station build " .. aerr .. " file=" .. file)
+      st.bal0 = player_balance(api)
+      local sub, serr = submit(api, args, { skip_check = true })
+      if not sub then
+        if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
+        if tostring(serr):sub(1, 8) == "factory_" then self.raised.station = (self.raised.station or 0) + 1 end
+        return "fail", { why = serr, file = file }
+      end
+      st.sent, st.f = sub, f
+      return "wait"
+    end
+    local sub = st.sent
+    if not sub.done and not sub.no_callback and elapsed(sub.t) < CALLBACK_TIMEOUT_S then return "wait" end
+    if sub.no_callback and elapsed(sub.t) < 3 then return "wait" end
+    local f = st.f
+    f.balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
+      (sub.after and fmt("%d", floor(sub.after)) or "-")
+    f.verdict = short(sub.verdict or (sub.no_callback and "no_callback" or "timeout"))
+    if sub.done and sub.success == true then return "ok", f end
+    if sub.no_callback then return "ok", f end
+    return "fail", f
   end
 
   -- ------------------------------------------------------------------ pump
