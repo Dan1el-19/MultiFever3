@@ -52,7 +52,8 @@ end
 local function log_paths(env, settings, name)
   local paths = {}
   if settings.dir then paths[#paths + 1] = join(settings.dir, name) end
-  if env.app and type(env.app.getUserDataFolder) == "function" then
+  -- (no type check: the game's functions may be callable tables, probe M4; pcall refuses anything else)
+  if env.app and env.app.getUserDataFolder ~= nil then
     local ok, d = pcall(env.app.getUserDataFolder)
     if ok and type(d) == "string" and d ~= "" then
       paths[#paths + 1] = join(d, "mf3/" .. name)

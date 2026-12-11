@@ -86,6 +86,8 @@ Limits: 65536 bytes, 4096 lines, depth 8, integers within 2^53, no floats. Route
 
 Every seam fails closed: a missing piece at install time installs nothing (report `reason`), a failure at run time returns the original page.
 
+Seam 1, partly answered by probe M4 (`docs/testing/menu_tile_probes.md`, 2026-12-09, [GAME]): `app`, `api`, `_react`, `api.gui.react.detail` and `getmetatable` are visible and `_react.recipeReplace` is writable, but `type(api.gui.react.detail.makeRecipeId)` is `"table"`, not `"function"`. A check for a plain function would have stopped `install` at `no_makeRecipeId` once a UI adapter exists. The page, the start gate and the menu host of the UI probe therefore accept a table or userdata whose metatable has `__call` (the engine functions of the game state are such tables too, D-118); one whose metatable is hidden is refused and reported as `makeRecipeId_not_callable` [HYPOTHESIS: the `__call` metatable is visible; the next menu run shows it].
+
 ## 6. Installation
 
 The mod is not yet part of the installer (`tools/mf3_dev.ps1` on the PR 37 branch copies `mod/mf3_*`; verify that the new folder is picked up, and that the menu state resolves `mf3_menu_1::/mf3_menu.lua`, probe M4). The native prefix is specified in `docs/testing/prompts/menu_tile_bridge.md`.

@@ -21,6 +21,19 @@ local M = {}
 
 M.WANTED = { MainPage = true, ProgressPage = true }
 
+-- [GAME] probe M4 (docs/testing/menu_tile_probes.md, 2026-12-09): `type(api.gui.react.detail.makeRecipeId)`
+-- is "table" in the menu state, so the game's functions may be callable tables, as the engine functions
+-- of the game state are (D-118). A table or userdata counts as callable when its metatable has __call;
+-- one whose metatable is hidden is not accepted (fail closed) and is reported as such.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+M.callable = callable
+
 local function render_panel(ui, vm, act, kit)
   local kids = {}
   local function add(n) kids[#kids + 1] = n end
@@ -87,7 +100,7 @@ end
 local function make_replacement(name, id, env, ctl)
   return function(...)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
-    if type(orig) ~= "function" then return nil end
+    if not callable(orig) then return nil end
     local tree = orig(...)
     local ok, out = pcall(function()
       if env.use_step then env.use_step(function() ctl:step() end) else ctl:step() end
@@ -104,7 +117,8 @@ end
 function M.install(env, ctl)
   local report = { installed = {}, ok = false }
   local detail, react, ui = env.detail, env.react, env.ui
-  if type(detail) ~= "table" or type(detail.makeRecipeId) ~= "function" then report.reason = "no_makeRecipeId"; return report end
+  if type(detail) ~= "table" or detail.makeRecipeId == nil then report.reason = "no_makeRecipeId"; return report end
+  if not callable(detail.makeRecipeId) then report.reason = "makeRecipeId_not_callable"; return report end
   if type(react) ~= "table" or type(react.recipeReplace) ~= "table" then report.reason = "no_recipeReplace"; return report end
   if type(ui) ~= "table" then report.reason = "no_ui_adapter"; return report end
   local orig = detail.makeRecipeId
