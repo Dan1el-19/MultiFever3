@@ -230,6 +230,19 @@ TEST_CASE("build_wire is off by default and on only for a true value",
   CHECK_FALSE(parse_config("build_wire=1").any());
 }
 
+TEST_CASE("build_costs is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
+  CHECK_FALSE(parse_config("").build_costs);
+  CHECK(parse_config("build_costs=1").build_costs);
+  CHECK(parse_config(" build_costs = 1 \n").build_costs);
+  CHECK_FALSE(parse_config("build_costs=true").build_costs);
+  CHECK_FALSE(parse_config("build_costs=0").build_costs);
+  // Independent of build_wire, and it starts nothing by itself.
+  CHECK_FALSE(parse_config("build_costs=1").build_wire);
+  CHECK_FALSE(parse_config("build_wire=1").build_costs);
+  CHECK_FALSE(parse_config("build_costs=1").any());
+}
+
 TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
           "[config][lua_bridge][stage]") {
   CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);

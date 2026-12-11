@@ -507,6 +507,45 @@ return function(t)
     t.truthy(d2, e2)
   end)
 
+  test("capture: tree mode carries the builder's cost of the event and the apply line names it (D-123)", function()
+    local staged, diags = {}, {}
+    local session = build_wire.new()
+    local cap = capture.new({
+      codec = codec,
+      native = {
+        stage_preview = function(_, bytes) staged[#staged + 1] = bytes; return true end,
+        stage_cmd = function(_, bytes) staged[#staged + 1] = bytes; return true end,
+        clear_stage = function() return true end,
+        build_wire_enabled = function() return true end,
+      },
+      build_wire_session = function() return session end,
+      clock = function() return 1.0 end,
+      diag = function(line) diags[#diags + 1] = line end,
+      log = function() end,
+    })
+    local prop = wrap(road_data().proposal)
+    eq(cap.handle_event("streetBuilder", "builder.proposalCreate", { prop, { costs = 23456 } }), true)
+    eq(cap.handle_event("streetBuilder", "builder.proposalApply", { prop, { costs = 23456 }, {} }), true)
+    local receiver = build_wire.new()
+    local d, err = receiver:decode(staged[1])
+    t.truthy(d, err)
+    eq(d.money.costs, 23456)
+    eq(d.money.src, "create")
+    local line
+    for _, m in ipairs(diags) do if m:find("MF3BRIDGE build apply id=", 1, true) then line = m end end
+    t.truthy(line, "apply line")
+    t.truthy(line:find("costs=23456", 1, true), line)
+    t.truthy(line:find("sent_costs=23456", 1, true), line)
+    -- no cost in the event data: nothing is carried and the apply line says so
+    eq(cap.handle_event("streetBuilder", "builder.proposalCreate", { prop, {} }), true)
+    eq(cap.handle_event("streetBuilder", "builder.proposalApply", { prop, {}, {} }), true)
+    local d2, err2 = receiver:decode(staged[2])
+    t.truthy(d2, err2)
+    eq(d2.money, nil)
+    for _, m in ipairs(diags) do if m:find("MF3BRIDGE build apply id=", 1, true) then line = m end end
+    t.truthy(line:find("sent_costs=- ", 1, true), line)
+  end)
+
   test("capture: the mode is logged at the first builder event and a failed dump still reports classes and summary", function()
     local diags = {}
     local session = build_wire.new({ on_event = function(m) diags[#diags + 1] = m end })

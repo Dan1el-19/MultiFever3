@@ -307,7 +307,9 @@ function M.new(deps)
     return false
   end
 
-  local function encode_and_stage(prop, source_tag, tool_id)
+  -- `data` is the builder's proposal data of the event (its `costs` is what the builder's engine charges);
+  -- tree mode carries that cost with the build so that a replaying game can book the difference (D-123).
+  local function encode_and_stage(prop, source_tag, tool_id, data)
     if type(native.in_replay_scope) == "function" and native.in_replay_scope() then
       self.stats.skipped_replay = self.stats.skipped_replay + 1
       return false, "in_replay_scope"
@@ -327,6 +329,11 @@ function M.new(deps)
     if wsess ~= nil then
       enc_ctx = enc_ctx or {}
       enc_ctx.build_wire = wsess
+      local money = codec.money
+      if type(money) == "table" and data ~= nil then
+        local okm, mv = pcall(function() return money.describe(money.costs_of(data), source_tag) end)
+        if okm and mv ~= nil then enc_ctx.money = mv end
+      end
     end
     local ok_enc, bytes, enc_err = pcall(codec.encode, CMD_WORLD_BUILD_PROPOSAL, payload_in, enc_ctx)
     local wire_info = nil
@@ -434,7 +441,7 @@ function M.new(deps)
       if prop == nil then
         return false, "missing_proposal"
       end
-      return encode_and_stage(prop, "prepare", tool_id)
+      return encode_and_stage(prop, "prepare", tool_id, extract_param_data(param))
     end
 
     if name == "builder.proposalCreate" then
@@ -472,7 +479,7 @@ function M.new(deps)
         return false, "missing_proposal"
       end
       local t0 = clock()
-      local ok, err, kind = encode_and_stage(prop, "create", tool_id)
+      local ok, err, kind = encode_and_stage(prop, "create", tool_id, extract_param_data(param))
       local dt = clock() - t0
       if dt > slow_threshold_s then
         slow_until_by_tool[tool_id] = clock() + slow_cooldown_s
@@ -542,6 +549,8 @@ function M.new(deps)
           end
         end
       end
+      -- the cost that travels with this build (tree mode, D-123): "-" when none was carried
+      local sent_costs = (ls ~= nil and ls.wire_info ~= nil and ls.wire_info.money) or "-"
       if clear_pending_stage() then
         self.stats.cleared_apply = self.stats.cleared_apply + 1
       end
@@ -560,7 +569,7 @@ function M.new(deps)
             local okn, len = pcall(function() return #rm end)
             if okn and type(len) == "number" then n_rm = len end
           end
-          return " costs=" .. tostring(costs) .. " to_remove=" .. n_rm
+          return " costs=" .. tostring(costs) .. " sent_costs=" .. tostring(sent_costs) .. " to_remove=" .. n_rm
         end)
         pcall(diag_fn, "MF3BRIDGE build apply id=" .. tool_id ..
           " n=" .. tostring(self.stats.applied) .. (okc and money or ""))

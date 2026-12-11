@@ -708,6 +708,11 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     return cfg_.build_wire ? "OK:1" : "OK:0";
   }
 
+  // cmd.build_costs -> OK:<0|1> (config `build_costs`, booking of the build cost difference, D-123)
+  if (body == "cmd.build_costs") {
+    return cfg_.build_costs ? "OK:1" : "OK:0";
+  }
+
   // Test automation mailbox (D-122, config `auto_jobs`), between the `--script` state (driver) and
   // the GUI state (build agent). cmd.auto_enabled -> OK:<0|1>; cmd.auto_put_job:<text> and
   // cmd.auto_put_res:<text> -> OK | ERR:off_or_full; cmd.auto_take_job and cmd.auto_take_res ->
