@@ -424,6 +424,51 @@ class LogCompare(Tmp):
         self.assertIn("pierwsza różnica przy stepped_ticks=51 (Δ=+1)", out)
         self.assertIn("tylko logi", out)
 
+    def world(self, *rows):
+        """rows: (tick, accounts, edges, nodes) albo (tick, None) dla linii unsampled."""
+        out = []
+        for r in rows:
+            if r[1] is None:
+                out.append(f"sync: world sums tick={r[0]} unsampled (game not paused and settled)")
+            else:
+                out.append("sync: world sums tick=%d accounts=%d edges=%d nodes=%d" % r)
+        return out
+
+    def test_world_sums_equal_are_reported(self):
+        wa = self.world((100, None), (140, 1, 457, 450), (200, 1, 459, 452))
+        wb = self.world((140, 1, 457, 450), (200, 1, 459, 452), (260, None))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("sumy świata: 2 wspólnych odczytów", out)
+        self.assertIn("A: ostatni tick 200: konta=1 krawędzie=459 węzły=452", out)
+        self.assertIn("zgodne na 2 wspólnych tickach", out)
+
+    def test_world_sums_difference_is_desync(self):
+        # B3 on PR 66 340c2d4: the road was not built on the join; the counts show which side lacks it.
+        wa = self.world((140, 1, 457, 450), (200, 1, 459, 452))
+        wb = self.world((140, 1, 457, 450), (200, 1, 457, 450))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text), "--json")
+        j = json.loads(out)
+        self.assertEqual(code, ld.EXIT_DESYNC)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["tick"], 200)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["a"]["edges"], 459)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["b"]["edges"], 457)
+        code, out, _ = self.run_cli(self.write("bridge2.log", text))
+        self.assertIn("sumy świata różne od ticku 200: A konta/krawędzie/węzły=1/459/452, B=1/457/450", out)
+
+    def test_world_sums_on_different_ticks_are_not_compared(self):
+        wa = self.world((140, 1, 457, 450))
+        wb = self.world((141, 1, 458, 450))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("brak ticku odczytanego po obu stronach", out)
+
     def test_max_drift_makes_desync(self):
         text = bridge_log(111, self.maps([0, 3, 9]), minute=1) + bridge_log(222, self.maps([0, 0, 0]), minute=2)
         p = self.write("bridge.log", text)

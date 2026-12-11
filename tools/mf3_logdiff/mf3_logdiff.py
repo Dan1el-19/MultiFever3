@@ -285,6 +285,10 @@ class LogInfo:
     stopped: list[str] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=lambda: {"rejected": 0, "suppressed": 0, "exec_failed": 0})
     unparsed: int = 0
+    # "sync: world sums tick=N accounts= edges= nodes=" (sync/src/world_sums.cpp, D-112): liczniki
+    # odczytu sum świata w pauzie; linia "unsampled" tylko liczy przejścia w stan nieodczytany.
+    world_sums: dict[int, tuple[int, int, int]] = field(default_factory=dict)  # tick -> (accounts, edges, nodes)
+    world_unsampled: int = 0
 
 
 def parse_log_text(text: str) -> dict[int, LogInfo]:
@@ -332,6 +336,13 @@ def parse_log_text(text: str) -> dict[int, LogInfo]:
             caller, typ, n = kv.get("caller"), _int(kv.get("type")), _int(kv.get("n"))
             if caller is not None and typ is not None and n is not None:
                 info.type_counts[(caller, typ)] = n
+        elif msg.startswith("sync: world sums"):
+            tick = _int(kv.get("tick"))
+            vals = [_int(kv.get(k)) for k in ("accounts", "edges", "nodes")]
+            if " unsampled" in msg:
+                info.world_unsampled += 1
+            elif tick is not None and None not in vals:
+                info.world_sums[tick] = tuple(vals)  # type: ignore[assignment]
         elif msg.startswith("sync: session running"):
             info.session_running = True
             info.events.append((ts, "start", msg))
@@ -668,6 +679,9 @@ class LogComparison:
     type_count_diffs: list[tuple[tuple[str, int], int | None, int | None]] = field(default_factory=list)
     last_tick_a: int | None = None
     last_tick_b: int | None = None
+    world_aligned: int = 0  # ticki odczytane po obu stronach
+    world_first_diff: tuple[int, tuple[int, int, int], tuple[int, int, int]] | None = None  # (tick, A, B)
+    world_last: tuple[tuple[int, tuple[int, int, int]] | None, tuple[int, tuple[int, int, int]] | None] = (None, None)
 
 
 def _last_status_value(log: LogInfo, key: str) -> int | None:
@@ -717,6 +731,18 @@ def compare_logs(a: LogInfo, b: LogInfo) -> LogComparison:
             res.type_count_diffs.append((key, va, vb))
     res.last_tick_a = _last_status_value(a, "tick")
     res.last_tick_b = _last_status_value(b, "tick")
+
+    # Sumy świata: na tym samym ticku obie strony odczytały świat w pauzie, więc liczba kont,
+    # krawędzi i węzłów musi być równa; różnica pokazuje, po której stronie brakuje drogi.
+    for tick in sorted(set(a.world_sums) & set(b.world_sums)):
+        res.world_aligned += 1
+        wa, wb = a.world_sums[tick], b.world_sums[tick]
+        if wa != wb and res.world_first_diff is None:
+            res.world_first_diff = (tick, wa, wb)
+    last = []
+    for lg in (a, b):
+        last.append((max(lg.world_sums), lg.world_sums[max(lg.world_sums)]) if lg.world_sums else None)
+    res.world_last = (last[0], last[1])
     return res
 
 
@@ -803,6 +829,14 @@ def decide(
             desync = True
         if logs.reseed_nonce_diff:
             v.warnings.append("różny nonce reseedu między instancjami")
+        if logs.world_first_diff is not None:
+            tick, wa, wb = logs.world_first_diff
+            v.reasons.append(
+                f"sumy świata różne od ticku {tick}: A konta/krawędzie/węzły={wa[0]}/{wa[1]}/{wa[2]}, "
+                f"B={wb[0]}/{wb[1]}/{wb[2]}")
+            desync = True
+        if logs.world_aligned:
+            v.basis.append(f"sumy świata: {logs.world_aligned} wspólnych odczytów")
         if max_drift is not None:
             worst = max(
                 abs(x) for x in (
@@ -941,6 +975,19 @@ def render_text(
             w(f"gametime sample (równe n, {logs.sample_aligned}): max |Δ updateCount względem pierwszej próbki| = {logs.sample_delta_max}")
         if logs.last_tick_a is not None or logs.last_tick_b is not None:
             w(f"ostatni tick w logu: A={logs.last_tick_a} B={logs.last_tick_b}")
+        if any(logs.world_last):
+            w("")
+            w("== Sumy świata (world_sums=1, odczyt w pauzie) ==")
+            for label, last in zip(("A", "B"), logs.world_last):
+                w(f"{label}: " + ("brak odczytów" if last is None else
+                                  f"ostatni tick {last[0]}: konta={last[1][0]} krawędzie={last[1][1]} węzły={last[1][2]}"))
+            if logs.world_first_diff is not None:
+                tick, wa, wb = logs.world_first_diff
+                w(f"pierwsza różnica na ticku {tick}: A {wa[0]}/{wa[1]}/{wa[2]}, B {wb[0]}/{wb[1]}/{wb[2]}")
+            elif logs.world_aligned:
+                w(f"zgodne na {logs.world_aligned} wspólnych tickach")
+            else:
+                w("brak ticku odczytanego po obu stronach")
 
     if any(i.log for i in inst):
         w("")
@@ -1054,6 +1101,14 @@ def to_json(inst: list[Instance], rec: RecordComparison | None, logs: LogCompari
             "reseed_events": {"a": logs.reseed_a, "b": logs.reseed_b, "first_diff_index": None if logs.reseed_first_diff is None else logs.reseed_first_diff[0]},
             "counters": {i.label: i.log.counters for i in inst if i.log},
             "reseed_counts": {i.label: i.log.reseed_counts for i in inst if i.log},
+            "world_sums": {
+                "aligned": logs.world_aligned,
+                "first_diff": None if logs.world_first_diff is None else {
+                    "tick": logs.world_first_diff[0],
+                    "a": dict(zip(("accounts", "edges", "nodes"), logs.world_first_diff[1])),
+                    "b": dict(zip(("accounts", "edges", "nodes"), logs.world_first_diff[2])),
+                },
+            },
         }
     return data
 

@@ -33,6 +33,7 @@ To są dziś realne formaty z kodu (`main` + PR 14). Parser czyta pary `klucz=wa
 | `sync: session running` | | start sesji (dowód, że sesja ruszyła) |
 | `sync: DESYNC` | `tick lane` | DESYNC |
 | `sync: STOPPED:` | tekst; `session halted at tick N lane L` | halted = DESYNC, inne powody = ostrzeżenie |
+| `sync: world sums` | `tick accounts edges nodes` albo `unsampled` (`sync/src/world_sums.cpp`, `world_sums=1`, D-112) | liczniki odczytu świata w pauzie; na ticku odczytanym po obu stronach różne liczby kont, krawędzi albo węzłów = DESYNC (pokazuje, po której stronie brakuje drogi); ostatni odczyt każdej strony w raporcie, `logs.world_sums` w `--json` |
 | `sync: command rejected` / `command suppressed` / `exec failed` | `host_reason=<powód>` (odrzucone przez hosta, nazwy z `CmdRejectReason`, np. `out_of_order_seq`, `not_ready`, `permission_denied`) albo `error=<Errc>` (lokalnie); przy `suppressed` z `encode_failed` także `error=` | liczniki zdarzeń odrzuconych i rozbicie powodów odrzucenia w statystykach |
 | `reseed pending` | `counter seed ref` | sekwencja seedów, porównanie A vs B po indeksie; **zdarzenia z `ref` zawierającym `gs_guiUpdate` są pominięte** (licznik czytany na wątku GUI w dowolnej fazie względem kroków: ±1 to wyścig, nie rozjazd; losowania GUI nie wpływają na symulację, `re_notes/mpfever_blockers_40444.md` §4), liczba pominiętych jest w statystykach |
 | `reseed nonce=` / `reseed callbacks=` | `applied refused explicit unnamed stale nocounter` | statystyki reseedu |
