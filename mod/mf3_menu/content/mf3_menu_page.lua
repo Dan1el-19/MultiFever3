@@ -11,9 +11,11 @@
 --                    present the lobby and loading pages draw the session bar, the player list and the
 --                    mod bar through it, otherwise the plain text rendering below is used (D-106)
 --   env.use_step     optional: use_step(fn) registers a per-step callback (engine_react_util.useStepState)
--- ui interface: floating({ {node=, anchor={x,y}}... }), card_button{title,subtitle,onClick},
+-- ui interface: floating({ {node=, anchor={x,y}, fill=bool}... }) (fill: the node fills the page, as the
+--   game's original page does), card_button{title,subtitle,onClick},
 --   panel{title, children, message}, text{text,tone}, button{label,enabled,onClick},
---   text_field{label,value,onChange}, list_item{text,selected,onClick}, banner{text}.
+--   text_field{label,value,onChange}, list_item{text,selected,onClick}, banner{text}; optional react
+--   helpers recipe(name, fn), use_refresh(), use_step(fn) of the game adapter (mf3_menu_ui_game, D-132).
 -- Fail closed: any error inside a replacement returns the original page unchanged; a missing piece at
 -- install time installs nothing and reports why.
 
@@ -71,22 +73,25 @@ local function render_panel(ui, vm, act, kit)
 end
 
 -- Builds the tree for one draw; returns a node or nil (caller falls back to the original).
-function M.render(name, env, ctl, orig_tree)
+function M.render(name, env, ctl, orig_tree, after_act)
   local ui = env.ui
-  local act = function(id, arg) ctl:act(id, arg) end
+  local act = function(id, arg)
+    ctl:act(id, arg)
+    if after_act then after_act() end
+  end
   local kit = env.kit
   local vm = env.view.build(ctl, kit and env.kit_data or nil)
   if name == "MainPage" then
     if vm.page == "none" then
       local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
-      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = card, anchor = { 0.5, 0.95 } } })
+      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = { 0.5, 0.95 } } })
     end
     return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
   end
   -- ProgressPage: draw the game's page; during a session add the barrier banner
   if ctl.in_session or vm.page == "loading" then
     local banner = ui.banner({ text = vm.lines[1] and vm.lines[1].text or "Multiplayer session" })
-    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = banner, anchor = { 0.5, 0.05 } } }
+    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = banner, anchor = { 0.5, 0.05 } } }
     if kit and vm.session and vm.player_rows then
       -- who has finished loading: the barrier waits for every row to read "loaded"
       local status = kit:column_of({ kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) })
@@ -97,7 +102,7 @@ function M.render(name, env, ctl, orig_tree)
   return nil
 end
 
-local function make_replacement(name, id, env, ctl)
+local function inline_replacement(name, id, env, ctl)
   return function(...)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
     if not callable(orig) then return nil end
@@ -109,6 +114,67 @@ local function make_replacement(name, id, env, ctl)
     if ok and out ~= nil then return out end
     if not ok and env.log then env.log("page " .. name .. " failed: " .. tostring(out)) end
     return tree
+  end
+end
+
+-- Body of the page recipe of the game adapter (D-132). The hooks come first and run on every draw, so
+-- their order never changes; a hook the game refuses fails the same way on every draw. The lobby
+-- controller steps on the adapter's timer and the page draws again while the lobby page is open or a
+-- session runs, and after every action of the player.
+local function recipe_body(name, id, env, ctl)
+  local ui, log = env.ui, env.log or function() end
+  return function(...)
+    local rok, refresh = pcall(ui.use_refresh)
+    if not rok then refresh = nil end
+    pcall(ui.use_step, function()
+      local sok, err = pcall(function() ctl:step() end)
+      if not sok then log("page " .. name .. " step failed: " .. tostring(err)) end
+      if refresh and (ctl.in_session or (ctl.page ~= nil and ctl.page ~= "none")) then refresh() end
+    end)
+    local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
+    if not callable(orig) then return nil end
+    local tree = orig(...)
+    local ok, out = pcall(M.render, name, env, ctl, tree, refresh)
+    if ok and out ~= nil then return out end
+    if not ok then log("page " .. name .. " failed: " .. tostring(out)) end
+    return tree
+  end
+end
+
+-- With the game adapter (ui.recipe, ui.use_refresh, ui.use_step) the replacement returns an element of
+-- a recipe of our own, registered on the first draw, and the original page is drawn inside it, as
+-- MPFever's menu page does [THEIR CODE]; react hooks then belong to that recipe. If the recipe cannot be
+-- registered, the replacement removes itself and the game's page is drawn. Without the adapter (the
+-- test fakes) the replacement draws inline.
+local function make_replacement(name, id, env, ctl)
+  local ui = env.ui
+  if not (type(ui) == "table" and callable(ui.recipe) and callable(ui.use_refresh) and callable(ui.use_step)) then
+    return inline_replacement(name, id, env, ctl)
+  end
+  local log = env.log or function() end
+  local recipe = nil
+  local function original(...)
+    local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
+    if callable(orig) then return orig(...) end
+    return nil
+  end
+  return function(...)
+    if recipe == nil then
+      local ok, r = pcall(ui.recipe, "MF3Menu" .. name, recipe_body(name, id, env, ctl))
+      if ok and callable(r) then
+        recipe = r
+      else
+        recipe = false
+        log("page " .. name .. ": recipe not registered, game page kept: " .. tostring(r))
+        pcall(function() env.react.recipeReplace[id] = nil end)
+      end
+    end
+    if recipe then
+      local ok, el = pcall(recipe, ...)
+      if ok and el ~= nil then return el end
+      log("page " .. name .. ": recipe call failed: " .. tostring(el))
+    end
+    return original(...)
   end
 end
 
