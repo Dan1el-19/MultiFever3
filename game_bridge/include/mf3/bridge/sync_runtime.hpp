@@ -33,6 +33,7 @@
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
+#include "mf3/bridge/menu_session.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_ports.hpp"
 #include "mf3/core/hash.hpp"
@@ -109,7 +110,17 @@ struct SyncOptions {
   mf3::sync::TimeMs autosave_idle_timeout_ms = 60'000;
   // Take the sockets from here instead of TCP (tests): host / join side of one link.
   std::unique_ptr<mf3::core::ITransport> prepared_stream;
+  // sync=menu: where the started lobby session comes from (non-owning; must outlive the runtime).
+  // Without one the runtime stops at the first world ("no lobby").
+  IMenuSessionSource* menu_sessions = nullptr;
 };
+
+// The session configurations the runtime uses for `sync=host` / `sync=join`; `sync=menu` gives the
+// same ones to the lobby, which creates the session (max_clients, timeouts, tick rate, digests).
+[[nodiscard]] mf3::net::HostConfig session_host_config(const SyncOptions& opt,
+                                                       const HandshakeHashes& hashes);
+[[nodiscard]] mf3::net::ClientConfig session_client_config(const SyncOptions& opt,
+                                                           const HandshakeHashes& hashes);
 
 enum class RuntimeState : std::uint8_t { WaitingForWorld, Connecting, Running, Stopped };
 
@@ -194,6 +205,11 @@ class SyncRuntime {
   void start_loopback();
   void start_host();
   void start_join(mf3::sync::TimeMs now);
+  // sync=menu: takes the started lobby session, if there is one, and runs it (true when adopted).
+  [[nodiscard]] bool adopt_menu_session();
+  // The role of the current session: opt_.mode, except in sync=menu, where it is Menu until a
+  // lobby session is adopted and then Host or Join. Read by the control handlers on other threads.
+  [[nodiscard]] SyncMode mode() const noexcept { return mode_.load(std::memory_order_acquire); }
   void begin_driver();
   [[nodiscard]] bool poll_handshake_hashes();
   void attach_autosave();
@@ -228,6 +244,8 @@ class SyncRuntime {
   std::optional<mf3::core::Tick> next_flight_dump_;
   std::optional<mf3::core::Tick> last_tick_;
 
+  std::atomic<SyncMode> mode_{SyncMode::Off};
+  bool menu_wait_logged_ = false;  // sync=menu: "waiting for the lobby session" said once
   RuntimeState state_ = RuntimeState::WaitingForWorld;
   std::atomic<RuntimeState> atomic_state_{RuntimeState::WaitingForWorld};
   std::atomic<bool> in_resync_{false};

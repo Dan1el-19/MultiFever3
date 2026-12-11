@@ -1185,7 +1185,8 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     if (config.resync_provider) {
       static_cast<void>(activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
     }
-    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join) {
+    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join ||
+        config.sync == SyncMode::Menu) {
       static_cast<void>(activate_sync(image, log, config));
     } else if (sync) {
       log("FAIL-CLOSED: skipping sync loopback after determinism hook failure");

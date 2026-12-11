@@ -32,6 +32,7 @@ add_library(mf3_syncbridge STATIC
   src/flight_dump.cpp
   src/lua_bridge.cpp
   src/menu_lobby_net.cpp
+  src/menu_lobby_service.cpp
   src/sync_ports.cpp
   src/sync_runtime.cpp)
 add_library(mf3::syncbridge ALIAS mf3_syncbridge)

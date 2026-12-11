@@ -27,9 +27,11 @@
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_ipc.hpp"
+#include "mf3/bridge/menu_lobby_service.hpp"
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/resync_bridge.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
+#include "mf3/core/net/handshake.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -298,6 +300,14 @@ ModRoots mod_roots() {
   return roots;
 }
 
+// The folder in an environment variable, empty when the variable is unset.
+std::filesystem::path env_dir(const wchar_t* name) {
+  std::array<wchar_t, 1024> value{};
+  const DWORD n = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+  if (n == 0 || n >= value.size()) return {};
+  return std::filesystem::path(value.data());
+}
+
 core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcept {
   const auto reason = core::to_string(error);
   std::array<char, 256> line{};
@@ -305,6 +315,63 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
                 static_cast<int>(reason.size()), reason.data());
   log(line.data());
   return core::fail(error);
+}
+
+// sync=menu (D-127): the `lobby.*` routes of the main-menu tile on the os.getenv IPC channel and
+// the lobby that creates the session in the menu. Never destroyed, like the runtime: the pump
+// thread and the index worker live as long as the process.
+core::Result<MenuLobbyService*> start_menu_lobby(std::span<std::byte> image, LogFn log,
+                                                 const BridgeConfig& config,
+                                                 const SyncOptions& options) {
+  static BcryptSha256 menu_sha;  // never destroyed: the worker threads may outlive everything
+  if (!menu_sha.available()) {
+    static_cast<void>(
+        refuse(log, core::Errc::NotFound, "BCrypt SHA-256 unavailable for the menu lobby"));
+    return core::fail(core::Errc::NotFound);
+  }
+  // In the lobby phase the handshake compares the game build and the hook set only; the mods
+  // and the save are compared by the manifest and the lobby (docs/MOD_SYNC.md §9).
+  HandshakeHashes hashes;
+  if (config.sync_verify) {
+    note_active_hook("sync_add");
+    if (config.sync_intercept) note_active_hook("sync_intercept");
+    const auto ids = active_hook_ids();
+    const auto digest = core::hook_set_hash(menu_sha, options.game_build, options.mf3_version, ids);
+    if (!digest) {
+      static_cast<void>(refuse(log, digest.error(), "hook digest for the menu lobby"));
+      return core::fail(digest.error());
+    }
+    hashes.hook_set = *digest;
+  } else {
+    log("sync WARNING: sync_verify=0, the lobby handshake does not check the hooks");
+  }
+  const auto sites = activate_os_getenv_ipc(image, log);
+  if (!sites) {
+    static_cast<void>(refuse(log, sites.error(), "os.getenv IPC for the menu lobby"));
+    return core::fail(sites.error());
+  }
+
+  MenuLobbyService::Options mo;
+  mo.sha = &menu_sha;
+  mo.hasher = &menu_sha;
+  mo.roots = mod_roots();
+  // <Public>\mod.io\10640\mods ([STAT] docs/research/mod_sync.md §8); no guessed drive.
+  mo.modhub_dir = modhub_mods_dir(env_dir(L"PUBLIC"));
+  if (mo.modhub_dir.empty()) {
+    log("sync WARNING: no %PUBLIC%, Mod Hub packages are not found by the menu lobby");
+  }
+  mo.save_dir = options.autosave_save_dir;  // the resync bridge's folder when it is active
+  if (mo.save_dir.empty()) {
+    const auto appdata = env_dir(L"APPDATA");
+    if (!appdata.empty()) mo.save_dir = appdata / L"Transport Fever 3" / L"save";
+  }
+  mo.host_config = session_host_config(options, hashes);
+  mo.client_config = session_client_config(options, hashes);
+  mo.save_provider = options.save_provider;
+  mo.resync_sha256 = options.save_provider != nullptr ? options.resync_sha256 : nullptr;
+  mo.transport = make_tcp_lobby_transport();
+  // The routes are registered once the sync hook is enabled (activate_sync): no lobby without it.
+  return new MenuLobbyService(std::move(mo));  // NOLINT: never destroyed
 }
 
 }  // namespace
@@ -355,7 +422,8 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
   try {
     if (g_runtime.load() != nullptr) return refuse(log, core::Errc::BadValue, "already active");
     if (config.sync == SyncMode::Off) return refuse(log, core::Errc::BadValue, "mode is off");
-    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join) {
+    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join ||
+        config.sync == SyncMode::Menu) {
       if (const auto blocked = host_join_block_reason()) {
         const std::string msg = "Host/Join blocked (fail-closed): " + *blocked;
         return refuse(log, core::Errc::BadValue, msg.c_str());
@@ -415,7 +483,13 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     // Digests of the handshake (hooks, mods, save), on a worker thread: reading the mod
     // folders must not stall the UI thread. Needs BCrypt SHA-256; without it no session
     // (fail-closed). sync_verify=0 skips all of it (zeros on both sides, tests only).
-    if (config.sync != SyncMode::Loopback && config.sync_verify) {
+    MenuLobbyService* menu_service = nullptr;
+    if (config.sync == SyncMode::Menu) {
+      const auto service = start_menu_lobby(image, log, config, options);
+      if (!service) return core::fail(service.error());
+      menu_service = *service;
+      options.menu_sessions = menu_service;
+    } else if (config.sync != SyncMode::Loopback && config.sync_verify) {
       static BcryptSha256 hash_sha;  // never destroyed: the worker may outlive everything
       if (!hash_sha.available()) {
         return refuse(log, core::Errc::NotFound, "BCrypt SHA-256 unavailable for the handshake");
@@ -462,6 +536,11 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
       g_runtime.store(nullptr, std::memory_order_release);
       return refuse(log, core::Errc::BadValue, "hook could not be enabled");
     }
+    if (menu_service != nullptr) {
+      register_os_getenv_ipc_route("lobby.", [menu_service](std::string_view body, std::uint32_t) {
+        return menu_service->handle(body);
+      });
+    }
     const HANDLE thread = CreateThread(nullptr, 0, ticker, nullptr, 0, nullptr);
     if (thread == nullptr) {
       // The detour stays installed and passes everything through; only the pump is missing.
@@ -475,6 +554,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                   "(EXPERIMENTAL, game stepping not controlled)",
                   config.sync == SyncMode::Loopback ? "loopback"
                   : config.sync == SyncMode::Host   ? "host"
+                  : config.sync == SyncMode::Menu   ? "menu"
                                                     : "join",
                   targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0,
                   active_save_provider() != nullptr ? 1 : 0);

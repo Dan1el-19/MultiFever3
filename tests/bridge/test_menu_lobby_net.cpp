@@ -13,11 +13,14 @@
 #include <thread>
 #include <vector>
 
+#include "mem_lobby_transport.hpp"
 #include "mf3/bridge/menu_lobby_net.hpp"
 #include "mf3/core/modset/mod_sync_codec.hpp"
 #include "mf3/net/memory_transport.hpp"
 
 using namespace mf3::bridge;
+using mf3::bridge::test::MemNet;
+using mf3::bridge::test::MemTransport;
 using mf3::core::Hash256;
 using mf3::core::ModSyncManifest;
 using mf3::core::ModSyncStatus;
@@ -55,58 +58,6 @@ ModSyncStatus status(SyncState state, std::uint32_t done = 0, std::uint32_t tota
   s.total = total;
   return s;
 }
-
-// A listener and connections on one InMemoryNetwork, shared by every adapter of a test.
-struct MemNet {
-  mf3::net::InMemoryNetwork net;
-  std::deque<std::unique_ptr<mf3::core::ITransport>> pending;
-  std::optional<std::uint16_t> listening;
-  bool refuse_bind = false;
-};
-
-class MemTransport final : public ILobbyTransport {
- public:
-  explicit MemTransport(MemNet& net) : net_(net) {}
-
-  mf3::core::Result<void> listen(std::uint16_t port) override {
-    if (net_.refuse_bind) {
-      return mf3::core::fail(mf3::core::Errc::Closed);
-    }
-    net_.listening = port == 0 ? std::uint16_t{41000} : port;
-    owns_listener_ = true;
-    return {};
-  }
-  std::optional<std::unique_ptr<mf3::core::ITransport>> accept() override {
-    if (net_.pending.empty()) {
-      return std::nullopt;
-    }
-    auto s = std::move(net_.pending.front());
-    net_.pending.pop_front();
-    return s;
-  }
-  std::uint16_t local_port() const override {
-    return owns_listener_ ? net_.listening.value_or(0) : std::uint16_t{0};
-  }
-  void close_listener() override {
-    if (owns_listener_) {
-      net_.listening.reset();
-      owns_listener_ = false;
-    }
-  }
-  mf3::core::Result<std::unique_ptr<mf3::core::ITransport>> connect(std::string_view /*address*/,
-                                                                    std::uint16_t port) override {
-    if (net_.listening != port) {
-      return mf3::core::fail(mf3::core::Errc::Closed);
-    }
-    auto [c, h] = net_.net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
-    net_.pending.push_back(std::move(h));
-    return std::unique_ptr<mf3::core::ITransport>(std::move(c));
-  }
-
- private:
-  MemNet& net_;
-  bool owns_listener_ = false;
-};
 
 mf3::net::HostConfig host_base() {
   mf3::net::HostConfig cfg;

@@ -152,6 +152,7 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
                                           .save_grace_ms = 30'000}),
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
+  mode_.store(opt_.mode, std::memory_order_release);
   if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
     LuaBridge* const bridge = opt_.lua_bridge;
     activity_executor_.emplace(hybrid_executor_, bridge->world_book(),
@@ -204,7 +205,7 @@ mf3::sync::Verdict SyncRuntime::on_add(const AddCall& call) noexcept {
 
 std::string SyncRuntime::request_manual_resync(std::string_view reason) noexcept {
   try {
-    if (opt_.mode != SyncMode::Host) return "ERR:not_host";
+    if (mode() != SyncMode::Host) return "ERR:not_host";
     if (opt_.save_provider == nullptr) return "ERR:no_save_provider";
     if (atomic_state_.load(std::memory_order_acquire) != RuntimeState::Running) {
       return "ERR:not_running";
@@ -246,10 +247,12 @@ std::string SyncRuntime::resync_status() const noexcept {
                             : st == RuntimeState::Connecting    ? "connecting"
                             : st == RuntimeState::Running       ? "running"
                                                                 : "stopped";
-    const char* role_str = opt_.mode == SyncMode::Host       ? "host"
-                           : opt_.mode == SyncMode::Join     ? "join"
-                           : opt_.mode == SyncMode::Loopback ? "loopback"
-                                                             : "off";
+    const SyncMode role = mode();
+    const char* role_str = role == SyncMode::Host       ? "host"
+                           : role == SyncMode::Join     ? "join"
+                           : role == SyncMode::Loopback ? "loopback"
+                           : role == SyncMode::Menu     ? "menu"
+                                                        : "off";
     const bool resyncing = in_resync_.load(std::memory_order_acquire);
     const std::lock_guard lock(control_mutex_);
     return std::string("state=") + state_str + " role=" + role_str +
@@ -288,7 +291,7 @@ void SyncRuntime::pump(mf3::sync::TimeMs now) noexcept {
 
 bool SyncRuntime::poll_handshake_hashes() {
   if (hashes_ready_) return true;
-  if (opt_.hash_source == nullptr || opt_.mode == SyncMode::Loopback) {
+  if (opt_.hash_source == nullptr || mode() == SyncMode::Loopback) {
     hashes_ready_ = true;  // nothing to verify: zeros on both sides
     return true;
   }
@@ -324,13 +327,17 @@ void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   if (!counter) return;
   if (snap.has_world_lifecycle && !snap.world_active) return;
   if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) return;
+  if (mode() == SyncMode::Menu) {
+    static_cast<void>(adopt_menu_session());
+    return;
+  }
   if (!poll_handshake_hashes()) return;
   say("sync: world found, starting " +
-      std::string(opt_.mode == SyncMode::Loopback ? "loopback"
-                  : opt_.mode == SyncMode::Host   ? "host"
-                                                  : "join") +
+      std::string(mode() == SyncMode::Loopback ? "loopback"
+                  : mode() == SyncMode::Host   ? "host"
+                                               : "join") +
       (snap.has_update_calls ? " update_calls=" + number(snap.update_calls) : std::string()));
-  switch (opt_.mode) {
+  switch (mode()) {
     case SyncMode::Loopback:
       start_loopback();
       break;
@@ -341,14 +348,13 @@ void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
       set_state(RuntimeState::Connecting);  // pump_connecting makes the (re)tries
       break;
     case SyncMode::Off:
+    case SyncMode::Menu:
       stop("mode is off");
       break;
   }
 }
 
-namespace {
-
-mf3::net::HostConfig host_config(const SyncOptions& opt, const HandshakeHashes& hashes) {
+mf3::net::HostConfig session_host_config(const SyncOptions& opt, const HandshakeHashes& hashes) {
   mf3::net::HostConfig c;
   if (opt.autosave && opt.autosave_idle_timeout_ms != 0) {
     c.idle_timeout_ms = std::max(c.idle_timeout_ms, opt.autosave_idle_timeout_ms);
@@ -371,6 +377,23 @@ mf3::net::HostConfig host_config(const SyncOptions& opt, const HandshakeHashes& 
   return c;
 }
 
+mf3::net::ClientConfig session_client_config(const SyncOptions& opt,
+                                             const HandshakeHashes& hashes) {
+  mf3::net::ClientConfig cc;
+  cc.game_build = opt.game_build;
+  cc.mf3_version = opt.mf3_version;
+  cc.player_name = "mf3";
+  cc.hook_set_sha256 = hashes.hook_set;
+  cc.mod_set_sha256 = hashes.mod_set;
+  cc.save_sha256 = hashes.save;
+  if (opt.autosave && opt.autosave_idle_timeout_ms != 0) {
+    cc.idle_timeout_ms = std::max(cc.idle_timeout_ms, opt.autosave_idle_timeout_ms);
+  }
+  return cc;
+}
+
+namespace {
+
 mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
   return mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt.steps_per_tick_1x},
                                .max_ticks_per_pump = 16,
@@ -380,7 +403,7 @@ mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
 }  // namespace
 
 void SyncRuntime::start_loopback() {
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_));
+  host_ = std::make_unique<mf3::net::LockstepHost>(session_host_config(opt_, hashes_));
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks),
       gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
@@ -390,8 +413,8 @@ void SyncRuntime::start_loopback() {
 
 void SyncRuntime::start_host() {
   const bool resync_enabled = opt_.save_provider != nullptr;
-  host_ = std::make_unique<mf3::net::LockstepHost>(host_config(opt_, hashes_), opt_.save_provider,
-                                                   opt_.resync_sha256);
+  host_ = std::make_unique<mf3::net::LockstepHost>(session_host_config(opt_, hashes_),
+                                                   opt_.save_provider, opt_.resync_sha256);
   driver_ = std::make_unique<mf3::sync::SyncDriver>(
       std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
                                             resync_enabled),
@@ -426,16 +449,7 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
     }
     stream = std::move(*connected);
   }
-  mf3::net::ClientConfig cc;
-  cc.game_build = opt_.game_build;
-  cc.mf3_version = opt_.mf3_version;
-  cc.player_name = "mf3";
-  cc.hook_set_sha256 = hashes_.hook_set;
-  cc.mod_set_sha256 = hashes_.mod_set;
-  cc.save_sha256 = hashes_.save;
-  if (opt_.autosave && opt_.autosave_idle_timeout_ms != 0) {
-    cc.idle_timeout_ms = std::max(cc.idle_timeout_ms, opt_.autosave_idle_timeout_ms);
-  }
+  const mf3::net::ClientConfig cc = session_client_config(opt_, hashes_);
   const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
   if (resync_enabled) {
     client_ = std::make_unique<mf3::net::LockstepClient>(std::move(stream), cc, opt_.save_provider,
@@ -454,9 +468,55 @@ void SyncRuntime::start_join(mf3::sync::TimeMs now) {
   set_state(RuntimeState::Connecting);
 }
 
+bool SyncRuntime::adopt_menu_session() {
+  if (opt_.menu_sessions == nullptr) {
+    stop("sync=menu without a lobby");
+    return false;
+  }
+  MenuSession session = opt_.menu_sessions->take_started_session();
+  if (session.empty()) {
+    if (opt_.menu_sessions->session_pending()) {
+      if (!menu_wait_logged_) {
+        menu_wait_logged_ = true;
+        say("sync: world found, waiting for the lobby session to start");
+      }
+      return false;
+    }
+    // Single player: this world stays out of sync. The stop waits for the world to go, so a
+    // lobby session started later is taken over by the next world only, never by this one.
+    stop("world running without a started lobby session (single player)");
+    return false;
+  }
+  const bool resync_enabled = opt_.save_provider != nullptr && opt_.resync_sha256 != nullptr;
+  if (session.host) {
+    host_ = std::move(session.host);
+    mode_.store(SyncMode::Host, std::memory_order_release);
+    driver_ = std::make_unique<mf3::sync::SyncDriver>(
+        std::make_unique<mf3::sync::HostPort>(*host_, 1, opt_.tick_rate_hz, opt_.sum_interval_ticks,
+                                              resync_enabled),
+        gate_, active_executor(), clock_, sampler_, &recorder_, make_sync_config(opt_));
+  } else {
+    client_ = std::move(session.client);
+    client_loaded_ = true;  // JOIN_READY went from the lobby
+    mode_.store(SyncMode::Join, std::memory_order_release);
+    if (client_->state() != mf3::net::ClientState::Running) {
+      stop("lobby session is not running");
+      return false;
+    }
+    driver_ = std::make_unique<mf3::sync::SyncDriver>(
+        std::make_unique<mf3::sync::ClientPort>(*client_, resync_enabled), gate_, active_executor(),
+        clock_, sampler_, &recorder_, make_sync_config(opt_));
+  }
+  say(std::string("sync: world found, lobby session taken over as ") + (host_ ? "host" : "join"));
+  attach_autosave();
+  begin_driver();
+  set_state(RuntimeState::Running);
+  return true;
+}
+
 bool SyncRuntime::autosave_possible() const noexcept {
   return opt_.autosave && opt_.intercept &&
-         (opt_.mode == SyncMode::Host || opt_.mode == SyncMode::Join) &&
+         (mode() == SyncMode::Host || mode() == SyncMode::Join) &&
          opt_.save_bridge_channel != nullptr;
 }
 
@@ -498,11 +558,11 @@ void SyncRuntime::attach_autosave() {
 void SyncRuntime::begin_driver() {
   driver_->begin();  // the gate intercepts from here
   begun_ = true;
-  if (opt_.mode != SyncMode::Loopback && !opt_.intercept) {
+  if (mode() != SyncMode::Loopback && !opt_.intercept) {
     // Shadow session: it ticks and compares sums, the player's commands run at once.
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
   }
-  clock_.set_apply_sim_state(opt_.mode != SyncMode::Loopback && opt_.intercept);
+  clock_.set_apply_sim_state(mode() != SyncMode::Loopback && opt_.intercept);
   if (autosave_) gate_.set_save_handling(mf3::sync::SaveHandling::Synced);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
@@ -511,7 +571,7 @@ void SyncRuntime::begin_driver() {
 
 void SyncRuntime::pump_connecting(mf3::sync::TimeMs now) {
   if (check_world_lifecycle(now)) return;
-  if (opt_.mode == SyncMode::Join && !client_) {
+  if (mode() == SyncMode::Join && !client_) {
     start_join(now);
     if (!client_) return;
   }
@@ -945,6 +1005,8 @@ void SyncRuntime::rearm() {
   listener_.reset();
   client_loaded_ = false;
   begun_ = false;
+  mode_.store(opt_.mode, std::memory_order_release);  // sync=menu: Menu again until a lobby session
+  menu_wait_logged_ = false;
   connect_attempts_ = 0;
   next_attempt_.reset();
   last_status_.reset();

@@ -502,6 +502,7 @@ std::unique_ptr<mf3::net::LockstepHost> NetMenuLobby::take_host() {
     return nullptr;
   }
   handed_off_ = true;
+  transport_->close_listener();  // nobody joins a running session (no hot join in v1)
   return std::move(host_);
 }
 
@@ -512,6 +513,20 @@ std::unique_ptr<mf3::net::LockstepClient> NetMenuLobby::take_client() {
   }
   handed_off_ = true;
   return std::move(client_);
+}
+
+MenuSession NetMenuLobby::take_started_session() {
+  MenuSession session;
+  session.host = take_host();
+  if (!session.host) {
+    session.client = take_client();
+  }
+  return session;
+}
+
+bool NetMenuLobby::session_pending() const {
+  const std::lock_guard lock(mutex_);
+  return !handed_off_ && (phase_ == Phase::Loading || phase_ == Phase::Started);
 }
 
 NetMenuLobby::Job NetMenuLobby::take_job_locked() {
@@ -577,7 +592,12 @@ void NetMenuLobby::apply_job_locked(const Job& job, std::optional<Hash256> hash,
       cfg.player_name = self_name_;
       cfg.client_caps |= mf3::core::kCapModhubSync;
       cfg.save_sha256 = Hash256{};  // not checked for a lobby client (docs/PROTOCOL.md §3.1)
-      client_ = std::make_unique<mf3::net::LockstepClient>(std::move(*stream), std::move(cfg));
+      if (opts_.save_provider != nullptr && opts_.resync_sha256 != nullptr) {
+        client_ = std::make_unique<mf3::net::LockstepClient>(
+            std::move(*stream), std::move(cfg), opts_.save_provider, opts_.resync_sha256);
+      } else {
+        client_ = std::make_unique<mf3::net::LockstepClient>(std::move(*stream), std::move(cfg));
+      }
       if (auto started = client_->start(now_ms); !started) {
         close_locked("connect_failed", "handshake");
       }
@@ -601,7 +621,10 @@ void NetMenuLobby::start_host_locked(const Hash256& save_hash) {
     return;
   }
   save_hash_ = save_hash;
-  host_ = std::make_unique<mf3::net::LockstepHost>(cfg);
+  const bool resync = opts_.save_provider != nullptr && opts_.resync_sha256 != nullptr;
+  host_ = resync ? std::make_unique<mf3::net::LockstepHost>(cfg, opts_.save_provider,
+                                                            opts_.resync_sha256)
+                 : std::make_unique<mf3::net::LockstepHost>(cfg);
   if (!manifest_ || !host_->set_mod_manifest(*manifest_)) {
     close_locked("MANIFEST_TOO_LARGE", "");
     return;
@@ -611,6 +634,10 @@ void NetMenuLobby::start_host_locked(const Hash256& save_hash) {
 }
 
 void NetMenuLobby::pump_host_locked(TimeMs now_ms) {
+  if (phase_ == Phase::Started) {  // heartbeats only: the events are the runtime's
+    host_->poll(now_ms);
+    return;
+  }
   if (phase_ == Phase::Lobby) {  // no new players once the start was requested
     for (int i = 0; i < kMaxAcceptsPerPump; ++i) {
       auto stream = transport_->accept();
@@ -641,6 +668,10 @@ void NetMenuLobby::pump_host_locked(TimeMs now_ms) {
 }
 
 void NetMenuLobby::pump_client_locked(TimeMs now_ms) {
+  if (phase_ == Phase::Started) {  // heartbeats only: the events are the runtime's
+    client_->poll(now_ms);
+    return;
+  }
   client_->poll(now_ms);
   for (auto& event : client_->take_events()) {
     if (auto* manifest = std::get_if<mf3::net::ClientModManifest>(&event)) {

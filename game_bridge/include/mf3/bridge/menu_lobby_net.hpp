@@ -18,9 +18,11 @@
 //   session_start   host: its world and every client loaded (HostClientReady);
 //                   join: SESSION_START (ClientSessionStarted)
 //
-// Not here: driving ticks (the session is handed to the in-game runtime through take_host() /
-// take_client(), which SyncRuntime does not consume yet), a save transfer in the lobby, and a host
-// kick of a lobby client. Portable, no game headers. Nothing here has run in the game.
+// Not here: driving ticks (the started session is handed to the in-game runtime through
+// take_started_session(), which SyncRuntime consumes in `sync=menu`, D-127), a save transfer in
+// the lobby, and a host kick of a lobby client. After the start and until the hand-over the pump
+// only polls the session (heartbeats) and leaves its events for the runtime. Portable, no game
+// headers. Nothing here has run in the game.
 
 #include <atomic>
 #include <cstdint>
@@ -34,9 +36,11 @@
 #include <thread>
 
 #include "mf3/bridge/menu_routes.hpp"
+#include "mf3/bridge/menu_session.hpp"
 #include "mf3/core/modset/mod_sync.hpp"
 #include "mf3/core/net/protocol.hpp"
 #include "mf3/core/net/transport.hpp"
+#include "mf3/core/sync/save_provider.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/net/session.hpp"
 
@@ -69,7 +73,7 @@ class ILobbyTransport {
 [[nodiscard]] std::unique_ptr<ILobbyTransport> make_tcp_lobby_transport(
     std::uint32_t connect_timeout_ms = 5000);
 
-class NetMenuLobby final : public IMenuLobbyNet {
+class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
  public:
   struct Options {
     // Bases of the session configurations. The adapter sets save_sha256,
@@ -82,6 +86,10 @@ class NetMenuLobby final : public IMenuLobbyNet {
     std::function<std::optional<mf3::core::Hash256>(const std::string& save_name)> save_sha256;
     // Monotonic clock in milliseconds; the default is std::chrono::steady_clock.
     std::function<mf3::net::TimeMs()> clock;
+    // Full-save resync of the session after the hand-over (both or neither; non-owning, must
+    // outlive the session): passed to the LockstepHost / LockstepClient the lobby creates.
+    mf3::core::ISaveProvider* save_provider = nullptr;
+    const mf3::core::ISha256* resync_sha256 = nullptr;
     // Own pump thread (the bridge); tests set false and call pump_once().
     bool run_thread = true;
     mf3::net::TimeMs pump_interval_ms = 20;
@@ -115,6 +123,9 @@ class NetMenuLobby final : public IMenuLobbyNet {
   // nullptr before the start, after a hand-over, or for the other role.
   [[nodiscard]] std::unique_ptr<mf3::net::LockstepHost> take_host();
   [[nodiscard]] std::unique_ptr<mf3::net::LockstepClient> take_client();
+  // IMenuSessionSource: whichever of the two exists.
+  [[nodiscard]] MenuSession take_started_session() override;
+  [[nodiscard]] bool session_pending() const override;
 
  private:
   enum class Phase : std::uint8_t { Idle, Hosting, Connecting, Lobby, Loading, Started, Closed };
