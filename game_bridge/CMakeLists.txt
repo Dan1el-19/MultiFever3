@@ -30,8 +30,8 @@ add_library(mf3_syncbridge STATIC
   src/autosave_writer.cpp
   src/deferred_add.cpp
   src/flight_dump.cpp
-  src/menu_lobby_net.cpp
   src/lua_bridge.cpp
+  src/menu_lobby_net.cpp
   src/sync_ports.cpp
   src/sync_runtime.cpp)
 add_library(mf3::syncbridge ALIAS mf3_syncbridge)
