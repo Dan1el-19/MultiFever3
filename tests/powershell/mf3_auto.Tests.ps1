@@ -1611,12 +1611,15 @@ Describe 'Injected window clicks (D-150)' {
     }
 
     It 'rejects a bad regex, a bad fraction and a bad max in clicks' {
-        $base = '{"id":"X_c","slots":[{"steps":[{"op":"quit"}],"clicks":[CLICKS]}]}'
-        foreach ($bad in '{"after":"("}', '{"x":1.5}', '{"y":0}', '{"max":0}') {
-            $sc = ($base -replace 'CLICKS', $bad) | ConvertFrom-Json
+        $make = {
+            param($Click)
+            [pscustomobject]@{ id = 'X_c'; slots = @([pscustomobject]@{ steps = @([pscustomobject]@{ op = 'quit' }); clicks = @($Click) }) }
+        }
+        foreach ($bad in @{ after = '(' }, @{ x = 1.5 }, @{ y = 0 }, @{ max = 0 }) {
+            $sc = & $make ([pscustomobject]$bad)
             { Assert-AutoScenario -Scenario $sc -Source 't' } | Should -Throw
         }
-        $good = ($base -replace 'CLICKS', '{"after":"a","until":"b","x":0.5,"y":0.5,"max":2}') | ConvertFrom-Json
+        $good = & $make ([pscustomobject]@{ after = 'a'; until = 'b'; x = 0.5; y = 0.5; max = 2 })
         { Assert-AutoScenario -Scenario $good -Source 't' } | Should -Not -Throw
     }
 }
