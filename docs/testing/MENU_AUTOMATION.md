@@ -14,6 +14,7 @@ From a checkout of the branch under test on the Windows machine with the game (t
 .\tools\mf3_auto.ps1 run M_saves    -Pr <N> -Save MF3_TEST_B -Comment      # M7 (driver state), M8 (menu state of the tile)
 .\tools\mf3_auto.ps1 run M_lobby    -Pr <N> -Save MF3_TEST_B -Comment      # host and join through the tile, over TCP, then the world
 .\tools\mf3_auto.ps1 run M          -Pr <N> -Save MF3_TEST_B -Comment      # all four, one after the other
+# a specific CI run instead of a pull request: -CiRun <id> -CommentPr <N> (the runner accepts only one of -Pr, -CiRun and -From)
 ```
 
 - `-Pr N` is the pull request that carries these scenarios. The DLL of the PR 107 chain alone is not enough: the prefix change of D-144 (the tile's log reaches `bridge.log`, the adapter's reasons are logged) is in `game_bridge/src/menu_tile.cpp`.
