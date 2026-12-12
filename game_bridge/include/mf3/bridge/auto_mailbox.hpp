@@ -9,8 +9,11 @@
 //   agent  --result--> driver  (its outcome)
 // The process outlives the world: a resync or a world change reloads the GUI Lua state and with it
 // the build agent. The agent therefore keeps its plan (the planned sites, the job in flight) in a
-// few named text slots here and reads them back when it starts again (D-133). Portable (no game or
-// Windows types), bounded, thread-safe. Off unless `auto_jobs=1`.
+// few named text slots here and reads them back when it starts again (D-133). A second job queue
+// serves the automation agent of the main-menu tile (mod/mf3_menu, D-145): the menu Lua state and the
+// GUI state of a world can both be alive (a load started from the menu), so each agent takes only
+// its own queue and never a job meant for the other; both answer into the one result queue. Portable
+// (no game or Windows types), bounded, thread-safe. Off unless `auto_jobs=1`.
 
 #include <cstddef>
 #include <deque>
@@ -50,6 +53,9 @@ class AutoMailbox {
   [[nodiscard]] bool put_job(std::string_view text) { return put(jobs_, kMaxJobs, text); }
   [[nodiscard]] bool put_result(std::string_view text) { return put(results_, kMaxResults, text); }
   [[nodiscard]] std::optional<std::string> take_job() { return take(jobs_); }
+  // Jobs for the main-menu agent (D-145): a separate first-in first-out queue of the same size.
+  [[nodiscard]] bool put_menu_job(std::string_view text) { return put(menu_jobs_, kMaxJobs, text); }
+  [[nodiscard]] std::optional<std::string> take_menu_job() { return take(menu_jobs_); }
   [[nodiscard]] std::optional<std::string> take_result() { return take(results_); }
 
   // Named slot that survives a reload of the Lua state: `name` is 1..kMaxSlotName of [a-z0-9_]; an
@@ -79,6 +85,10 @@ class AutoMailbox {
   [[nodiscard]] std::size_t pending_jobs() const {
     const std::lock_guard lock(mutex_);
     return jobs_.size();
+  }
+  [[nodiscard]] std::size_t pending_menu_jobs() const {
+    const std::lock_guard lock(mutex_);
+    return menu_jobs_.size();
   }
   [[nodiscard]] std::size_t pending_results() const {
     const std::lock_guard lock(mutex_);
@@ -114,6 +124,7 @@ class AutoMailbox {
   bool enabled_;
   mutable std::mutex mutex_;
   std::deque<std::string> jobs_;
+  std::deque<std::string> menu_jobs_;
   std::deque<std::string> results_;
   std::map<std::string, std::string> state_;
 };

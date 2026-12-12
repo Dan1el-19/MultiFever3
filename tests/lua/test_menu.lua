@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat", "async", "auto" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -1187,4 +1187,332 @@ return function(t)
     t.eq(rep.stage, "load_lobby")
     t.truthy(rep.reason:find("syntax", 1, true))
   end)
+
+  -- default await_info adapter (D-145) ---------------------------------------------------------
+  local function fake_async(opts)
+    local a = { polls = 0 }
+    function a:isCompleted() a.polls = a.polls + 1; if opts.throw then error("boom") end return a.polls >= (opts.after or 1) end
+    function a:get() return opts.data end
+    if opts.no_completed then a.isCompleted = nil end
+    return a
+  end
+
+  t.test("async: isCompleted is polled on pump, then get(); the data's info is delivered", function()
+    local now = 0
+    local logs = {}
+    local w = M.async.new({ clock = function() return now end, log = function(m) logs[#logs + 1] = m end })
+    local got
+    w:await(fake_async({ after = 3, data = { info = { name = "I" } } }), function(info) got = info end)
+    t.eq(got, nil)
+    t.eq(w:pending(), 1)
+    w:pump()
+    t.eq(got, nil)
+    w:pump()
+    t.eq(got.name, "I")
+    t.eq(w:pending(), 0)
+    t.eq(w.shape, "isCompleted_get")
+    t.eq(logs[1], "menu async shape=isCompleted_get")
+  end)
+
+  t.test("async: get() at once without isCompleted, a plain table, and data without info", function()
+    local w = M.async.new()
+    local a, b, c
+    w:await(fake_async({ no_completed = true, data = { info = "X" } }), function(info) a = info end)
+    t.eq(a, "X")
+    t.eq(w.shape, "get")
+    w:await({ mods = {} }, function(info) b = info end)
+    t.deep_eq(b, { mods = {} })
+    t.eq(w.shape, "table")
+    w:await(fake_async({ no_completed = true, data = { mods = { 1 } } }), function(info) c = info end)
+    t.deep_eq(c, { mods = { 1 } })
+  end)
+
+  t.test("async: failures and timeouts reach the callback with a reason, nothing throws", function()
+    local now = 0
+    local w = M.async.new({ clock = function() return now end })
+    local r = {}
+    w:await(fake_async({ throw = true }), function(info, err) r.throw = { info, err } end)
+    t.eq(r.throw[2], "isCompleted_failed")
+    w:await(fake_async({ after = 1e9 }), function(info, err) r.slow = { info, err } end)
+    now = M.async.TIMEOUT_S + 1
+    w:pump()
+    t.eq(r.slow[2], "timeout")
+    w:await(nil, function(info, err) r.none = err end)
+    t.eq(r.none, "no_async")
+    w:await(fake_async({ no_completed = true, data = nil }), function(info, err) r.nildata = err end)
+    t.eq(r.nildata, "get_nil")
+    w:await(fake_async({ no_completed = true, data = 1 }), function() error("cb") end) -- logged, not thrown
+    t.eq(w.failed, 4)
+  end)
+
+  -- automation agent (D-145) -------------------------------------------------------------------
+  local function agent_rig(over)
+    over = over or {}
+    local ctl, h = make_ctl(over)
+    local q, res, logs = {}, {}, {}
+    local now = 0
+    local enabled = over.enabled ~= false
+    local function transport(body)
+      if body == "cmd.auto_enabled" then return enabled and "OK:1" or "OK:0" end
+      if body == "cmd.auto_take_mjob" then
+        local j = table.remove(q, 1)
+        return j and ("JOB:" .. j) or "EMPTY"
+      end
+      if body:sub(1, 17) == "cmd.auto_put_res:" then res[#res + 1] = body:sub(18); return "OK" end
+      if body:sub(1, 9) == "auto.log:" then logs[#logs + 1] = body:sub(10); return "OK" end
+      return "ERR:unknown"
+    end
+    local agent = M.auto.new({ transport = transport, clock = function() return now end, ctl = ctl, app = over.app or h.app,
+      api = over.api or h.env.api, saves = over.saves or ctl.deps.saves, report = over.report or { ok = true, stage = "done",
+      page = { ok = true, installed = { "MainPage" } } }, waiter = over.waiter })
+    local rig = { ctl = ctl, h = h, q = q, res = res, logs = logs, agent = agent }
+    function rig.tick(n, dt)
+      for _ = 1, n or 1 do now = now + (dt or 0.25); agent:pump() end
+    end
+    function rig.last() return res[#res] end
+    return rig
+  end
+
+  t.test("menu auto: idle without auto_jobs, armed with it, parse and clean", function()
+    local off = agent_rig({ enabled = false })
+    off.q[1] = "j1_1 hello"
+    off.tick(5)
+    t.eq(#off.res, 0)
+    t.eq(off.q[1], "j1_1 hello") -- never asked for jobs
+    local id, op, args = M.auto.parse("j1_2 host save=My%20Save port=27150")
+    t.eq(id, "j1_2"); t.eq(op, "host"); t.eq(args.save, "My Save"); t.eq(args.port, "27150")
+    t.eq(M.auto.parse("onlyid"), nil)
+    t.eq(M.auto.clean("a b=c"), "a_b_c")
+    t.eq(M.auto.clean(""), "-")
+  end)
+
+  t.test("menu auto: hello reports the install, unknown ops are unsupported, bad lines are logged", function()
+    local r = agent_rig()
+    t.eq(r.logs[1], "menu_auto armed")
+    r.q[1] = "j1_1 hello"
+    r.tick()
+    t.truthy(r.last():find("^id=j1_1 op=hello status=ok "))
+    t.truthy(r.last():find("installed=MainPage", 1, true))
+    t.truthy(r.last():find("install=ok", 1, true))
+    r.q[1] = "j1_2 fly"
+    r.tick(2)
+    t.truthy(r.last():find("op=fly status=unsupported", 1, true))
+    r.q[1] = "garbage"
+    r.tick(2)
+    t.truthy(r.logs[#r.logs]:find("menu_auto bad job", 1, true))
+  end)
+
+  t.test("menu auto: host selects the save by name, waits for the check and opens the lobby", function()
+    local r = agent_rig()
+    r.q[1] = "j1_1 host save=Alpha player=Hosty port=27160"
+    r.tick()
+    local line = r.last()
+    t.truthy(line:find("op=host status=ok", 1, true), line)
+    t.truthy(line:find("role=host", 1, true))
+    local call = r.h.fb.calls[#r.h.fb.calls]
+    t.eq(call.name, "host"); t.eq(call.arg.name, "Hosty"); t.eq(call.arg.port, 27160); t.eq(call.arg.save.name, "Alpha")
+    -- an autosave is found after the autosaves are shown
+    local r2 = agent_rig()
+    r2.q[1] = "j1_1 host save=autosave_1"
+    r2.tick()
+    t.truthy(r2.last():find("status=ok", 1, true), r2.last())
+    local r3 = agent_rig()
+    r3.q[1] = "j1_1 host save=Nope"
+    r3.tick()
+    t.truthy(r3.last():find("status=fail", 1, true))
+    t.truthy(r3.last():find("why=save_not_found", 1, true))
+  end)
+
+  t.test("menu auto: a pending save check waits and a timeout reports the state", function()
+    local pending
+    local r = agent_rig()
+    r.ctl.deps.saves.info = function(_, cb) pending = cb end
+    r.q[1] = "j1_1 host save=Alpha timeout=2"
+    r.tick(4)
+    t.eq(#r.res, 0)
+    r.tick(6)
+    t.truthy(r.last():find("status=fail", 1, true))
+    t.truthy(r.last():find("why=host_check_pending", 1, true), r.last())
+    t.truthy(r.last():find("host_check=pending", 1, true))
+    t.truthy(pending)
+  end)
+
+  t.test("menu auto: join retries until the host answers, then ready waits for the mod check", function()
+    local r = agent_rig()
+    local fails = 2
+    local orig = r.h.fb.join
+    r.h.fb.join = function(self, arg)
+      if fails > 0 then fails = fails - 1; return nil, "refused" end
+      return orig(self, arg)
+    end
+    r.q[1] = "j2_1 join address=127.0.0.1 port=27160 player=Joiny retry_s=1"
+    r.tick(20)
+    t.truthy(r.last():find("op=join status=ok", 1, true), r.last())
+    t.truthy(r.last():find("tries=3", 1, true))
+    t.eq(r.ctl.form.name, "Joiny")
+    r.q[1] = "j2_2 ready timeout=1"
+    r.tick(8)
+    t.truthy(r.last():find("op=ready status=fail", 1, true))
+    t.truthy(r.last():find("why=cannot_ready_yet", 1, true))
+    r.ctl.diff = { ready = true }
+    r.ctl.snapshot = { phase = "lobby", role = "join", players = { { name = "Joiny", self = true } }, save = { match = "equal" } }
+    r.q[1] = "j2_3 ready"
+    r.tick(2)
+    t.truthy(r.last():find("op=ready status=ok", 1, true), r.last())
+    t.eq(r.h.fb.calls[#r.h.fb.calls].name, "ready")
+  end)
+
+  t.test("menu auto: wait matches the summary with values and minimums", function()
+    local r = agent_rig()
+    r.ctl.snapshot = { phase = "lobby", role = "host", players = { { name = "A", self = true }, { name = "B", ready = true } } }
+    r.q[1] = "j1_5 wait phase=lobby players=>=2 ready=1"
+    r.tick()
+    t.truthy(r.last():find("op=wait status=ok", 1, true), r.last())
+    r.q[1] = "j1_6 wait players=>=3 timeout=1"
+    r.tick(10)
+    t.truthy(r.last():find("why=waiting_for_players", 1, true), r.last())
+  end)
+
+  t.test("menu auto: start, kick and change_save act through the controller", function()
+    local r = agent_rig()
+    local fb = r.h.fb
+    fb.kick = function(_, id) fb.calls[#fb.calls + 1] = { name = "kick", arg = id }; return fb.snap end
+    fb.change_save = function(_, arg) fb.calls[#fb.calls + 1] = { name = "change_save", arg = arg }; return fb.snap end
+    r.q[1] = "j1_1 host save=Alpha"
+    r.tick()
+    fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true, ready = true, id = 0 }, { name = "B", ready = false, id = 7 } } }
+    r.ctl.snapshot = fb.snap
+    r.q[1] = "j1_2 start timeout=1"
+    r.tick(10)
+    t.truthy(r.last():find("why=cannot_start_yet", 1, true))
+    fb.snap.players[2].ready = true
+    r.q[1] = "j1_3 start"
+    r.tick(2)
+    t.truthy(r.last():find("op=start status=ok", 1, true), r.last())
+    fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true, id = 0 }, { name = "B", id = 7 } } }
+    r.ctl.snapshot = fb.snap
+    r.q[1] = "j1_4 kick player=B"
+    r.tick(2)
+    t.truthy(r.last():find("op=kick status=ok", 1, true), r.last())
+    t.eq(fb.calls[#fb.calls].arg, 7)
+    r.q[1] = "j1_5 change_save save=autosave_1"
+    r.tick(2)
+    t.truthy(r.last():find("op=change_save status=ok", 1, true), r.last())
+    t.eq(fb.calls[#fb.calls].name, "change_save")
+    t.eq(fb.calls[#fb.calls].arg.save.name, "autosave_1")
+  end)
+
+  t.test("menu auto: probe_saves reads the info through the async adapter (M7)", function()
+    local w = M.async.new()
+    local info = { mods = { { name = "hub_1" } }, metadata = { gameModDescs = { { id = "hub_1", source = "mod.io" } } }, modParams = { [""] = {} }, path = "" }
+    local app = {
+      SaveGameNamespace = { getSavegame = function() return "NS" end },
+      findAllSavegames = function() return { { saveName = "Alpha", path = "" } } end,
+      getUserDataFolder = function() return "C:/data" end,
+      getSavegameInfo = function() return fake_async({ after = 2, data = { info = info } }) end,
+    }
+    local saves = { find = function(name) if name == "Alpha" then return "ref" end end }
+    local r = agent_rig({ app = app, saves = saves, waiter = w })
+    r.q[1] = "j1_1 probe_saves save=Alpha"
+    r.tick()
+    t.eq(#r.res, 0)
+    w:pump()
+    r.tick()
+    local line = r.last()
+    t.truthy(line:find("op=probe_saves status=ok", 1, true), line)
+    for _, want in ipairs({ "saves=1", "mods=1", "gameModDescs=1", "modParams_base=1", "info_path=empty", "async_shape=isCompleted_get", "desc_fields=id,source", "userdata=set" }) do
+      t.truthy(line:find(want, 1, true), want .. " in " .. line)
+    end
+  end)
+
+  t.test("menu auto: probe_modhub reads without subscribing (M6)", function()
+    local asked = {}
+    local rep = {
+      getInstalledMods = function() return { { name = "hub_1" }, { name = "hub_2" } } end,
+      exists = function(_, id) asked[#asked + 1] = id; return id == "hub_1" end,
+      getModSource = function() return "mod.io" end,
+    }
+    local app = { getUserProfile = function() return { getModRep = function() return rep end } end }
+    local api = { modhub = { getBackendIdForSource = function() return 2 end, isInitialized = function() return true end, getUserInfo = function() return nil end } }
+    local r = agent_rig({ app = app, api = api })
+    r.q[1] = "j1_1 probe_modhub"
+    r.tick()
+    local line = r.last()
+    for _, want in ipairs({ "status=ok", "backend=2", "initialized=true", "user_info=nil", "installed=2", "first_installed=hub_1", "exists_known=true", "source_known=mod.io" }) do
+      t.truthy(line:find(want, 1, true), want .. " in " .. line)
+    end
+    t.deep_eq(asked, { "hub_1" }) -- the unknown id only on request
+    r.q[1] = "j1_2 probe_modhub unknown=1"
+    r.tick(2)
+    t.truthy(r.last():find("exists_unknown=false", 1, true))
+  end)
+
+  t.test("menu auto: probe_load calls the wait flag and loadGame, then startReadyGame at full progress (M8)", function()
+    local calls, progress = {}, 0
+    local app = {
+      setWaitForStartReadyGame = function() calls[#calls + 1] = "wait" end,
+      loadGame = function(ref, editor, details) calls[#calls + 1] = "load:" .. tostring(ref) .. ":" .. tostring(editor) .. ":" .. tostring(details) end,
+      isWaitForStartReadyGame = function() return true end,
+      getProgressMonitor = function() return { getProgress = function() return progress end } end,
+      startReadyGame = function() calls[#calls + 1] = "start" end,
+    }
+    local saves = { find = function(name) if name == "Alpha" then return "ref" end end }
+    local r = agent_rig({ app = app, saves = saves })
+    r.q[1] = "j1_1 probe_load save=Alpha start=1"
+    r.tick(3)
+    t.deep_eq(calls, { "wait", "load:ref:false:nil" })
+    t.eq(#r.res, 0)
+    progress = 1
+    r.tick()
+    t.truthy(r.last():find("op=probe_load status=ok", 1, true), r.last())
+    t.truthy(r.last():find("start_call=ok", 1, true))
+    t.eq(calls[3], "start")
+  end)
+
+  t.test("menu auto: a throwing handler is a failed job, and the frozen clock still times out", function()
+    local r = agent_rig()
+    r.ctl.act = function() error("explode") end
+    r.q[1] = "j1_1 act id=open"
+    r.tick()
+    t.truthy(r.last():find("status=fail", 1, true) and r.last():find("why=error", 1, true), r.last())
+    -- clock that never moves: the agent counts steps instead
+    local ctl = make_ctl()
+    local q, res = { "j1_2 wait phase=never timeout=2" }, {}
+    local agent = M.auto.new({ ctl = ctl, clock = function() return 5 end, transport = function(b)
+      if b == "cmd.auto_enabled" then return "OK:1" end
+      if b == "cmd.auto_take_mjob" then local j = table.remove(q, 1); return j and "JOB:" .. j or "EMPTY" end
+      if b:sub(1, 17) == "cmd.auto_put_res:" then res[#res + 1] = b; return "OK" end
+      return "OK"
+    end })
+    for _ = 1, 3 * M.auto.FALLBACK_STEPS_PER_S + 2 * M.auto.FALLBACK_STEPS_PER_S + 10 do agent:pump() end
+    t.eq(#res, 1)
+    t.truthy(res[1]:find("why=waiting_for_phase", 1, true), res[1])
+  end)
+
+  t.test("entry: the agent and the default await_info adapter run on the controller's step", function()
+    local q, res = { "j1_1 hello" }, {}
+    local env = entry_env({ transport = function(b)
+      if b == "cmd.auto_enabled" then return "OK:1" end
+      if b == "cmd.auto_take_mjob" then local j = table.remove(q, 1); return j and "JOB:" .. j or "EMPTY" end
+      if b:sub(1, 17) == "cmd.auto_put_res:" then res[#res + 1] = b:sub(18); return "OK" end
+      if b:sub(1, 9) == "auto.log:" then return "OK" end
+      return ipc.encode_reply({ phase = "idle" })
+    end })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.eq(rep.agent, "armed")
+    rep.controller:step()
+    t.truthy(res[1] and res[1]:find("op=hello status=ok", 1, true), tostring(res[1]))
+    t.truthy(res[1]:find("installed=MainPage", 1, true) or res[1]:find("installed=-", 1, true), res[1])
+    -- the default adapter backs saves.info
+    local got
+    local async = fake_async({ after = 2, data = { info = { mods = {} } } })
+    env.app.getSavegameInfo = function() return async end
+    rep.controller.deps.saves.info("ref", function(info) got = info end)
+    t.eq(got, nil)
+    rep.controller:step()
+    t.truthy(got)
+    t.eq(entry.install(entry_env()).agent, "off")
+  end)
+
 end

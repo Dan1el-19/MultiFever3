@@ -14,7 +14,8 @@
 --                       in the game)
 --   env.ug_require      optional: the game's module loader for mf3_menu_ui_game (default: the menu state's
 --                       global `ug_require`)
---   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7)
+--   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7); default: mf3_menu_async
+--                       (D-145), pumped from the lobby controller's step
 --   env.clock, env.log, env.config  (config.name, port, address defaults)
 --   env.game_build      optional integer: the game build the compatibility list is matched against
 --   env.mp_version      optional string: version of the local MF3 mods; the host puts it in its manifest and a
@@ -24,7 +25,7 @@ local M = {}
 
 local pcall = pcall
 
-M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
+M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat", "async", "auto" }
 
 function M.install(env)
   local report = { ok = false, stage = "start" }
@@ -60,7 +61,13 @@ function M.install(env)
     for id in pairs(mods.manifest.DEFAULT_MP_SELF) do mp_ids[#mp_ids + 1] = id end
     table.sort(mp_ids)
     local lp = mods.ports.local_port(env.app, bridge, function() return mp_ids end)
-    local saves = mods.ports.saves(env.app, env.api, env.await_info)
+    -- the default await_info adapter (D-145) polls the AsyncResult on the controller's step
+    local waiter, await_info = nil, env.await_info
+    if await_info == nil then
+      waiter = mods.async.new({ clock = clock, log = log })
+      await_info = waiter:bind()
+    end
+    local saves = mods.ports.saves(env.app, env.api, await_info)
     local loader = mods.loader.new({ app = env.app, api = env.api, saves = saves, make_mod_id = env.make_mod_id })
     local gate = mods.gate.new(env.app, log)
     -- the compatibility list is optional: without it the detected-mods screen reports "unavailable"
@@ -71,6 +78,20 @@ function M.install(env)
       saves = saves, lp = lp, hub = hub or { logged_in = function() return false end }, clock = clock, log = log,
       mp_ids = mp_ids, defaults = env.config, compat = compat, game_build = env.game_build, mp_version = env.mp_version,
     })
+    -- automation agent (D-145): idle unless the bridge has auto_jobs=1; it and the default await_info
+    -- adapter run on the controller's own step, so they need no timer of their own
+    local agent = mods.auto.new({
+      transport = env.transport, clock = clock, ctl = ctl, app = env.app, api = env.api, saves = saves,
+      report = report, waiter = waiter, log = log,
+    })
+    local base_step = ctl.step
+    ctl.step = function(c, ...)
+      if waiter then waiter:pump() end
+      local r = base_step(c, ...)
+      agent:pump()
+      return r
+    end
+    report.agent = agent.enabled and "armed" or "off"
 
     report.stage = "page"
     local page_env = {
