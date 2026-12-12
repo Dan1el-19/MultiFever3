@@ -1452,82 +1452,151 @@ function M.new(deps)
     return remember(params, nil)
   end
 
-  -- The engine's conversion of one construction at a placement, without building it (D-125): the dry
-  -- run `makeProposalData` of a SimpleProposal with only the construction. Returns the check (with
-  -- `.conv` = ProposalData.proposal and `.rd` = its street part) or nil, why.
+  -- The engine's conversion of one construction at a placement, without building it (D-125, D-140). The conversion
+  -- is the `proposal` of a build command's result, not a field of `makeProposalData`'s answer ([GRA] 2026-12-11,
+  -- rail run on `fbc9f0c`: `no_conversion` for both orientations): the way the replay obtains it (MPFever
+  -- `replayNativeConstruction`, D-121) is a command with the construction twice, a guaranteed collision, so that
+  -- nothing is built, and the callback carries the converted proposal. The command is sent inside a replay scope
+  -- (the sync layer lets it pass untouched). Returns the pending conversion (`done` is set by the callback) or nil,
+  -- why.
   local function convert_station(api, file, theta, p)
     local station_params_for, pwhy = station_params(api, file)
     if station_params_for == nil then return nil, "params_" .. tostring(pwhy) end
+    local function one()
+      return { fileName = file, params = station_params_for, transf = M.station_transf(theta, p),
+        playerEntity = self.player or -1, name = "" }
+    end
     local data = {
-      proposal = {
-        constructionsToAdd = { { fileName = file, params = station_params_for, transf = M.station_transf(theta, p),
-          playerEntity = self.player or -1, name = "" } },
-        constructionsToRemove = {},
-      },
+      proposal = { constructionsToAdd = { one(), one() }, constructionsToRemove = {} },
       context = nil, ignoreErrors = false, playerInitiated = true,
     }
     local args, err = rebuild(api, data)
     if not args then return nil, err end
-    local chk, cerr = engine_check(api, args[1], args[2])
-    if chk == nil then
-      if tostring(cerr):sub(1, 6) == "raised" then self.raised.station = (self.raised.station or 0) + 1 end
-      return nil, cerr
+    -- the flags of the replay's dry run (proposal.lua build_station_dry)
+    pcall(function()
+      args[2].checkTerrainAlignment = false
+      args[2].cleanupStreetGraph = false
+      args[2].gatherBuildings = true
+      args[2].gatherFields = true
+    end)
+    local maker = resolve(api, "cmd.makeWorldBuildProposalCmd")
+    local sendf = resolve(api, "cmd.sendCommand")
+    if maker == nil or sendf == nil then return nil, "no_makeWorldBuildProposalCmd" end
+    local okm, cmd = call(maker, args[1], args[2], false, true)
+    if not okm then return nil, "factory_" .. short(cmd) end
+    local pd = { done = false, t = mark(), ctx = args[2] }
+    local scoped = false
+    if type(native.begin_replay_scope) == "function" then
+      local okc, oks, serr = pcall(native.begin_replay_scope)
+      if not okc or not oks then return nil, "replay_scope_" .. short(not okc and oks or serr) end
+      scoped = true
     end
-    chk.conv = safe_get(chk.data, "proposal")
-    local rd, rerr = M.read_conversion(chk.conv)
+    local oks, serr = call(sendf, cmd, function(res, success)
+      pd.done = true
+      pd.success = success
+      pd.conv = safe_get(res, "proposal")
+    end)
+    if scoped then
+      local okc, oke = pcall(native.end_replay_scope)
+      if not okc or not oke then
+        if type(native.reset_replay_scope) == "function" then pcall(native.reset_replay_scope) end
+        log("station replay scope not closed cleanly")
+      end
+    end
+    if not oks then
+      self.raised.station = (self.raised.station or 0) + 1
+      return nil, "send_" .. short(serr)
+    end
+    return pd
+  end
+
+  local function read_converted(pd)
+    if pd.conv == nil then return nil, "no_conversion" end
+    local rd, rerr = M.read_conversion(pd.conv)
     if rd == nil then return nil, rerr end
-    chk.rd, chk.ctx = rd, args[2]
-    return chk
+    return { conv = pd.conv, rd = rd, ctx = pd.ctx, success = pd.success }
   end
 
   -- Placement of the station beyond the end `b` of the track site, its track in line with the site's
   -- and its nearest free end `gap` metres from `b`: one conversion per orientation (the station's
   -- track may run along either axis of its model), the parallel one is shifted and converted again.
-  local function place_station(api, site, file, gap)
-    local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
-    local l = sqrt(dx * dx + dy * dy)
-    if l < 1 then return nil, "degenerate_site" end
-    local d = { x = dx / l, y = dy / l }
-    local heading = math.atan2 and math.atan2(dy, dx) or math.atan(dy, dx)
-    local p0 = { x = site.b.x + d.x * 150, y = site.b.y + d.y * 150 }
-    p0.z = terrain_z(api, p0.x, p0.y, site.b.z)
-    local trail = {}
-    for k, ori in ipairs({ 0, pi / 2 }) do
-      if (self.raised.station or 0) >= RAISE_LIMIT then
-        trail[#trail + 1] = "circuit_open"
-        break
-      end
-      local theta = heading + ori
-      local chk, err = convert_station(api, file, theta, p0)
-      if chk == nil then
-        trail[#trail + 1] = "o" .. k .. ":" .. short(err)
-      else
-        local fit, ferr = M.station_fit(chk.rd, site.b, d)
-        log(fmt("station conv try=%d nodes=%d segs=%d cons=%d critical=%s %s", k, #chk.rd.nodes, #chk.rd.segs,
-          chk.rd.cons, chk.critical and "1" or "0", fit and fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat,
-          fit.par) or ("why=" .. tostring(ferr))))
-        if fit == nil then
-          trail[#trail + 1] = "o" .. k .. ":" .. tostring(ferr)
-        elseif fit.par < 0.95 then
-          trail[#trail + 1] = fmt("o%d:not_parallel_%.2f", k, fit.par)
+  -- The conversions are asynchronous: this is called again until it stops answering "wait"; `ps` is its
+  -- state. Returns "wait", the placement, or nil, why.
+  local function place_station(api, site, file, gap, ps)
+    local ori = { 0, pi / 2 }
+    if not ps.init then
+      local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
+      local l = sqrt(dx * dx + dy * dy)
+      if l < 1 then return nil, "degenerate_site" end
+      ps.d = { x = dx / l, y = dy / l }
+      ps.heading = math.atan2 and math.atan2(dy, dx) or math.atan(dy, dx)
+      ps.p0 = { x = site.b.x + ps.d.x * 150, y = site.b.y + ps.d.y * 150 }
+      ps.p0.z = terrain_z(api, ps.p0.x, ps.p0.y, site.b.z)
+      ps.trail, ps.k, ps.stage, ps.init = {}, 1, "first", true
+    end
+    local d, trail = ps.d, ps.trail
+    while true do
+      if ps.pending ~= nil then
+        local pd = ps.pending
+        if not pd.done and elapsed(pd.t) < CALLBACK_TIMEOUT_S then return "wait" end
+        ps.pending = nil
+        local chk, cerr
+        if pd.done then
+          chk, cerr = read_converted(pd)
         else
-          local p1 = { x = p0.x - fit.lat * -d.y + (gap - fit.lon) * d.x,
-            y = p0.y - fit.lat * d.x + (gap - fit.lon) * d.y }
-          p1.z = terrain_z(api, p1.x, p1.y, p0.z)
-          local chk2, err2 = convert_station(api, file, theta, p1)
-          if chk2 == nil then return nil, table.concat(trail, "|") .. "|o" .. k .. "_shifted:" .. short(err2) end
-          local fit2, ferr2 = M.station_fit(chk2.rd, site.b, d)
+          cerr = "conversion_timeout"
+        end
+        local theta = ps.heading + ori[ps.k]
+        if ps.stage == "first" then
+          if chk == nil then
+            trail[#trail + 1] = "o" .. ps.k .. ":" .. tostring(cerr)
+            ps.k = ps.k + 1
+          else
+            local fit, ferr = M.station_fit(chk.rd, site.b, d)
+            log(fmt("station conv try=%d nodes=%d segs=%d cons=%d success=%s %s", ps.k, #chk.rd.nodes, #chk.rd.segs,
+              chk.rd.cons, tostring(chk.success), fit and fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat,
+              fit.par) or ("why=" .. tostring(ferr))))
+            if fit == nil then
+              trail[#trail + 1] = "o" .. ps.k .. ":" .. tostring(ferr)
+              ps.k = ps.k + 1
+            elseif fit.par < 0.95 then
+              trail[#trail + 1] = fmt("o%d:not_parallel_%.2f", ps.k, fit.par)
+              ps.k = ps.k + 1
+            else
+              ps.p1 = { x = ps.p0.x - fit.lat * -d.y + (gap - fit.lon) * d.x,
+                y = ps.p0.y - fit.lat * d.x + (gap - fit.lon) * d.y }
+              ps.p1.z = terrain_z(api, ps.p1.x, ps.p1.y, ps.p0.z)
+              ps.stage = "shifted"
+            end
+          end
+        else
+          if chk == nil then return nil, table.concat(trail, "|") .. "|o" .. ps.k .. "_shifted:" .. tostring(cerr) end
+          local fit2, ferr2 = M.station_fit(chk.rd, site.b, d)
           if fit2 == nil then return nil, "shifted_" .. tostring(ferr2) end
-          log(fmt("station shifted lon=%.1f lat=%.1f par=%.2f critical=%s costs=%s text=%s", fit2.lon, fit2.lat,
-            fit2.par, chk2.critical and "1" or "0", tostring(chk2.costs), short(chk2.text)))
+          log(fmt("station shifted lon=%.1f lat=%.1f par=%.2f success=%s", fit2.lon, fit2.lat, fit2.par,
+            tostring(chk.success)))
           if math.abs(fit2.lat) > 1 or math.abs(fit2.lon - gap) > 2 then
             return nil, fmt("misplaced_lon%.1f_lat%.1f", fit2.lon, fit2.lat)
           end
-          return { chk = chk2, fit = fit2, theta = theta, pos = p1, ori = k }
+          return { chk = chk, fit = fit2, theta = theta, pos = ps.p1, ori = ps.k }
         end
       end
+      if ps.k > #ori then return nil, table.concat(trail, "|") end
+      if (self.raised.station or 0) >= RAISE_LIMIT then
+        trail[#trail + 1] = "circuit_open"
+        return nil, table.concat(trail, "|")
+      end
+      local theta = ps.heading + ori[ps.k]
+      local pd, perr = convert_station(api, file, theta, ps.stage == "first" and ps.p0 or ps.p1)
+      if pd == nil then
+        if ps.stage == "shifted" then return nil, table.concat(trail, "|") .. "|o" .. ps.k .. "_shifted:" .. short(perr) end
+        trail[#trail + 1] = "o" .. ps.k .. ":" .. short(perr)
+        ps.k = ps.k + 1
+      else
+        ps.pending = pd
+        return "wait"
+      end
     end
-    return nil, table.concat(trail, "|")
   end
 
   -- The tool's form of a station snapped onto a track end (the shape captured from the game's tool,
@@ -1606,7 +1675,9 @@ function M.new(deps)
         return "unsupported", { why = "station_params_" .. tostring(spwhy), file = file }
       end
       local gap = num(j.args.gap, 20)
-      local place, perr = place_station(api, site, file, gap)
+      st.ps = st.ps or {}
+      local place, perr = place_station(api, site, file, gap, st.ps)
+      if place == "wait" then return "wait" end
       if place == nil then
         self.skipped[name] = "station_not_placed"
         return "fail", { why = "not_placed", file = file, trail = perr }

@@ -774,10 +774,13 @@ return function(t)
         false, true }
     end
     w.conversions = {}
-    w.api.engine.util.proposal.makeProposalData = function(sp)
-      local con = sp.constructionsToAdd and sp.constructionsToAdd[1]
-      if con == nil then return { errorState = { critical = false, messages = {} }, costs = 10 } end
-      if opts.raise then error("Assertion failed") end
+    w.scopes = { begun = 0, ended = 0 }
+    if not opts.no_scope then
+      w.native.begin_replay_scope = function() w.scopes.begun = w.scopes.begun + 1; return true end
+      w.native.end_replay_scope = function() w.scopes.ended = w.scopes.ended + 1; return true end
+    end
+    -- the engine's conversion comes back in the callback of a command with the construction twice (D-140)
+    local function convert(con)
       local t = con.transf
       local c, sn, px, py = t[1], t[2], t[13], t[14]
       local function at(lx)
@@ -786,7 +789,8 @@ return function(t)
       end
       w.sent_params = con.params
       local conv = {
-        toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 } },
+        toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 },
+          { fileName = con.fileName, frozenNodes = {}, segmentsBefore = 0 } },
         proposal = {
           addedNodes = { { entity = -1, comp = { position = at(-40) } }, { entity = -2, comp = { position = at(0) } },
             { entity = -3, comp = { position = at(40) } } },
@@ -799,7 +803,19 @@ return function(t)
         segs[#segs + 1] = { entity = opts.low_id, comp = { node0 = -2, node1 = -3 } }
       end
       w.conversions[#w.conversions + 1] = { file = con.fileName, x = px, y = py }
-      return { errorState = { critical = false, messages = {} }, costs = 30000, proposal = conv }
+      return conv
+    end
+    local plain_send = w.api.cmd.sendCommand
+    w.api.cmd.sendCommand = function(cmd, cb)
+      local cons = cmd.sp and cmd.sp.constructionsToAdd
+      if cons ~= nil and #cons == 2 then
+        w.dry_scope = w.scopes.begun - w.scopes.ended
+        if opts.raise then error("Assertion failed") end
+        if opts.no_callback_dry then return end
+        if opts.no_conversion then cb({}, false) else cb({ proposal = convert(cons[1]) }, false) end
+        return
+      end
+      return plain_send(cmd, cb)
     end
     return w
   end
@@ -990,9 +1006,38 @@ return function(t)
     local line = run_job(w, "j1 station site=T1")
     eq(field(line, "status"), "fail")
     eq(field(line, "why"), "not_placed")
-    truthy(line:find("raised", 1, true), line)
+    truthy(line:find("Assertion", 1, true), line)
     eq(w.agent.raised.station, 1)
     eq(field(run_job(w, "j2 station site=T1"), "why"), "circuit_open")
+  end)
+
+  test("auto_agent: the conversion is a build command with the construction twice, sent inside a replay scope", function()
+    local w = station_world()
+    run_job(w, "j1 station site=T1 plan=1")
+    truthy(#w.conversions >= 2, "a conversion, then the shifted one")
+    eq(w.scopes.begun, w.scopes.ended, "every scope is closed")
+    truthy(w.scopes.begun >= 2, "each dry command is sent inside a scope")
+    eq(w.dry_scope, 1, "the scope is open while the command is sent")
+    eq(#w.sent, 0, "a dry command is not counted as a build")
+  end)
+
+  test("auto_agent: a conversion without a proposal in the result is reported", function()
+    local w = station_world({ no_conversion = true })
+    local line = run_job(w, "j1 station site=T1 plan=1")
+    eq(field(line, "status"), "fail")
+    truthy(line:find("o1:no_conversion", 1, true) and line:find("o2:no_conversion", 1, true), line)
+  end)
+
+  test("auto_agent: a conversion whose callback never comes times out and is reported", function()
+    local w = station_world({ no_callback_dry = true })
+    w.jobs[1] = "j1 station site=T1 plan=1"
+    for _ = 1, 3000 do
+      w.agent.pump()
+      if #w.results > 0 then break end
+    end
+    local line = w.results[#w.results]
+    truthy(line ~= nil, "a result after the timeout")
+    truthy(line:find("conversion_timeout", 1, true), line)
   end)
 
   test("auto_agent: a station needs the end node of the built track", function()
