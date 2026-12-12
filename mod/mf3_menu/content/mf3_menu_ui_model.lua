@@ -191,6 +191,10 @@ function M.session_summary(snap, bridge_error)
   if type(snap.save) == "table" then
     s.save = type(snap.save.name) == "string" and snap.save.name or nil
     if snap.save.match == "mismatch" then s.save_warn = "save differs from the host's" end
+    local t = snap.save.transfer
+    if type(t) == "table" and (t.state == "requested" or t.state == "receiving") then
+      s.save_warn = "downloading the host's save"
+    end
   end
   return s
 end

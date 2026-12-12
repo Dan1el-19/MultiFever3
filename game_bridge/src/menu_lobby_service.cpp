@@ -56,12 +56,23 @@ NetMenuLobby::Options MenuLobbyService::lobby_options(Options& options) {
   if (options.clock) lo.clock = options.clock;
   lo.save_provider = options.save_provider;
   lo.resync_sha256 = options.resync_sha256;
+  lo.lobby_save_source =
+      [dir = options.save_dir](
+          const std::string& name,
+          const mf3::core::Hash256& hash) -> std::unique_ptr<mf3::core::ILobbySaveSource> {
+    const auto file = menu_save_file(dir, name);
+    if (!file) return nullptr;
+    return std::make_unique<FileLobbySaveSource>(*file, hash);
+  };
+  lo.lobby_save_sink = &save_sink_;
+  lo.lobby_save_sha256 = options.sha;
   lo.run_thread = options.run_threads;
   return lo;
 }
 
 MenuLobbyService::MenuLobbyService(Options options)
     : index_(*options.sha, *options.hasher, options.roots, options.modhub_dir),
+      save_sink_(options.save_dir),
       lobby_(std::move(options.transport), lobby_options(options)),
       routes_(*options.sha, index_, &lobby_),
       worker_(options.run_threads ? std::make_unique<IndexWorker>(index_) : nullptr) {}

@@ -7,8 +7,11 @@
 --
 -- Bridge snapshot (reply of every lobby.* route; docs/research/menu_lobby_lua.md §3):
 --   rev, phase = idle|hosting|connecting|lobby|loading|started|closed, role = host|join,
---   error{code,detail}, players{ {name, ready, loaded, self} }, save{id,name,match}, manifest{rev,...},
+--   error{code,detail}, players{ {name, ready, loaded, self} }, save{id,name,match,stored,transfer}, manifest{rev,...},
 --   start_requested (LOBBY_START seen), session_start (SESSION_START seen: the barrier is open).
+--   save.stored: the name a join stored the host's save under when its own save of that name differs;
+--   save.transfer{state=requested|receiving|done|failed, received, total, error}: the download of the
+--   host's save (D-129).
 
 local M = {}
 M.__index = M
@@ -171,7 +174,15 @@ function M:self_ready()
 end
 
 function M:can_ready()
-  return self.snapshot ~= nil and self.snapshot.role == "join" and self.diff ~= nil and self.diff.ready == true
+  local s = self.snapshot
+  if s == nil or s.role ~= "join" or self.diff == nil or self.diff.ready ~= true then return false end
+  -- a differing save desyncs the first tick: wait for the host's copy (D-129)
+  return not (type(s.save) == "table" and s.save.match == "mismatch")
+end
+
+function M:fetch_save()
+  local snap, err = self.deps.bridge:fetch_save()
+  if snap then self.snapshot = snap else self.message = "Could not download the host's save: " .. tostring(err) end
 end
 
 function M:can_start()
@@ -374,7 +385,8 @@ function M:_begin_load()
     local s = self.saves[self.selected or 0]
     save = s and { id = s.id, name = s.name } or { name = snap.save and snap.save.name }
   else
-    save = { name = snap.save and snap.save.name }
+    -- a downloaded copy is stored next to a differing save of the same name (D-129)
+    save = { name = snap.save and (snap.save.stored or snap.save.name) }
   end
   if self.deps.gate then self.deps.gate:install() end
   local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
@@ -448,6 +460,7 @@ function M:act(id, arg)
   elseif id == "join" then self:join()
   elseif id == "ready" then self:set_ready(true)
   elseif id == "unready" then self:set_ready(false)
+  elseif id == "fetch_save" then self:fetch_save()
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()

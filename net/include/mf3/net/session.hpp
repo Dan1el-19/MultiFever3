@@ -22,6 +22,7 @@
 #include "mf3/core/net/handshake.hpp"
 #include "mf3/core/net/protocol.hpp"
 #include "mf3/core/net/transport.hpp"
+#include "mf3/core/sync/lobby_save.hpp"
 #include "mf3/core/sync/resync_codec.hpp"
 #include "mf3/core/sync/save_provider.hpp"
 #include "mf3/core/sync/state_sum.hpp"
@@ -30,6 +31,10 @@
 #include "mf3/net/memory_transport.hpp"
 
 namespace mf3::net {
+
+namespace detail {
+class LobbySaveReceiver;
+}  // namespace detail
 
 using ConnectionId = std::uint32_t;
 inline constexpr ConnectionId kInvalidConnection = 0;
@@ -117,6 +122,10 @@ struct HostConfig {
   TimeMs lobby_idle_timeout_ms = 60000;
   // A client that sends more MOD_SYNC_STATUS than this in one second is dropped (ProtoError).
   std::uint32_t lobby_max_status_per_second = 100;
+  // Lobby save transfer (D-128): a lobby client that asks for the lobby save is sent it from the
+  // attached ILobbySaveSource with the resync chunk size, compression level, size limits and
+  // per-poll budget above. A transfer that makes no progress for this long fails with Timeout.
+  TimeMs lobby_save_stall_timeout_ms = 30000;
 };
 
 // Validates HostConfig bounds before constructing LockstepHost (in particular
@@ -161,6 +170,27 @@ struct HostClientDisconnected {
   mf3::core::DisconnectReason reason = mf3::core::DisconnectReason::Normal;
 
   friend bool operator==(const HostClientDisconnected&, const HostClientDisconnected&) = default;
+};
+
+// The lobby save was streamed completely to a client (LOBBY_SAVE_END sent).
+struct HostLobbySaveSent {
+  mf3::core::ClientId client_id = 0;
+  std::uint64_t transfer_id = 0;
+  std::uint64_t uncompressed_bytes = 0;
+  std::uint64_t compressed_bytes = 0;
+
+  friend bool operator==(const HostLobbySaveSent&, const HostLobbySaveSent&) = default;
+};
+
+// A lobby save request or transfer ended without the save: refused by the host (transfer_id 0),
+// failed on the host side, or aborted by the client (`by_client`).
+struct HostLobbySaveFailed {
+  mf3::core::ClientId client_id = 0;
+  std::uint64_t transfer_id = 0;
+  mf3::core::LobbySaveError error = mf3::core::LobbySaveError::Cancelled;
+  bool by_client = false;
+
+  friend bool operator==(const HostLobbySaveFailed&, const HostLobbySaveFailed&) = default;
 };
 
 struct HostDesyncDetected {
@@ -259,10 +289,11 @@ struct HostResyncAborted {
   friend bool operator==(const HostResyncAborted&, const HostResyncAborted&) = default;
 };
 
-using HostEvent = std::variant<HostClientAccepted, HostClientSyncStatus, HostClientReady,
-                               HostClientRejected, HostClientDisconnected, HostDesyncDetected,
-                               HostSimControlChanged, HostResyncStarted, HostResyncClientReady,
-                               HostResyncClientFailed, HostResyncCompleted, HostResyncAborted>;
+using HostEvent =
+    std::variant<HostClientAccepted, HostClientSyncStatus, HostClientReady, HostClientRejected,
+                 HostClientDisconnected, HostDesyncDetected, HostSimControlChanged,
+                 HostResyncStarted, HostResyncClientReady, HostResyncClientFailed,
+                 HostResyncCompleted, HostResyncAborted, HostLobbySaveSent, HostLobbySaveFailed>;
 
 class LockstepHost {
  public:
@@ -324,6 +355,17 @@ class LockstepHost {
   static constexpr TimeMs kLobbyStateIntervalMs = 200;
   void set_lobby_details(LobbyDetails details);
   [[nodiscard]] const LobbyDetails& lobby_details() const noexcept { return lobby_details_; }
+
+  // Lobby save transfer (D-128). With a source attached, a lobby client's LOBBY_SAVE_REQ for the
+  // lobby save (HostConfig::save_sha256, never all zeros) starts a transfer of that save to that
+  // client; without one, or for another hash, the request is refused with Unavailable. Transfers
+  // run in poll() (HostLobbySaveSent / HostLobbySaveFailed), one per client; lobby_start()
+  // cancels those still running. With a SHA-256 set (constructor or set_sha256) the bytes read
+  // are checked against the hash before LOBBY_SAVE_END. The source must outlive the host.
+  void set_lobby_save_source(mf3::core::ILobbySaveSource* source) noexcept {
+    lobby_save_source_ = source;
+  }
+  [[nodiscard]] std::size_t lobby_save_transfer_count() const noexcept;
   // The lobby as LOBBY_STATE describes it: the host first (status Ready), then the lobby clients
   // by client id with their ready mark (LOBBY_READY) and their complete last status.
   [[nodiscard]] std::vector<mf3::core::LobbyPlayer> lobby_players() const;
@@ -454,6 +496,16 @@ class LockstepHost {
   [[nodiscard]] bool lobby_rate_ok(PeerSlot& slot, TimeMs now_ms, bool& dropped);
   [[nodiscard]] mf3::core::LobbyStateMsg lobby_state_message() const;
   void pump_lobby_state(TimeMs now_ms);
+  struct LobbySaveOut;
+  void handle_lobby_save_req(PeerSlot& slot, const mf3::core::LobbySaveReq& msg, TimeMs now_ms,
+                             bool& dropped);
+  void handle_lobby_save_abort(PeerSlot& slot, const mf3::core::LobbySaveAbort& msg, TimeMs now_ms,
+                               bool& dropped);
+  void pump_lobby_saves(TimeMs now_ms);
+  // Ends the transfer to `conn_id` without the save: LOBBY_SAVE_ABORT (unless by the client)
+  // and HostLobbySaveFailed.
+  void fail_lobby_save(ConnectionId conn_id, mf3::core::LobbySaveError error, bool by_client,
+                       TimeMs now_ms);
   void handle_cmd_submit(PeerSlot& slot, const mf3::core::CmdSubmit& msg);
   void handle_sim_control_req(PeerSlot& slot, const mf3::core::SimControlReq& msg);
   void handle_tick_done(PeerSlot& slot, const mf3::core::TickDone& msg, TimeMs now_ms,
@@ -523,6 +575,8 @@ class LockstepHost {
   const mf3::core::ISha256* sha256_ = nullptr;
 
   std::optional<mf3::core::ModManifestMsg> mod_manifest_;
+  mf3::core::ILobbySaveSource* lobby_save_source_ = nullptr;
+  std::map<ConnectionId, std::unique_ptr<LobbySaveOut>> lobby_saves_;
   LobbyDetails lobby_details_;
   bool lobby_state_dirty_ = false;
   std::optional<TimeMs> last_lobby_state_ms_;
@@ -572,6 +626,9 @@ struct ClientConfig {
   TimeMs resync_total_timeout_ms = 600000;  // same default as HostConfig (docs/PROTOCOL.md §5)
   // In the lobby the client drops the host after this long without any frame from it.
   TimeMs lobby_idle_timeout_ms = 60000;
+  // Lobby save transfer (D-128): a request or transfer without progress for this long fails
+  // with Timeout (the connection stays). The size limits are max_resync_*_bytes.
+  TimeMs lobby_save_stall_timeout_ms = 30000;
   // While Desynced the client waits for RESYNC_START while the host captures the
   // save. The idle limit there is max(idle_timeout_ms, resync_capture_timeout_ms + 5000).
   // Keep >= the host's resync_capture_timeout_ms.
@@ -717,11 +774,50 @@ struct ClientResyncFailed {
   friend bool operator==(const ClientResyncFailed&, const ClientResyncFailed&) = default;
 };
 
+// The lobby save arrived complete, hashed to `save_sha256` and was committed by the sink.
+struct ClientLobbySaveReceived {
+  std::uint64_t transfer_id = 0;
+  mf3::core::Hash256 save_sha256{};
+  std::uint64_t uncompressed_bytes = 0;
+
+  friend bool operator==(const ClientLobbySaveReceived&, const ClientLobbySaveReceived&) = default;
+};
+
+// A lobby save request or transfer ended without the save (`by_host`: the host refused or
+// aborted it). Nothing was committed; the lobby connection stays.
+struct ClientLobbySaveFailed {
+  std::uint64_t transfer_id = 0;
+  mf3::core::LobbySaveError error = mf3::core::LobbySaveError::Cancelled;
+  bool by_host = false;
+
+  friend bool operator==(const ClientLobbySaveFailed&, const ClientLobbySaveFailed&) = default;
+};
+
 using ClientEvent =
     std::variant<ClientHandshakeAccepted, ClientModManifest, ClientLobbyStarted,
                  ClientHandshakeRejected, ClientSessionStarted, ClientCommandAcked,
                  ClientPeerJoined, ClientPeerLeft, ClientDesyncNoticed, ClientDisconnected,
-                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed>;
+                 ClientResyncStarted, ClientResyncCompleted, ClientResyncFailed,
+                 ClientLobbySaveReceived, ClientLobbySaveFailed>;
+
+// Where the lobby save transfer of a client stands (LockstepClient::lobby_save_progress()).
+struct LobbySaveProgress {
+  enum class State : std::uint8_t {
+    Idle,       // nothing requested
+    Requested,  // LOBBY_SAVE_REQ sent, waiting for LOBBY_SAVE_START
+    Receiving,  // chunks arriving
+    Done,       // committed (ClientLobbySaveReceived)
+    Failed,     // ended without the save (ClientLobbySaveFailed); `error` says why
+  };
+  State state = State::Idle;
+  std::uint64_t transfer_id = 0;
+  mf3::core::Hash256 save_sha256{};  // the requested save
+  std::uint64_t received_bytes = 0;  // decompressed bytes written so far
+  std::uint64_t total_bytes = 0;     // announced size (0 until LOBBY_SAVE_START)
+  std::optional<mf3::core::LobbySaveError> error;
+
+  friend bool operator==(const LobbySaveProgress&, const LobbySaveProgress&) = default;
+};
 
 class LockstepClient {
  public:
@@ -766,6 +862,24 @@ class LockstepClient {
     return lobby_state_ ? &*lobby_state_ : nullptr;
   }
   [[nodiscard]] std::uint32_t lobby_state_revision() const noexcept { return lobby_state_rev_; }
+
+  // Lobby save transfer (D-128). The sink stores a received save and `sha256` verifies it; both
+  // must outlive the client (nullptr detaches).
+  void set_lobby_save_sink(mf3::core::ILobbySaveSink* sink,
+                           const mf3::core::ISha256* sha256) noexcept {
+    lobby_save_sink_ = sink;
+    lobby_save_sha256_ = sha256;
+  }
+  // Asks the host for the lobby save (LOBBY_STATE's save hash). Fails with OutOfOrder outside the
+  // lobby, before a LOBBY_STATE with a save hash or while a request or transfer runs, and with
+  // BadValue without a sink or a SHA-256. A previous Done / Failed result is replaced.
+  [[nodiscard]] mf3::core::Result<void> request_lobby_save(TimeMs now_ms);
+  // Ends a running request or transfer (LOBBY_SAVE_ABORT Cancelled, partial file removed); no-op
+  // when nothing runs.
+  void cancel_lobby_save(TimeMs now_ms);
+  [[nodiscard]] const LobbySaveProgress& lobby_save_progress() const noexcept {
+    return lobby_save_progress_;
+  }
 
   // Confirms local verification/loading of the shared save. When `ok` is false,
   // sends JoinReady(ok=false), flushes & closes the transport, transitions to
@@ -833,6 +947,13 @@ class LockstepClient {
   void handle_session_start(const mf3::core::SessionStart& msg, TimeMs now_ms);
   void handle_mod_manifest(mf3::core::ModManifestMsg msg, TimeMs now_ms);
   void handle_lobby_start(TimeMs now_ms);
+  void handle_lobby_save_start(const mf3::core::LobbySaveStart& msg, TimeMs now_ms);
+  void handle_lobby_save_chunk(const mf3::core::LobbySaveChunk& msg, TimeMs now_ms);
+  void handle_lobby_save_end(const mf3::core::LobbySaveEnd& msg, TimeMs now_ms);
+  void handle_lobby_save_abort(const mf3::core::LobbySaveAbort& msg, TimeMs now_ms);
+  void pump_lobby_save(TimeMs now_ms);
+  // Ends the running request or transfer without the save; `notify_host` sends LOBBY_SAVE_ABORT.
+  void fail_lobby_save(mf3::core::LobbySaveError error, bool by_host, bool notify_host);
   void handle_tick_bundle(mf3::core::TickBundle bundle, TimeMs now_ms);
   void handle_resync_start(const mf3::core::ResyncStart& msg, TimeMs now_ms);
   void handle_resync_chunk(const mf3::core::ResyncChunk& msg, TimeMs now_ms);
@@ -866,6 +987,11 @@ class LockstepClient {
   std::optional<mf3::core::ModSyncManifest> manifest_;
   std::optional<mf3::core::LobbyStateMsg> lobby_state_;
   std::uint32_t lobby_state_rev_ = 0;
+  mf3::core::ILobbySaveSink* lobby_save_sink_ = nullptr;
+  const mf3::core::ISha256* lobby_save_sha256_ = nullptr;
+  std::unique_ptr<detail::LobbySaveReceiver> lobby_save_rx_;
+  LobbySaveProgress lobby_save_progress_;
+  TimeMs lobby_save_last_ms_ = 0;
 
   std::uint64_t next_client_seq_ = 1;
   TimeMs phase_entered_ms_ = 0;

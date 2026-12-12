@@ -8,7 +8,8 @@
 //
 // The save named in `lobby.host` / LOBBY_STATE is looked up in `save_dir` as `<name>.sav`:
 // [HYPOTHESIS] the menu's save name is the file stem the game shows in its load dialog (probe M7,
-// docs/research/menu_tile.md §7). A name that is not a plain file name has no hash.
+// docs/research/menu_tile.md §7). A name that is not a plain file name has no hash. The same
+// folder serves the host's save to joins and stores a save a join receives (D-129).
 //
 // Portable, no game headers. Nothing here has run in the game.
 
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 
+#include "mf3/bridge/lobby_save_files.hpp"
 #include "mf3/bridge/menu_lobby_net.hpp"
 #include "mf3/bridge/menu_routes.hpp"
 #include "mf3/bridge/menu_session.hpp"
@@ -83,9 +85,10 @@ class MenuLobbyService final : public IMenuSessionSource {
   [[nodiscard]] bool session_pending() const override;
 
  private:
-  [[nodiscard]] static NetMenuLobby::Options lobby_options(Options& options);
+  [[nodiscard]] NetMenuLobby::Options lobby_options(Options& options);
 
   HashingPackageIndex index_;
+  FolderLobbySaveSink save_sink_;  // before the lobby that writes into it
   NetMenuLobby lobby_;
   MenuRoutes routes_;
   std::unique_ptr<IndexWorker> worker_;  // last: stopped first, before the index goes

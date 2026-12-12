@@ -23,6 +23,7 @@ catch_discover_tests(mf3_core_tests)
 
 add_executable(mf3_net_tests
   net/test_framed_connection.cpp
+  net/test_lobby_save.cpp
   net/test_memory_transport.cpp
   net/test_mod_sync_lobby.cpp
   net/test_peer_loop.cpp
@@ -134,6 +135,7 @@ add_executable(mf3_syncbridge_tests
   bridge/test_deferred_add.cpp
   bridge/test_flight_dump.cpp
   bridge/test_lua_bridge.cpp
+  bridge/test_lobby_save_files.cpp
   bridge/test_menu_lobby_net.cpp
   bridge/test_menu_lobby_service.cpp
   bridge/test_sync_ports.cpp

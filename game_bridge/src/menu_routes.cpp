@@ -400,6 +400,15 @@ ipc::Reply MenuRoutes::dispatch(const ipc::Request& request) {
     clear_session();
     return ipc::Reply{true, {}, snapshot()};
   }
+  if (route == "lobby.fetch_save") {
+    if (net_ == nullptr) {
+      return failure("NET_UNAVAILABLE");
+    }
+    if (const auto err = net_->fetch_save()) {
+      return failure(err->code, err->detail);
+    }
+    return ipc::Reply{true, {}, snapshot()};
+  }
   if (route == "lobby.start" || route == "lobby.loaded") {
     if (net_ == nullptr) {
       return failure("NET_UNAVAILABLE");
@@ -675,6 +684,20 @@ Value MenuRoutes::snapshot() const {
     save.set("name", Value::string(save_name));
     if (!st.save_match.empty()) {
       save.set("match", Value::string(st.save_match));
+    }
+    if (!st.save_stored_name.empty()) {
+      save.set("stored", Value::string(st.save_stored_name));
+    }
+    if (!st.save_transfer.state.empty()) {
+      Value transfer;
+      transfer.set("state", Value::string(st.save_transfer.state));
+      transfer.set("received",
+                   Value::integer(static_cast<std::int64_t>(st.save_transfer.received)));
+      transfer.set("total", Value::integer(static_cast<std::int64_t>(st.save_transfer.total)));
+      if (!st.save_transfer.error.empty()) {
+        transfer.set("error", Value::string(st.save_transfer.error));
+      }
+      save.set("transfer", std::move(transfer));
     }
     out.set("save", std::move(save));
   }

@@ -31,6 +31,7 @@ add_library(mf3_syncbridge STATIC
   src/deferred_add.cpp
   src/flight_dump.cpp
   src/lua_bridge.cpp
+  src/lobby_save_files.cpp
   src/menu_lobby_net.cpp
   src/menu_lobby_service.cpp
   src/sync_ports.cpp

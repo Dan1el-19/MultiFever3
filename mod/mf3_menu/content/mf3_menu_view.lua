@@ -103,8 +103,18 @@ local function lobby_page(c, vm, kit)
   kit_data(c, vm, kit, true)
   if snap.save then
     vm.lines[#vm.lines + 1] = { text = "Save: " .. tostring(snap.save.name or "?"), tone = "normal" }
-    if snap.save.match == "mismatch" then
+    local t = type(snap.save.transfer) == "table" and snap.save.transfer or nil
+    if t and (t.state == "requested" or t.state == "receiving") then
+      local pct = (t.total or 0) > 0 and math.floor((t.received or 0) * 100 / t.total) or 0
+      vm.lines[#vm.lines + 1] = { text = "Downloading the host's save: " .. pct .. "%", tone = "normal" }
+    elseif t and t.state == "failed" then
+      vm.lines[#vm.lines + 1] = { text = "The host's save could not be downloaded (" .. tostring(t.error or "?") .. ").", tone = "error" }
+      vm.buttons[#vm.buttons + 1] = btn("fetch_save", "Download the save again")
+    elseif snap.save.match == "mismatch" then
       vm.lines[#vm.lines + 1] = { text = "Your copy of the save differs from the host's.", tone = "error" }
+    end
+    if snap.save.stored and snap.save.match == "match" then
+      vm.lines[#vm.lines + 1] = { text = "Downloaded as: " .. tostring(snap.save.stored), tone = "normal" }
     end
   end
   if c.diff then

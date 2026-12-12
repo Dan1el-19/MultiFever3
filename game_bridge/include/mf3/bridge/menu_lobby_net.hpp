@@ -35,6 +35,7 @@
 #include <string_view>
 #include <thread>
 
+#include "mf3/bridge/lobby_save_files.hpp"
 #include "mf3/bridge/menu_routes.hpp"
 #include "mf3/bridge/menu_session.hpp"
 #include "mf3/core/modset/mod_sync.hpp"
@@ -90,6 +91,15 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
     // outlive the session): passed to the LockstepHost / LockstepClient the lobby creates.
     mf3::core::ISaveProvider* save_provider = nullptr;
     const mf3::core::ISha256* resync_sha256 = nullptr;
+    // Save transfer in the lobby (D-128, D-129). Host: the source of the save it selected, built
+    // when the lobby opens (empty function or nullptr result: joins are refused UNAVAILABLE).
+    // Join: the sink that stores a received save. `lobby_save_sha256` checks what the host
+    // reads and what the join receives. Non-owning pointers, must outlive the lobby.
+    std::function<std::unique_ptr<mf3::core::ILobbySaveSource>(const std::string& save_name,
+                                                               const mf3::core::Hash256& hash)>
+        lobby_save_source;
+    IMenuSaveSink* lobby_save_sink = nullptr;
+    const mf3::core::ISha256* lobby_save_sha256 = nullptr;
     // Own pump thread (the bridge); tests set false and call pump_once().
     bool run_thread = true;
     mf3::net::TimeMs pump_interval_ms = 20;
@@ -111,6 +121,7 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   [[nodiscard]] std::optional<LobbyError> start() override;
   void loaded() override;
   void report_mod_status(const mf3::core::ModSyncStatus& status) override;
+  [[nodiscard]] std::optional<LobbyError> fetch_save() override;
   [[nodiscard]] State state() const override;
 
   // One step of the pump: pending connect or hash job, accept, poll, events. Thread safe.
@@ -161,6 +172,9 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   void flush_join_marks_locked();
   void update_host_session_start_locked();
   void push_lobby_details_locked();
+  // Join: requests the host's save when the local one differs or is missing (once per host save
+  // unless `manual`). Returns the refusal for fetch_save().
+  std::optional<LobbyError> request_save_locked(bool manual, mf3::net::TimeMs now_ms);
   void thread_main();
 
   std::unique_ptr<ILobbyTransport> transport_;
@@ -184,7 +198,8 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   bool session_start_ = false;
   bool handed_off_ = false;
 
-  // Host.
+  // Host. The save source outlives the host it is attached to (declared first).
+  std::unique_ptr<mf3::core::ILobbySaveSource> host_save_source_;
   std::unique_ptr<mf3::net::LockstepHost> host_;
   std::map<mf3::core::ClientId, Peer> roster_;
   mf3::core::Hash256 save_hash_{};
@@ -198,6 +213,8 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   mf3::core::Hash256 host_save_hash_{};                // join: from LOBBY_STATE
   std::optional<mf3::core::Hash256> local_save_hash_;  // join: hash of the local save of that name
   bool local_hash_done_ = false;
+  std::string save_stored_name_;      // join: a received save stored under another name
+  bool save_auto_requested_ = false;  // join: the automatic request for this host save was made
 
   std::atomic<bool> stop_{false};
   std::thread thread_;
