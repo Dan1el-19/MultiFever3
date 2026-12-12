@@ -137,6 +137,20 @@ local function make_client(transport)
     return false, reply
   end
 
+  function client.stage_preview(type_id, payload)
+    if type(type_id) ~= "number" or type(payload) ~= "string" then
+      return false, "bad_args"
+    end
+    local reply, err = send("cmd.stage_preview:" .. tostring(type_id) .. ":" .. hex_encode(payload))
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
   function client.clear_stage()
     local reply, err = send("cmd.clear")
     if not reply then
@@ -272,6 +286,79 @@ local function make_client(transport)
       return nil, reply
     end
     return { enabled = en == "1", session = session }, nil
+  end
+
+  -- cmd.build_wire -> OK:<0|1>. Returns true/false (config `build_wire=1`, tree mode of type 52,
+  -- D-113) or (nil, err) when the bridge does not answer or does not know the route.
+  function client.build_wire_enabled()
+    local reply, err = send("cmd.build_wire")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
+  -- cmd.build_costs -> OK:<0|1>. Returns true/false (config `build_costs=1`: a replaying game books the
+  -- difference between the builder's cost and its own, D-123) or (nil, err) when the bridge does not answer
+  -- or does not know the route (an older bridge: booking stays off).
+  function client.build_costs_enabled()
+    local reply, err = send("cmd.build_costs")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
+  -- Test automation mailbox (config `auto_jobs=1`, D-122). cmd.auto_enabled -> OK:<0|1>: true/false,
+  -- or (nil, err) when the bridge does not answer or does not know the route.
+  function client.auto_enabled()
+    local reply, err = send("cmd.auto_enabled")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
+  -- cmd.auto_take_job -> the oldest job line the test driver queued, "" when there is none, or
+  -- (nil, err).
+  function client.auto_take_job()
+    local reply, err = send("cmd.auto_take_job")
+    if not reply then
+      return nil, err
+    end
+    if reply == "EMPTY" then
+      return "", nil
+    end
+    local text = reply:match("^JOB:(.*)$")
+    if not text then
+      return nil, reply
+    end
+    return text, nil
+  end
+
+  -- cmd.auto_put_res: one result line for the test driver (printable ASCII, cut by the bridge).
+  function client.auto_put_result(text)
+    local line = tostring(text == nil and "" or text):gsub("[%c]", " ")
+    local reply, err = send("cmd.auto_put_res:" .. line)
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
   end
 
   -- Diagnostic line into the bridge log of this process (route "auto.log:", shared with the test

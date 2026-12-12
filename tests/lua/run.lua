@@ -9,6 +9,9 @@ local files = {
   "test_schema",
   "test_codec",
   "test_proposal",
+  "test_build_wire",
+  "test_refs",
+  "test_money",
   "test_bridge_script",
   "test_replay",
   "test_fuzz",
@@ -23,6 +26,7 @@ local files = {
   "test_menu_compat",
   "test_ui_probe",
   "test_world_sums",
+  "test_auto_agent",
 }
 for _, f in ipairs(files) do
   io.write("== ", f, "\n")

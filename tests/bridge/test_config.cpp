@@ -219,6 +219,31 @@ TEST_CASE("build_preview_refuse is off by default and on only for a true value",
   CHECK_FALSE(parse_config("build_preview_refuse=1").any());
 }
 
+TEST_CASE("build_wire is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
+  CHECK_FALSE(parse_config("").build_wire);
+  CHECK(parse_config("build_wire=1").build_wire);
+  CHECK(parse_config(" build_wire = 1 \n").build_wire);
+  CHECK_FALSE(parse_config("build_wire=true").build_wire);
+  CHECK_FALSE(parse_config("build_wire=0").build_wire);
+  CHECK_FALSE(parse_config("build_wire=").build_wire);
+  // The switch alone starts nothing (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("build_wire=1").any());
+}
+
+TEST_CASE("build_costs is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
+  CHECK_FALSE(parse_config("").build_costs);
+  CHECK(parse_config("build_costs=1").build_costs);
+  CHECK(parse_config(" build_costs = 1 \n").build_costs);
+  CHECK_FALSE(parse_config("build_costs=true").build_costs);
+  CHECK_FALSE(parse_config("build_costs=0").build_costs);
+  // Independent of build_wire, and it starts nothing by itself.
+  CHECK_FALSE(parse_config("build_costs=1").build_wire);
+  CHECK_FALSE(parse_config("build_wire=1").build_costs);
+  CHECK_FALSE(parse_config("build_costs=1").any());
+}
+
 TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
           "[config][lua_bridge][stage]") {
   CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);
@@ -351,4 +376,13 @@ TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") 
   CHECK(parse_config("world_sums=1").any());
   CHECK_FALSE(parse_config("world_sums=yes").world_sums);
   CHECK_FALSE(parse_config("world_sums=0").world_sums);
+}
+
+TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[config][auto_jobs]") {
+  CHECK_FALSE(parse_config("").auto_jobs);
+  CHECK_FALSE(parse_config("lua_bridge=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").any());
+  CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
+  CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
 }

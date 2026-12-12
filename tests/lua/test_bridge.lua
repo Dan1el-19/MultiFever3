@@ -213,6 +213,38 @@ return function(t)
     eq(e, "bridge_absent")
   end)
 
+  test("mf3_native auto_* client talks to the automation mailbox and rejects malformed replies", function()
+    local function client_for(reply)
+      local seen = {}
+      local c = mf3_native.with_transport(function(raw)
+        seen[#seen + 1] = raw
+        return reply
+      end)
+      return c, seen
+    end
+    local c1, seen = client_for("OK:1")
+    eq(c1.auto_enabled(), true)
+    eq(seen[1], "__MF3_IPC_v1__:16:cmd.auto_enabled")
+    eq(client_for("OK:0").auto_enabled(), false)
+    local bad, berr = client_for("ERR:unknown_cmd").auto_enabled()
+    eq(bad, nil)
+    eq(berr, "ERR:unknown_cmd")
+    eq(client_for("EMPTY").auto_take_job(), "")
+    eq(client_for("JOB:j1_1 caps").auto_take_job(), "j1_1 caps")
+    local nj, nerr = client_for("garbage").auto_take_job()
+    eq(nj, nil)
+    eq(nerr, "garbage")
+    local c2, seen2 = client_for("OK")
+    eq(c2.auto_put_result("id=j1 op=caps status=ok\nnote=x"), true)
+    eq(seen2[1]:match("cmd%.auto_put_res:(.*)$"), "id=j1 op=caps status=ok note=x", "control characters are blanked")
+    local ok, err = client_for("ERR:off_or_full").auto_put_result("x")
+    eq(ok, false)
+    eq(err, "ERR:off_or_full")
+    local absent, aerr = mf3_native.with_transport(function() return nil end).auto_take_job()
+    eq(absent, nil)
+    eq(aerr, "bridge_absent")
+  end)
+
   test("mf3_ui_wrap encodes EntitySetName called with two arguments (forceSameEntity optional)", function()
     local sender_api = make_tf3_like_api()
     local bridge_state, transport = make_fake_bridge()
@@ -300,7 +332,7 @@ return function(t)
 
     eq(#orig_sent, 8)
     eq(#captured, 6)
-    eq(t.hex(captured[1].bytes), "020A000500000002000000616201")
+    eq(t.hex(captured[1].bytes), "040A000500000002000000616201")
     eq(stats.staged, 6)
     eq(stats.skipped, 1) -- mf3_ui
 
@@ -625,7 +657,7 @@ return function(t)
     }))
 
     -- Exact payload from C++ mf3::core::encode_game_set_speed_cmd(4).
-    local cpp_bytes = assert(mf3_native.hex_decode("0211000400000000000000"))
+    local cpp_bytes = assert(mf3_native.hex_decode("0411000400000000000000"))
     enqueue(17, cpp_bytes)
     local n, err = replayer.pump(api, "gui")
     eq(err, nil)
