@@ -123,12 +123,14 @@ end
 -- unknown id may trip an assertion of the game (ModRep.cpp:338, menu_tile.md M6) and is not asked here.
 function M.probe_m6(env, emit)
   local clock = env.clock or function() return 0 end
-  local function timed(label, fn)
+  -- soft: an attempt that may fail by design (constructor shapes being tried); logged as "rejected", not "error",
+  -- so that the checks for unexpected errors do not count it
+  local function timed(label, fn, soft)
     local t0 = clock()
     local ok, a, b = pcall(fn)
     local ms = (clock() - t0) * 1000
     if ok then emit("m6", sfmt("%s ok %.1f ms %s%s", label, ms, describe(a), b ~= nil and (" | " .. describe(b)) or ""))
-    else emit("m6", sfmt("%s error %.1f ms %s", label, ms, tostring(a))) end
+    else emit("m6", sfmt("%s %s %.1f ms %s", label, soft and "rejected" or "error", ms, tostring(a))) end
     return ok and a or nil
   end
   local api, app = env.api, env.app
@@ -185,14 +187,14 @@ function M.probe_m6(env, emit)
     end
     local made = field(field(at, "ModId"), "new")
     if made ~= nil then
-      local built = timed("api.type.ModId.new('mf3_menu_1')", function() return made("mf3_menu_1") end)
+      local built = timed("api.type.ModId.new('mf3_menu_1')", function() return made("mf3_menu_1") end, true)
       if built ~= nil then
-        timed("rep:exists(ModId.new('mf3_menu_1'))", function() return rep:exists(built) end)
+        timed("rep:exists(ModId.new('mf3_menu_1'))", function() return rep:exists(built) end, true)
       else
-        local blank = timed("api.type.ModId.new()", function() return made() end)
+        local blank = timed("api.type.ModId.new()", function() return made() end, true)
         if blank ~= nil then
-          timed("ModId.new().name = 'mf3_menu_1'", function() blank.name = "mf3_menu_1" return blank.name end)
-          timed("rep:exists(ModId.new() with name)", function() return rep:exists(blank) end)
+          timed("ModId.new().name = 'mf3_menu_1'", function() blank.name = "mf3_menu_1" return blank.name end, true)
+          timed("rep:exists(ModId.new() with name)", function() return rep:exists(blank) end, true)
         end
       end
     end

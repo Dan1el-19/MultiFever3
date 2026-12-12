@@ -146,12 +146,16 @@ function M.render(name, env, ctl, orig_tree, after_act)
   end
   -- ProgressPage: draw the game's page; during a session add the barrier banner
   if ctl.in_session or vm.page == "loading" then
-    local banner = ui.banner({ text = vm.lines[1] and vm.lines[1].text or "Multiplayer session" })
-    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = banner, anchor = { 0.5, 0.05 } } }
+    local title = vm.lines[1] and vm.lines[1].text or "Multiplayer session"
+    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true } }
     if kit and vm.session and vm.player_rows then
-      -- who has finished loading: the barrier waits for every row to read "loaded"
-      local status = kit:column_of({ kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) })
-      parts[#parts + 1] = { node = status, anchor = { 0.5, 0.12 } }
+      -- who has finished loading: the barrier waits for every row to read "loaded". Title, session bar and
+      -- player rows share one panel with a solid background, as the lobby window has, so they stay readable
+      -- over the loading picture ([GRA] 2026-12-12: rows on the bare picture were hard to read)
+      local rows = { kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) }
+      parts[#parts + 1] = { node = ui.panel({ title = title, children = rows }), anchor = { 0.5, 0.12 } }
+    else
+      parts[#parts + 1] = { node = ui.banner({ text = title }), anchor = { 0.5, 0.05 } }
     end
     return ui.floating(parts)
   end
