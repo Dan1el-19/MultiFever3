@@ -2,25 +2,26 @@
 -- decision (2026-12-12): the game's large "New game" card is split, "New game" stays on the left and
 -- "Multiplayer" takes the right half of that card.
 --
--- Pure arithmetic in the game's 1920 x 1080 layout units; nothing here touches the game. The card sizes are
--- [STAT] from main_menu_sizes.lua (docs/re_notes/menu_lua_load_40444.md §2.3: half card 794 x 314, quarter
--- card 391 x 151.5, margin 5). The page is centred, so the horizontal position follows from the row width
--- (794 + 391 + the gaps = 1205). The vertical position depends on the height of the edition logo above the
--- card grid, which is not known: `logo_h` is a [HYPOTHESIS] to be corrected after one look at the menu in
--- the game (probe M5 and the install check of M_tile log the numbers used).
+-- Pure arithmetic in the game's 1920 x 1080 layout units; nothing here touches the game. Numbers measured
+-- on a screenshot of build 40444 at 1920 x 1080 (owner, 2026-12-12) and equal to main_menu_sizes.lua
+-- ([STAT], docs/re_notes/menu_lua_load_40444.md §2.3): the "New game" card is 794 x 314 at x 362, y 378;
+-- the column of the two small cards (391 wide) starts 12 further right (x 1168), the second row starts 12
+-- below (y 704): gap 12, grid 1197 x 640, centred horizontally. A half of the New game card is therefore
+-- (794 - 12) / 2 = 391 wide, as wide as a small card. The vertical position follows from the height of the
+-- edition logo block above the grid (`LOGO_H`, 316 reproduces y 378).
 --
 -- The result is an alignment for a floating layout child: h and v in 0..1, 0 = left/top edge of the child
 -- on the left/top edge of the parent, 1 = right/bottom edge on the right/bottom edge (the reading of the
--- anchors in mf3_menu_ui_game.floating, [TO VERIFY] M5).
+-- anchors in mf3_menu_ui_game.floating; the screenshot of 2026-12-12 agrees within 6 units).
 
 local M = {}
 
 M.SCREEN = { w = 1920, h = 1080 }
 M.CARD = { w = 794, h = 314 }          -- the large "New game" card
 M.QUARTER = { w = 391, h = 151.5 }     -- Map editor, Mod Hub, Continue, Load game
-M.MARGIN = 5
+M.GAP = 12
 M.ROWS = 2
-M.LOGO_H = 120                         -- [HYPOTHESIS] edition logo above the grid
+M.LOGO_H = 316                         -- edition logo block above the grid, from the screenshot
 
 local floor = math.floor
 
@@ -30,25 +31,27 @@ local function num(v, default)
   return v
 end
 
--- The right half of the "New game" card: { x, y, w, h } of its top-left corner and its size.
+-- The right half of the "New game" card: { x, y, w, h } of its top-left corner and its size, and `gap`, the
+-- strip on its left (between the halves) that belongs to the cover: the cover starts `gap` units left of
+-- the half so that it hides the game's card there and shows the gap of the grid.
 function M.right_half_of_new_game(opts)
   opts = opts or {}
   local screen_w, screen_h = num(opts.screen_w, M.SCREEN.w), num(opts.screen_h, M.SCREEN.h)
-  local margin = num(opts.margin, M.MARGIN)
+  local gap = num(opts.gap, M.GAP)
   local card_w, card_h = num(opts.card_w, M.CARD.w), num(opts.card_h, M.CARD.h)
   local quarter_w = num(opts.quarter_w, M.QUARTER.w)
   local logo_h = num(opts.logo_h, M.LOGO_H)
-  local row_w = card_w + quarter_w + 4 * margin           -- 794 + 391 + 20 = 1205
-  local row_h = card_h + 2 * margin                        -- 324
-  local grid_h = M.ROWS * row_h
+  local row_w = card_w + gap + quarter_w                   -- 794 + 12 + 391 = 1197
+  local grid_h = M.ROWS * card_h + gap                     -- 640
   local grid_left = (screen_w - row_w) / 2
   local grid_top = screen_h / 2 - (logo_h + grid_h) / 2 + logo_h
-  local half = card_w / 2
+  local half = (card_w - gap) / 2                          -- 391
   return {
-    x = grid_left + margin + half,
-    y = grid_top + margin,
-    w = half,
+    x = grid_left + half,                                  -- the cover, including its gap strip
+    y = grid_top,
+    w = half + gap,
     h = card_h,
+    gap = gap,
     screen_w = screen_w, screen_h = screen_h,
   }
 end

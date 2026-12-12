@@ -1055,21 +1055,24 @@ return function(t)
   t.test("layout: the right half of the New game card from the game's sizes, and its alignment", function()
     local L = M.layout
     local p = L.right_half_of_new_game()
-    t.eq(p.w, 397)
+    -- measured on build 40444 (D-146): the grid is 1197 wide and centred (left edge 361.5), the card 794x314,
+    -- one half 391 wide; the box takes the right half and the 12 unit gap strip in front of it
+    t.eq(p.w, 403)
     t.eq(p.h, 314)
-    -- the grid is 1205 wide and centred: its left edge is 357.5, the card's margin 5, then the left half
-    t.eq(p.x, 357.5 + 5 + 397)
+    t.eq(p.gap, 12)
+    t.eq(p.x, 361.5 + 391)
+    t.eq(p.y, 378)
     local h, v = L.alignment(p)
     t.truthy(h > 0.4 and h < 0.6, "the right half of the card lies near the middle of the screen")
     t.truthy(v > 0 and v < 0.5)
     -- the logo height only moves the card vertically
-    local q = L.right_half_of_new_game({ logo_h = 220 })
+    local q = L.right_half_of_new_game({ logo_h = L.LOGO_H + 100 })
     t.eq(q.x, p.x)
-    t.eq(q.y - p.y, 50)
+    t.eq(q.y - p.y, 50)  -- half of the extra 100
     -- bad numbers fall back to the defaults, an oversized child is clamped
-    t.eq(L.right_half_of_new_game({ logo_h = "x", card_w = 0 / 0 }).w, 397)
+    t.eq(L.right_half_of_new_game({ logo_h = "x", card_w = 0 / 0 }).w, 403)
     t.deep_eq({ L.alignment({ x = 5000, y = -5, w = 100, h = 100 }) }, { 1, 0 })
-    t.truthy(L.describe(p):find("x=759 y=", 1, true))
+    t.truthy(L.describe(p):find("x=752 y=378 w=403 h=314", 1, true), L.describe(p))
   end)
 
   t.test("page: with the layout module the card covers the right half of the New game card", function()
@@ -1080,7 +1083,8 @@ return function(t)
     local id = env.detail.makeRecipeId("MainPage")
     local tree = env.react.recipeReplace[id]()
     local part, card = tree.a[2], tree.a[2].node
-    t.deep_eq(card.a.size, { 397, 314 })
+    t.deep_eq(card.a.size, { 403, 314 })
+    t.eq(card.a.gap, 12)
     local h, v = M.layout.alignment(M.layout.right_half_of_new_game())
     t.eq(part.anchor[1], h)
     t.eq(part.anchor[2], v)

@@ -106,7 +106,7 @@
       "id": "T.layout",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "tile layout: right half of the New game card x=\\d+ y=\\d+ w=397 h=314",
+      "pattern": "tile layout: right half of the New game card x=\\d+ y=\\d+ w=403 h=314",
       "level": "warn",
       "title": "The card is placed over the right half of the New game card (D-146)",
       "note": "The numbers used are logged; the vertical position (logo height) is a hypothesis: compare with the menu on screen."
