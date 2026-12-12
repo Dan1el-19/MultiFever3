@@ -136,8 +136,15 @@ function M:host()
     self.snapshot, self.changing_save, self.page, self.message = snap, false, "lobby", nil
     return true
   end
+  -- the form keeps what the text field gave (a string): the bridge's route wants an integer
+  -- ([GRA] 2026-12-12: `bad_request port` for the string "27150")
+  local port = tonumber(self.form.port)
+  if not port or port < 1 or port > 65535 or port % 1 ~= 0 then
+    self.message = "Enter a port between 1 and 65535."
+    return nil, "bad_port"
+  end
   local snap, err, detail = self.deps.bridge:host({
-    name = self.form.name, port = self.form.port,
+    name = self.form.name, port = port,
     save = { name = s.name }, manifest = self.host_check.manifest,
     options = { autosave = self.options.autosave, auto_resync = self.options.auto_resync },
   })
@@ -436,8 +443,15 @@ function M:_begin_load()
     -- a downloaded copy is stored next to a differing save of the same name (D-129)
     save = { name = snap.save and (snap.save.stored or snap.save.name) }
   end
-  if self.deps.gate then self.deps.gate:install() end
+  local gok, gerr
+  if self.deps.gate then
+    gok, gerr = self.deps.gate:install()
+    self.deps.gate.on_click = function() self:_on_start_click() end
+  end
   local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
+  self:_log(("start requested: role=%s save=%s gate=%s loader=%s"):format(
+    tostring(snap.role), tostring(save.name), self.deps.gate and (gok and "installed" or tostring(gerr)) or "none",
+    ok and "begun" or tostring(err)))
   if ok then
     self.load_state, self.page = "begun", "loading"
   else
@@ -447,10 +461,51 @@ function M:_begin_load()
   end
 end
 
+-- The game's Start button was clicked while the barrier is closed. The step timer of the page stops once the
+-- world waits for the start ([GRA] 2026-12-12), so this click is where the lobby reports "loaded" and waits
+-- for the other players: it asks the bridge for the snapshot in a loop (this blocks the window for up to
+-- CLICK_WAIT_S; a click after that waits again) and opens the gate when SESSION_START has arrived.
+M.CLICK_WAIT_S = 60
+M.CLICK_MAX_SPINS = 20000
+function M:_on_start_click()
+  if not self.in_session or (self.load_state ~= "begun" and self.load_state ~= "loaded") then return end
+  if self.load_state == "begun" then
+    self.load_state = "loaded"
+    local rok, rerr = self.deps.bridge:report_loaded()
+    self:_log("start clicked: world loaded, reported to the bridge: " .. tostring(rok ~= nil) .. (rerr and (" " .. tostring(rerr)) or ""))
+  end
+  local t0, spins = self.deps.clock(), 0
+  repeat
+    self.last_poll = nil
+    self:_poll()
+    local snap = self.snapshot
+    if snap and snap.session_start then
+      self.deps.gate:set_open(true)
+      self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("start clicked: session start seen, releasing the world")
+      return
+    end
+    if snap and (snap.phase == "idle" or snap.phase == "closed") then
+      self:_log("start clicked: the session ended while waiting")
+      return
+    end
+    spins = spins + 1
+  until self.deps.clock() - t0 >= M.CLICK_WAIT_S or spins >= M.CLICK_MAX_SPINS
+  self:_log("start clicked: still waiting for the other players")
+end
+
 function M:step()
   local polled = self:_poll()
   local snap = self.snapshot
   if not snap then return end
+  -- heartbeat while a world loads: tells a stalled load from a step timer that no longer runs
+  if self.load_state ~= "idle" and self.load_state ~= "released" then
+    self.beat = (self.beat or 0) + 1
+    if self.beat % 20 == 1 then
+      self:_log(("step alive: n=%d load_state=%s phase=%s session_start=%s"):format(
+        self.beat, tostring(self.load_state), tostring(snap.phase), tostring(snap.session_start)))
+    end
+  end
 
   -- the menu state was rebuilt (language change, return from a world) while the bridge kept its session
   if not self.in_session and ACTIVE[snap.phase] then self.in_session = true end
@@ -489,10 +544,15 @@ function M:step()
       self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
     elseif status == "ready" then
       self.load_state = "loaded"
-      self.deps.bridge:report_loaded()
+      local rok, rerr = self.deps.bridge:report_loaded()
+      self:_log("world loaded, reported to the bridge: " .. tostring(rok) .. (rerr and (" " .. tostring(rerr)) or ""))
     end
   end
   if self.deps.gate then self.deps.gate:set_open(snap.session_start == true) end
+  if snap.session_start and not self.logged_session_start then
+    self.logged_session_start = true
+    self:_log("session start seen, load_state=" .. tostring(self.load_state))
+  end
   if self.load_state == "loaded" and snap.session_start then
     local ok, err = self.deps.gate:release()
     if ok then

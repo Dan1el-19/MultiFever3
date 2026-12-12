@@ -8,6 +8,7 @@
 --   MF3_UI_PROBE_STAGES   comma list of stage ids to offer (default all)
 --   MF3_UI_PROBE_START    stage id shown first
 --   MF3_UI_PROBE_AUTO     seconds per stage: walks through all visible stages by itself, then logs `tour done`
+--   MF3_UI_PROBE_OPEN     "1": the menu host shows the gallery from the first draw (no click on the button)
 --   MF3_UI_PROBE_DIR      directory for mf3_ui_probe_<state>.log (default: <user data>/mf3 then <user data>)
 --
 -- env: state ("menu" | "game"), load(name) -> module of this mod, G, api, app, react_internal (_react), ug_require,
@@ -40,6 +41,7 @@ function M.settings(getenv)
     only = get("MF3_UI_PROBE_STAGES") and split_ids(get("MF3_UI_PROBE_STAGES")) or nil,
     start = get("MF3_UI_PROBE_START"),
     auto = tonumber(get("MF3_UI_PROBE_AUTO") or ""),
+    open = get("MF3_UI_PROBE_OPEN") == "1",
     dir = get("MF3_UI_PROBE_DIR"),
   }
 end

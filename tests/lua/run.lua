@@ -21,6 +21,7 @@ local files = {
   "test_ui_mod",
   "test_menu",
   "test_menu_prefix",
+  "test_menu_auto",
   "test_menu_ui",
   "test_menu_ui_game",
   "test_menu_compat",

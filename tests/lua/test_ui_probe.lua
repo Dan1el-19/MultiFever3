@@ -362,6 +362,18 @@ return function(t)
     t.eq(has_line(sink, "built X1"), false)
   end)
 
+  t.test("gallery: the root of every recipe is a layout, never a component or a text ([GRA] 2026-12-12)", function()
+    local g = gallery_for({ settings = { allow_risky = true } })
+    t.eq(g.page({}).kind, "BoxLayout")
+    for id, recipe in pairs(g.recipes) do
+      t.eq(recipe({}).kind, "BoxLayout", id)
+    end
+    local broken = { STAGES = { { id = "X1", cat = "text", title = "x", risk = "low", note = "n",
+      build = function() error("boom") end } } }
+    local g2 = gallery_for({ settings = {} }, broken)
+    t.eq(g2.recipes.X1({}).kind, "BoxLayout")
+  end)
+
   t.test("gallery: the automatic tour walks the visible stages and stops", function()
     local now = 0
     local g, sink, react = gallery_for({ clock = function() return now end,

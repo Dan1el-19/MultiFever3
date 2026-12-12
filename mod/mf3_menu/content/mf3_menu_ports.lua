@@ -58,39 +58,80 @@ function M.local_port(app, bridge, mod_ids_provider)
     local ok, r = pcall(function() return app.getUserProfile():getModRep() end)
     return ok and r or nil
   end
+  -- [GRA] 2026-12-12 (M6, lobby run): ModRep:exists and :getModSource take a ModId, not a string ("const ModId
+  -- expected, got string"), and the ids returned by getInstalledMods are the ModIds themselves. The mod
+  -- check works with names (the manifest carries strings), so the installed list is indexed by name once
+  -- and a name is turned back into the engine's own ModId before every call. The name of a ModId is read
+  -- from its `name` field (the way the manifest reads the ids of a save's mods, mf3_menu_manifest.id_of).
+  local function name_of(v)
+    if type(v) == "string" then return v end
+    if v == nil then return nil end
+    for _, key in ipairs({ "name", "modId", "id" }) do
+      local ok, n = pcall(function() return v[key] end)
+      if ok and type(n) == "string" and n ~= "" then return n end
+    end
+    return nil
+  end
+  local index -- name -> ModId as the engine returned it
+  local function installed_list()
+    local r = rep()
+    if not r then return nil end
+    local ok, list = pcall(r.getInstalledMods, r)
+    if not ok or type(list) ~= "table" then return nil end
+    local okn, n = pcall(function() return list.n or #list end)
+    if not okn or type(n) ~= "number" then return nil end
+    local out = {}
+    for i = 1, n do
+      local okv, v = pcall(function() return list[i] end)
+      local name = okv and name_of(v) or nil
+      if name then out[#out + 1] = { name = name, id = v } end
+    end
+    return out
+  end
+  local function rebuild()
+    local list = installed_list()
+    if not list then return false end
+    index = {}
+    for _, e in ipairs(list) do index[e.name] = e.id end
+    return true
+  end
+  -- The engine's ModId for `id` (a name or a ModId already); nil when the mod is not installed. A miss
+  -- rescans the list once, because a mod that was just downloaded becomes visible only there.
+  local function resolve(id)
+    if type(id) ~= "string" then return id end
+    if index == nil then rebuild() end
+    local hit = index and index[id]
+    if hit == nil and rebuild() then hit = index[id] end
+    return hit
+  end
+  lp.mod_id = function(id)
+    local hit = resolve(id)
+    if hit ~= nil then return hit end
+    return id -- unknown: hand the name back, the caller degrades
+  end
   function lp.exists(id)
     local r = rep()
     if not r then return false end
-    local ok, v = pcall(r.exists, r, id)
+    local key = resolve(id)
+    if key == nil then return false end
+    local ok, v = pcall(r.exists, r, key)
     return ok and v == true
   end
   function lp.source(id)
     local r = rep()
     if not r then return nil end
-    local ok, v = pcall(r.getModSource, r, id)
+    local key = resolve(id)
+    if key == nil then return nil end
+    local ok, v = pcall(r.getModSource, r, key)
     return ok and v or nil
   end
-  -- ids of every installed mod (ModRep:getInstalledMods, api/type.d.tl: {Mod.ModId}); nil when the call
-  -- is unavailable. An id is a string or a record with `name` [TO VERIFY] M6. Used by the detected-mods
-  -- screen to find other multiplayer mods (D-110); the caller caches the result.
+  -- names of every installed mod (ModRep:getInstalledMods); nil when the call is unavailable. Used by the
+  -- detected-mods screen to find other multiplayer mods (D-110); the caller caches the result.
   function lp.installed()
-    local r = rep()
-    if not r then return nil end
-    local ok, list = pcall(r.getInstalledMods, r)
-    if not ok or type(list) ~= "table" then return nil end
+    local list = installed_list()
+    if not list then return nil end
     local out = {}
-    local okn, n = pcall(function() return list.n or #list end)
-    if not okn or type(n) ~= "number" then return nil end
-    for i = 1, n do
-      local okv, v = pcall(function() return list[i] end)
-      if okv then
-        if type(v) == "table" then
-          local okk, name = pcall(function() return v.name or v.modId or v.id end)
-          v = okk and name or nil
-        end
-        if type(v) == "string" then out[#out + 1] = v end
-      end
-    end
+    for _, e in ipairs(list) do out[#out + 1] = e.name end
     return out
   end
   local cache = {}
@@ -117,6 +158,7 @@ function M.local_port(app, bridge, mod_ids_provider)
   -- its package index, so the new packages are hashed instead of reported unavailable.
   function lp.forget()
     cache = {}
+    index = nil
     if bridge.refresh_index then bridge:refresh_index() end
   end
   -- Aggregate digest of the MF3 mods `ids` (the manifest's mp_self entries). Not cached: it is cheap
@@ -159,6 +201,67 @@ function M.saves(app, api, await_info)
     await_info(app.getSavegameInfo(ref), cb)
   end
   return s
+end
+
+-- await_info adapter for the object that app.getSavegameInfo returns. MPFever's save tile polls
+-- `isCompleted()` and reads `get()` once per step [THEIR CODE]; whether build 40444 has the same methods
+-- and what `get()` returns is [TO VERIFY] M7, so every step of the adapter is logged through `on_event`
+-- (kind, text) and a failure reaches the callback as a reason instead of being guessed away. The result
+-- is `get().info` when that field exists, else `get()` itself. poll() must be called on every step of
+-- the lobby controller (mf3_menu installs it); entries older than `timeout` seconds fail with "timeout".
+function M.info_awaiter(clock, on_event)
+  local a = { pending = {}, timeout = 30 }
+  local note = on_event or function() end
+  local function method(obj, name)
+    local ok, f = pcall(function() return obj[name] end)
+    if not ok or f == nil then return false, "no_" .. name end
+    return pcall(f, obj)
+  end
+  local function field(obj, name)
+    local ok, v = pcall(function() return obj[name] end)
+    if ok then return v end
+    return nil
+  end
+  function a.await(async, cb)
+    if async == nil then cb(nil, "no_async") return end
+    if field(async, "isCompleted") == nil then
+      -- not an asynchronous object: the value itself, as a synchronous API would return it
+      note("info", "value without isCompleted, type=" .. type(async))
+      cb(field(async, "info") or async)
+      return
+    end
+    a.pending[#a.pending + 1] = { async = async, cb = cb, t0 = clock() }
+  end
+  function a.poll()
+    local i = 1
+    while i <= #a.pending do
+      local e = a.pending[i]
+      local done, finished, res = false, nil, nil
+      local ok, completed = method(e.async, "isCompleted")
+      if not ok then
+        done, finished, res = true, nil, "isCompleted: " .. tostring(completed)
+      elseif completed == true then
+        local gok, got = method(e.async, "get")
+        done = true
+        if gok then
+          finished = field(got, "info") or got
+          note("info", "completed after " .. string.format("%.2f", clock() - e.t0) .. " s, get() type=" .. type(got))
+        else
+          res = "get: " .. tostring(got)
+        end
+      elseif clock() - e.t0 > a.timeout then
+        done, res = true, "timeout"
+      end
+      if done then
+        table.remove(a.pending, i)
+        local cok, cerr = pcall(e.cb, finished, res)
+        if not cok then note("info", "callback failed: " .. tostring(cerr)) end
+      else
+        i = i + 1
+      end
+    end
+  end
+  return a
 end
 
 return M

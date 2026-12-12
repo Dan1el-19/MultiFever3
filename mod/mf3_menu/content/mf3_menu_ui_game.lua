@@ -51,9 +51,25 @@ M.TONE_COLOR = {
   warn = { 0.95, 0.75, 0.25, 1 },
   error = { 0.95, 0.40, 0.35, 1 },
   accent = { 0.40, 0.70, 1.00, 1 },
+  gold = { 0.93, 0.76, 0.25, 1 },
 }
 
--- Pictures of the card: the game's own menu pictures, as MPFever's card shows them [THEIR CODE].
+-- The look of the Multiplayer card (D-147): drawn from primitives, in colours of the game's logo, with no
+-- picture. A picture card would be the game's CardButton with the game's pictures, which is what other
+-- multiplayer mods show; ours is a plain dark panel with a gold frame and its own text.
+M.CARD_LOOK = {
+  background = { 0.07, 0.11, 0.17, 0.96 },
+  frame = { 0.93, 0.76, 0.25, 1 },
+  frame_width = 3,
+  gap_fill = { 0.05, 0.08, 0.13, 1 },     -- the strip between the halves, near the menu's background
+  bar = { 0.10, 0.16, 0.25, 1 },           -- the label bar at the bottom, like the game's cards
+  bar_height = 64,
+  bar_padding = { 14, 18, 8, 18 },
+  body_padding = { 96, 24, 0, 24 },
+}
+
+-- Pictures of the fallback card (no style sheets): the game's own menu pictures, loaded from the game's
+-- files by the game's CardButton. Not used by the card of D-147.
 M.CARD_IMAGES = {
   "::/gui/menu/images/temperate_ingame.tga",
   "::/gui/menu/images/subarctic_ingame.tga",
@@ -66,8 +82,13 @@ local function callable(x)
   local t = type(x)
   if t == "function" then return true end
   if t ~= "table" and t ~= "userdata" then return false end
+  -- a metatable the script cannot read (protected, or no getmetatable in this state) says nothing about
+  -- __call: such a value is accepted and the call itself, under pcall, decides
   local ok, mt = pcall(getmetatable, x)
-  return ok and type(mt) == "table" and mt.__call ~= nil
+  if not ok then return true end
+  if mt == nil then return false end
+  if type(mt) ~= "table" then return true end
+  return mt.__call ~= nil
 end
 M.callable = callable
 
@@ -123,6 +144,40 @@ function M.resolve(env)
   return { react = react, builtin = builtin, menu = menu, api = env.api, V = V, H = H, log = env.log }
 end
 
+-- Every check of resolve() without stopping at the first failure, as text lines for the automated probe
+-- (docs/testing/MENU_AUTOMATION.md): "<what>=<ok|reason>". The last line is the verdict of resolve().
+function M.diagnose(env)
+  local out = {}
+  local function add(k, v) out[#out + 1] = k .. "=" .. tostring(v) end
+  if type(env) ~= "table" then add("env", "no_env") return out end
+  local ug = find_loader(env)
+  add("ug_require", ug and "ok" or "missing")
+  local mods = {}
+  if ug then
+    for _, k in ipairs({ "react", "builtin", "menu" }) do
+      local m, err = load(ug, M.PATHS[k])
+      mods[k] = m
+      add("module_" .. k, m and "ok" or tostring(err))
+    end
+  end
+  for _, k in ipairs(M.REQUIRED_REACT) do
+    add("react." .. k, mods.react and (callable(field(mods.react, k)) and "ok" or "missing") or "no_module")
+  end
+  for _, k in ipairs(M.REQUIRED_BUILTIN) do
+    add("builtin." .. k, mods.builtin and (callable(field(mods.builtin, k)) and "ok" or "missing") or "no_module")
+  end
+  local orient = field(field(mods.builtin, "type"), "Orientation")
+  add("builtin.type.Orientation", (field(orient, "Vertical") ~= nil and field(orient, "Horizontal") ~= nil) and "ok" or "missing")
+  add("menu.CardButton", callable(field(mods.menu, "CardButton")) and "ok" or "missing")
+  local gui_t, type_t = field(env.api, "gui"), field(env.api, "type")
+  add("api.gui.StyleSheet.new", callable(field(field(gui_t, "StyleSheet"), "new")) and "ok" or "missing")
+  add("api.type.Vec2f.new", callable(field(field(type_t, "Vec2f"), "new")) and "ok" or "missing")
+  add("api.type.Vec4f.new", callable(field(field(type_t, "Vec4f"), "new")) and "ok" or "missing")
+  local g, why = M.resolve(env)
+  add("resolve", g and "ok" or why)
+  return out
+end
+
 -- Builds the ui table over resolved game modules (M.resolve). Exposed for tests.
 function M.make(g)
   local b, react, api, log = g.builtin, g.react, g.api, g.log or function() end
@@ -146,6 +201,8 @@ function M.make(g)
     if t.padding then set("padding", function() s.padding = v4(t.padding) end) end
     if t.color then set("color", function() s.color = v4(t.color) end) end
     if t.background then set("backgroundColor", function() s.backgroundColor = v4(t.background) end) end
+    if t.border_color then set("borderColor", function() s.borderColor = v4(t.border_color) end) end
+    if t.border_width then set("borderWidth", function() s.borderWidth = v4(t.border_width) end) end
     return s
   end
   ui.has_style = has_style
@@ -216,6 +273,49 @@ function M.make(g)
   local menu = g.menu
   local card_ok = callable(field(menu, "CardButton")) and callable(field(menu, "makeCardLabelBottomComponent"))
   function ui.card_button(a)
+    local look = M.CARD_LOOK
+    local w, h = a.size and tonumber(a.size[1]), a.size and tonumber(a.size[2])
+    if has_style then
+      local ok, card = pcall(function()
+        local gap = tonumber(a.gap) or 0
+        local fw, fh = (w and h) and (w - gap) or 391, h or 314
+        local bw = look.frame_width
+        local inner_w = fw - 2 * bw
+        local bar_h = look.bar_height
+        -- like the game's cards: a body above and a label bar at the bottom; the sizes are explicit because
+        -- a box does not stretch its children ([GRA] 2026-12-12)
+        local body = b.Component({
+          meta = { styleSheet = style({ size = { inner_w, fh - 2 * bw - bar_h }, padding = look.body_padding }) },
+          layout = b.BoxLayout({ orientation = g.V, children = {
+            b.TextView({ meta = { class = "font-scale-title-1", styleSheet = style({ color = M.TONE_COLOR.gold }) }, text = tostring(a.title) }),
+          } }),
+        })
+        local bar = b.Component({
+          meta = { styleSheet = style({ size = { inner_w, bar_h }, padding = look.bar_padding, background = look.bar }) },
+          layout = b.BoxLayout({ orientation = g.V, children = { text_view(a.subtitle or "", "font-scale-body") } }),
+        })
+        local face = b.Button({
+          meta = { class = "secondary", tooltip = a.subtitle, styleSheet = style({
+            size = { fw, fh }, padding = { 0, 0, 0, 0 }, background = look.background,
+            border_color = look.frame, border_width = { bw, bw, bw, bw },
+          }) },
+          content = box(g.V, { body, bar }),
+          onClick = a.onClick,
+        })
+        -- a filler strip on the left (the gap between the halves of the game's card) hides the game's card
+        -- there; a separate child, not padding, so that no padding order has to be guessed
+        if gap > 0 and w and h then
+          local strip = b.Component({ meta = { styleSheet = style({ size = { gap, h }, background = look.gap_fill }) } })
+          return b.Component({
+            meta = { styleSheet = style({ size = { w, h } }) },
+            layout = b.BoxLayout({ orientation = g.H, children = { strip, face } }),
+          })
+        end
+        return face
+      end)
+      if ok and card ~= nil then return card end
+      log("ui_game: custom card failed, trying the game's card: " .. tostring(card))
+    end
     if card_ok then
       local ok, card = pcall(function()
         return menu.CardButton({
@@ -270,7 +370,9 @@ function M.make(g)
     local kids = { text_view(a.title or "", "font-scale-title-4") }
     if a.message then kids[#kids + 1] = text_view(a.message, "font-scale-body", "warn") end
     for _, c in ipairs(a.children or {}) do kids[#kids + 1] = c end
-    return box(g.V, spaced(kids, 1, false), { padding = { 24, 24, 24, 24 }, background = { 0.06, 0.06, 0.07, 0.94 } })
+    -- compact: the loading overlay must fit the black strip above the loading picture (~200 px)
+    local pad = a.compact and { 10, 16, 10, 16 } or { 24, 24, 24, 24 }
+    return box(g.V, spaced(kids, a.compact and 0.5 or 1, false), { padding = pad, background = { 0.06, 0.06, 0.07, 0.96 } })
   end
 
   function ui.banner(a)

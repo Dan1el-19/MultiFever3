@@ -19,8 +19,13 @@ local function callable(x)
   local t = type(x)
   if t == "function" then return true end
   if t ~= "table" and t ~= "userdata" then return false end
+  -- a metatable the script cannot read (protected, or no getmetatable in this state) says nothing about
+  -- __call: such a value is accepted and the call itself, under pcall, decides
   local ok, mt = pcall(getmetatable, x)
-  return ok and type(mt) == "table" and mt.__call ~= nil
+  if not ok then return true end
+  if mt == nil then return false end
+  if type(mt) ~= "table" then return true end
+  return mt.__call ~= nil
 end
 M.callable = callable
 
@@ -49,7 +54,7 @@ local function install_replacement(env, run, report)
     local react, b = modules["::/gui/main/react.lua"], modules["::/gui/main/builtin.lua"]
     local base = g.base_ctx()
     main_probe = react.RegisterRecipe("MF3UIProbeMainPage", function(p)
-      local show = react.useState(false)
+      local show = react.useState(report.settings.open == true)
       if show:old() then
         return b.FloatingLayout({ children = {
           b.FloatingLayoutChild({ h = -1, v = -1, item = b.Component({ layout = b.BoxLayout({ children = {
