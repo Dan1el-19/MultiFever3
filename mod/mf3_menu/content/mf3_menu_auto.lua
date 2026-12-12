@@ -154,6 +154,13 @@ function M.probe_m6(env, emit)
       emit("m6", "installed mods count=" .. tostring(n))
       local first = field(list, 1)
       emit("m6", "installed mods first=" .. describe(first))
+      -- the names the lobby's mod check looks up (built-ins, DLCs, MF3 mods): are they in the list, and spelled how
+      local names = {}
+      for i = 1, math.min(type(n) == "number" and n or 0, 60) do
+        local nm = field(field(list, i), "name")
+        if type(nm) == "string" then names[#names + 1] = nm end
+      end
+      emit("m6", "installed names (first 60) " .. table.concat(names, ","))
     end
     -- [GRA] 2026-12-12: exists() wants a ModId, not a string ("const ModId expected, got string"); the ids of
     -- the installed list (userdata) are the ones to hand back

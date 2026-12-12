@@ -105,7 +105,7 @@ function M.install(env)
       await_info = awaiter.await
     end
     local saves = mods.ports.saves(env.app, env.api, await_info)
-    local loader = mods.loader.new({ app = env.app, api = env.api, saves = saves, make_mod_id = env.make_mod_id })
+    local loader = mods.loader.new({ app = env.app, api = env.api, saves = saves, make_mod_id = env.make_mod_id or lp.mod_id })
     local gate = mods.gate.new(env.app, log)
     -- the compatibility list is optional: without it the detected-mods screen reports "unavailable"
     local compat, compat_reason = mods.compat.new(mods.compat_data)

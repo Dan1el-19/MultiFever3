@@ -58,39 +58,80 @@ function M.local_port(app, bridge, mod_ids_provider)
     local ok, r = pcall(function() return app.getUserProfile():getModRep() end)
     return ok and r or nil
   end
+  -- [GRA] 2026-12-12 (M6, lobby run): ModRep:exists and :getModSource take a ModId, not a string ("const ModId
+  -- expected, got string"), and the ids returned by getInstalledMods are the ModIds themselves. The mod
+  -- check works with names (the manifest carries strings), so the installed list is indexed by name once
+  -- and a name is turned back into the engine's own ModId before every call. The name of a ModId is read
+  -- from its `name` field (the way the manifest reads the ids of a save's mods, mf3_menu_manifest.id_of).
+  local function name_of(v)
+    if type(v) == "string" then return v end
+    if v == nil then return nil end
+    for _, key in ipairs({ "name", "modId", "id" }) do
+      local ok, n = pcall(function() return v[key] end)
+      if ok and type(n) == "string" and n ~= "" then return n end
+    end
+    return nil
+  end
+  local index -- name -> ModId as the engine returned it
+  local function installed_list()
+    local r = rep()
+    if not r then return nil end
+    local ok, list = pcall(r.getInstalledMods, r)
+    if not ok or type(list) ~= "table" then return nil end
+    local okn, n = pcall(function() return list.n or #list end)
+    if not okn or type(n) ~= "number" then return nil end
+    local out = {}
+    for i = 1, n do
+      local okv, v = pcall(function() return list[i] end)
+      local name = okv and name_of(v) or nil
+      if name then out[#out + 1] = { name = name, id = v } end
+    end
+    return out
+  end
+  local function rebuild()
+    local list = installed_list()
+    if not list then return false end
+    index = {}
+    for _, e in ipairs(list) do index[e.name] = e.id end
+    return true
+  end
+  -- The engine's ModId for `id` (a name or a ModId already); nil when the mod is not installed. A miss
+  -- rescans the list once, because a mod that was just downloaded becomes visible only there.
+  local function resolve(id)
+    if type(id) ~= "string" then return id end
+    if index == nil then rebuild() end
+    local hit = index and index[id]
+    if hit == nil and rebuild() then hit = index[id] end
+    return hit
+  end
+  lp.mod_id = function(id)
+    local hit = resolve(id)
+    if hit ~= nil then return hit end
+    return id -- unknown: hand the name back, the caller degrades
+  end
   function lp.exists(id)
     local r = rep()
     if not r then return false end
-    local ok, v = pcall(r.exists, r, id)
+    local key = resolve(id)
+    if key == nil then return false end
+    local ok, v = pcall(r.exists, r, key)
     return ok and v == true
   end
   function lp.source(id)
     local r = rep()
     if not r then return nil end
-    local ok, v = pcall(r.getModSource, r, id)
+    local key = resolve(id)
+    if key == nil then return nil end
+    local ok, v = pcall(r.getModSource, r, key)
     return ok and v or nil
   end
-  -- ids of every installed mod (ModRep:getInstalledMods, api/type.d.tl: {Mod.ModId}); nil when the call
-  -- is unavailable. An id is a string or a record with `name` [TO VERIFY] M6. Used by the detected-mods
-  -- screen to find other multiplayer mods (D-110); the caller caches the result.
+  -- names of every installed mod (ModRep:getInstalledMods); nil when the call is unavailable. Used by the
+  -- detected-mods screen to find other multiplayer mods (D-110); the caller caches the result.
   function lp.installed()
-    local r = rep()
-    if not r then return nil end
-    local ok, list = pcall(r.getInstalledMods, r)
-    if not ok or type(list) ~= "table" then return nil end
+    local list = installed_list()
+    if not list then return nil end
     local out = {}
-    local okn, n = pcall(function() return list.n or #list end)
-    if not okn or type(n) ~= "number" then return nil end
-    for i = 1, n do
-      local okv, v = pcall(function() return list[i] end)
-      if okv then
-        if type(v) == "table" then
-          local okk, name = pcall(function() return v.name or v.modId or v.id end)
-          v = okk and name or nil
-        end
-        if type(v) == "string" then out[#out + 1] = v end
-      end
-    end
+    for _, e in ipairs(list) do out[#out + 1] = e.name end
     return out
   end
   local cache = {}
@@ -117,6 +158,7 @@ function M.local_port(app, bridge, mod_ids_provider)
   -- its package index, so the new packages are hashed instead of reported unavailable.
   function lp.forget()
     cache = {}
+    index = nil
     if bridge.refresh_index then bridge:refresh_index() end
   end
   -- Aggregate digest of the MF3 mods `ids` (the manifest's mp_self entries). Not cached: it is cheap
