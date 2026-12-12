@@ -1,13 +1,13 @@
 # Automatyczne testy w grze: `tools/mf3_auto.ps1`
 
-Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonuje kroki scenariusza, wychodzi bez zapisu, zbiera logi i wypisuje PASS/FAIL dla każdego punktu. Zastępuje ręczne: otwieranie gry, odliczanie czasu, klikanie prędkości, wczytywanie zapisów, kopiowanie logów. **Stan: napisane i przetestowane tylko na sztucznym środowisku (Lua 5.2 z atrapami gry, Pester na atrapie folderu gry). W prawdziwej grze nic jeszcze nie uruchomiono**; pierwsze uruchomienie to scenariusze `discover` i `smoke` (§3).
+Jedno polecenie uruchamia grę (1 albo 2 instancje), sama wczytuje zapis, wykonuje kroki scenariusza, wychodzi bez zapisu, zbiera logi i wypisuje PASS/FAIL dla każdego punktu. Zastępuje ręczne: otwieranie gry, odliczanie czasu, klikanie prędkości, wczytywanie zapisów, kopiowanie logów. **Stan: uruchomione w grze 2026-12-04** (build 40444; rano: `discover` i `smoke` PASS, A i B przeszły do końca bez zawieszeń, wyniki w `wyniki_2026-12-04.md`; wieczorem: A1, A2, A3, B po poprawkach, `../re_notes/session_lifecycle_40444.md`); poza grą testowane na atrapach (Lua 5.2, Pester). Poprawki błędów z porannego uruchomienia: §8 (część sprawdzona w grze 2026-12-05 na buildzie PR 50, `wyniki_2026-12-05.md`; `Invoke-Gh` nie: `-Pr` nadal padało). Wyniki i fałszywe FAIL: §3.
 
 ## 1. Jak to działa
 
 | Element | Co robi |
 | :--- | :--- |
 | `tools/mf3_auto.ps1` | orkiestrator: generuje mod-sterownik, instaluje go i mody-sondy przez `mf3_dev`, zapisuje config każdej instancji (`MF3_CONFIG`), czyści logi, startuje grę, pilnuje czasu, ocenia logi, pisze raport |
-| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` |
+| `tools/auto/driver/mf3_auto_driver.lua` | szablon sterownika (Lua 5.2): maszyna kroków w `update`/`handleEvent` stanu `--script`; o postępie informuje liniami `MF3AUTO ...` w `stdout.txt` **i** (gdy działa kanał IPC mostka) w `bridge.log` tej instancji jako `auto tid=N: MF3AUTO ...` (ramka `auto.log:` na `os.getenv`; wiersz ma `pid`, więc dwie instancje się nie mieszają). Bez mostka (`os.getenv` zwraca `nil`) raportowanie wyłącza się po pierwszej próbie; wyłącznik w scenariuszu: `"report_ipc": false` |
 | `tools/auto/mod/` | stałe pliki moda `mf3_auto_1` (generowany sterownik trafia do `content/mf3_auto_sN.lua`) |
 | `tools/auto/scenarios/*.json` | scenariusze: kroki dla każdej instancji, konfig mostka, mody-sondy, punkty do sprawdzenia, lista rzeczy ręcznych |
 
@@ -20,35 +20,53 @@ Zawieszenie i awaria: limit czasu scenariusza (`timeoutSec`), wykrycie zastoju (
 ```powershell
 .\tools\mf3_auto.ps1 list
 .\tools\mf3_auto.ps1 run S -Save "MF3_TEST"                       # discover + smoke (mechanizm)
-.\tools\mf3_auto.ps1 run A -Pr 24 -Save "MF3_TEST_A" -OutDir C:\Users\Daniel\mf3_re\auto
-.\tools\mf3_auto.ps1 run B -Save "MF3_TEST"                       # dwie instancje, bez -Pr: używa tego, co zainstalowane
+.\tools\mf3_auto.ps1 run A2 -Pr 32 -Save "MF3_TEST" -OutDir C:\Users\Daniel\mf3_re\auto   # A1: -Save MF3_TEST_A1, A3: -Save MF3_TEST_B (§2)
+.\tools\mf3_auto.ps1 run B -Save "MF3_TEST_B"                     # dwie instancje, bez -Pr: używa tego, co zainstalowane
 .\tools\mf3_auto.ps1 run A2 -DryRun                               # tylko plan
 ```
 
-- `run <id|grupa|all> ...`: grupy `S` (setup), `A` (jedna instancja), `B` (dwie instancje). Każdy scenariusz to osobne uruchomienie gry.
+- `run <id|grupa|all> ...`: grupy `S` (setup), `A` (jedna instancja), `B` (dwie instancje, PR 29-31, 33), `C` (dwie instancje, nowe funkcje z PR 38-45, D-88), `D` (dwie instancje, zautomatyzowana budowa i burzenie przez mod: `D_build_suite`, D-122, `BUILD_SUITE.md`; warianty na innych zapisach poza grupą `D`: `D_build_suite_costs` w grupie `D_costs`, D-123, i `D_build_suite_rail` w grupie `D_rail`, D-125). Każdy scenariusz to osobne uruchomienie gry.
 - `-Save <nazwa>`: zapis do wczytania (po nazwie przez `app.findAllSavegames`; gdy nie znaleziono, sterownik loguje `LOAD_BYNAME_FAILED` i wczytuje ostatnio użyty zapis profilu **[GRA]**). **Zalecane: kopia testowa, nie własny zapis.** Bez `-Save` wczytywany jest ostatni zapis.
-- `-Pr <nr>` / `-CiRun <id>` / `-From <folder|zip>`: najpierw `mf3_dev install` (DLL), na końcu `restore`; `-NoRestore` / `-Restore` zmieniają to zachowanie. Mody (sterownik, sondy) instaluje zawsze `mf3_dev` i też je przywraca `restore`.
+- `-Pr <nr>` / `-CiRun <id>` / `-From <folder|zip>`: najpierw `mf3_dev install` (DLL), na końcu `restore`; `-NoRestore` / `-Restore` zmieniają to zachowanie. `-Comment` (z `-Pr` albo `-CommentPr <nr>`): po testach wstawia komentarz z wynikiem pod PR (`gh pr comment`; ten sam tekst zawsze trafia do comment.md w folderze przebiegu). Mody (sterownik, sondy) instaluje zawsze `mf3_dev` i też je przywraca `restore`.
 - `-TimeoutScale 2`: podwaja limity (wolny PC). `-DelaySeconds` (domyślnie 5): odstęp startu instancji.
-- Wynik: `<OutDir lub mf3\dev\auto>\<data>\<scenariusz>\` z plikami `report.md` (tabela PASS/FAIL z dowodami), `result.json`, `driver.txt` (linie sterownika), `discover.txt`, `logs\` (kopie `stdout.txt`, `bridge.log`, `commands.log`, configi), zrzuty `*.dmp`; w korzeniu `summary.md`. Kod wyjścia skryptu: 0 = brak FAIL, 1 = jakiś scenariusz FAIL, 2 = błąd skryptu.
+- Wynik: `<OutDir lub mf3\dev\auto>\<data>\<scenariusz>\` z plikami `report.md` (tabela PASS/FAIL z dowodami), `result.json`, `driver.txt` (linie sterownika), `discover.txt`, `logs\` (kopie `stdout.txt`, `bridge.log`, `commands.log`, configi), zrzuty `*.dmp`; `mf3_auto.ps1` nie zbiera ani nie ocenia plików czarnej skrzynki (`flight_<pid>_s<N>.mf3l`/`.txt` w `%APPDATA%\Transport Fever 3\mf3\`, jeden komplet na sesję procesu; `mf3_logdiff` dostaje ścieżki jawnie, `docs/LOGDIFF.md` §4); w korzeniu `summary.md`. Werdykt scenariusza: PASS, FAIL albo SKIP (scenariusz nie wystartował, bo w drzewie repo brakuje moda z `mods`; SKIP nie jest FAIL-em, ale widać go w podsumowaniu). Kod wyjścia skryptu: 0 = brak FAIL, 1 = jakiś scenariusz FAIL, 2 = błąd skryptu.
 
 ### Przygotowanie zapisów (jednorazowo)
 
-Mody są częścią zapisu (lista aktywnych modów w zapisie), więc skrypt nie może ich włączyć za Ciebie. Zrób raz kopie testowe: `MF3_TEST` (bez modów-sond; do `smoke`, `discover`, `B`, `A2`, `A3`) i `MF3_TEST_A1` (z włączonym modem "MF3 Allocator Probe", po jego zainstalowaniu przez skrypt albo `mf3_dev install -Mod`). Dla A1 użyj `-Save MF3_TEST_A1`. Punkt `A1.mod` sprawdza, czy mod rzeczywiście działa w zapisie.
+Mody są częścią zapisu (lista aktywnych modów w zapisie), więc skrypt nie może ich włączyć za Ciebie: instaluje je do `mods\`, ale włączyć je musisz w zapisie sam, raz. Zrób kopie testowe:
 
-## 3. Pierwsze uruchomienie: co jest niepewne
+- `MF3_TEST`: bez modów-sond (do `smoke`, `discover`, `A2`).
+- `MF3_TEST_A1`: z włączonym modem "MF3 Allocator Probe" (`A1`; punkt `A1.mod` sprawdza, że mod działa).
+- `MF3_TEST_B`: z włączonymi `mf3_bridge_1` i `mf3_resync_1` (`A3` i wszystkie `B_*`). Punkty `L.bridge` i `L.resync` (linie `MF3BRIDGE connected` i `MF3RESYNC connected` w `stdout.txt`) dają FAIL, gdy mody nie działają w zapisie, więc grupa B nie przejdzie "po cichu" bez strony Lua (stało się tak 2026-12-04).
 
-Rzeczy, których nie sprawdzono w grze (**[HIPOTEZA]**), a od których zależą kroki sterownika. Scenariusz `discover` je rozstrzyga, `smoke` sprawdza mechanizm; sterownik nic z tego nie zakłada (krok, któremu czegoś brakuje, zgłasza `unsupported` i idzie dalej, bez wyjątku):
+Zapis z `Sonda.sav` ma włączony `mf3_spike_1`: kopia pliku to nie kopia "bez modów"; kopię zrób przez wczytanie z przefiltrowaną listą modów i zapis.
 
-| Co | Skutek, gdy nie działa |
-| :--- | :--- |
-| `api.cmd.makeGameSetSpeedCmd` i `sendCommand` w stanie `--script` (krok `set_speed`) | `S1.speed`/`A2.speed` na WARN; scenariusze A2 i B mierzą wtedy tylko tempo domyślne |
-| `api.engine` + `GAME_TIME` w stanie `--script` (`SNAP`, `HB`, `wait_game_updates`) | `S1.counter` na WARN; sama automatyzacja działa |
-| `app.findAllSavegames` + `api.type.SavegameId` (wczytanie po nazwie) | wczytanie ostatniego zapisu zamiast wskazanego (widać w `LOAD how=last`) |
-| `app.saveGame(nazwa, cb, false, true)` (krok `save_game`, B8) | `B.save` WARN |
-| ponowne wczytanie zapisu w działającym procesie (`reload_save`: A2, A3, B_exit) | sterownik może powstać od nowa; wykrywa to (`RESTART_DETECTED`, `G.restart` WARN), nie wpada w pętlę i wychodzi z gry |
-| `os.getenv` jako IPC do mostka w stanie `--script` (krok `ipc`: resync) | `ipc` zgłasza `unsupported`; punkty resyncu FAIL |
-| zegar `os.clock` przy `reseed=1` (deterministyczny, może stać) | sterownik wykrywa zamrożony zegar (`CLOCK_FROZEN`) i liczy czas w wywołaniach `update` (zakłada 30/s, `fallback_ups`) |
-| `stdout.txt` wspólny dla dwóch instancji (`STATUS.md` §5) | w scenariuszach B punkty ze sterownika (`type: driver`) mają obniżony status do WARN; ocena opiera się na `bridge.log` (tagowany `pid=`) |
+## 3. Pierwsze uruchomienie: co było niepewne
+
+Wyjście do menu głównego [GRA, 2026-12-04, wieczór]: krok `{"op":"call","path":"app.stopGame"}` działa.
+
+**Znane fałszywe wyniki [GRA]:**
+
+- `G.crashdump` w scenariuszach z dwiema instancjami: druga bierze plik blokady pierwszej (albo wcześniej ubitej) za awarię. Gra sama wysyła wtedy log tamtej sesji producentowi. **Poprawione**: filtr `Test-AutoCrashFileName` pomija `stdout.txt` i `<uuid>_<nr>.txt` (w rundzie 2026-12-04 widziane `_1000`, `_2002`, `_3004`, `_4006`, `_5008`; to był stary skrypt bez filtra). Prawdziwa awaria nadal daje FAIL. Reguła `Get-AutoCrashReport` (crash_dump jest wspólny dla wszystkich instalacji gry, także własnej gry właściciela uruchomionej obok): liczą się nowe pliki (po starcie scenariusza) poza pingiem; `error.json` z `"type": "ping"` i `"count": 0` to rutynowy zapis, nie awaria (czytane regexem z bloku `errorInfo`, bo `ConvertFrom-Json` nie parsuje prawdziwych plików). **Gdy po scenariuszu nie działa żaden `TransportFever3.exe`, każdy nowy plik awarii to FAIL, bez względu na uuid** ([GRA]: log startowy `<uuid>_1000.txt` niesie uuid POPRZEDNIEJ sesji, więc po nim nie da się rozpoznać sesji testowej). Gdy działa inna gra: FAIL tylko dla sesji z własnym `<uuid>_<nr>.txt` z okna testu (zapisuje go obsługa awarii); pomijany jest tylko plik dowodnie cudzy (`sessionInfo.started` sprzed startu scenariusza; `.dmp` dziedziczy czas z json, którego `minidumpId` to jego nazwa); cała reszta (nowsza sesja, brak czasu startu, `.dmp` bez json) to WARN z wyjaśnieniem w dowodzie, nigdy nie jest ignorowana. Własna gra właściciela, która wystartowała w oknie testu, daje WARN, nie FAIL i nie PASS.
+- `L.bridge_alive` u samotnego hosta (A3): w logu A3 nie było linii `lua bridge status` (okres 30 s, światy żyły 14-26 s). **Poprawione**: w A3 punkt szuka `lua bridge ACTIVE:` (linia z inicjalizacji DLL, zawsze jest); działanie strony Lua sprawdza `L.bridge` (`MF3BRIDGE connected`). W B zostaje `gui_hb=[1-9]` w `lua bridge status` u obu instancji.
+- Przy dwóch instancjach punkty ze sterownika bywają WARN przez wspólny `stdout.txt` (instancje nadpisują sobie bajty pliku i przerywają sobie linie). Łagodzenie: skrypt co 0,5 s czyta `stdout.txt` i zbiera zdarzenia `MF3AUTO` w trakcie gry (`Add-AutoMarkerCapture`), a parser dzieli wiersz na segmenty od każdego `MF3AUTO ` (`slot=` przypisuje segment do instancji, urwane segmenty mają `Truncated`). Czy to odzyska linie zgubione w rundzie 2026-12-04 (`SPEED`, `SAVE_CB` slotu 1): **nie sprawdzone w grze**; statyczny parser na starych logach odzyskuje tylko 0-3 zdarzenia na scenariusz, bo reszta była nadpisana.
+- Linie Lua (`MF3RESYNC ...`, `MF3BRIDGE ...`, segmenty od każdego wystąpienia znacznika do następnego znacznika `MF3AUTO`/`MF3RESYNC`/`MF3BRIDGE` albo końca wiersza, także w środku wiersza po urwanym obcym wierszu) są zbierane tym samym odczytem co zdarzenia sterownika (bez drugiego odczytu pliku), bez duplikatów i w kolejności pojawienia się. Trafiają do `logs\stdout_captured.txt` w folderze wyników, a sprawdzenia `type: log` na `stdout.txt` widzą sumę: końcowy plik + przechwycone linie (`Read-AutoLogSet -CapturedLine`). Przy 2 instancjach brak trafienia w `stdout.txt` dla sprawdzenia `fail` bez `max` daje WARN z notą o niepełnych liniach (jak `driver`); sprawdzenia z `max` (zakaz wystąpienia) i na `bridge.log` zostają bez zmian, jedna instancja też. Wynik B_resync 2026-12-04: `L.resync` FAIL mimo działającego mostu, bo linii nie było w końcowym pliku. **Nie sprawdzone w grze.**
+
+Poniższe rzeczy były **[HIPOTEZA]**. Kolumna "2026-12-04" mówi, co rozstrzygnęła pierwsza runda. Sterownik nadal nic z tego nie zakłada (krok, któremu czegoś brakuje, zgłasza `unsupported` i idzie dalej, bez wyjątku).
+
+| Co | Skutek, gdy nie działa | 2026-12-04 |
+| :--- | :--- | :--- |
+| `api.cmd.makeGameSetSpeedCmd` i `sendCommand` w stanie `--script` (krok `set_speed`) | `S1.speed`/`A2.speed` na WARN; scenariusze A2 i B mierzą wtedy tylko tempo domyślne | **[GRA]** wywołanie przechodzi (`ok=true`) |
+| `api.engine` + `GAME_TIME` w stanie `--script` (`SNAP`, `HB`, `wait_game_updates`) | `S1.counter` na WARN; sama automatyzacja działa | **[GRA]** działa po wczytaniu świata (w menu `game_time=no`) |
+| `app.findAllSavegames` + `api.type.SavegameId` (wczytanie po nazwie) | wczytanie ostatniego zapisu zamiast wskazanego (widać w `LOAD how=last`) | **[GRA]** działa (`LOAD how=byName`) |
+| `app.saveGame(nazwa, cb, false, true)` (krok `save_game`, B8) | `B.save` WARN | **[GRA]** zapis powstaje; w B_session linia sterownika zginęła we wspólnym `stdout.txt` |
+| ponowne wczytanie zapisu w działającym procesie (`reload_save`: A2, A3, B_exit) | sterownik może powstać od nowa; wykrywa to (`RESTART_DETECTED`, `G.restart` WARN), nie wpada w pętlę i wychodzi z gry | **[GRA]** stan `--script` przeżywa przeładowanie (A2, B_exit) |
+| `os.getenv` jako IPC do mostka w stanie `--script` (krok `ipc`: resync) | `ipc` zgłasza `unsupported`; punkty resyncu FAIL | **[GRA]** ramka dochodzi do mostka (odpowiedź `ERR:unknown_cmd` na buildzie bez resyncu) |
+| zegar `os.clock` przy `reseed=1` (deterministyczny, może stać) | sterownik wykrywa zamrożony zegar (`CLOCK_FROZEN`) i liczy czas w wywołaniach `update` (zakłada 30/s, `fallback_ups`) | w grupie B (`reseed=1`) `CLOCK_FROZEN` nie wystąpiło |
+| `require` modułów `mf3_codec.codec` i `mf3_native` w stanie `--script` (krok `build`, `B_build`) | `BUILD ok=false why=no_codec_.../no_native_...`, krok `unsupported` (WARN); budowa tylko ręcznie (B3) | nie sprawdzono (D-88) |
+| folder zapisów `<UserDataDir>\save` (`{SAVE_PATH}`, `B_hash_*`) **[STAT]** wg `resync_bridge.cpp` | wpis `sync_save` pominięty z ostrzeżeniem, punkty hashy FAIL; wtedy wpisać `sync_save` ręcznie do `config` scenariusza | nie sprawdzono (D-88) |
+| autozapis gry co 1 minutę (opcja gracza; `B_autosave`) | brak `autosave saved`: punkty `A.saved*` FAIL; ustawić opcję w grze raz | nie sprawdzono (D-88) |
+| `stdout.txt` wspólny dla dwóch instancji (`STATUS.md` §5) | w scenariuszach B punkty ze sterownika (`type: driver`) mają obniżony status do WARN; ocena opiera się na `bridge.log` (tagowany `pid=`) | **[GRA]** potwierdzone: linie giną |
 
 Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STOPPED: ...`, `sync: host resync STARTED` itd.) i z `probes_alloc_gametime.md`; jeśli któryś PR zmieni tekst logu, punkt pokaże FAIL z dowodem "brak trafień" i wzorzec trzeba poprawić w JSON.
 
@@ -60,11 +78,20 @@ Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STO
 | `smoke` | S | 1 | sam mechanizm: start do zapisu, licznik, prędkość, wyjście | zapis |
 | `A1` | A | 1 | PR 32, sonda A (alokator IPC): `probe_alloc=1`, 150 s | build z PR 32, zapis z modem sondy |
 | `A2` | A | 1 | PR 32, sonda B (licznik w `GameTimeChanged`): 60 s 1x, 20 s 2x, 20 s 4x, pauza 30 s, ponowne wczytanie, 60 s | build z PR 32 |
-| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29 |
+| `A3` | A | 1 | PR 29: zmiana świata zamyka sesję i port (host sam) | build z PR 29, zapis z włączonym modem `mf3_bridge` |
 | `B_session` | B | 2 | B1 (stan po starcie sesji), B2 (pauza i prędkość z obu stron, szybkie klikanie), B7 (pauza 25 s), B8 (zapis w sesji): PR 30, 29 | build po scaleniu 29, 30, 31, 33 w PR 24 |
 | `B_resync` | B | 2 | B4: ręczny resync z hosta, `ERR:not_host` z joina, monitor świata nie zamyka sesji (PR 31, pkt 3.3) | j.w. |
-| `B_desync` | B | 2 | B5: `force_desync`, DESYNC, automatyczny resync (PR 31) | j.w. |
+| `B_desync` | B | 2 | B5: `force_desync` (wymaga `resync_debug=1`, ustawiane w scenariuszu, D-75), DESYNC, automatyczny resync (PR 31) | j.w. |
 | `B_exit` | B | 2 | B6: zmiana świata na joinie, potem na hoście, czyste zamknięcie (PR 29) | j.w. |
+| `B_autosave` | C | 2 | autozapis P1 (PR 45, D-84), kryteria 1-7 z `autosave_p1.md`: `synchronised autosave ON`, ten sam `seq`/`tick` w obu `bridge.log`, `mf3_autosave_N.sav`, brak `FAILED`/`TIMED OUT`/`DESYNC`; ok. 7 min | build z PR 37, zapis z modami, **autozapis co 1 min w opcjach gry** |
+| `B_hash_ok` | C | 2 | hashe handshake'u (PR 40, D-83): te same mody i ten sam zapis, hashe równe, sesja startuje | `-Save` z plikiem w `<UserDataDir>\save` |
+| `B_hash_mismatch` | C | 2 | join z `sync_mods=none`: host odrzuca `reason=4 (mod set differs)`, join zatrzymuje sesję | j.w. |
+| `B_hash_save` | C | 2 | join bez `sync_save`: host odrzuca `reason=8 (save differs)` | j.w. |
+| `B_hash_off` | C | 2 | `sync_verify=0` po obu stronach: sesja startuje mimo różnic, ostrzeżenie w logu | j.w. |
+| `B_build` | C | 2 | przepływ typu 52 bez klikania: krok `build` (koder, `cmd.stage`, `api.cmd`), `stage_match=latest`, kontrola `command suppressed ... type=52`, liczniki `staged/consumed/enqueued/ok` | j.w.; krok `unsupported` = WARN, nie FAIL |
+| `B_logs` | C | 2 | osobne `commands_<pid>.log` (PR 38): dwa niepuste pliki, komenda typu 17 w obu | build z PR 37 |
+
+Scenariusze `A3`, `B_*` (poza `B_logs`) same instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`), ale instalacja nie włącza ich w zapisie: zapis testowy musi mieć oba mody włączone (np. kopia `MF3_TEST_B`). Punkty `L.bridge_alive` (`gui_hb>0` w linii `lua bridge status:`) i `L.resync_alive` (`hellos>0` w `resync lua status:`) zgłaszają FAIL, gdy strona Lua nie działa.
 
 Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) i `probes_alloc_gametime.md` (PR 32). Scenariusze `A1`/`A2` korzystają z moda `docs/testing/mods/mf3_allocprobe` i configu `probe_*` z PR 32: bez tego PR skrypt zgłosi brak moda.
 
@@ -72,8 +99,8 @@ Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) 
 
 Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy scenariusz wypisuje swoją listę w sekcji "Zostaje do ręcznego sprawdzenia" raportu):
 
-- **Budowa dróg i torów (B3, PR 33)**: wymaga kliknięcia narzędzia budowy; nie ma jeszcze wywołania z Lua. Raz na jakiś czas ręcznie.
-- **Wyjście do menu głównego przyciskiem**: do czasu znalezienia funkcji w `discover.txt` zastępuje je `reload_save` (zmiana świata, ta sama ścieżka w mostku). Gdy `discover` pokaże funkcję wyjścia, dopisać krok `call` w scenariuszach A3 i B_exit.
+- **Budowa dróg i torów (B3, PR 33)**: narzędzie budowy z interfejsu wysyła zdarzenia GUI `builder.proposal*`, których sterownik nie wywoła; `B_build` sprawdza sam potok (koder, etap, `Add`, sieć, odtworzenie) krokiem `build`, ale zgodę silnika na drogę i ścieżkę z GUI trzeba raz sprawdzić ręcznie. Dwa przebiegi: domyślny i z `stage_match=latest` dopisanym do `config` obu slotów (D-82); co czytać w logu: `docs/testing/README.md`, wiersz B3.
+- **Wyjście do menu głównego**: scenariusze A3 i B_exit nadal używają `reload_save`; krok `call` z `app.stopGame` (sprawdzony w grze) można do nich dopisać.
 - **UI sesji (część C)**: panel `ModEntryPointExtension`, klik w `Ping`, zrzuty ekranu.
 - **Interpretacja liczb** sond (rozkłady z A2): skrypt zbiera linie i liczy trafienia, wnioski wg tabel w `probes_alloc_gametime.md`.
 - **Porównanie ticków obu instancji**: `tools/mf3_logdiff` na `logs\` z folderu wyniku (`docs/LOGDIFF.md`); wynik `OK` jeszcze nic nie dowodzi (`STATUS.md` §5).
@@ -90,10 +117,30 @@ Skrypt nie klika w interfejsie, tylko woła te same komendy. Zostaje (każdy sce
   "manual": ["..."] }
 ```
 
-- Kroki (`op`): `mark`, `wait_event {name, timeout}`, `wait_sec {sec}`, `wait_updates {n}`, `wait_game_updates {n}` (kroki symulacji; w pauzie nie rośnie), `load_save {name?, timeout}` i `reload_save` (czekają na `ready`; `-Save` wstawiane, gdy brak `name`), `set_speed {speed|cycle, times, interval_sec}` (0/1/2/4), `call {path, args}`, `native {fn, args}` (`require("mf3_native")`), `ipc {body, expect}` (ramka mostka przez `os.getenv`, np. `resync.trigger:auto`), `save_game {name}`, `snapshot`, `discover {targets}`, `quit`. Krok może mieć `required: true` (porażka przerywa scenariusz) i `times`/`interval_sec` (powtórzenia).
-- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
+- `mods`: lista modów do zainstalowania razem ze sterownikiem. Wpis to ścieżka względem korzenia repo albo obiekt `{ "path": "mod/mf3_bridge", "include": [ { "from": "mod/mf3_codec", "to": "content/mf3_codec" } ] }` (`include` kopiuje folder do moda przed instalacją; od 2026-12-05 `mf3_dev` robi to samo sam z `mod/mf3_bridge/mf3_include.json`, więc wpis w scenariuszu jest już redundantny i bezpieczny: istniejący folder docelowy jest nadpisywany, nie zagnieżdżany). Gdy w drzewie repo brakuje moda lub folderu z `include`, scenariusz kończy się SKIP z nazwą brakującego elementu (mody mostka są na gałęzi PR 24, sonda `mf3_allocprobe` na gałęzi PR 32: uruchom skrypt z drzewa, które je zawiera).
+- `protectSaves`: lista wzorców nazw plików (np. `["autosave_*"]`) w `<UserDataDir>\save` (także podfoldery); przed startem skrypt kopiuje pasujące pliki do `<wynik>\<id>\protected_saves`, a po teście przywraca te, które zniknęły (rotacja autozapisów gry przy limicie 10 plików; wynik 2026-12-05). Istniejących plików nie nadpisuje. Używa go `B_autosave`.
+- `autosave_tag`: przy 2 slotach z `autosave=1` skrypt sam dopisuje `autosave_tag=slot<N>`, jeśli scenariusz go nie ustawia (osobne pliki `mf3_autosave_<tag>_<slot>.sav` na jednym PC, D-93).
+- Config slotu: wpis `klucz=wartość`; `{SAVE_PATH}` w wartości zastępuje pełna ścieżka pliku `<nazwa z -Save>.sav` znaleziona w `<UserDataDir>\save` (podfoldery też; najnowszy plik; np. `sync_save={SAVE_PATH}`). Bez `-Save` albo bez pliku wpis jest pomijany z ostrzeżeniem (bridge liczy wtedy zapis jako niezweryfikowany, a punkty hashy dadzą FAIL). `-DryRun` pokazuje config każdego slotu po podstawieniu. **[STAT]** układ folderu zapisów wg `resync_bridge.cpp`; nie sprawdzono na prawdziwej grze.
+- Kroki (`op`): `mark`, `wait_event {name, timeout}`, `wait_sec {sec}`, `wait_updates {n}`, `wait_game_updates {n}` (kroki symulacji; w pauzie nie rośnie), `load_save {name?, timeout}` i `reload_save` (czekają na `ready`; `-Save` wstawiane, gdy brak `name`), `set_speed {speed|cycle, times, interval_sec}` (0/1/2/4), `ensure_running {timeout, probe_sec}` (ponawia prędkość 1x, aż licznik gry rośnie; D-134), `call {path, args}`, `native {fn, args}` (`require("mf3_native")`), `ipc {body, expect}` (ramka mostka przez `os.getenv`, np. `resync.trigger:auto`), `save_game {name}`, `snapshot`, `discover {targets}`, `build {from, to, stage, type_index}`, `job {job, timeout}` (zadanie dla agenta budowy w stanie GUI moda `mf3_bridge`, za `auto_jobs=1`: `docs/testing/BUILD_SUITE.md`, D-122), `quit`. `build` składa `SimpleProposal` z jednym odcinkiem drogi (dwa węzły), koduje go `mf3_codec`, wstawia etap przez `mf3_native.stage_cmd` (chyba że `stage: false`) i wysyła `codec.replay` (`api.cmd.sendCommand`), więc komenda typu 52 przechodzi przez `CommandList::Add`; linia `BUILD ok=... stage=... bytes=... cmd=...`; **[HIPOTEZA]**: stan `--script` widzi moduły `mf3_bridge` (`require` po nazwie albo `mf3_bridge_1::/...`), inaczej `unsupported`. Krok może mieć `required: true` (porażka przerywa scenariusz) i `times`/`interval_sec` (powtórzenia).
+- Punkty (`checks`): `type: log` (`file`: `bridge.log` | `commands.log` (nazwa logiczna: czyta `commands_<pid>.log` wszystkich procesów i stary `commands.log`) | `stdout.txt`, `pattern` regex, `slot`: `any` | `1` | `2` | `all`), `type: driver` (`ev`, `match` regex po polach linii sterownika, `slot`), `type: exit` (`slot`, `code`), `type: file` (pliki zmienione po starcie scenariusza: `dir` `mf3` | `userdata`, `sub`, `glob`, `recurse`, `nonempty`, `min`), `type: common` (jak `log`, ale `pattern` ma nazwane grupy `(?<seq>\d+)`; liczy wartości grup występujące w KAŻDEJ instancji, np. ten sam `seq` i `tick` autozapisu), `type: pair` (grupy `(?<key>..)` i `(?<val>..)`: ostatnia wartość dla klucza w każdej instancji musi być równa, `min` kluczy wspólnych; np. saldo i liczba krawędzi po budowie). `type: abort` (przyczyna przerwania resyncu z `bridge.log`: linie `host resync ABORTED ... reason=`, `host resync client failed`, `client resync FAILED` i `resync provider: <op> FAILED ... err= detail=`; WARN, gdy są, INFO, gdy ich nie ma; w B_resync i B_desync jako `R.abort_reason`). Wspólne: `min` (domyślnie 1; przy samym `max` 0), `max` (0 = "ma nie być"), `level`: `fail` (domyślnie) | `warn` | `info` (tylko pokazuje trafienia), `title`, `note`.
 - Każdy scenariusz dostaje punkty wspólne: `G.start` (sterownik wystartował), `G.finish` (dobiegł końca), `G.process` (bez awarii, zawieszenia, limitu czasu), `G.restart`, `G.crashdump`.
+
+### Dowody w raporcie
+
+`report.md` ma sekcję "Dowody (FAIL i WARN)": do 3 linii na punkt w postaci `plik:numer: tekst` (numer to pozycja w wczytanym zestawie; dla `bridge.log` najpierw rotowany `.1`, potem bieżący plik), a gdy nic nie pasuje: co i ile linii przeszukano. `R.abort_reason` pokazuje wszystkie linie przerwania (do 8). Te same linie są w `result.json` (`checks[].evidenceLines`).
 
 ## 7. Testy
 
-`lua5.2 tests/lua/run.lua` (sterownik na atrapie gry: kroki, format linii, `unsupported`, limity, ochrona przed restartem) i `Invoke-Pester tests/powershell` (`tests/powershell/mf3_auto.Tests.ps1`: generowanie Lua, parsowanie linii, ocena punktów, scenariusze, przebieg scenariusza z podstawionym startem gry). CI: job `powershell` (analiza PSScriptAnalyzer obejmuje też `mf3_auto.ps1`) i `lua`.
+`lua5.2 tests/lua/run.lua` (sterownik na atrapie gry: kroki, format linii, `unsupported`, limity, ochrona przed restartem) i `Invoke-Pester tests/powershell` (`tests/powershell/mf3_auto.Tests.ps1`: generowanie Lua, parsowanie linii, ocena punktów (też `file`, `common`), `{SAVE_PATH}`, scenariusze, przebieg scenariusza z podstawionym startem gry). CI: job `powershell` (analiza PSScriptAnalyzer obejmuje też `mf3_auto.ps1`) i `lua`.
+
+## 8. Błędy z uruchomienia 2026-12-04 i ich stan
+
+Poprawione w kodzie, **nie sprawdzone jeszcze w grze** (CI sprawdza tylko testy Pester na atrapie):
+
+1. `G.crashdump` fałszywie FAIL przy dwóch instancjach: `Test-AutoCrashFileName` pomija log startowy hosta `crash_dump\<uuid>_<nr>.txt`. Liczą się nadal inne nowe pliki (np. `.dmp`).
+2. `-Pr` i `-CiRun` padały, gdy `gh` pisał na stderr: `Invoke-Gh` (`tools/mf3_dev.ps1`) czyta stdout osobno od stderr; stderr trafia tylko do komunikatu błędu.
+3. `B_*` i `A3` nie instalowały modów mostka: dostały `mods` (`mf3_bridge` z kodekiem, `mf3_resync`) i punkty `L.bridge`, `L.resync`, `L.failclosed`. Wymagają kopii zapisu `MF3_TEST_B` (§2).
+4. `run A` z `main`: scenariusz bez swojego moda to SKIP z komunikatem, a nie przerwanie całego uruchomienia (mod `mf3_allocprobe` jest tylko na gałęzi PR 32).
+5. `A1.done`: wystarcza jedna linia `DONE` (liczniki sondy są osobne w każdym stanie Lua); `A1.done_update` (WARN) sprawdza osobno `gs_update`.
+
+Nadal znane ograniczenie (łagodzone bieżącym zbieraniem zdarzeń, patrz wyżej): dwie instancje dzielą `crash_dump\stdout.txt`, więc część linii sterownika ginie (punkty `driver` mają przez to WARN zamiast FAIL w B). Obejścia w skrypcie nie ma (sterownik nie ma `io`; ocena opiera się na `bridge.log` z `pid=`).

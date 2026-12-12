@@ -5,11 +5,13 @@
 
 namespace mf3::bridge {
 
-std::string flight_binary_name(std::uint32_t pid) {
-  return "flight_" + std::to_string(pid) + ".mf3l";
+std::string flight_binary_name(std::uint32_t pid, std::uint32_t session) {
+  return "flight_" + std::to_string(pid) + "_s" + std::to_string(session) + ".mf3l";
 }
 
-std::string flight_text_name(std::uint32_t pid) { return "flight_" + std::to_string(pid) + ".txt"; }
+std::string flight_text_name(std::uint32_t pid, std::uint32_t session) {
+  return "flight_" + std::to_string(pid) + "_s" + std::to_string(session) + ".txt";
+}
 
 FlightDumper::~FlightDumper() {
   {
@@ -24,9 +26,10 @@ bool FlightDumper::worth_writing(const mf3::sync::FlightRecorder& recorder) noex
   return !recorder.records().empty() || recorder.desync().has_value();
 }
 
-FlightDumper::Signature FlightDumper::signature_of(
-    const mf3::sync::FlightRecorder& recorder) noexcept {
+FlightDumper::Signature FlightDumper::signature_of(const mf3::sync::FlightRecorder& recorder,
+                                                   std::uint32_t session) noexcept {
   Signature signature;
+  signature.session = session;
   signature.records = recorder.records().size();
   if (!recorder.records().empty())
     signature.last_tick = recorder.records().back().bundle.target_tick;
@@ -41,21 +44,25 @@ void FlightDumper::say(const std::string& line) noexcept {
   }
 }
 
-void FlightDumper::submit(const mf3::sync::FlightRecorder& recorder,
-                          std::string_view reason) noexcept {
+void FlightDumper::submit(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+                          std::uint32_t session) noexcept {
   try {
     if (!worth_writing(recorder)) return;
-    Job job{.recorder = recorder, .reason = std::string(reason)};
+    Job job{.recorder = recorder, .reason = std::string(reason), .session = session};
     const std::lock_guard lock(mutex_);
     if (stopping_) return;
-    job_ = std::move(job);
+    if (!jobs_.empty() && jobs_.back().session == session) {
+      jobs_.back() = std::move(job);
+    } else {
+      jobs_.push_back(std::move(job));
+    }
     if (!started_) {
       started_ = true;
       try {
         worker_ = std::thread([this] { run(); });
       } catch (...) {
         started_ = false;
-        job_.reset();
+        jobs_.pop_back();
         stats_.failed += 1;
         return;
       }
@@ -70,15 +77,15 @@ void FlightDumper::run() noexcept {
     std::optional<Job> job;
     {
       std::unique_lock lock(mutex_);
-      wake_.wait(lock, [this] { return job_.has_value() || stopping_; });
-      if (!job_.has_value()) return;  // stopping with nothing left
-      job = std::move(job_);
-      job_.reset();
+      wake_.wait(lock, [this] { return !jobs_.empty() || stopping_; });
+      if (jobs_.empty()) return;  // stopping with nothing left
+      job = std::move(jobs_.front());
+      jobs_.pop_front();
       busy_ = true;
     }
     try {
       const std::lock_guard write(write_mutex_);
-      write_locked(job->recorder, job->reason);
+      write_locked(job->recorder, job->reason, job->session);
     } catch (...) {  // NOLINT(bugprone-empty-catch): the dump is lost, the game goes on
     }
     {
@@ -89,10 +96,10 @@ void FlightDumper::run() noexcept {
   }
 }
 
-bool FlightDumper::write_locked(const mf3::sync::FlightRecorder& recorder,
-                                std::string_view reason) noexcept {
+bool FlightDumper::write_locked(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+                                std::uint32_t session) noexcept {
   try {
-    const Signature signature = signature_of(recorder);
+    const Signature signature = signature_of(recorder, session);
     if (written_ && *written_ == signature) {
       const std::lock_guard lock(mutex_);
       ++stats_.skipped_unchanged;
@@ -102,14 +109,14 @@ bool FlightDumper::write_locked(const mf3::sync::FlightRecorder& recorder,
     bool too_large = false;
     const auto binary = recorder.serialize();
     if (binary) {
-      ok = sink_.replace(flight_binary_name(pid_), std::span<const std::uint8_t>(*binary));
+      ok = sink_.replace(flight_binary_name(pid_, session), std::span<const std::uint8_t>(*binary));
     } else {
       too_large = true;  // a record does not fit the format: the text still tells the story
       ok = false;
     }
     const std::string text = recorder.format_text();
     const bool text_ok =
-        sink_.replace(flight_text_name(pid_),
+        sink_.replace(flight_text_name(pid_, session),
                       std::span<const std::uint8_t>(
                           reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
     ok = ok && text_ok;
@@ -123,7 +130,8 @@ bool FlightDumper::write_locked(const mf3::sync::FlightRecorder& recorder,
       }
     }
     if (ok) written_ = signature;
-    say("sync: flight record written (" + std::string(reason) + "): " + flight_binary_name(pid_) +
+    say("sync: flight record written (" + std::string(reason) +
+        "): " + flight_binary_name(pid_, session) + ", session=" + std::to_string(session) +
         ", ticks=" + std::to_string(signature.records) + (ok ? "" : ", INCOMPLETE") +
         (too_large ? ", binary too large" : ""));
     return ok;
@@ -132,13 +140,13 @@ bool FlightDumper::write_locked(const mf3::sync::FlightRecorder& recorder,
   }
 }
 
-bool FlightDumper::write_now(const mf3::sync::FlightRecorder& recorder,
-                             std::string_view reason) noexcept {
+bool FlightDumper::write_now(const mf3::sync::FlightRecorder& recorder, std::string_view reason,
+                             std::uint32_t session) noexcept {
   try {
     if (!worth_writing(recorder)) return false;
     const std::unique_lock write(write_mutex_, std::try_to_lock);
     if (!write.owns_lock()) return false;
-    return write_locked(recorder, reason);
+    return write_locked(recorder, reason, session);
   } catch (...) {
     return false;
   }
@@ -146,7 +154,7 @@ bool FlightDumper::write_now(const mf3::sync::FlightRecorder& recorder,
 
 void FlightDumper::wait_idle() noexcept {
   std::unique_lock lock(mutex_);
-  idle_.wait(lock, [this] { return !job_.has_value() && !busy_; });
+  idle_.wait(lock, [this] { return jobs_.empty() && !busy_; });
 }
 
 DumpStats FlightDumper::stats() const noexcept {

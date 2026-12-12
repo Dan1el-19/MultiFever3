@@ -45,9 +45,15 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 // generator objects of the game. Needs the script update hook.
 //
 // The counter is GameTime.updateCount, read natively (it is part of the game's
-// state, so it is the same on every instance that runs the same world); the engine
-// comes from the arguments of the script update, the entity of the world's
-// GameTime component from CGameTime::GameTimeChanged. [UNVERIFIED IN GAME]
+// state, so it is the same on every instance that runs the same world). It is read
+// at the entry of every script update, with the engine of that very call: the engine
+// of a world that is gone is freed memory and nothing signals that it went, so no
+// other code calls the getter with a remembered engine. A script callback uses the
+// number of the last update. The entity of the world's GameTime component comes
+// from CGameTime::GameTimeChanged. [UNVERIFIED IN GAME]
+// After a world is left, its last number stays until the first update of the next
+// one or set_reseed_world_nonce: a callback in between is seeded with it, and no
+// memory of the old world is read for that.
 // `world_nonce` is the starting value of the nonce, see set_reseed_world_nonce.
 //
 // Fail-closed: nothing is hooked unless the game build is `expected_build`, all
@@ -56,7 +62,8 @@ using SinkFn = void (*)(std::string_view block) noexcept;
 // are removed again). At run time a generator that does not look as expected is
 // left alone and counted; what was written is read back and checked. A callback
 // whose counter cannot be read (entity not learned yet, values implausible) is not
-// reseeded and counted (`nocounter`): there is no substitute counter.
+// reseeded and counted (`nocounter`): there is no substitute counter. A callback
+// before the first update that has read the counter is counted the same way.
 [[nodiscard]] core::Result<ReseedTargets> activate_reseed(
     std::span<std::byte> image, LogFn log, const ScriptTargets& scripts, std::uint64_t world_nonce,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
@@ -70,6 +77,14 @@ using SinkFn = void (*)(std::string_view block) noexcept;
     std::span<std::byte> image, LogFn log,
     const BuildFingerprint& expected_build = kBuild40444) noexcept;
 
+// PROBE (config.txt `probe_gametime=1`, docs/testing/probes_alloc_gametime.md): the hooks on
+// GameTimeChanged and on the script update also report what they read, and the writer thread
+// logs the first calls one by one and a summary every 10 s (call rates, threads, counter
+// steps, the value in the hook against the Update's). Observes only. Needs the script update
+// hook and the GameTime hooks (reseed, sync or activate_game_time_counter): false and logged
+// when they are not there.
+bool activate_gametime_probe(LogFn log) noexcept;
+
 // Makes the simulation thread publish GameTime.updateCount at every update, for
 // published_update_count. Needs the counter machinery (reseed or activate_game_time_counter).
 void publish_update_count() noexcept;
@@ -81,6 +96,23 @@ void publish_update_count() noexcept;
 // read (no world, entity not learned yet). Safe to call from any thread. It stands while
 // the game is paused.
 [[nodiscard]] std::optional<std::int64_t> published_update_count() noexcept;
+
+struct PublishedWorldState {
+  std::optional<std::int64_t> update_count;
+  std::optional<std::int64_t> tick_count;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool available = false;
+  // Populated when Hook 2 (`det_sim_step=1`) is active (Method A lifecycle).
+  bool has_world_lifecycle = false;
+  bool world_active = false;
+  std::uint64_t world_generation = 0;
+  std::uint64_t world_stop_count = 0;
+};
+
+// Snapshot of the simulation's last published counters and update call count. Safe to call
+// from any thread.
+[[nodiscard]] PublishedWorldState published_world_state() noexcept;
 
 // Sets the world nonce of the reseeding: pass the session's `world_session_nonce`
 // (HELLO_ACCEPT / SESSION_START / RESYNC_START), which is the same on every peer

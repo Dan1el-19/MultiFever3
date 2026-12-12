@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -29,6 +30,13 @@ enum class GateMode : std::uint8_t {
 
 enum class Verdict : std::uint8_t { PassToGame, Suppress };
 
+// What the gate does with the game's own saves (type 13).
+enum class SaveHandling : std::uint8_t {
+  Local = 0,   // always executes locally, nothing is synchronised (P0)
+  Synced = 1,  // the game's autosave (isAutosave=1) is held back and goes to the autosave
+               // controller; manual saves, map saves and unreadable flags stay local (P1)
+};
+
 // What the session thread takes from the gate.
 struct OutboundCommand {
   EncodedCommand command;
@@ -37,7 +45,11 @@ struct OutboundSpeed {
   SimTarget target;
   std::uint64_t local_token = 0;
 };
-using Outbound = std::variant<OutboundCommand, OutboundSpeed>;
+struct OutboundSave {
+  bool is_auto = true;
+  std::uint64_t local_token = 0;
+};
+using Outbound = std::variant<OutboundCommand, OutboundSpeed, OutboundSave>;
 
 enum class DropReason : std::uint8_t {
   EncodeFailed,      // encoder returned an error (unsupported type, codec limit, ...)
@@ -58,6 +70,8 @@ struct GateStats {
   std::uint64_t passed_passthrough = 0;
   std::uint64_t passed_simulation = 0;  // engine / script commands, not synchronised
   std::uint64_t passed_replay = 0;      // our own replay going through the hook again
+  std::uint64_t passed_local = 0;       // saving the game: local, not synchronised
+  std::uint64_t intercepted_saves = 0;  // autosaves handed to the autosave controller
   std::uint64_t intercepted = 0;
   std::uint64_t dropped = 0;
 };
@@ -86,6 +100,12 @@ class CommandGate {
 
   void set_mode(GateMode mode) noexcept { mode_.store(mode, std::memory_order_release); }
   [[nodiscard]] GateMode mode() const noexcept { return mode_.load(std::memory_order_acquire); }
+  void set_save_handling(SaveHandling handling) noexcept {
+    save_handling_.store(handling, std::memory_order_release);
+  }
+  [[nodiscard]] SaveHandling save_handling() const noexcept {
+    return save_handling_.load(std::memory_order_acquire);
+  }
 
   // Hook on CommandList::Add. Never throws.
   [[nodiscard]] Verdict on_add(const mf3::bridge::AddCall& call, mf3::bridge::ReadFn read) noexcept;
@@ -100,6 +120,11 @@ class CommandGate {
   [[nodiscard]] GateStats stats() const;
 
  private:
+  [[nodiscard]] Verdict decide(EntryPoint entry, const mf3::bridge::AddCall& call,
+                               std::uint8_t type,
+                               std::optional<mf3::bridge::GameSaveFlags> save_flags) noexcept;
+  [[nodiscard]] Verdict decide_save(const mf3::bridge::AddCall& call,
+                                    std::optional<mf3::bridge::GameSaveFlags> flags);
   void record_drop(const GateDrop& drop) noexcept;
   [[nodiscard]] bool push(Outbound&& item) noexcept;
 
@@ -107,6 +132,7 @@ class CommandGate {
   IOriginClassifier* classifier_;
   std::size_t capacity_;
   std::atomic<GateMode> mode_{GateMode::Passthrough};
+  std::atomic<SaveHandling> save_handling_{SaveHandling::Local};
 
   mutable std::mutex mutex_;
   std::vector<Outbound> queue_;

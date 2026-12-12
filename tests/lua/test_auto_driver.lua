@@ -147,6 +147,28 @@ return function(t)
     eq(env.quit, 1)
   end)
 
+  test("auto: ensure_running sends the speed again until the update counter advances", function()
+    local env = make_env()
+    env.uc = 100
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "ensure_running", timeout = 60, probe_sec = 2 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 12) -- 6 s: the counter stands still
+    truthy(#env.speeds >= 2, "the speed command is repeated")
+    eq(find(env, "label=po"), nil)
+    env.uc = 130
+    pump(env, drv, 3)
+    truthy(find(env, "ev=RUNNING"))
+    truthy(find(env, "label=po"))
+
+    local env2 = make_env()
+    env2.uc = 5
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "ensure_running", timeout = 5, probe_sec = 2 } } })
+    pump(env2, drv2, 30)
+    truthy(find(env2, "game_not_running"))
+  end)
+
   test("auto: brak api.cmd -> unsupported, bez wyjatku; required przerywa scenariusz", function()
     local env = make_env({ no_api_cmd = true })
     local drv = module.build(env, {
@@ -266,7 +288,10 @@ return function(t)
   test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()
     local env = make_env()
     local seen_raw
-    env.os.getenv = function(raw) seen_raw = seen_raw or raw; return "ERR:not_host" end
+    env.os.getenv = function(raw)
+      if not raw:find("auto.log:", 1, true) then seen_raw = seen_raw or raw end
+      return "ERR:not_host"
+    end
     local drv = module.build(env, { hb_sec = 1000, steps = {
       { op = "ipc", body = "resync.trigger:auto", expect = "^ERR:not_host" },
       { op = "ipc", body = "resync.status", expect = "^OK" } } })
@@ -280,6 +305,36 @@ return function(t)
     local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "ipc", body = "resync.status" } } })
     pump(env2, drv2, 3)
     truthy(find(env2, "bridge_absent_or_ipc_off"))
+  end)
+
+  test("auto: linie MF3AUTO trafiaja tez do mostka (auto.log), a brak mostka wylacza raportowanie", function()
+    local env = make_env()
+    local sent = {}
+    env.os.getenv = function(raw) sent[#sent + 1] = raw; return "OK" end
+    local drv = module.build(env, { run_id = "r9", slot = 2, hb_sec = 1000, steps = { { op = "mark", label = "x" } } })
+    pump(env, drv, 3)
+    truthy(#sent >= 2, "START i MARK")
+    local frame = sent[1]
+    local len, body = frame:match("^__MF3_IPC_v1__:(%d+):(.*)$")
+    eq(tonumber(len), #body, "dlugosc ramki zgadza sie z trescia")
+    truthy(body:find("^auto%.log:MF3AUTO run=r9 slot=2 t=[%d.]+ ev=START"), body)
+    -- ta sama tresc na stdout
+    truthy(find(env, "run=r9 slot=2"))
+
+    local env2 = make_env()
+    local calls = 0
+    env2.os.getenv = function() calls = calls + 1; return nil end
+    local drv2 = module.build(env2, { hb_sec = 1, steps = { { op = "wait_sec", sec = 30 } } })
+    pump(env2, drv2, 20)
+    eq(calls, 1, "po pierwszej odpowiedzi innej niz OK raportowanie sie wylacza")
+    truthy(find(env2, "ev=HB"), "stdout dziala dalej")
+
+    local env3 = make_env()
+    local calls3 = 0
+    env3.os.getenv = function() calls3 = calls3 + 1; return "OK" end
+    local drv3 = module.build(env3, { report_ipc = false, steps = { { op = "mark", label = "y" } } })
+    pump(env3, drv3, 3)
+    eq(calls3, 0, "report_ipc=false")
   end)
 
   test("auto: ponowne uruchomienie sterownika (znacznik albo duzy os.clock) konczy sie RESTART_DETECTED", function()
@@ -300,6 +355,156 @@ return function(t)
     pump(env2, drv, 2)
     truthy(find(env2, "ev=RESTART_DETECTED reason=clock"))
     eq(find(env2, "label=x"), nil)
+  end)
+
+  -- krok "build": przeplyw typu 52 (kodek -> cmd.stage -> replay/sendCommand) na atrapach
+  local function build_env(opts)
+    opts = opts or {}
+    local mock = require("mock_api")
+    local env = make_env()
+    env.api = mock.new()
+    env.staged = {}
+    local native = {
+      stage_cmd = function(id, bytes)
+        if opts.stage_reply then return false, opts.stage_reply end
+        env.staged[#env.staged + 1] = { id = id, bytes = bytes }
+        return true, nil
+      end,
+      clear_stage = function() env.cleared = (env.cleared or 0) + 1; return true end,
+    }
+    env.require = function(name)
+      if name == "mf3_codec.codec" and not opts.no_codec then return require("mf3_codec.codec") end
+      if name == "mf3_native" and not opts.no_native then return native end
+      error("module '" .. name .. "' not found")
+    end
+    return env
+  end
+
+  local function run_build(env, step)
+    local drv = module.build(env, { run_id = "b", slot = 1, hb_sec = 1000, steps = { step, { op = "mark", label = "po" } } })
+    pump(env, drv, 6)
+    return drv
+  end
+
+  test("auto: build koduje proposal, wstawia etap i wysyla komende typu 52", function()
+    local env = build_env()
+    run_build(env, { op = "build", from = { x = 1, y = 2, z = 3 }, to = { x = 41, y = 2, z = 3 } })
+    eq(#env.staged, 1)
+    eq(env.staged[1].id, 52)
+    eq(#env.api.sent, 1, "komenda poszla przez api.cmd.sendCommand")
+    local codec = require("mf3_codec.codec")
+    local d = assert(codec.decode(env.staged[1].bytes))
+    eq(d.id, 52)
+    eq(d.values.proposal.streetProposal.nodesToAdd[2].comp.position.x, 41)
+    truthy(find(env, "ev=BUILD ok=true stage=ok bytes=%d+ cmd=WorldBuildProposal"), "linia BUILD")
+    truthy(find(env, "STEP_DONE i=1 op=build status=done"))
+    truthy(find(env, "label=po"), "scenariusz idzie dalej")
+  end)
+
+  test("auto: build ze stage=false nie dotyka mostka, ale wysyla komende", function()
+    local env = build_env()
+    run_build(env, { op = "build", stage = false })
+    eq(#env.staged, 0)
+    eq(#env.api.sent, 1)
+    truthy(find(env, "ev=BUILD ok=true stage=skipped"))
+  end)
+
+  test("auto: build bez kodeka albo mostka zglasza unsupported i niczego nie wysyla", function()
+    local env = build_env({ no_codec = true })
+    run_build(env, { op = "build" })
+    truthy(find(env, "STEP_DONE i=1 op=build status=unsupported info=no_codec"))
+    truthy(find(env, "ev=BUILD ok=false stage=%- why=no_codec_"))
+    eq(#env.api.sent, 0)
+    truthy(find(env, "label=po"), "brak wyjatku, scenariusz idzie dalej")
+
+    local env2 = build_env({ no_native = true })
+    run_build(env2, { op = "build" })
+    truthy(find(env2, "status=unsupported info=no_native"))
+    eq(#env2.api.sent, 0)
+  end)
+
+  test("auto: build, gdy mostek odrzuca etap: unsupported, bez wysylania", function()
+    local env = build_env({ stage_reply = "bridge_absent" })
+    run_build(env, { op = "build" })
+    truthy(find(env, "status=unsupported info=stage_bridge_absent"))
+    eq(#env.api.sent, 0)
+  end)
+
+  test("auto: build, gdy api.type.SimpleProposal* nie istnieje: unsupported i czyszczenie etapu", function()
+    local env = build_env()
+    env.api.cmd.sendCommand = function() error("nie powinno dojsc") end
+    env.api.type.SimpleProposal = nil
+    env.api.cmd.makeWorldBuildProposalCmd = nil
+    run_build(env, { op = "build" })
+    truthy(find(env, "status=unsupported info=replay"), "brak fabryki: replay zwraca blad")
+    eq(env.cleared, 1, "etap wstawiony przed proba zostaje usuniety")
+  end)
+
+  test("auto: job queues the line through the mailbox, polls the result and logs it in parts", function()
+    local env = make_env()
+    local puts, takes = {}, 0
+    env.os.getenv = function(raw)
+      local body = raw:match("^__MF3_IPC_v1__:%d+:(.*)$")
+      if body and body:find("^cmd%.auto_put_job:") then
+        puts[#puts + 1] = body:sub(#"cmd.auto_put_job:" + 1)
+        return "OK"
+      elseif body == "cmd.auto_take_res" then
+        takes = takes + 1
+        if takes < 3 then return "EMPTY" end
+        return "RES:id=j1_1 op=probe status=ok balance=1000000 edges=457 label=P1 loan=0 nodes=450 uc=42"
+      end
+      return "OK"
+    end
+    local drv = module.build(env, { slot = 1, hb_sec = 1000, steps = {
+      { op = "job", job = "probe   label=P1" }, { op = "mark", label = "after" } } })
+    pump(env, drv, 8)
+    eq(puts[1], "j1_1 probe label=P1", "id prepended, blanks collapsed")
+    truthy(find(env, "ev=JOB id=j1_1"))
+    local res = find(env, "ev=JOBRES part=1")
+    truthy(res and res:find("edges=457") and res:find("uc=42"), res)
+    truthy(find(env, "label=after"), "the next step runs after the result")
+    truthy(find(env, "STEP_DONE.-status=done"))
+  end)
+
+  test("auto: job maps failed and unsupported results to step statuses with a reason", function()
+    local function run_with(result)
+      local env = make_env()
+      env.os.getenv = function(raw)
+        local body = raw:match("^__MF3_IPC_v1__:%d+:(.*)$")
+        if body == "cmd.auto_take_res" then return "RES:" .. result end
+        return "OK"
+      end
+      local drv = module.build(env, { slot = 2, hb_sec = 1000, steps = { { op = "job", job = "build site=R1" } } })
+      pump(env, drv, 4)
+      return env
+    end
+    truthy(find(run_with("id=j2_1 op=build status=fail verdict=success=false"), "STEP_DONE.-status=fail.-success=false"))
+    truthy(find(run_with("id=j2_1 op=build status=fail why=no_node_at_start"), "STEP_DONE.-status=fail.-no_node_at_start"))
+    truthy(find(run_with("id=j2_1 op=station status=unsupported why=station_not_scripted"),
+      "STEP_DONE.-status=unsupported.-station_not_scripted"))
+  end)
+
+  test("auto: job is unsupported when the mailbox is off or the bridge is absent, and times out without an answer", function()
+    local env = make_env()
+    env.os.getenv = function() return "ERR:off_or_full" end
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "job", job = "caps" } } })
+    pump(env, drv, 3)
+    truthy(find(env, "STEP_DONE.-status=unsupported.-mailbox_ERR:off_or_full"))
+
+    local env2 = make_env()
+    env2.os.getenv = function() return nil end
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "job", job = "caps" } } })
+    pump(env2, drv2, 3)
+    truthy(find(env2, "STEP_DONE.-status=unsupported.-bridge_absent_or_ipc_off"))
+
+    local env3 = make_env()
+    env3.os.getenv = function(raw)
+      if raw:find("cmd.auto_take_res", 1, true) then return "EMPTY" end
+      return "OK"
+    end
+    local drv3 = module.build(env3, { hb_sec = 1000, steps = { { op = "job", job = "caps", timeout = 5 } } })
+    pump(env3, drv3, 30, 0.5)
+    truthy(find(env3, "STEP_DONE.-status=fail.-timeout_waiting_for_job_result"))
   end)
 
   test("auto: szablon bez scenariusza nie definiuje data()", function()

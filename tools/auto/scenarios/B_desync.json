@@ -6,7 +6,20 @@
   "description": "B5. Host wywołuje resync.force_desync; oczekiwane DESYNC, potem automatyczny resync i powrót do pracy.",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond",
+    "kopia zapisu z WŁĄCZONYMI modami mf3_bridge_1 i mf3_resync_1 (skrypt instaluje oba z drzewa repo; w zapisie włącza je tylko gracz; punkty L.* to sprawdzają)"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync"
   ],
   "timeoutSec": 1200,
   "stallSec": 300,
@@ -17,7 +30,8 @@
         "sync_intercept=1",
         "lua_bridge=1",
         "resync_provider=1",
-        "reseed=1"
+        "reseed=1",
+        "resync_debug=1"
       ],
       "steps": [
         {
@@ -61,7 +75,8 @@
         "sync_intercept=1",
         "lua_bridge=1",
         "resync_provider=1",
-        "reseed=1"
+        "reseed=1",
+        "resync_debug=1"
       ],
       "steps": [
         {
@@ -88,6 +103,36 @@
     }
   ],
   "checks": [
+    {
+      "id": "R.abort_reason",
+      "type": "abort",
+      "title": "przyczyna przerwania resyncu (reason=, szczegół providera)",
+      "note": "WARN = w bridge.log jest linia ABORTED albo resync provider ... FAILED; INFO = brak"
+    },
+    {
+      "id": "L.bridge",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE connected proto=",
+      "title": "strona Lua mostka działa (mod mf3_bridge włączony w zapisie)",
+      "note": "FAIL = mod nie jest włączony w kopii zapisu albo nie załadował zależności; reszta punktów nie ma wtedy znaczenia"
+    },
+    {
+      "id": "L.resync",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3RESYNC connected",
+      "title": "strona Lua resyncu działa (mod mf3_resync włączony w zapisie)",
+      "note": "FAIL = mod nie jest włączony w kopii zapisu"
+    },
+    {
+      "id": "L.failclosed",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE (FAIL-CLOSED|failed to load)",
+      "max": 0,
+      "title": "mod mostka nie wyłączył się sam (fail-closed)"
+    },
     {
       "id": "D.running",
       "type": "log",
@@ -142,6 +187,22 @@
       "match": "reply=OK",
       "slot": 1,
       "title": "host: force_desync przyjęty"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
     }
   ],
   "manual": [

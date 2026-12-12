@@ -1,0 +1,5 @@
+{
+  "include": [
+    { "from": "../mf3_codec", "to": "content/mf3_codec" }
+  ]
+}

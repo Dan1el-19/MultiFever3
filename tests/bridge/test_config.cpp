@@ -121,3 +121,238 @@ TEST_CASE("bad sync options keep the defaults", "[config][sync]") {
     CHECK(parse_config(text).sync_address == "127.0.0.1");
   }
 }
+
+TEST_CASE("lua_bridge switch is off by default and enabled only by 1", "[config][lua_bridge]") {
+  CHECK_FALSE(parse_config("").lua_bridge);
+  const BridgeConfig on = parse_config("lua_bridge=1");
+  CHECK(on.lua_bridge);
+  CHECK(on.any());
+  CHECK_FALSE(on.reseed);
+  CHECK(on.sync == mf3::bridge::SyncMode::Off);
+  for (const char* text : {"lua_bridge=0", "lua_bridge=true", "lua_bridge=2", "lua_bridge"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).lua_bridge);
+  }
+}
+
+TEST_CASE("resync_provider switch is off by default and enabled only by 1",
+          "[config][resync_provider]") {
+  CHECK_FALSE(parse_config("").resync_provider);
+  const BridgeConfig on = parse_config("resync_provider=1");
+  CHECK(on.resync_provider);
+  CHECK(on.any());
+  CHECK_FALSE(on.reseed);
+  CHECK_FALSE(on.lua_bridge);
+  for (const char* text :
+       {"resync_provider=0", "resync_provider=true", "resync_provider=2", "resync_provider"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_provider);
+  }
+}
+
+TEST_CASE("resync_debug switch is off by default and enabled only by 1", "[config][resync_debug]") {
+  CHECK_FALSE(parse_config("").resync_debug);
+  const BridgeConfig on = parse_config("resync_debug=1");
+  CHECK(on.resync_debug);
+  CHECK_FALSE(on.any());  // does not enable anything on its own
+  for (const char* text :
+       {"resync_debug=0", "resync_debug=true", "resync_debug=2", "resync_debug"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_config(text).resync_debug);
+  }
+}
+
+TEST_CASE("probe switches are off by default and enabled only by 1", "[config][probe]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.probe_alloc);
+  CHECK_FALSE(none.probe_gametime);
+
+  const BridgeConfig alloc = parse_config("probe_alloc=1");
+  CHECK(alloc.probe_alloc);
+  CHECK_FALSE(alloc.probe_gametime);
+  CHECK(alloc.any());
+
+  const BridgeConfig time = parse_config("probe_gametime=1");
+  CHECK(time.probe_gametime);
+  CHECK_FALSE(time.probe_alloc);
+  CHECK(time.any());
+
+  for (const char* text : {"probe_alloc=0", "probe_alloc=true", "probe_alloc=2", "probe_alloc",
+                           "probe_gametime=0", "probe_gametime=yes", "probe_gametime="}) {
+    CAPTURE(text);
+    const BridgeConfig config = parse_config(text);
+    CHECK_FALSE(config.probe_alloc);
+    CHECK_FALSE(config.probe_gametime);
+    CHECK_FALSE(config.any());
+  }
+}
+
+TEST_CASE("stage_match is thread by default and latest only for exactly `latest`",
+          "[config][lua_bridge][stage]") {
+  const BridgeConfig defaults = parse_config("");
+  CHECK(defaults.stage_match == mf3::bridge::StageMatch::Thread);
+  CHECK(defaults.stage_ttl_ms == 30'000);
+  CHECK(parse_config("stage_match=latest").stage_match == mf3::bridge::StageMatch::Latest);
+  CHECK(parse_config(" stage_match = latest \n").stage_match == mf3::bridge::StageMatch::Latest);
+  // The key alone switches nothing on (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("stage_match=latest").any());
+  for (const char* text : {"stage_match=thread", "stage_match=1", "stage_match=Latest",
+                           "stage_match=", "stage_match=latest2", "stage_match"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_match == mf3::bridge::StageMatch::Thread);
+  }
+  // The last line counts.
+  CHECK(parse_config("stage_match=latest\nstage_match=thread").stage_match ==
+        mf3::bridge::StageMatch::Thread);
+}
+
+TEST_CASE("build_preview_refuse is off by default and on only for a true value",
+          "[config][lua_bridge][refuse]") {
+  CHECK_FALSE(parse_config("").build_preview_refuse);
+  CHECK(parse_config("build_preview_refuse=1").build_preview_refuse);
+  CHECK(parse_config(" build_preview_refuse = 1 \n").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=true").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=0").build_preview_refuse);
+  CHECK_FALSE(parse_config("build_preview_refuse=").build_preview_refuse);
+  // The switch alone starts nothing (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("build_preview_refuse=1").any());
+}
+
+TEST_CASE("build_wire is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
+  CHECK_FALSE(parse_config("").build_wire);
+  CHECK(parse_config("build_wire=1").build_wire);
+  CHECK(parse_config(" build_wire = 1 \n").build_wire);
+  CHECK_FALSE(parse_config("build_wire=true").build_wire);
+  CHECK_FALSE(parse_config("build_wire=0").build_wire);
+  CHECK_FALSE(parse_config("build_wire=").build_wire);
+  // The switch alone starts nothing (it only tunes lua_bridge=1).
+  CHECK_FALSE(parse_config("build_wire=1").any());
+}
+
+TEST_CASE("build_costs is off by default and on only for a true value",
+          "[config][lua_bridge][wire]") {
+  CHECK_FALSE(parse_config("").build_costs);
+  CHECK(parse_config("build_costs=1").build_costs);
+  CHECK(parse_config(" build_costs = 1 \n").build_costs);
+  CHECK_FALSE(parse_config("build_costs=true").build_costs);
+  CHECK_FALSE(parse_config("build_costs=0").build_costs);
+  // Independent of build_wire, and it starts nothing by itself.
+  CHECK_FALSE(parse_config("build_costs=1").build_wire);
+  CHECK_FALSE(parse_config("build_wire=1").build_costs);
+  CHECK_FALSE(parse_config("build_costs=1").any());
+}
+
+TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
+          "[config][lua_bridge][stage]") {
+  CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);
+  CHECK(parse_config("stage_ttl_ms=600000").stage_ttl_ms == 600'000);
+  for (const char* text : {"stage_ttl_ms=0", "stage_ttl_ms=600001", "stage_ttl_ms=-1",
+                           "stage_ttl_ms=1.5", "stage_ttl_ms=", "stage_ttl_ms=abc"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).stage_ttl_ms == 30'000);
+  }
+}
+
+TEST_CASE("handshake digest options", "[config][sync]") {
+  const BridgeConfig defaults;
+  CHECK(defaults.sync_verify);
+  CHECK(defaults.sync_save.empty());
+  CHECK(defaults.sync_mods.empty());
+
+  const BridgeConfig c = parse_config(
+      "sync_verify=0\nsync_save=C:\\Users\\x\\save\\my game.sav\nsync_mods=a_1, b.2\n");
+  CHECK_FALSE(c.sync_verify);
+  CHECK(c.sync_save == "C:\\Users\\x\\save\\my game.sav");
+  CHECK(c.sync_mods == "a_1, b.2");
+  // Anything but 0 keeps the check on.
+  CHECK(parse_config("sync_verify=1").sync_verify);
+  CHECK(parse_config("sync_verify=").sync_verify);
+  // Bad values keep the defaults.
+  CHECK(parse_config("sync_save=").sync_save.empty());
+  CHECK(parse_config("sync_mods=a;b").sync_mods.empty());
+  CHECK(parse_config("sync_mods=a/b").sync_mods.empty());
+}
+
+TEST_CASE("autosave is off by default; the interval is a plain number in range",
+          "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave);
+  CHECK(parse_config("").autosave_interval_min == 10);
+  CHECK_FALSE(parse_config("autosave=0").autosave);
+  CHECK_FALSE(parse_config("autosave=yes").autosave);
+
+  const BridgeConfig on = parse_config("autosave=1\nautosave_interval_min=20\n");
+  CHECK(on.autosave);
+  CHECK(on.any());
+  CHECK(on.autosave_interval_min == 20);
+  CHECK(on.autosave_tag.empty());
+
+  for (const char* text : {"autosave_interval_min=0", "autosave_interval_min=241",
+                           "autosave_interval_min=ten", "autosave_interval_min=-5"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).autosave_interval_min == 10);
+  }
+}
+
+TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
+  CHECK(parse_config("autosave_release_game_save=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=yes").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=1").any());  // only matters with autosave=1
+}
+
+TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autosave]") {
+  CHECK(parse_config("autosave_tag=host_a").autosave_tag == "host_a");
+  CHECK(parse_config("autosave_tag = pc-2 \n").autosave_tag == "pc-2");
+  for (const char* text : {"autosave_tag=", "autosave_tag=a b", "autosave_tag=../x",
+                           "autosave_tag=12345678901234567", "autosave_tag=zażółć"}) {
+    CAPTURE(text);
+    CHECK(parse_config(text).autosave_tag.empty());
+  }
+  // The tag alone switches nothing on.
+  CHECK_FALSE(parse_config("autosave_tag=x").any());
+}
+
+TEST_CASE("determinism hook switches are off by default and independent", "[config][determinism]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.det_script_pool);
+  CHECK_FALSE(none.det_sim_step);
+  CHECK_FALSE(none.det_free_id_sort);
+  CHECK_FALSE(none.det_getlocaltime);
+  CHECK_FALSE(none.any());
+
+  for (const char* key :
+       {"det_script_pool", "det_sim_step", "det_free_id_sort", "det_getlocaltime"}) {
+    CAPTURE(key);
+    const BridgeConfig one = parse_config(std::string(key) + "=1\n");
+    CHECK(one.any());
+    CHECK(one.det_script_pool == (std::string_view(key) == "det_script_pool"));
+    CHECK(one.det_sim_step == (std::string_view(key) == "det_sim_step"));
+    CHECK(one.det_free_id_sort == (std::string_view(key) == "det_free_id_sort"));
+    CHECK(one.det_getlocaltime == (std::string_view(key) == "det_getlocaltime"));
+
+    for (const char* bad : {"=0", "=true", "=2", "="}) {
+      const BridgeConfig off = parse_config(std::string(key) + bad);
+      CHECK_FALSE(off.any());
+    }
+  }
+}
+
+TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") {
+  CHECK_FALSE(parse_config("").world_sums);
+  CHECK_FALSE(parse_config("lua_bridge=1").world_sums);
+  CHECK(parse_config("world_sums=1").world_sums);
+  CHECK(parse_config("world_sums=1").any());
+  CHECK_FALSE(parse_config("world_sums=yes").world_sums);
+  CHECK_FALSE(parse_config("world_sums=0").world_sums);
+}
+
+TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[config][auto_jobs]") {
+  CHECK_FALSE(parse_config("").auto_jobs);
+  CHECK_FALSE(parse_config("lua_bridge=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").any());
+  CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
+  CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
+}

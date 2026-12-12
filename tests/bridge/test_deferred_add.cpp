@@ -222,3 +222,20 @@ TEST_CASE("release_all runs everything oldest first, discard forgets", "[deferre
   CHECK(store.pending() == 0);
   CHECK(store.stats().discarded == 1);
 }
+
+TEST_CASE("discard_all drops everything pending without calling original", "[deferred]") {
+  FakeOriginal original;
+  DeferredStore store(original, real_read, real_write);
+  FakeCall a(1, 1, true, 0x11);
+  FakeCall b(2, 1, true, 0x22);
+  REQUIRE(store.take(a.call()).has_value());
+  REQUIRE(store.take(b.call()).has_value());
+  REQUIRE(store.pending() == 2);
+
+  CHECK(store.discard_all() == 2);
+  CHECK(store.pending() == 0);
+  CHECK(original.calls.empty());
+  CHECK(store.stats().discarded == 2);
+  CHECK(store.stats().leaked == 2);
+  CHECK(store.discard_all() == 0);
+}

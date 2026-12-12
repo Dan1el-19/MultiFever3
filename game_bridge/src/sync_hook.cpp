@@ -11,15 +11,24 @@
 #include <atomic>
 #include <cstdio>
 #include <cwchar>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <safetyhook.hpp>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include "mf3/bridge/bcrypt_sha256.hpp"
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
+#include "mf3/bridge/determinism.hpp"
 #include "mf3/bridge/flight_dump.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/lua_ipc.hpp"
+#include "mf3/bridge/os_hooks.hpp"
+#include "mf3/bridge/resync_bridge.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 
 namespace mf3::bridge {
@@ -27,6 +36,7 @@ namespace {
 
 // Never destroyed: the hook and the threads live as long as the process.
 std::atomic<SyncRuntime*> g_runtime{nullptr};
+std::atomic<LuaBridge*> g_lua_bridge{nullptr};
 FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
 safetyhook::InlineHook* g_hook = nullptr;
 LogFn g_log = nullptr;
@@ -106,6 +116,20 @@ class WinFileSink final : public IFileSink {
 class WinEnv final : public ISyncEnv {
  public:
   std::optional<std::int64_t> update_count() noexcept override { return published_update_count(); }
+  WorldSnapshot world_snapshot() noexcept override {
+    const PublishedWorldState state = published_world_state();
+    return WorldSnapshot{
+        .update_count = state.update_count,
+        .tick_count = state.tick_count,
+        .world_entity = state.world_entity,
+        .update_calls = state.update_calls,
+        .has_update_calls = state.available,
+        .has_world_lifecycle = state.has_world_lifecycle,
+        .world_active = state.world_active,
+        .world_generation = state.world_generation,
+        .world_stop_count = state.world_stop_count,
+    };
+  }
   void log(std::string_view line) noexcept override {
     try {
       const std::string text(line);
@@ -246,6 +270,34 @@ DWORD WINAPI ticker(LPVOID) {
   }
 }
 
+std::filesystem::path path_from_utf8(const std::string& text) {
+  if (text.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                       static_cast<int>(text.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring wide(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+                      wide.data(), size);
+  return std::filesystem::path(wide);
+}
+
+// <game>\ (the folder of TransportFever3.exe) and %APPDATA%\Transport Fever 3.
+ModRoots mod_roots() {
+  ModRoots roots;
+  std::array<wchar_t, 1024> exe{};
+  const DWORD length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+  if (length != 0 && length < exe.size()) {
+    roots.game_dir = std::filesystem::path(exe.data()).parent_path();
+  }
+  std::array<wchar_t, 512> appdata{};
+  const DWORD n =
+      GetEnvironmentVariableW(L"APPDATA", appdata.data(), static_cast<DWORD>(appdata.size()));
+  if (n != 0 && n < appdata.size()) {
+    roots.user_dir = std::filesystem::path(appdata.data()) / L"Transport Fever 3";
+  }
+  return roots;
+}
+
 core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcept {
   const auto reason = core::to_string(error);
   std::array<char, 256> line{};
@@ -257,11 +309,58 @@ core::Result<void> refuse(LogFn log, core::Errc error, const char* what) noexcep
 
 }  // namespace
 
+core::Result<void> activate_lua_bridge(std::span<std::byte> image, LogFn log,
+                                       const BuildFingerprint& expected_build,
+                                       const LuaBridgeConfig& bridge_config) noexcept {
+  try {
+    if (g_lua_bridge.load(std::memory_order_acquire) != nullptr) {
+      return {};
+    }
+    const auto sites = activate_os_getenv_ipc(image, log, expected_build);
+    if (!sites) {
+      return core::fail(sites.error());
+    }
+    auto bridge = std::make_unique<LuaBridge>(bridge_config);
+    LuaBridge* raw = bridge.get();
+    register_os_getenv_ipc_route("cmd.", [raw](std::string_view body, std::uint32_t thread_id) {
+      return raw->handle_ipc(body, thread_id);
+    });
+    g_lua_bridge.store(bridge.release(), std::memory_order_release);
+    std::array<char, 160> line{};
+    std::snprintf(line.data(), line.size(),
+                  "lua bridge ACTIVE: os.getenv IPC sites=%u stage_match=%s ttl_ms=%llu",
+                  sites->count,
+                  bridge_config.stage_match == StageMatch::Latest ? "latest" : "thread",
+                  static_cast<unsigned long long>(bridge_config.stage_ttl_ms));
+    log(line.data());
+    return {};
+  } catch (...) {
+    unregister_os_getenv_ipc_route("cmd.");
+    deactivate_os_getenv_ipc();
+    return refuse(log, core::Errc::BadValue, "lua bridge unexpected exception");
+  }
+}
+
+void deactivate_lua_bridge() noexcept {
+  unregister_os_getenv_ipc_route("cmd.");
+  deactivate_os_getenv_ipc();
+  LuaBridge* bridge = g_lua_bridge.exchange(nullptr, std::memory_order_acq_rel);
+  delete bridge;
+}
+
+LuaBridge* active_lua_bridge() noexcept { return g_lua_bridge.load(std::memory_order_acquire); }
+
 core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
                                  const BridgeConfig& config) noexcept {
   try {
     if (g_runtime.load() != nullptr) return refuse(log, core::Errc::BadValue, "already active");
     if (config.sync == SyncMode::Off) return refuse(log, core::Errc::BadValue, "mode is off");
+    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join) {
+      if (const auto blocked = host_join_block_reason()) {
+        const std::string msg = "Host/Join blocked (fail-closed): " + *blocked;
+        return refuse(log, core::Errc::BadValue, msg.c_str());
+      }
+    }
     // The sizes of Command and std::function and the layout of the control block are hard
     // coded: run only on the build they were read from.
     if (!matches_build(image, kBuild40444)) {
@@ -292,6 +391,52 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     options.intercept = config.sync_intercept;
     options.steps_per_tick_1x = config.sync_steps_per_tick;
     options.input_delay_ticks = config.sync_input_delay;
+    if (config.lua_bridge) {
+      options.lua_bridge = active_lua_bridge();
+    }
+    options.autosave = config.autosave;
+    options.autosave_tag = config.autosave_tag;
+    options.autosave_save_dir = active_save_dir();
+    options.autosave_config.min_gap_ms =
+        static_cast<mf3::sync::TimeMs>(config.autosave_interval_min) * 60'000 / 2;
+    // The host's own timer carries the saves (D-104). The game's own GameSave command is dropped
+    // by default and the game then stops ordering, so the timer period is one interval; with the
+    // experimental release the game keeps ordering and the timer is only a safety net (1.5 x).
+    options.autosave_config.release_game_command = config.autosave_release_game_save;
+    options.autosave_config.own_timer_ms =
+        options.autosave_config.min_gap_ms * (config.autosave_release_game_save ? 3 : 2);
+    if (config.resync_provider) {
+      options.save_provider = active_save_provider();
+      options.resync_sha256 = active_resync_sha256();
+      options.save_bridge_channel = active_save_bridge_channel();
+      options.manual_resync_cooldown_ms = 5000;
+      options.allow_force_desync = config.resync_debug;
+    }
+    // Digests of the handshake (hooks, mods, save), on a worker thread: reading the mod
+    // folders must not stall the UI thread. Needs BCrypt SHA-256; without it no session
+    // (fail-closed). sync_verify=0 skips all of it (zeros on both sides, tests only).
+    if (config.sync != SyncMode::Loopback && config.sync_verify) {
+      static BcryptSha256 hash_sha;  // never destroyed: the worker may outlive everything
+      if (!hash_sha.available()) {
+        return refuse(log, core::Errc::NotFound, "BCrypt SHA-256 unavailable for the handshake");
+      }
+      note_active_hook("sync_add");
+      if (config.sync_intercept) note_active_hook("sync_intercept");
+      HandshakeInputs inputs;
+      inputs.game_build = options.game_build;
+      inputs.mf3_version = options.mf3_version;
+      inputs.hook_ids = active_hook_ids();
+      inputs.roots = mod_roots();
+      inputs.mods = parse_mod_selection(config.sync_mods);
+      inputs.save_path = path_from_utf8(config.sync_save);
+      static AsyncHandshakeHashes* source = nullptr;
+      if (source == nullptr) {
+        source = new AsyncHandshakeHashes(std::move(inputs), hash_sha, hash_sha);  // NOLINT
+      }
+      options.hash_source = source;
+    } else if (config.sync != SyncMode::Loopback) {
+      log("sync WARNING: sync_verify=0, the handshake does not check hooks, mods or save");
+    }
     // The black box goes to disk when the session ends and when the game closes
     // (flight_<pid>.mf3l, read by tools/mf3_logdiff); never destroyed, like the runtime.
     static WinFileSink sink;
@@ -326,12 +471,13 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     }
     std::array<char, 256> line{};
     std::snprintf(line.data(), line.size(),
-                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x (EXPERIMENTAL, game stepping "
-                  "not controlled)",
+                  "sync ACTIVE: mode=%s CommandList::Add rva=0x%x lua_bridge=%d resync=%d "
+                  "(EXPERIMENTAL, game stepping not controlled)",
                   config.sync == SyncMode::Loopback ? "loopback"
                   : config.sync == SyncMode::Host   ? "host"
                                                     : "join",
-                  targets->add_rva);
+                  targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0,
+                  active_save_provider() != nullptr ? 1 : 0);
     log(line.data());
     return {};
   } catch (...) {

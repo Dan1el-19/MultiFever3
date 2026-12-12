@@ -79,6 +79,18 @@ local function build(env, sc)
     return s
   end
 
+  --- Ta sama linia do bridge.log tej instancji (ramka "auto.log:" na kanale os.getenv; w bridge.log
+  --- wiersz ma pid, wiec dwie instancje sie nie mieszaja, w odroznieniu od wspolnego stdout.txt).
+  --- Najlepsza proba: bez mostka (os.getenv zwraca nil albo blad) raportowanie sie wylacza,
+  --- a stdout zostaje. Wylacznik: scenariusz "report_ipc": false.
+  local report_on = sc.report_ipc ~= false
+  function D.report_ipc(line)
+    if not report_on or type(os_.getenv) ~= "function" then return end
+    local body = "auto.log:" .. line
+    local ok, reply = pcall(os_.getenv, "__MF3_IPC_v1__:" .. #body .. ":" .. body)
+    if not ok or reply ~= "OK" then report_on = false end
+  end
+
   --- emit("EV", "k1", v1, "k2", v2, ...)
   local function emit(ev, ...)
     local parts = { "MF3AUTO", "run=" .. run_id, "slot=" .. slot, string.format("t=%.1f", now()), "ev=" .. ev }
@@ -87,7 +99,9 @@ local function build(env, sc)
       local k, v = select(i, ...)
       parts[#parts + 1] = clean(k) .. "=" .. clean(v)
     end
-    pcall(print_, table.concat(parts, " "))
+    local line = table.concat(parts, " ")
+    pcall(print_, line)
+    D.report_ipc(line)
   end
 
   -- ---------------------------------------------------------------------------------------------
@@ -292,6 +306,32 @@ local function build(env, sc)
     return "done"
   end
 
+  --- ensure_running: {timeout=120, probe_sec=4}. Done as soon as the game's update counter advances; while it
+  --- stands still (a world that a resync has just loaded comes up paused) the speed command is sent again every
+  --- `probe_sec` seconds. Fails when the counter does not advance within `timeout` (D-134).
+  function ops.ensure_running(step, s)
+    s.t0 = s.t0 or now()
+    local timeout = tonumber(step.timeout) or 120
+    local uc = game_counters()
+    if uc ~= nil then
+      if s.last_uc ~= nil and uc > s.last_uc then
+        emit("RUNNING", "updates", uc, "speed_commands", s.sent or 0)
+        return "done"
+      end
+      s.last_uc = s.last_uc or uc
+      s.win = s.win or now()
+      if now() - s.win >= (tonumber(step.probe_sec) or 4) then
+        s.win = now()
+        s.last_uc = uc
+        s.sent = (s.sent or 0) + 1
+        local r, why = ops.set_speed({ speed = 1 }, {})
+        if r ~= "done" then return r, why end
+      end
+    end
+    if now() - s.t0 > timeout then return "fail", "game_not_running" end
+    return "wait"
+  end
+
   --- call: {path="a.b.c", args={...}, method=false}. Wynik trafia do logu (typ:wartosc).
   function ops.call(step)
     local fn, why = resolve(step.path)
@@ -318,6 +358,104 @@ local function build(env, sc)
     return "done"
   end
 
+  --- build: {from={x,y,z}, to={x,y,z}, stage=true, type_index=0}: test PRZEPLYWU budowy (typ 52), bez
+  --- klikania narzedziem. Skladamy kanoniczny SimpleProposal z jednym odcinkiem drogi (dwa wezly),
+  --- kodujemy go kodekiem mf3_codec, wstawiamy do mostka jak mf3_build_capture (cmd.stage, tylko gdy
+  --- stage ~= false) i wysylamy przez codec.replay (api.cmd.sendCommand): komenda przechodzi przez
+  --- CommandList::Add, wiec bridge pobiera etap (config stage_match=latest, bo stan --script ma inny
+  --- watek niz GUI) i wysyla ja siecia. Czy SILNIK przyjmie droge w tym miejscu, nie jest sprawdzane
+  --- (wynik tylko w linii BUILD). Brak kodeka, mostka albo api.type.SimpleProposal*: "unsupported".
+  --- [HIPOTEZA]: stan --script widzi moduly mf3_bridge (require po nazwie albo po URI).
+  local function first_require(names)
+    local last
+    for _, name in ipairs(names) do
+      local ok, mod = pcall(env.require, name)
+      if ok and type(mod) == "table" then return mod end
+      last = mod
+    end
+    return nil, last
+  end
+
+  local function point(v, dx)
+    local t = type(v) == "table" and v or {}
+    return { x = tonumber(t.x or t[1]) or dx, y = tonumber(t.y or t[2]) or 0, z = tonumber(t.z or t[3]) or 0 }
+  end
+
+  function ops.build(step)
+    local codec, cerr = first_require({ "mf3_codec.codec", "mf3_bridge_1::/mf3_codec/codec.lua" })
+    if codec == nil then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "no_codec_" .. clean(cerr))
+      return "unsupported", "no_codec"
+    end
+    local native, nerr = first_require({ "mf3_native", "mf3_bridge_1::/mf3_native.lua" })
+    if native == nil then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "no_native_" .. clean(nerr))
+      return "unsupported", "no_native"
+    end
+    local a, b = point(step.from, 0), point(step.to, 40)
+    local tangent = { x = b.x - a.x, y = b.y - a.y, z = b.z - a.z }
+    local data = {
+      proposal = {
+        streetProposal = {
+          nodesToAdd = {
+            { entity = -1, comp = { position = a, doubleSlipSwitch = false, trafficLightPreference = 0 } },
+            { entity = -2, comp = { position = b, doubleSlipSwitch = false, trafficLightPreference = 0 } },
+          },
+          edgesToAdd = {
+            {
+              entity = -3,
+              type = 0,
+              comp = {
+                node0 = -1, node1 = -2, tangent0 = tangent, tangent1 = tangent,
+                type = 0, typeIndex = tonumber(step.type_index) or -1,
+                roadType = 1,
+                roadTemplate = "::/infrastructure/street/country/country_new_small.street_template",
+                roadStyle = "",
+                roadDevelopmentLocked = false,
+                objects = {},
+                laneConfigs = {
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { PERSON = true }, offset = -6 },
+                  { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = -2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { CARGO = true, CAR = true, BUS = true, TRUCK = true }, offset = 2 },
+                  { speed = 50, width = 4, height = 0.3, forward = true, transportModes = { PERSON = true }, offset = 6 },
+                },
+              },
+              precedenceNode0 = -1,
+              precedenceNode1 = -1,
+              playerOwned = -1,
+            },
+          },
+        },
+      },
+      context = nil,
+      ignoreErrors = false,
+      playerInitiated = true,
+    }
+    local oke, bytes, eerr = pcall(codec.encode, 52, data)
+    if not oke or type(bytes) ~= "string" then
+      emit("BUILD", "ok", "false", "stage", "-", "why", "encode_" .. clean(oke and eerr or bytes))
+      return "fail", "encode_failed"
+    end
+    local staged = "skipped"
+    if step.stage ~= false then
+      local oks, sok, serr = pcall(native.stage_cmd, 52, bytes)
+      if not oks or not sok then
+        staged = "failed_" .. clean(oks and serr or sok)
+        emit("BUILD", "ok", "false", "stage", staged, "bytes", #bytes)
+        return "unsupported", "stage_" .. clean(oks and serr or sok)
+      end
+      staged = "ok"
+    end
+    local okr, sent, rerr = pcall(codec.replay, env.api, bytes, { tick = 0 })
+    if not okr or not sent then
+      if staged == "ok" and type(native.clear_stage) == "function" then pcall(native.clear_stage) end
+      emit("BUILD", "ok", "false", "stage", staged, "bytes", #bytes, "why", "replay_" .. clean(okr and rerr or sent))
+      return "unsupported", "replay"
+    end
+    emit("BUILD", "ok", "true", "stage", staged, "bytes", #bytes, "cmd", clean(rerr))
+    return "done"
+  end
+
   --- ipc: {body="resync.trigger:auto", expect="^OK"}: ramka IPC mostka C++ <-> Lua przez os.getenv
   --- (format jak w mod/mf3_bridge/content/mf3_native.lua; dziala w kazdym stanie Lua, bo hook os.getenv
   --- jest wspolny). Bez mostka (lua_bridge=1 / resync_provider=1) os.getenv zwraca nil: "unsupported".
@@ -332,6 +470,74 @@ local function build(env, sc)
       return "fail", "unexpected_reply_" .. clean(reply)
     end
     return "done"
+  end
+
+  --- job: {job="site name=R1 kind=road len=70", timeout=120}: a build or probe job for the agent of
+  --- mod/mf3_bridge (GUI state, D-122). The line goes through the bridge mailbox (cmd.auto_put_job,
+  --- config auto_jobs=1); the agent answers with one result line (cmd.auto_take_res) that is logged as
+  --- JOBRES (long results continue in lines with part=N). status=ok -> done, unsupported ->
+  --- unsupported, anything else -> fail; the scenario goes on after a failure.
+  local job_seq = 0
+  local job_results = {}
+
+  local function ipc_call(body)
+    local raw = "__MF3_IPC_v1__:" .. #body .. ":" .. body
+    local ok, reply = pcall(os_.getenv, raw)
+    if not ok then return nil, "getenv_error" end
+    if reply == nil then return nil, "bridge_absent_or_ipc_off" end
+    return tostring(reply)
+  end
+
+  local function emit_job_result(text)
+    local id = text:match("id=(%S+)") or "?"
+    local part, args, size = 1, {}, 0
+    local function flush()
+      if #args > 0 then
+        emit("JOBRES", "part", part, unpack_(args))
+        part, args, size = part + 1, {}, 0
+      end
+    end
+    for k, v in text:gmatch("([%w_]+)=(%S*)") do
+      if size + #k + #v + 2 > 120 then flush() end
+      args[#args + 1] = k
+      args[#args + 1] = v
+      size = size + #k + #v + 2
+    end
+    flush()
+    return id
+  end
+
+  function ops.job(step, s)
+    if not s.called then
+      s.called = true
+      s.t0 = now()
+      job_seq = job_seq + 1
+      s.id = "j" .. slot .. "_" .. job_seq
+      local text = s.id .. " " .. tostring(step.job or ""):gsub("%s+", " ")
+      local reply, err = ipc_call("cmd.auto_put_job:" .. text)
+      emit("JOB", "id", s.id, "job", tostring(step.job or ""), "reply", reply or err)
+      if reply == nil then return "unsupported", clean(err) end
+      if reply ~= "OK" then return "unsupported", "mailbox_" .. clean(reply) end
+      return "wait"
+    end
+    local res = job_results[s.id]
+    if res == nil then
+      local reply = ipc_call("cmd.auto_take_res")
+      if reply ~= nil and reply:sub(1, 4) == "RES:" then
+        local text = reply:sub(5)
+        local id = emit_job_result(text)
+        job_results[id] = text
+        res = job_results[s.id]
+      end
+    end
+    if res ~= nil then
+      local status = res:match("status=(%S+)") or "?"
+      if status == "ok" then return "done" end
+      if status == "unsupported" then return "unsupported", clean(res:match("why=(%S+)") or "agent") end
+      return "fail", clean(res:match("why=(%S+)") or res:match("verdict=(%S+)") or ("status_" .. status))
+    end
+    if now() - s.t0 > (tonumber(step.timeout) or 120) then return "fail", "timeout_waiting_for_job_result" end
+    return "wait"
   end
 
   --- save_game: {name=..., timeout=60}: app.saveGame(name, cb, false, true) i czeka na callback.

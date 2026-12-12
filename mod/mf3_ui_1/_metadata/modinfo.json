@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Session Window",
+    "summary": "Minimal MultiFever3 session window: connection state and, for the host, a manual resync button.",
+    "description": "Shows the state of the MultiFever3 session (role, connection, resync and command counters) in a small window that opens when the game starts. It needs mf3_bridge.dll (lua_bridge=1, resync_provider=1 for the resync state) and the mf3_bridge_1 mod; without a bridge answer it does nothing. Host/Join are still chosen in mf3\\config.txt. Not verified in the game yet.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

@@ -115,33 +115,28 @@ Zachowanie licznika w pauzie, koszt reseedu, dwie instancje, round-trip Proposal
 - **Fail-closed, bez licznika zastępczego:** brak celów `GameTimeChanged`/getter, błąd hooka albo nieczytelny licznik (encja jeszcze nie poznana, wartości nieprawdopodobne) = callback bez reseedu, zliczany jako `nocounter` w `commands.log`. Stary licznik (liczba `Update` od startu procesu) usunięty: różnił się między instancjami.
 - **Nonce:** `set_reseed_world_nonce(world_session_nonce)` (`command_log.hpp`) wołane przez warstwę sesji (HELLO_ACCEPT/SESSION_START/RESYNC_START) przed pierwszą symulacją po każdym wczytaniu świata. Ustawienie nonce unieważnia też encję GameTime (uczy się jej od nowa z `GameTimeChanged`). Bez sesji nonce = 0. Zszycie z `net/` jeszcze nie istnieje (woła je kod gra-sieć).
 - **Czy `updateCount` jest w zapisie:** nie sprawdzone. Dla zgodności instancji nie ma to znaczenia, o ile obie startują z tego samego zapisu (oba liczniki startują z tej samej wartości: z zapisu albo od zera).
-- **Callbacki GUI** (`gs_guiUpdate`) dostają seed z licznika czytanego w wątku GUI; ich losowania nie wpływają na symulację.
+- **Callbacki GUI** (`gs_guiUpdate`) dostają seed z licznika odczytanego na wejściu ostatniego `Update` (nie czytają pamięci gry same); ich losowania nie wpływają na symulację.
+- **Getter licznika woła wyłącznie wejście `GameScriptSystem::Update`, z `engine` z tego wywołania (D-92).** [GRA 2026-12-05, PR 37 `bc88253`] drugie wczytanie świata w tym samym procesie: host wisiał (`loadGame` bez `ready` przez 300 s), a przy pierwszym wczytaniu na joinie 2 z 5 uruchomień kończyło się asercją `ecs::Engine::GetComponentDataIndex` (encja 2, typ komponentu 8) na wątku UI; stos wskazywał getter wołany z kodu bridge'a. [HIPOTEZA, nie potwierdzona poprawką w grze] przyczyna: `on_script_callback` wołał getter z zapamiętanym `engine` (innym wątkiem niż symulacja i bez gwarancji, że świat jeszcze istnieje). Stary stan tej poprawki: PR 26 (`738060f`) robił to samo, ale dokładał zerowanie encji przy zmianie `engine` bez nowego `GameTimeChanged`, a w pauzie `GameTimeChanged` milknie, więc licznik znikał i monitor zamykał sesję (`counter_unreadable_timeout`) [GRA 2026-12-05, na buildzie PR 50; sama linia nie została rozstrzygnięta poprawką]. Tutaj: getter tylko w `on_update`, `update_count` dla callbacków, zerowany w `set_reseed_world_nonce`; encja nie jest zerowana przy zmianie `engine`. **Ryzyko resztkowe:** po zmianie świata bez sesji pierwszy `Update` nowego świata może użyć encji starego (do czasu `GameTimeChanged`); w dotychczasowych logach encja świata to zawsze 2, więc nieszkodliwe, jeśli ta stała się potwierdzi.
 
 ## 7. Źródła niedeterminizmu w Lua (stan na build 40444)
 
-Fakty z zapisanych sond (`run_1_probe`, spike): `_VERSION` = Lua 5.2; `os` ma tylko `clock`, `date`, `difftime`, `getenv`, `time`; `io`, `dofile`, `getfenv`, `setfenv`, `ffi` i `collectgarbage` są `nil`; są `debug` (m.in. `getinfo`, `getupvalue`, `getlocal`), `package`, `coroutine`, `bit32`, `string`, `math`, `table`. Reszta poniżej to **[HIPOTEZY]** z semantyki Lua 5.2 i znanych cech gry, niezweryfikowane.
+Fakty z zapisanych sond (`run_1_probe`, spike): `_VERSION` = Lua 5.2; `os` ma tylko `clock`, `date`, `difftime`, `getenv`, `time`; `io`, `dofile`, `getfenv`, `setfenv`, `ffi` i `collectgarbage` są `nil`; jest `debug` z samymi `getinfo` i `traceback` (poprawka wg `lua_os_time_40444.md` §5), jest `package` (ograniczony), `coroutine`, `bit32`, `string`, `math`, `table`. Reszta poniżej to **[HIPOTEZY]** z semantyki Lua 5.2 i znanych cech gry, niezweryfikowane.
 
 | Źródło | Stan |
 | :--- | :--- |
 | `math.random` (osobny `mt19937` na stan Lua i wątek) | reseed (§5, §6) |
 | kolejność `pairs()` (`makeseed`) | stały seed, 1 kolejność w 458 próbkach **[GRA]**; nie obejmuje kluczy hashowanych po adresie (tabele, funkcje, userdata) **[HIPOTEZA]** |
-| `os.time`, `os.clock`, `os.date` | **NIE ZROBIONE**, patrz niżej |
-| `os.getenv` (zmienne środowiskowe, np. `TZ`, `USERNAME`) | niedeterministyczne między komputerami **[HIPOTEZA]**; do zastąpienia stałą wartością (np. `nil`) razem z `os.*` |
-| `os.date` bez UTC (`localtime`, strefa i locale) | zależy od komputera, także przy deterministycznym czasie wejściowym **[HIPOTEZA]**; wymusić `!` (UTC) |
+| `os.time`, `os.clock`, `os.date` | hooki na wywołaniach CRT wewnątrz `os_*`, tylko w callbackach skryptów, za `reseed=1`; **[NIEZWERYFIKOWANE W GRZE]**, `lua_os_time_40444.md` |
+| `os.getenv` (zmienne środowiskowe, np. `TZ`, `USERNAME`) | `nil` w callbackach skryptów (razem z `os.*`) **[NIEZWERYFIKOWANE W GRZE]** |
+| `os.date` bez UTC (`localtime`, strefa i locale) | kalendarz wymuszony na UTC, `%Z`/`%z` przypięte; locale `"C"` założone, nie sprawdzone **[NIEZWERYFIKOWANE W GRZE]** |
 | `tostring(table/function/userdata)`, `%p`, `print` adresu | adres w wyniku; wynik zależy od układu pamięci **[HIPOTEZA]** (sondy pokazują `table: 0000...`) |
-| `debug.getinfo`, `debug.getlocal`, `debug.getupvalue` | dostępne; mogą ujawniać adresy/stan wykonania **[HIPOTEZA]** |
+| `debug.getinfo`, `debug.traceback` | jedyne zostawione w `debug` **[STAT]**; `getinfo` może ujawniać adresy/stan wykonania **[HIPOTEZA]** |
 | wielowątkowość skryptów | `Update` rozdziela skrypty na pulę (10 wątków) **[GRA]**; kolejność efektów zależy od planowania wątków **[HIPOTEZA]**; FeverLink3 wymusza jednego workera (idea z zewnątrz, nie kopiujemy kodu); do zmierzenia, czy kolejność efektów skryptów jest zdeterminowana |
 | zmiennoprzecinkowe (`math.sin`, `exp`, `pow`, format `%g`) | wyniki bibliotek CRT zależą od CPU/wersji **[HIPOTEZA]**; dwa różne CPU w teście |
 | GC (`__gc`, tabele słabe) | `collectgarbage` jest `nil`, ale GC działa sam; zawartość tabel słabych i czas `__gc` zależą od pamięci **[HIPOTEZA]** |
 | pliki użytkownika (`loadUserdata`/`saveUserdata`, `getAllUserdata`) i kolejność plików | zależą od lokalnego dysku **[HIPOTEZA]** (w sondzie `app` było `boolean`, nie tabelą, w tym kontekście) |
 | kolejność iteracji kontenerów silnika zwracanych przez `api.*` | ten sam build, więc kolejność powinna być taka sama; jeśli klucz to wskaźnik, nie **[HIPOTEZA]** |
 
-### os.time / os.clock / os.date (nie wdrożone)
+### os.time / os.clock / os.date
 
-Zadanie koordynatora: podmienić te funkcje globalnie na deterministyczny czas gry za tym samym przełącznikiem w `config.txt`. Nie wdrożone w chmurze, bo wymaga faktów z `TransportFever3.exe`, których nie mamy (AGENTS §2.2, nie zgadujemy). Potrzebne ze spike'u (lokalny agent z Ghidrą):
-
-1. Czy `os` w VM jest standardową biblioteką z usuniętymi funkcjami, czy własną tabelą gry; adresy C-funkcji `clock`, `date`, `time`, `difftime`, `getenv` (kotwica: tablica `{nazwa, funkcja}` w `.rdata` z napisami `"clock"`, `"date"`, `"time"`, `"difftime"`, `"getenv"` w sąsiedztwie).
-2. Skąd czytają czas: importy CRT (`_time64`, `clock`/`QueryPerformanceCounter`, `localtime`/`gmtime`/`strftime`) i czy `os.time` z tabelą (`mktime`) też.
-3. Adresy `lua_pushnumber`/`lua_pushinteger`/`lua_pushstring` (potrzebne, jeśli zastępujemy całą funkcję) albo wybór hooka na wywołaniu CRT z wnętrza funkcji `os_*` (zwrot wartości przez rejestr, bez Lua API).
-4. Znaczenie: co ma zwracać `os.time` (proponowane: stała epoka sesji + `gameTime`/1000, z `world_session_nonce` w roli stałej bazy, nie czas zegarowy), `os.clock` (sekundy czasu gry), `os.date` (zawsze UTC, formatowane z czasu gry).
-5. Czy skrypty gry (poza modami) używają tych funkcji do logiki (np. `os.time()` jako seed), czy tylko do logów: statyczny przegląd `base/` w katalogu gry (grep).
+Wdrożone w PR (nie sprawdzone w grze), opis, adresy i ryzyka w `lua_os_time_40444.md`. Otwarte: `api.util.getLocalTime` (tryb pory dnia `Local`), locale `strftime`, test w grze.

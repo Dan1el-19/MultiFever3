@@ -82,9 +82,20 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
   // knobs
   int polls_per_step = 0;  // steps_finished() answers false this many times per request
   bool frozen = false;
-  bool corrupt = false;   // skews the balance on every command (to provoke a desync)
+  bool corrupt = false;  // skews the balance on every command (to provoke a desync)
+  // Road network (D-112): command 6 builds road `cmd_data[1]` and pays for it. With
+  // `drop_roads` the command succeeds, is charged, but the road never appears (B3 in the game:
+  // the replay failed on the joiner, the executor had reported success).
+  std::set<std::uint8_t> roads;
+  bool drop_roads = false;
   std::int64_t skew = 0;  // applied once, at the first command
   std::vector<std::pair<bool, std::uint8_t>> shown;
+  struct ShownAt {
+    mf3::core::Tick tick = 0;
+    bool paused = false;
+    std::uint8_t speed = 1;
+  };
+  std::vector<ShownAt> shown_at;
 
   // stepping
   std::uint64_t requested = 0;
@@ -107,6 +118,12 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
       case 2:
         balance += 100;
         --entities;
+        break;
+      case 6:
+        balance -= 4000;
+        if (!drop_roads && cmd.cmd_data.size() > 1) {
+          roads.insert(cmd.cmd_data[1]);
+        }
         break;
       case 9:
         return mf3::core::fail(mf3::core::Errc::NotFound);  // "factory missing"
@@ -151,6 +168,11 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
     shown.emplace_back(paused, speed);
   }
 
+  void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override {
+    shown_at.push_back(ShownAt{.tick = tick, .paused = paused, .speed = speed});
+    show_sim_state(paused, speed);
+  }
+
   std::vector<mf3::core::SumEntry> sample(mf3::core::Tick) override {
     return {{.sum_id = kLaneFinance, .value = static_cast<std::uint64_t>(balance)},
             {.sum_id = kLaneEntities, .value = entities},
@@ -159,7 +181,7 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
 
   [[nodiscard]] bool same_world_as(const FakeGame& o) const {
     return sim_steps == o.sim_steps && balance == o.balance && entities == o.entities &&
-           cmd_hash == o.cmd_hash;
+           cmd_hash == o.cmd_hash && roads == o.roads;
   }
 };
 

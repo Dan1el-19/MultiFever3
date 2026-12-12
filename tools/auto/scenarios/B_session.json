@@ -6,7 +6,20 @@
   "description": "B1 (stan po starcie sesji), B2 (pauza i prędkość z hosta, potem z joina, szybkie klikanie), B7 (pauza z sesją), B8 (zapis podczas sesji). Okna hosta i joina są rozsunięte w czasie, bo instancje wczytują zapis w różnych momentach.",
   "needs": [
     "build z CI gałęzi PR 24 po scaleniu PR 29, 30, 31, 33 (-Pr 24 albo -From)",
-    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond"
+    "ta sama kopia zapisu w obu instancjach (-Save), bez modów-sond",
+    "kopia zapisu z WŁĄCZONYMI modami mf3_bridge_1 i mf3_resync_1 (skrypt instaluje oba z drzewa repo; w zapisie włącza je tylko gracz; punkty L.* to sprawdzają)"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync"
   ],
   "timeoutSec": 1500,
   "stallSec": 240,
@@ -277,6 +290,30 @@
   ],
   "checks": [
     {
+      "id": "L.bridge",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE connected proto=",
+      "title": "strona Lua mostka działa (mod mf3_bridge włączony w zapisie)",
+      "note": "FAIL = mod nie jest włączony w kopii zapisu albo nie załadował zależności; reszta punktów nie ma wtedy znaczenia"
+    },
+    {
+      "id": "L.resync",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3RESYNC connected",
+      "title": "strona Lua resyncu działa (mod mf3_resync włączony w zapisie)",
+      "note": "FAIL = mod nie jest włączony w kopii zapisu"
+    },
+    {
+      "id": "L.failclosed",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "MF3BRIDGE (FAIL-CLOSED|failed to load)",
+      "max": 0,
+      "title": "mod mostka nie wyłączył się sam (fail-closed)"
+    },
+    {
       "id": "B.listening",
       "type": "log",
       "file": "bridge.log",
@@ -312,9 +349,10 @@
       "id": "B.rewound",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "STOPPED: world changed \\(the game counter went backwards\\)",
+      "pattern": "sync: STOPPED: (world changed \\(the game counter went backwards\\)|world changed or exited \\((update_count_rewound|tick_count_rewound|world_entity_changed|counter_unreadable_timeout)\\)|session halted)",
       "max": 0,
-      "title": "monitor świata nie zamknął sesji w pauzie ani przy zapisie (B7, B8)"
+      "title": "sesja nie została zamknięta przez monitor świata ani Halted w pauzie, przy zapisie i zmianach prędkości (B7, B8)",
+      "note": "Obejmuje wszystkie przyczyny zamknięcia sesji przez monitor świata poza wyjściem (explicit_exit) i heartbeat_timeout przy końcu gry: 'world changed (counter went backwards)', update_count_rewound, tick_count_rewound, world_entity_changed, counter_unreadable_timeout (pauza dłuższa niż ok. 3 s, wynik 2026-12-05) i 'session halted'. Wcześniejszy wzorzec łapał tylko pierwszą z nich i dawał fałszywy PASS przy zamknięciu w pauzie. Zamknięcia przy końcu scenariusza pokazuje punkt B.stopped (info)."
     },
     {
       "id": "B.stopped",
@@ -356,6 +394,22 @@
       "match": "label=po_zapisie",
       "slot": 1,
       "title": "host dotrwał do końca scenariusza"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
     }
   ],
   "manual": [

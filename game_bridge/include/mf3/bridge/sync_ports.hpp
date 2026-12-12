@@ -15,11 +15,27 @@
 
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/sync/ports.hpp"
+#include "mf3/sync/tick_pacing.hpp"
 
 namespace mf3::bridge {
 
+class LuaBridge;
+
 // Command variant index of GameSetSpeed (command_layer_40444.md §3); data: int32 speedup at 0.
 constexpr std::uint8_t kGameSetSpeedType = 17;
+
+struct WorldSnapshot {
+  std::optional<std::int64_t> update_count;
+  std::optional<std::int64_t> tick_count;
+  std::optional<std::int64_t> world_entity;
+  std::uint64_t update_calls = 0;
+  bool has_update_calls = false;
+  // Populated when Hook 2 (`det_sim_step=1`) is active (Method A lifecycle).
+  bool has_world_lifecycle = false;
+  bool world_active = false;
+  std::uint64_t world_generation = 0;
+  std::uint64_t world_stop_count = 0;
+};
 
 // What the runtime needs from the process around it.
 class ISyncEnv {
@@ -28,6 +44,11 @@ class ISyncEnv {
   // GameTime.updateCount of the world, nothing when it cannot be read (no world, counter
   // not learned yet). Must be callable from the UI thread.
   [[nodiscard]] virtual std::optional<std::int64_t> update_count() noexcept = 0;
+  [[nodiscard]] virtual WorldSnapshot world_snapshot() noexcept {
+    WorldSnapshot snap;
+    snap.update_count = update_count();
+    return snap;
+  }
   virtual void log(std::string_view line) noexcept = 0;
   // The session's world nonce, once it is known (for the reseeding of the Lua generators).
   virtual void world_nonce(std::uint64_t /*nonce*/) noexcept {}
@@ -68,10 +89,16 @@ enum class EncoderMode : std::uint8_t {
   Opaque,
 };
 
+class LuaBridge;
+
 class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
  public:
-  NativeCommandEncoder(DeferredStore& store, ReadFn read, EncoderMode mode) noexcept
-      : store_(store), read_(read), mode_(mode) {}
+  using CurrentThreadFn = UiThreadClassifier::CurrentThreadFn;
+
+  NativeCommandEncoder(DeferredStore& store, ReadFn read, EncoderMode mode,
+                       LuaBridge* bridge = nullptr,
+                       CurrentThreadFn current_thread = nullptr) noexcept
+      : store_(store), read_(read), mode_(mode), bridge_(bridge), current_thread_(current_thread) {}
 
   [[nodiscard]] mf3::core::Result<mf3::sync::Encoded> encode(const AddCall& call,
                                                              std::uint8_t type) override;
@@ -80,6 +107,8 @@ class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
   DeferredStore& store_;
   ReadFn read_;
   EncoderMode mode_;
+  LuaBridge* bridge_ = nullptr;
+  CurrentThreadFn current_thread_ = nullptr;
 };
 
 // Runs the commands of a bundle. A local one releases its deferred Add; one that came from
@@ -112,12 +141,16 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
  public:
   static constexpr std::uint64_t kLogEverySteppedTicks = 25;
 
-  explicit GameClock(ISyncEnv& env) noexcept : env_(env) {}
+  explicit GameClock(ISyncEnv& env, LuaBridge* bridge = nullptr) noexcept
+      : env_(env), bridge_(bridge) {}
 
   void freeze() override;
   [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
   [[nodiscard]] bool steps_finished() const override { return true; }
   void show_sim_state(bool paused, std::uint8_t speed) override;
+  void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override;
+  void set_apply_sim_state(bool enabled) noexcept { apply_sim_state_ = enabled; }
+  [[nodiscard]] bool apply_sim_state() const noexcept { return apply_sim_state_; }
 
   // kLaneSimTick: the updates the session has asked for, the same on every peer by
   // construction (the observed counter is not: the game is free running).
@@ -129,11 +162,21 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   [[nodiscard]] std::int64_t max_abs_drift() const noexcept { return max_abs_drift_; }
   // The counter went backwards: another world was loaded, the session is void.
   [[nodiscard]] bool world_changed() const noexcept { return world_changed_; }
+  // Resets counter baseline after a resync reload so the reloaded save starts cleanly.
+  void clear_world_changed() noexcept;
+  // Back to the state of a new object: a new session counts from zero, like its peers.
+  void reset() noexcept;
+  // Arms a one-shot perturbation added to the next sampled kLaneSimTick digest (for testing
+  // auto-resync).
+  void inject_one_shot_desync_offset(std::uint64_t delta = 1) noexcept;
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] std::uint8_t speed() const noexcept { return speed_; }
 
  private:
   ISyncEnv& env_;
+  LuaBridge* bridge_ = nullptr;
+  bool apply_sim_state_ = false;
+  bool sim_state_started_ = false;
   std::optional<std::int64_t> base_;
   std::optional<std::int64_t> last_seen_;
   std::uint64_t expected_ = 0;
@@ -143,6 +186,81 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   bool world_changed_ = false;
   bool paused_ = false;
   std::uint8_t speed_ = 1;
+  std::atomic<std::uint64_t> pending_desync_offset_{0};
+};
+
+enum class WorldExitReason : std::uint8_t {
+  ExplicitExit,
+  UpdateCountRewound,
+  TickCountRewound,
+  WorldEntityChanged,
+  CounterUnreadableTimeout,
+  HeartbeatTimeout,
+  WorldStopped,
+  WorldGenerationChanged,
+};
+
+[[nodiscard]] const char* world_exit_reason_name(WorldExitReason reason) noexcept;
+
+struct WorldLifecycleConfig {
+  mf3::sync::TimeMs gone_timeout_ms = 3000;
+  mf3::sync::TimeMs max_silent_step_ms = 250;
+  mf3::sync::TimeMs save_grace_ms = 30'000;
+};
+
+// Tells a running world from one that is only loading, or gone. [GRA] A2 commands.log
+// (2026-12-04, build 40444): the script update is called once while a world loads and then
+// not for 11 s; while the world runs it is called about every 200 ms, paused or not. The
+// published counter stays readable through the load and in the main menu, so it alone does
+// not say that a world is running. The gate is open once calls have kept coming for
+// `min_span_ms` with no gap above `max_gap_ms`.
+class WorldStartGate {
+ public:
+  explicit WorldStartGate(mf3::sync::TimeMs min_span_ms = 1000,
+                          mf3::sync::TimeMs max_gap_ms = 1000) noexcept
+      : min_span_ms_(min_span_ms), max_gap_ms_(max_gap_ms) {}
+
+  void reset() noexcept;
+  // `update_calls` is the cumulative count of the script update; true while the gate is open.
+  [[nodiscard]] bool observe(mf3::sync::TimeMs now, std::uint64_t update_calls) noexcept;
+
+ private:
+  mf3::sync::TimeMs min_span_ms_;
+  mf3::sync::TimeMs max_gap_ms_;
+  std::optional<std::uint64_t> last_calls_;
+  std::optional<mf3::sync::TimeMs> streak_start_;
+  mf3::sync::TimeMs last_advance_ = 0;
+};
+
+// Detects world exit to main menu or world switch while guarding against long frame hitches,
+// local save stalls, and active resync reloads.
+class WorldLifecycleMonitor {
+ public:
+  explicit WorldLifecycleMonitor(WorldLifecycleConfig cfg = {}) noexcept;
+
+  void reset() noexcept;
+
+  [[nodiscard]] std::optional<WorldExitReason> observe(mf3::sync::TimeMs now,
+                                                       const WorldSnapshot& snap,
+                                                       std::uint64_t gui_heartbeats,
+                                                       std::uint64_t local_saves,
+                                                       bool explicit_exit, bool resyncing) noexcept;
+
+ private:
+  WorldLifecycleConfig cfg_;
+  std::optional<std::int64_t> last_update_count_;
+  std::optional<std::int64_t> last_tick_count_;
+  std::optional<std::int64_t> last_world_entity_;
+  std::optional<std::uint64_t> last_update_calls_;
+  std::optional<std::uint64_t> last_world_generation_;
+  std::optional<std::uint64_t> last_world_stop_count_;
+  std::uint64_t last_gui_heartbeats_ = 0;
+  bool seen_gui_heartbeat_ = false;
+  std::uint64_t last_local_saves_ = 0;
+  std::optional<mf3::sync::TimeMs> save_grace_until_;
+  std::optional<mf3::sync::TimeMs> last_now_;
+  mf3::sync::TimeMs silent_ms_ = 0;
+  mf3::sync::TimeMs unreadable_ms_ = 0;
 };
 
 }  // namespace mf3::bridge
