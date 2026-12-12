@@ -29,7 +29,7 @@ using mf3::sync::Verdict;
 
 namespace {
 
-constexpr const char* kEntitySetNameHex = "020a000500000002000000616201";
+constexpr const char* kEntitySetNameHex = "040a000500000002000000616201";
 constexpr const char* kSchemaFp = "0123456789abcdef";
 
 std::uint32_t g_thread_id = 42;
@@ -130,11 +130,16 @@ TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and R
   LuaBridge bridge;
 
   // Handshake & schema fingerprint lock.
-  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 10) == "OK:bridge_v1:0");
+  const std::string ver_str = std::to_string(mf3::core::kApiCmdCodecVersion);
+  const std::string bad_ver_str = std::to_string(mf3::core::kApiCmdCodecVersion + 1);
+  CHECK(bridge.handle_ipc("cmd.ping:" + ver_str + ":" + std::string(kSchemaFp), 10) ==
+        "OK:bridge_v1:0");
   CHECK(bridge.schema_fingerprint() == kSchemaFp);
-  CHECK(bridge.handle_ipc("cmd.ping:2:" + std::string(kSchemaFp), 11) == "OK:bridge_v1:0");
-  CHECK(bridge.handle_ipc("cmd.ping:2:deadbeef", 11) == "ERR:schema_mismatch");
-  CHECK(bridge.handle_ipc("cmd.ping:3:" + std::string(kSchemaFp), 11) == "ERR:codec_version");
+  CHECK(bridge.handle_ipc("cmd.ping:" + ver_str + ":" + std::string(kSchemaFp), 11) ==
+        "OK:bridge_v1:0");
+  CHECK(bridge.handle_ipc("cmd.ping:" + ver_str + ":deadbeef", 11) == "ERR:schema_mismatch");
+  CHECK(bridge.handle_ipc("cmd.ping:" + bad_ver_str + ":" + std::string(kSchemaFp), 11) ==
+        "ERR:codec_version");
 
   // Stage valid EntitySetName on thread 10; reject mismatched type_id or wrong thread.
   CHECK(bridge.handle_ipc("cmd.stage:10:" + std::string(kEntitySetNameHex), 10) == "OK");
@@ -193,9 +198,9 @@ TEST_CASE("LuaBridge IPC handles ping, staging, pause-gated gui poll, ack, and R
 
 namespace {
 
-// Type 52 (WorldBuildProposal) header (codec version 2, type 52) plus one dummy body byte.
-constexpr const char* kBuildHexA = "02340001";
-constexpr const char* kBuildHexB = "02340002";
+// Type 52 (WorldBuildProposal) header (codec version 4, type 52) plus one dummy body byte.
+constexpr const char* kBuildHexA = "04340001";
+constexpr const char* kBuildHexB = "04340002";
 
 }  // namespace
 
@@ -420,6 +425,55 @@ TEST_CASE("cmd.refuse reports the config switch and the session gate (build_prev
   CHECK(on.handle_ipc("cmd.status", 1).find("refuse") == std::string::npos);
 }
 
+TEST_CASE("cmd.build_wire reports the config switch (build_wire, D-113)",
+          "[bridge][lua_bridge][wire]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.build_wire", 1) == "OK:0");
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_wire);
+  cfg.build_wire = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.build_wire", 1) == "OK:1");
+  // The refuse reply and the status line are unchanged (their parsers must not meet a new field).
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+  CHECK(on.handle_ipc("cmd.status", 1).find("wire") == std::string::npos);
+}
+
+TEST_CASE("cmd.build_costs reports the config switch (build_costs, D-123)",
+          "[bridge][lua_bridge][wire]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.build_costs", 1) == "OK:0");
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_costs);
+  cfg.build_costs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.build_costs", 1) == "OK:1");
+  CHECK(on.handle_ipc("cmd.build_wire", 1) == "OK:0");
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+}
+
+TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs, D-122)",
+          "[bridge][lua_bridge][auto]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.auto_enabled", 1) == "OK:0");
+  CHECK(off.handle_ipc("cmd.auto_put_job:road id=a", 1) == "ERR:off_or_full");
+  CHECK(off.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+
+  BridgeConfig cfg;
+  cfg.auto_jobs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.auto_enabled", 1) == "OK:1");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_put_job:road id=a from=1,2", 1) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_put_res:r id=a ok=1", 2) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "JOB:road id=a from=1,2");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_take_res", 1) == "RES:r id=a ok=1");
+  CHECK(on.handle_ipc("cmd.auto_take_res", 1) == "EMPTY");
+  // The status line is unchanged (a parser of it must not meet a new field).
+  CHECK(on.handle_ipc("cmd.status", 1).find("auto") == std::string::npos);
+}
+
 TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",
           "[bridge][lua_ipc]") {
   LuaIpcDispatcher disp;
@@ -550,7 +604,7 @@ TEST_CASE("LuaBridge enqueue_sim_control lets gui unpause even when paused_ just
 
   // gui poll skips normal jobs and pulls allow_gui_anytime GameSetSpeed(4) right away!
   const std::string gui_job = bridge.handle_ipc("cmd.poll:gui", 10);
-  CHECK(gui_job == "JOB:2:5:0:0:0:17:0211000400000000000000");
+  CHECK(gui_job == "JOB:2:5:0:0:0:17:0411000400000000000000");
   CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
   CHECK(bridge.handle_ipc("cmd.ack:2:ok", 10) == "OK");
 
@@ -575,6 +629,97 @@ TEST_CASE("LuaBridge tracks cmd.poll:gui heartbeats and cmd.world_exit IPC",
   CHECK(bridge.handle_ipc("cmd.world_exit", 10) == "OK");
   CHECK(bridge.consume_world_exit_request());
   CHECK_FALSE(bridge.consume_world_exit_request());
+}
+
+TEST_CASE(
+    "LuaBridge routes WorldBuildProposal (type 52) exclusively to gui role even while unpaused",
+    "[bridge][lua]") {
+  LuaBridge bridge;
+  bridge.set_paused(false);
+
+  const mf3::core::Bytes build_bytes{mf3::core::kApiCmdCodecVersion,
+                                     mf3::core::kWorldBuildProposalCmdTypeId, 0, 1};
+  const mf3::core::Bytes sim_bytes{mf3::core::kApiCmdCodecVersion, 10, 0, 5};
+
+  mf3::sync::ReplayJob build_job;
+  build_job.tick = 20;
+  build_job.client_id = 0;
+  build_job.client_seq = 1;
+  build_job.acting_company_id = 1;
+  build_job.cmd_data = build_bytes;
+
+  mf3::sync::ReplayJob sim_job;
+  sim_job.tick = 20;
+  sim_job.client_id = 0;
+  sim_job.client_seq = 2;
+  sim_job.acting_company_id = 1;
+  sim_job.cmd_data = sim_bytes;
+
+  // Type 52 at front holds subsequent sim job in strict FIFO order and never dispatches to "sim".
+  REQUIRE(bridge.enqueue_replay(build_job).has_value());
+  REQUIRE(bridge.enqueue_replay(sim_job).has_value());
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 12) == "NONE");
+  CHECK_FALSE(bridge.poll_replay("sim").has_value());
+
+  // Unpaused "gui" (Main Thread guiUpdate) pulls type 52 right away, then "sim" pulls type 10.
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "JOB:1:20:0:1:1:52:04340001");
+  CHECK(bridge.handle_ipc("cmd.ack:1:ok", 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 12) == "JOB:2:20:0:2:1:10:040a0005");
+  CHECK(bridge.handle_ipc("cmd.ack:2:ok", 12) == "OK");
+
+  // Even when a normal sim command sits ahead of type 52, unpaused "gui" picks type 52 directly.
+  REQUIRE(bridge.enqueue_replay(sim_job).has_value());
+  REQUIRE(bridge.enqueue_replay(build_job).has_value());
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "JOB:4:20:0:1:1:52:04340001");
+  CHECK(bridge.handle_ipc("cmd.ack:4:ok", 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.poll:gui", 10) == "NONE");
+  CHECK(bridge.handle_ipc("cmd.poll:sim", 12) == "JOB:3:20:0:2:1:10:040a0005");
+  CHECK(bridge.handle_ipc("cmd.ack:3:ok", 12) == "OK");
+}
+
+TEST_CASE("LuaBridge stage_preview keeps staged count equal to applied builds",
+          "[bridge][lua][preview]") {
+  LuaBridge bridge;
+  const std::string build_hex = "04340001";  // codec v4, WorldBuildProposal (type 52)
+  const std::string build_hex_2 = "04340002";
+
+  // Ten hover/drag previews on thread 10 must not increment `staged`.
+  for (int i = 0; i < 10; ++i) {
+    CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  }
+  CHECK(bridge.stats().staged == 0);
+  CHECK(bridge.stats().stage_previews == 10);
+  CHECK(bridge.stats().stage_consumed == 0);
+
+  // Clearing without clicking leaves staged == 0.
+  CHECK(bridge.handle_ipc("cmd.clear", 10) == "OK");
+  CHECK_FALSE(bridge.take_staged_cmd(10, 52).has_value());
+  CHECK(bridge.stats().staged == 0);
+  CHECK(bridge.stats().stage_consumed == 0);
+
+  // One road: 9 previews + click (take_staged_cmd) + 1 post-click preview + proposalApply clear
+  // yields staged == 1, consumed == 1.
+  for (int i = 0; i < 9; ++i) {
+    CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  }
+  const auto taken = bridge.take_staged_cmd(10, 52);
+  REQUIRE(taken.has_value());
+  CHECK(taken->size() == 4);
+  CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex_2, 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.clear", 10) == "OK");
+  CHECK(bridge.stats().staged == 1);
+  CHECK(bridge.stats().stage_consumed == 1);
+
+  // Committed stage_cmd (e.g., proposalPrepareForApply) takes precedence over a preview and clears
+  // the stale preview on consumption.
+  CHECK(bridge.handle_ipc("cmd.stage_preview:52:" + build_hex, 10) == "OK");
+  CHECK(bridge.handle_ipc("cmd.stage:52:" + build_hex_2, 10) == "OK");
+  const auto committed = bridge.take_staged_cmd(10, 52);
+  REQUIRE(committed.has_value());
+  CHECK((*committed)[3] == 2);
+  CHECK_FALSE(bridge.take_staged_cmd(10, 52).has_value());
+  CHECK(bridge.stats().staged == 2);
+  CHECK(bridge.stats().stage_consumed == 2);
 }
 
 namespace {
