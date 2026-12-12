@@ -120,7 +120,9 @@ function M.new(env)
         built:set(true)
         sink.emit("stage", "built " .. st.id)
       end
-      return node
+      -- [GRA] 2026-12-12 ("Recipe child must be a layout", recipe MF3UIProbeStage_T1): the root a recipe
+      -- returns must be a layout, not a component (docs/research/menu_ui_mods.md §5.4)
+      return b.BoxLayout({ orientation = V, children = { node } })
     end)
   end
 
@@ -208,7 +210,8 @@ function M.new(env)
       body[#body + 1] = text("No stage selected.", "font-scale-body")
     end
 
-    return box(V, { box(H, head), gap(1, 6), box(V, rows), gap(1, 8), box(V, body) })
+    -- a layout as the root, see the stage recipes
+    return b.BoxLayout({ orientation = V, children = { box(H, head), gap(1, 6), box(V, rows), gap(1, 8), box(V, body) } })
   end)
 
   return { page = page, recipes = recipes, visible = visible, initial_id = initial_id, base_ctx = base_ctx }
