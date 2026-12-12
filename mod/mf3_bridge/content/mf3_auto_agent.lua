@@ -632,8 +632,6 @@ function M.new(deps)
 
   -- Sends the build like the game's tool does. Returns a state table that `poll_submit` completes.
   -- opts.skip_check: no dry run (a native `Proposal`, which `makeProposalData` is not known to take).
-  -- opts.price (with skip_check): a dry run that only prices the build (its data goes to the capture, which carries
-  -- the cost to the other game); its verdict never stops the build (D-143).
   -- opts.require_clean: a dry run with any message stops the build before anything is staged or sent
   -- (returns nil, "dry_run_message", check): the engine refuses it when it executes (ignoreErrors=false).
   local function submit(api, args, opts)
@@ -643,17 +641,6 @@ function M.new(deps)
     local chk = nil
     if not (opts and opts.skip_check) then
       chk = engine_check(api, sp, ctx)
-    elseif opts.price then
-      -- priced only, never a gate (D-143): the data of the dry run is what the capture reads the builder's cost
-      -- from; a dry run that raises or comes back empty leaves the build as it was, without a cost
-      local pchk, perr = engine_check(api, sp, ctx)
-      if pchk ~= nil then
-        chk = pchk
-        log(fmt("station cost costs=%s critical=%s messages=%d", tostring(pchk.costs), tostring(pchk.critical),
-          pchk.messages or 0))
-      else
-        log("station cost none why=" .. short(perr or "unknown"))
-      end
     end
     if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
       return nil, "dry_run_message", chk
@@ -1534,6 +1521,9 @@ function M.new(deps)
       pd.conv = safe_get(res, "proposal")
       pd.sp = safe_get(pd.conv, "proposal")
       pd.ta = safe_get(pd.conv, "toAdd")
+      -- what the engine priced the refused two-construction command at (logged only: the figure is not the
+      -- station's price, D-143)
+      pd.rcosts = tonumber(safe_get(safe_get(res, "resultProposalData"), "costs"))
     end)
     if scoped then
       local okc, oke = pcall(native.end_replay_scope)
@@ -1553,7 +1543,8 @@ function M.new(deps)
     if pd.conv == nil then return nil, "no_conversion" end
     local rd, rerr = M.read_conversion(pd.conv, pd.sp, pd.ta)
     if rd == nil then return nil, rerr end
-    return { conv = pd.conv, sp = pd.sp, ta = pd.ta, res = pd.res, rd = rd, ctx = pd.ctx, success = pd.success }
+    return { conv = pd.conv, sp = pd.sp, ta = pd.ta, res = pd.res, rd = rd, ctx = pd.ctx, success = pd.success,
+      rcosts = pd.rcosts }
   end
 
   -- Placement of the station beyond the end `b` of the track site, its track in line with the site's
@@ -1592,9 +1583,9 @@ function M.new(deps)
             ps.k = ps.k + 1
           else
             local fit, ferr = M.station_fit(chk.rd, site.b, d)
-            log(fmt("station conv try=%d nodes=%d segs=%d cons=%d success=%s %s", ps.k, #chk.rd.nodes, #chk.rd.segs,
-              chk.rd.cons, tostring(chk.success), fit and fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat,
-              fit.par) or ("why=" .. tostring(ferr))))
+            log(fmt("station conv try=%d nodes=%d segs=%d cons=%d success=%s rcosts=%s %s", ps.k, #chk.rd.nodes,
+              #chk.rd.segs, chk.rd.cons, tostring(chk.success), tostring(chk.rcosts), fit and
+              fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat, fit.par) or ("why=" .. tostring(ferr))))
             if fit == nil then
               trail[#trail + 1] = "o" .. ps.k .. ":" .. tostring(ferr)
               ps.k = ps.k + 1
@@ -1899,8 +1890,11 @@ function M.new(deps)
       local args, aerr = station_args(api, site, place, end_node)
       if not args then return "fail", { why = aerr, file = file } end
       log("station build " .. aerr .. " file=" .. file)
+      -- `makeProposalData` takes only a SimpleProposal ([GRA] 2026-12-12), so the station's price is not known
+      -- before the send and no cost travels with the build (D-143)
+      log("station cost not carried (makeProposalData takes a SimpleProposal only)")
       st.bal0 = player_balance(api)
-      local sub, serr = submit(api, args, { skip_check = true, price = true })
+      local sub, serr = submit(api, args, { skip_check = true })
       if not sub then
         if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
         if tostring(serr):sub(1, 8) == "factory_" then self.raised.station = (self.raised.station or 0) + 1 end
