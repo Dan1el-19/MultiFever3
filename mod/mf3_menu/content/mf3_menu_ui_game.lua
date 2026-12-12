@@ -25,7 +25,8 @@
 -- Besides the drawing primitives the returned table carries three react helpers for the page:
 --   ui.recipe(name, fn)   registers a page recipe (react.RegisterRecipe)
 --   ui.use_refresh()      inside a recipe: a function that makes the recipe draw again
---   ui.use_step(fn)       inside a recipe: fn runs every REFRESH_S seconds (react.onStepTimer)
+--   ui.use_step(fn)       inside a recipe: fn(source) runs about every REFRESH_S seconds, from react.onStep
+--                         (every frame, main thread) and react.onStepTimer (worker thread), D-151
 
 local M = {}
 
@@ -40,6 +41,8 @@ M.PATHS = {
 -- Seconds between two steps of the lobby controller while the page is shown (the bridge answers
 -- without blocking, so a quarter second keeps the lobby current without drawing every frame).
 M.REFRESH_S = 0.25
+M.FRAMES_PER_STEP = 15  -- frames per controller step when no clock is available
+M.PUMP_LOG_EVERY = 200  -- runs between two log lines of the pump (after the first of each source)
 
 -- Base layout unit of the menu: one spacing unit of the theme is this many layout units [HYPOTHESIS].
 M.UNIT = 6
@@ -141,7 +144,7 @@ function M.resolve(env)
   if V == nil or H == nil then return nil, "missing_builtin:type.Orientation" end
   -- the card helper is optional: without it the card is a plain button
   local menu = load(ug, M.PATHS.menu)
-  return { react = react, builtin = builtin, menu = menu, api = env.api, V = V, H = H, log = env.log }
+  return { react = react, builtin = builtin, menu = menu, api = env.api, V = V, H = H, log = env.log, clock = env.clock }
 end
 
 -- Every check of resolve() without stopping at the first failure, as text lines for the automated probe
@@ -163,6 +166,7 @@ function M.diagnose(env)
   for _, k in ipairs(M.REQUIRED_REACT) do
     add("react." .. k, mods.react and (callable(field(mods.react, k)) and "ok" or "missing") or "no_module")
   end
+  add("react.onStep", mods.react and (callable(field(mods.react, "onStep")) and "ok" or "missing") or "no_module")
   for _, k in ipairs(M.REQUIRED_BUILTIN) do
     add("builtin." .. k, mods.builtin and (callable(field(mods.builtin, k)) and "ok" or "missing") or "no_module")
   end
@@ -385,7 +389,59 @@ function M.make(g)
     local n = react.useState(0)
     return function() n:set(n:old() + 1) end
   end
-  function ui.use_step(fn) react.onStepTimer(fn, M.REFRESH_S) end
+  -- The lobby controller's pump (D-151). [GRA] 2026-12-12: once the world waits for the start, the step
+  -- timer of the page stops (progress 0.80 to 0.94) while the game's own page still draws the Start
+  -- button, so something that is stepped per frame keeps running. [HYPOTHESIS, menu_ui_mods.md §5.5]:
+  -- `react.onStep` runs on the main thread every frame, `react.onStepTimer` on a worker thread that the
+  -- world load holds. The hook of the frame is therefore registered next to the timer; both go through
+  -- one pump: the timer runs when the engine calls it, a frame runs about every REFRESH_S seconds, and a call
+  -- that arrives while another one runs is dropped. The throttle is shared by all draws of the
+  -- page (every draw registers the hooks again with a new closure).
+  local on_step = react.onStep
+  local clock = g.clock
+  if clock == nil and type(os) == "table" then clock = os.clock end
+  local pump = { last = nil, since = 0, running = false, frames = 0, frame_runs = 0, timer_runs = 0 }
+  ui.pump = pump
+  local function pump_run(fn, source)
+    if source == "frame" then
+      pump.frames = pump.frames + 1
+      pump.since = (pump.since or 0) + 1
+    end
+    if pump.running then return end
+    local now
+    if callable(clock) then
+      local ok, v = pcall(clock)
+      now = ok and tonumber(v) or nil
+    end
+    -- The timer is already paced by the engine and always runs. A frame runs when REFRESH_S has passed on
+    -- the clock; a clock that does not advance (or none) is replaced by a count of frames, so that the frame
+    -- path is never starved.
+    if source == "frame" then
+      local due
+      if now and pump.last and now >= pump.last then
+        due = now - pump.last >= M.REFRESH_S or pump.since >= M.FRAMES_PER_STEP * 4
+      else
+        due = pump.since >= M.FRAMES_PER_STEP
+      end
+      if not due then return end
+    end
+    pump.last, pump.since = now or pump.last, 0
+    pump.running = true
+    if source == "timer" then pump.timer_runs = pump.timer_runs + 1 else pump.frame_runs = pump.frame_runs + 1 end
+    local first = (source == "frame" and pump.frame_runs == 1) or (source == "timer" and pump.timer_runs == 1)
+    if first or (pump.frame_runs + pump.timer_runs) % M.PUMP_LOG_EVERY == 0 then
+      log(("ui_game: step pump source=%s frame_runs=%d timer_runs=%d frames=%d"):format(
+        source, pump.frame_runs, pump.timer_runs, pump.frames))
+    end
+    local ok, err = pcall(fn, source)
+    pump.running = false
+    if not ok then log("ui_game: step failed: " .. tostring(err)) end
+  end
+  function ui.use_step(fn)
+    -- the order of the hooks is the same on every draw: the timer first, then (when it exists) the frame
+    react.onStepTimer(function() pump_run(fn, "timer") end, M.REFRESH_S)
+    if callable(on_step) then react.onStep(function() pump_run(fn, "frame") end) end
+  end
 
   return ui
 end

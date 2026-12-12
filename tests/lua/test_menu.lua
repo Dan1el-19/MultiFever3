@@ -749,6 +749,67 @@ return function(t)
     t.eq(h2.app_calls.start, 0)
   end)
 
+  t.test("lobby: a Start click while the pump runs reports loaded and returns at once; the step releases the world (D-151)", function()
+    local ctl, h = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    ctl.snapshot = { phase = "loading", role = "join", start_requested = true, players = {} }
+    ctl.deps.gate:install()
+    ctl.deps.gate.on_click = function() ctl:_on_start_click() end
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.now(10)
+    ctl:step("frame") -- the pump ran a moment ago
+    t.eq(ctl:pump_alive(), true)
+    local polls = 0
+    local snapshot = h.fb.snapshot
+    h.fb.snapshot = function(...) polls = polls + 1; return snapshot(...) end
+    h.now(10.5)
+    h.app.startReadyGame() -- early click: no SESSION_START yet
+    t.eq(h.app_calls.start, 0)
+    t.eq(ctl.load_state, "loaded")
+    t.truthy(polls <= 2) -- one snapshot, not the blocking loop of a stalled pump
+    -- the next step of the pump sees SESSION_START and releases the world, once
+    h.fb.snap = { phase = "loading", role = "join", session_start = true, players = {} }
+    h.now(11)
+    ctl:step("frame")
+    t.eq(h.app_calls.start, 1)
+    t.eq(ctl.load_state, "released")
+    -- a click after a pump that stopped (no step for longer than PUMP_ALIVE_S) is the blocking fallback again
+    local ctl2, h2 = make_ctl()
+    ctl2.in_session, ctl2.load_state = true, "begun"
+    ctl2.deps.gate:install()
+    ctl2.deps.gate.on_click = function() ctl2:_on_start_click() end
+    h2.fb.snap = { phase = "loading", role = "join", players = {} }
+    h2.now(1)
+    ctl2:step("timer")
+    h2.now(1 + M.lobby.PUMP_ALIVE_S + 1)
+    t.eq(ctl2:pump_alive(), false)
+    local n2 = 0
+    local snapshot2 = h2.fb.snapshot
+    h2.fb.snapshot = function(...) n2 = n2 + 1; return snapshot2(...) end
+    ctl2.deps.clock = (function() local c = 0; return function() c = c + 5; return c + 100 end end)()
+    ctl2.last_step_at = nil
+    h2.app.startReadyGame()
+    t.truthy(n2 > 2) -- it waited and polled until the limit
+    t.eq(h2.app_calls.start, 0)
+  end)
+
+  t.test("lobby: the heartbeat names the sources that stepped the controller", function()
+    local ctl, h = make_ctl()
+    local logs = {}
+    ctl.deps.log = function(m) logs[#logs + 1] = m end
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.now(1); ctl:step("frame")
+    h.now(2); ctl:step("timer")
+    h.now(3); ctl:step("frame")
+    t.eq(ctl.step_sources.frame, 2)
+    t.eq(ctl.step_sources.timer, 1)
+    local seen
+    for _, m in ipairs(logs) do if m:find("step alive", 1, true) then seen = m end end
+    t.truthy(seen)
+    t.truthy(seen:find("src=frame:", 1, true))
+  end)
+
   t.test("lobby: join flow, mod check, download consent, ready", function()
     local ctl, h = make_ctl({ installed = { dlc_a = {}, b_1 = {}, mf3_ui_1 = {} } })
     ctl:act("go_join")
