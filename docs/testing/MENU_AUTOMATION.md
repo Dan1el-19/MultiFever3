@@ -51,7 +51,7 @@ Checks at `warn` level report a deviation that does not fail the run (for exampl
 
 - `T.install` FAIL: read the `menu_tile install ... reason=... ui_reason=... kit_reason=...` line (D-144 adds the two reasons), then the `MF3MENUAUTO ui <what>=<ok|reason>` lines of `M_tile` (`diag`): one line per member the ui adapter needs (`ug_require`, `module_react`, `builtin`, the react members, `Orientation`, `menu.CardButton`, `StyleSheet`, `Vec2f`, `Vec4f`) and a final `resolve=`. The first missing member is the next code change.
 - `M_lobby` stops at the first stage that does not finish within `MF3_AUTO_MENU_TIMEOUT` (150 s; loading 3 times that): the line `MF3MENUAUTO lobby FAIL stage=<s> reason=<r>` names it. Stages: host `open, go_host, check, host, wait_players, start, loading`; join `open, go_join, join, wait_diff, (wait_save), ready, loading`.
-- `M_saves`: the `M7_*` driver events (`driver.txt`) carry the shapes of the results; M8 is in `bridge.log` as `MF3MENUAUTO m8 ...` lines (`api`, `load`, `progress`, `barrier`, `start`, `FAIL`), and the driver then waits for the world's counter (`M8_WORLD_RUNNING` mark).
+- `M_saves`: the `M7_*` driver events (`driver.txt`) carry the shapes of the results; M8 is in `bridge.log` as `MF3MENUAUTO m8 ...` lines (`api`, `load`, `progress`, `barrier`, `start`, `FAIL`), and the driver then waits a fixed 90 s (`M8_WORLD_RUNNING` mark): without a session it has no game counter (`wait_game_updates` ended `unsupported` in the first run), so the mark only shows that the game survived the start, and `M8.start` is the check for the start itself.
 
 ## 5. Limits and unverified items
 

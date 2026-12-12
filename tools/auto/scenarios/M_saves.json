@@ -27,9 +27,8 @@
           "timeout": 90
         },
         {
-          "op": "wait_game_updates",
-          "n": 300,
-          "timeout": 420
+          "op": "wait_sec",
+          "sec": 90
         },
         {
           "op": "mark",
@@ -132,7 +131,7 @@
       "type": "log",
       "file": "bridge.log",
       "pattern": "ev=MARK label=M8_WORLD_RUNNING",
-      "title": "M8: the world runs after the start"
+      "title": "M8: the run reached its end after the start (a fixed wait: the driver has no game counter without a session; the start itself is M8.start)"
     },
     {
       "id": "M8.fail",

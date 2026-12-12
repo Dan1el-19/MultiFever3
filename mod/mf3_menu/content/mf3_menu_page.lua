@@ -198,6 +198,11 @@ local function recipe_body(name, id, env, ctl)
     local ok, out = pcall(M.render, name, env, ctl, tree, refresh)
     if ok and out ~= nil then return out end
     if not ok then log("page " .. name .. " failed: " .. tostring(out)) end
+    -- the root of a recipe must be a layout ([GRA] 2026-12-12: "Recipe child must be a layout" took the UI
+    -- down on a plain world load from the menu, when no session ran and the game's own page was handed back
+    -- as it came): the game's page goes in a floating layout of its own, as in the session overlay
+    local wok, wrapped = pcall(ui.floating, { { node = tree, anchor = { 0.5, 0.5 }, fill = true } })
+    if wok and wrapped ~= nil then return wrapped end
     return tree
   end
 end
