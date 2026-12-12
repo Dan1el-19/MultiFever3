@@ -34,6 +34,7 @@ target_link_libraries(mf3_net_tests PRIVATE mf3::net mf3_warnings Catch2::Catch2
 catch_discover_tests(mf3_net_tests)
 
 add_executable(mf3_bridge_tests
+  bridge/test_auto_mailbox.cpp
   bridge/test_build_gate.cpp
   bridge/test_command_capture.cpp
   bridge/test_command_resolver.cpp

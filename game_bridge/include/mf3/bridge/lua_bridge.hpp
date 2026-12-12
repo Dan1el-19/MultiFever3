@@ -28,6 +28,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mf3/bridge/auto_mailbox.hpp"
 #include "mf3/bridge/config.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/sync/lua_replay.hpp"
@@ -51,9 +52,15 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
   // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
   bool build_preview_refuse = false;
+  // `build_wire` of config.txt: reported to the Lua side by `cmd.build_wire` (D-113).
+  bool build_wire = false;
+  // `build_costs` of config.txt: reported to the Lua side by `cmd.build_costs` (D-123).
+  bool build_costs = false;
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
+  // `auto_jobs` of config.txt (D-122): the mailbox of the test automation (`cmd.auto_*`).
+  bool auto_jobs = false;
   // The world must be quiet (no command executed, no replay acknowledged) this long before the
   // Lua side is asked to read it.
   std::uint64_t world_settle_ms = 1000;
@@ -66,12 +73,16 @@ struct LuaBridgeConfig {
   out.stage_match = config.stage_match;
   out.stage_ttl_ms = config.stage_ttl_ms;
   out.build_preview_refuse = config.build_preview_refuse;
+  out.build_wire = config.build_wire;
+  out.build_costs = config.build_costs;
   out.world_sums = config.world_sums;
+  out.auto_jobs = config.auto_jobs;
   return out;
 }
 
 struct LuaBridgeStats {
   std::uint64_t staged = 0;
+  std::uint64_t stage_previews = 0;
   std::uint64_t stage_consumed = 0;
   std::uint64_t stage_mismatches = 0;
   // Diagnostics of the stage <-> Add matching (to read off a test with two threads in the log).
@@ -122,6 +133,13 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   [[nodiscard]] core::Result<void> stage_cmd(std::uint32_t thread_id, std::uint16_t type_id,
                                              core::Bytes payload);
 
+  // Buffers a build-tool hover/drag preview payload for `thread_id` without incrementing the
+  // committed `staged` counter. Consumed only if CommandList::Add fires without a committed
+  // stage_cmd entry (tools like streetBuilder that do not emit proposalPrepareForApply); when
+  // consumed, the entry is promoted into both `staged` and `stage_consumed`.
+  [[nodiscard]] core::Result<void> stage_preview(std::uint32_t thread_id, std::uint16_t type_id,
+                                                 core::Bytes payload);
+
   // Consumes the staged payload for `thread_id` if its type_id matches `expected_type_id`.
   // Clears any mismatched stale stage and returns std::nullopt. In StageMatch::Latest mode a
   // thread without a usable stage takes the newest stage of the expected type that another
@@ -140,8 +158,9 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   // updateScript).
   [[nodiscard]] bool enqueue_sim_control(mf3::core::Tick tick, bool paused, std::uint8_t speed);
 
-  // Polls next pending replay job for `role` ("sim" always; "gui" while paused or for
-  // sim-control jobs flagged `allow_gui_anytime`).
+  // Polls next pending replay job for `role` ("sim" skips `gui_only` jobs such as
+  // WorldBuildProposal so they execute on the Main Thread; "gui" drains while paused or
+  // anytime-allowed jobs such as sim-control and WorldBuildProposal).
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
@@ -220,6 +239,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   struct PendingJob {
     mf3::sync::ReplayJob job;
     bool allow_gui_anytime = false;
+    bool gui_only = false;
   };
 
   struct InFlightEntry {
@@ -242,6 +262,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
 
   mutable std::mutex mutex_;
   std::map<std::uint32_t, StagedCommand> staged_;
+  std::map<std::uint32_t, StagedCommand> previews_;
   std::deque<PendingJob> pending_;
   std::map<std::uint64_t, InFlightEntry> in_flight_;
   std::deque<std::uint64_t> timed_out_order_;
@@ -250,8 +271,10 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   std::uint64_t next_job_id_ = 1;
   std::string schema_fp_;
   mf3::sync::WorldReportBook world_book_;
+  AutoMailbox auto_mailbox_;
 
   std::uint64_t staged_count_ = 0;
+  std::uint64_t preview_count_ = 0;
   std::uint64_t stage_consumed_ = 0;
   std::uint64_t stage_mismatches_ = 0;
   std::uint64_t stage_seq_ = 0;

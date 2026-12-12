@@ -267,6 +267,9 @@ local function street_graph(api)
   return nodes, edges
 end
 
+-- The street graph is also used by the test automation agent (mf3_auto_agent).
+M.street_graph = street_graph
+
 -- Reads the three lanes. Returns a table with the lane digests (hex), the counts and `notes`
 -- (why a lane is 0). Never throws.
 --   money : the ACCOUNT of the player's company (`api.engine.util.getPlayer()`; MPFever reads the
