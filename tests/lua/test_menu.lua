@@ -533,6 +533,24 @@ return function(t)
     t.eq(l:poll(), "ready")
   end)
 
+  t.test("loader: the poll logs what it reads when it changes, and a failing read does not report ready", function()
+    local env = load_env()
+    local lines = {}
+    env.log = function(m) lines[#lines + 1] = m end
+    local l = M.loader.new(env)
+    l:begin({ name = "Alpha" }, { dlcs = {}, mods = {} }, {})
+    env.progress = 0.5
+    l:poll(); l:poll()
+    t.eq(#lines, 1) -- the same reading is logged once
+    t.truthy(lines[1]:find("load poll: waiting=true progress=0.5", 1, true))
+    env.progress = 0.97
+    t.eq(l:poll(), "loading")
+    t.eq(#lines, 2)
+    env.app.getProgressMonitor = function() error("no monitor") end
+    t.eq(l:poll(), "loading")
+    t.truthy(lines[#lines]:find("error", 1, true))
+  end)
+
   t.test("loader: unknown save, failed info and asynchronous info", function()
     local env = load_env()
     local l = M.loader.new(env)

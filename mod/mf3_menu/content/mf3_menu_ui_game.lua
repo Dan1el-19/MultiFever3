@@ -370,7 +370,9 @@ function M.make(g)
     local kids = { text_view(a.title or "", "font-scale-title-4") }
     if a.message then kids[#kids + 1] = text_view(a.message, "font-scale-body", "warn") end
     for _, c in ipairs(a.children or {}) do kids[#kids + 1] = c end
-    return box(g.V, spaced(kids, 1, false), { padding = { 24, 24, 24, 24 }, background = { 0.06, 0.06, 0.07, 0.94 } })
+    -- compact: the loading overlay must fit the black strip above the loading picture (~200 px)
+    local pad = a.compact and { 10, 16, 10, 16 } or { 24, 24, 24, 24 }
+    return box(g.V, spaced(kids, a.compact and 0.5 or 1, false), { padding = pad, background = { 0.06, 0.06, 0.07, 0.96 } })
   end
 
   function ui.banner(a)

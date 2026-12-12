@@ -443,8 +443,12 @@ function M:_begin_load()
     -- a downloaded copy is stored next to a differing save of the same name (D-129)
     save = { name = snap.save and (snap.save.stored or snap.save.name) }
   end
-  if self.deps.gate then self.deps.gate:install() end
+  local gok, gerr
+  if self.deps.gate then gok, gerr = self.deps.gate:install() end
   local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
+  self:_log(("start requested: role=%s save=%s gate=%s loader=%s"):format(
+    tostring(snap.role), tostring(save.name), self.deps.gate and (gok and "installed" or tostring(gerr)) or "none",
+    ok and "begun" or tostring(err)))
   if ok then
     self.load_state, self.page = "begun", "loading"
   else
@@ -496,10 +500,15 @@ function M:step()
       self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
     elseif status == "ready" then
       self.load_state = "loaded"
-      self.deps.bridge:report_loaded()
+      local rok, rerr = self.deps.bridge:report_loaded()
+      self:_log("world loaded, reported to the bridge: " .. tostring(rok) .. (rerr and (" " .. tostring(rerr)) or ""))
     end
   end
   if self.deps.gate then self.deps.gate:set_open(snap.session_start == true) end
+  if snap.session_start and not self.logged_session_start then
+    self.logged_session_start = true
+    self:_log("session start seen, load_state=" .. tostring(self.load_state))
+  end
   if self.load_state == "loaded" and snap.session_start then
     local ok, err = self.deps.gate:release()
     if ok then

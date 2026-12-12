@@ -152,8 +152,9 @@ function M.render(name, env, ctl, orig_tree, after_act)
       -- who has finished loading: the barrier waits for every row to read "loaded". Title, session bar and
       -- player rows share one panel with a solid background, as the lobby window has, so they stay readable
       -- over the loading picture ([GRA] 2026-12-12: rows on the bare picture were hard to read)
-      local rows = { kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) }
-      parts[#parts + 1] = { node = ui.panel({ title = title, children = rows }), anchor = { 0.5, 0.12 } }
+      local rows = { kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows, compact = true }) }
+      -- the picture of the loading page covers everything below y ~ 200 (of 1080): the panel sits at the top
+      parts[#parts + 1] = { node = ui.panel({ title = title, children = rows, compact = true }), anchor = { 0.5, 0.02 } }
     else
       parts[#parts + 1] = { node = ui.banner({ text = title }), anchor = { 0.5, 0.05 } }
     end
