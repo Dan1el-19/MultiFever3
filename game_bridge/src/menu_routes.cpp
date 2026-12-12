@@ -400,6 +400,20 @@ ipc::Reply MenuRoutes::dispatch(const ipc::Request& request) {
     clear_session();
     return ipc::Reply{true, {}, snapshot()};
   }
+  if (route == "lobby.kick") {
+    const Value* field = fields.find("id");
+    const auto id = field != nullptr ? field->as_integer() : std::nullopt;
+    if (!id || *id <= 0 || *id > std::numeric_limits<std::uint32_t>::max()) {
+      return failure("bad_request", "id");
+    }
+    if (net_ == nullptr) {
+      return failure("NET_UNAVAILABLE");
+    }
+    if (const auto err = net_->kick(static_cast<std::uint32_t>(*id))) {
+      return failure(err->code, err->detail);
+    }
+    return ipc::Reply{true, {}, snapshot()};
+  }
   if (route == "lobby.fetch_save") {
     if (net_ == nullptr) {
       return failure("NET_UNAVAILABLE");
@@ -664,6 +678,9 @@ Value MenuRoutes::snapshot() const {
     row.set("self", Value::boolean(p.self));
     if (p.ping_ms >= 0) {
       row.set("ping_ms", Value::integer(p.ping_ms));
+    }
+    if (p.id != 0) {
+      row.set("id", Value::integer(p.id));
     }
     if (p.mod_status) {
       row.set("mod_status", status_table(*p.mod_status));

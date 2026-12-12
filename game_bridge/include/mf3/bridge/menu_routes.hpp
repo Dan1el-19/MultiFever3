@@ -7,7 +7,7 @@
 // Implemented here: `lobby.hashes` (complete), `lobby.host` (validation, the host manifest with its
 // blockers, retried on every call while a hash is pending), `lobby.mod_status` (typed, kept as the
 // local player's last status), `lobby.snapshot`. The routes that need the network layer (`join`,
-// `leave`, `ready`, `start`, `loaded`, `fetch_save`) and the player list go through
+// `leave`, `ready`, `start`, `loaded`, `fetch_save`, `kick`) and the player list go through
 // `IMenuLobbyNet`, whose implementation belongs to the `net/` work: without one they answer
 // `err:NET_UNAVAILABLE`.
 //
@@ -43,6 +43,7 @@ class IMenuLobbyNet {
     bool self = false;
     std::int64_t ping_ms = -1;                           // negative: unknown
     std::optional<mf3::core::ModSyncStatus> mod_status;  // last MOD_SYNC_STATUS of this player
+    std::uint32_t id = 0;  // host only: the client id kick() takes, 0 for the host itself
   };
   struct State {
     std::string phase = "idle";  // idle|hosting|connecting|lobby|loading|started|closed
@@ -98,6 +99,11 @@ class IMenuLobbyNet {
   // save differs or is missing). The default refuses: a layer without the save transfer.
   [[nodiscard]] virtual std::optional<LobbyError> fetch_save() {
     return LobbyError{"bad_request", "save transfer"};
+  }
+  // Host, in the lobby before the start: closes the connection of player `id` (Player::id) with
+  // the reason KICKED (D-130).
+  [[nodiscard]] virtual std::optional<LobbyError> kick(std::uint32_t /*id*/) {
+    return LobbyError{"bad_request", "kick"};
   }
   [[nodiscard]] virtual State state() const = 0;
 };
