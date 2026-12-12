@@ -51,9 +51,22 @@ M.TONE_COLOR = {
   warn = { 0.95, 0.75, 0.25, 1 },
   error = { 0.95, 0.40, 0.35, 1 },
   accent = { 0.40, 0.70, 1.00, 1 },
+  gold = { 0.93, 0.76, 0.25, 1 },
 }
 
--- Pictures of the card: the game's own menu pictures, as MPFever's card shows them [THEIR CODE].
+-- The look of the Multiplayer card (D-147): drawn from primitives, in colours of the game's logo, with no
+-- picture. A picture card would be the game's CardButton with the game's pictures, which is what other
+-- multiplayer mods show; ours is a plain dark panel with a gold frame and its own text.
+M.CARD_LOOK = {
+  background = { 0.07, 0.11, 0.17, 0.96 },
+  frame = { 0.93, 0.76, 0.25, 1 },
+  frame_width = 3,
+  gap_fill = { 0.05, 0.08, 0.13, 1 },     -- the strip between the halves, near the menu's background
+  padding = { 20, 24, 20, 24 },
+}
+
+-- Pictures of the fallback card (no style sheets): the game's own menu pictures, loaded from the game's
+-- files by the game's CardButton. Not used by the card of D-147.
 M.CARD_IMAGES = {
   "::/gui/menu/images/temperate_ingame.tga",
   "::/gui/menu/images/subarctic_ingame.tga",
@@ -180,6 +193,8 @@ function M.make(g)
     if t.padding then set("padding", function() s.padding = v4(t.padding) end) end
     if t.color then set("color", function() s.color = v4(t.color) end) end
     if t.background then set("backgroundColor", function() s.backgroundColor = v4(t.background) end) end
+    if t.border_color then set("borderColor", function() s.borderColor = v4(t.border_color) end) end
+    if t.border_width then set("borderWidth", function() s.borderWidth = v4(t.border_width) end) end
     return s
   end
   ui.has_style = has_style
@@ -250,6 +265,37 @@ function M.make(g)
   local menu = g.menu
   local card_ok = callable(field(menu, "CardButton")) and callable(field(menu, "makeCardLabelBottomComponent"))
   function ui.card_button(a)
+    local look = M.CARD_LOOK
+    local w, h = a.size and tonumber(a.size[1]), a.size and tonumber(a.size[2])
+    if has_style then
+      local ok, card = pcall(function()
+        local title_color = M.TONE_COLOR.gold
+        local face = b.Button({
+          meta = { class = "secondary", tooltip = a.subtitle, styleSheet = style({
+            size = (w and h) and { w - (tonumber(a.gap) or 0), h } or { 391, 314 },
+            padding = look.padding, background = look.background,
+            border_color = look.frame, border_width = { look.frame_width, look.frame_width, look.frame_width, look.frame_width },
+          }) },
+          content = box(g.V, {
+            b.TextView({ meta = { class = "font-scale-title-2", styleSheet = style({ color = title_color }) }, text = tostring(a.title) }),
+            text_view(a.subtitle or "", "font-scale-body", "muted"),
+          }),
+          onClick = a.onClick,
+        })
+        -- a gap strip on the left (between the halves of the game's card) is filled, so that the game's card
+        -- does not show through it
+        local gap = tonumber(a.gap) or 0
+        if gap > 0 and w and h then
+          return b.Component({
+            meta = { styleSheet = style({ size = { w, h }, padding = { 0, 0, 0, gap }, background = look.gap_fill }) },
+            layout = b.BoxLayout({ orientation = g.H, children = { face } }),
+          })
+        end
+        return face
+      end)
+      if ok and card ~= nil then return card end
+      log("ui_game: custom card failed, trying the game's card: " .. tostring(card))
+    end
     if card_ok then
       local ok, card = pcall(function()
         return menu.CardButton({
@@ -262,19 +308,7 @@ function M.make(g)
           class = "small-rectangle-card",
         })
       end)
-      if ok and card ~= nil then
-        -- a size (layout units) puts the card in a box of that size, so that it fills the half of the
-        -- game's card that it covers ([HYPOTHESIS]: the box does not stretch the card, M5)
-        if has_style and type(a.size) == "table" and tonumber(a.size[1]) and tonumber(a.size[2]) then
-          local wok, wrapped = pcall(function()
-            return b.Component({ meta = { styleSheet = style({ size = { a.size[1], a.size[2] } }) },
-              layout = b.BoxLayout({ children = { card } }) })
-          end)
-          if wok and wrapped ~= nil then return wrapped end
-          log("ui_game: card size box failed, card kept: " .. tostring(wrapped))
-        end
-        return card
-      end
+      if ok and card ~= nil then return card end
       log("ui_game: CardButton failed, plain button used: " .. tostring(card))
       card_ok = false
     end
