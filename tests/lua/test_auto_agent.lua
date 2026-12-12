@@ -1011,6 +1011,36 @@ return function(t)
     truthy(logs:find("conv.segmentTags 4>3", 1, true), logs)
     truthy(logs:find("sp.nodeConfigsToAdd 6>3", 1, true), logs)
     truthy(logs:find("station members conv[", 1, true), logs)
+    truthy(logs:find("station members pruned[", 1, true), logs)
+  end)
+
+  test("auto_agent: the station goes to the end of the track whose ground is level and dry", function()
+    -- beyond the end b (x > 120) the ground drops into water, beyond the start a it stays level
+    local w = station_world()
+    w.api.type = w.api.type or {}
+    w.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w.api.engine.terrain = { getHeightAt = function(v) return v.x > 125 and -8 or 1 end }
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    truthy(w.sent[1] ~= nil, "built: " .. table.concat(w.diag_lines, "\n"))
+    w.callback({}, true)
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "status"), "ok")
+    eq(field(line, "free_end"), "-20,0,0", "20 m beyond the start of the track")
+    local segs = w.sent[1].sp.proposal.addedSegments
+    eq(segs[1].comp.node0, 1, "the stretch starts at the node at the start of the track")
+    truthy(table.concat(w.diag_lines, "\n"):find("station ends", 1, true))
+    -- level and dry on both sides: the end b stays the choice
+    local w2 = station_world()
+    w2.api.type = w2.api.type or {}
+    w2.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w2.api.engine.terrain = { getHeightAt = function() return 1 end }
+    w2.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w2.agent.pump() end
+    w2.callback({}, true)
+    w2.agent.pump()
+    eq(field(w2.results[#w2.results], "free_end"), "140,0,0")
   end)
 
   test("auto_agent: the station's conversion is kept from the callback, not read again later", function()

@@ -1794,10 +1794,48 @@ function M.new(deps)
       conv.toAdd = { con }
     end)
     if not ok then return nil, "assemble_" .. short(err) end
-    log("station members conv[" .. members_brief(conv) .. "] sp[" .. members_brief(sp) .. "] pruned[" .. trim_note .. "]")
+    -- one short line each: the bridge's log cuts a line at about 256 characters (the first run lost `pruned`)
+    log("station members conv[" .. members_brief(conv) .. "]")
+    log("station members sp[" .. members_brief(sp) .. "]")
+    log("station members pruned[" .. trim_note .. "]")
     local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s dup=%d/%d", sid, tostring(end_node), fit.node.id, sb0,
       sb0 + 1, table.concat(fz0, "+"), fit.node.idx0, rd.dup_nodes, rd.dup_segs)
     return { n = 4, conv, place.chk.ctx, false, true }, summary
+  end
+
+  -- How unfit the ground beyond the end `e` of a track is for a station running on (unit direction `dir`): the
+  -- largest height difference to the end over the next 200 m, plus 1000 when any of it is water. Rail run on
+  -- `8425041`: the end of the track looked into water and a drop of 8.6 m over 20 m (the engine's words: "Za duza
+  -- pochylosc", "Umiesc na ladzie"). nil when the game offers no height lookup.
+  local function end_unfitness(api, e, dir)
+    if resolve(api, "engine.terrain.getHeightAt") == nil or resolve(api, "type.Vec2f.new") == nil then return nil end
+    local z0 = terrain_z(api, e.x, e.y, nil)
+    local worst, wet = 0, false
+    for k = 1, 10 do
+      local h = terrain_z(api, e.x + dir.x * 20 * k, e.y + dir.y * 20 * k, nil)
+      if math.abs(h - z0) > worst then worst = math.abs(h - z0) end
+      if h < LAND_MIN_HEIGHT then wet = true end
+    end
+    return worst + (wet and 1000 or 0)
+  end
+
+  -- The track site as seen from the end the station is attached to: the end `b` unless the ground beyond it is
+  -- worse than beyond the start `a`, then the site turned round (a and b swapped), which the placement, the
+  -- stretch and the registered site follow. Both instances reach the same choice from the same terrain.
+  local function station_end(api, site)
+    local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
+    local l = sqrt(dx * dx + dy * dy)
+    if l < 1 then return site end
+    local d = { x = dx / l, y = dy / l }
+    local ub = end_unfitness(api, site.b, d)
+    local ua = end_unfitness(api, site.a, { x = -d.x, y = -d.y })
+    if ub ~= nil and ua ~= nil then
+      log(fmt("station ends b=%.1f a=%.1f", ub, ua))
+      if ua + 1 < ub then
+        return { id = site.id, kind = site.kind, a = site.b, b = site.a, variant = site.variant, turned = true, orig = site }
+      end
+    end
+    return site
   end
 
   -- station site=S [name=N] [file=F] [gap=20] [plan=1]: a rail station attached to the end `b` of the
@@ -1829,6 +1867,8 @@ function M.new(deps)
       end
       local gap = num(j.args.gap, 20)
       st.ps = st.ps or {}
+      st.end_site = st.end_site or station_end(api, site)
+      site = st.end_site
       local place, perr = place_station(api, site, file, gap, st.ps)
       if place == "wait" then return "wait" end
       if place == nil then
