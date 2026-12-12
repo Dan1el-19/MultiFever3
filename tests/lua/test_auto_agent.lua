@@ -942,7 +942,7 @@ return function(t)
     truthy(logs:find("station inventory rail1=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
   end)
 
-  test("auto_agent: station_price sums the construction and the stretch and refuses an unsure part (D-144)", function()
+  test("auto_agent: station_price sums the construction and the stretch and refuses an unsure part (D-153)", function()
     eq(agent_mod.station_price({ costs = 1400000 }, { costs = 47474 }), 1447474)
     eq(agent_mod.station_price({ costs = 0 }, { costs = 0 }), 0, "a free build is priced 0, not refused")
     local cases = {
@@ -961,7 +961,7 @@ return function(t)
     end
   end)
 
-  test("auto_agent: the station's price travels with the build from the dry runs of its script parts (D-144)", function()
+  test("auto_agent: the station's price travels with the build from the dry runs of its script parts (D-153)", function()
     local w = station_world()
     local native_priced, priced = 0, {}
     w.api.engine.util.proposal.makeProposalData = function(sp, ctx)
@@ -998,7 +998,7 @@ return function(t)
     truthy(logs:find("station cost check priced=1447474 actual=1447500 diff=26", 1, true), logs)
   end)
 
-  test("auto_agent: a critical part leaves the station's cost uncarried, the build still goes (D-144)", function()
+  test("auto_agent: a critical part leaves the station's cost uncarried, the build still goes (D-153)", function()
     local w = station_world()
     w.api.engine.util.proposal.makeProposalData = function(sp)
       local cons = sp.constructionsToAdd or {}
