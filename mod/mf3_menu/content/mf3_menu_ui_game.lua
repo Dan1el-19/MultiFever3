@@ -267,7 +267,19 @@ function M.make(g)
           class = "small-rectangle-card",
         })
       end)
-      if ok and card ~= nil then return card end
+      if ok and card ~= nil then
+        -- a size (layout units) puts the card in a box of that size, so that it fills the half of the
+        -- game's card that it covers ([HYPOTHESIS]: the box does not stretch the card, M5)
+        if has_style and type(a.size) == "table" and tonumber(a.size[1]) and tonumber(a.size[2]) then
+          local wok, wrapped = pcall(function()
+            return b.Component({ meta = { styleSheet = style({ size = { a.size[1], a.size[2] } }) },
+              layout = b.BoxLayout({ children = { card } }) })
+          end)
+          if wok and wrapped ~= nil then return wrapped end
+          log("ui_game: card size box failed, card kept: " .. tostring(wrapped))
+        end
+        return card
+      end
       log("ui_game: CardButton failed, plain button used: " .. tostring(card))
       card_ok = false
     end

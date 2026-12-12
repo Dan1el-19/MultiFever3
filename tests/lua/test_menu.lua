@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "layout", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -1061,6 +1061,46 @@ return function(t)
     t.eq(M.page.callable(42), false)
   end)
 
+  t.test("layout: the right half of the New game card from the game's sizes, and its alignment", function()
+    local L = M.layout
+    local p = L.right_half_of_new_game()
+    t.eq(p.w, 397)
+    t.eq(p.h, 314)
+    -- the grid is 1205 wide and centred: its left edge is 357.5, the card's margin 5, then the left half
+    t.eq(p.x, 357.5 + 5 + 397)
+    local h, v = L.alignment(p)
+    t.truthy(h > 0.4 and h < 0.6, "the right half of the card lies near the middle of the screen")
+    t.truthy(v > 0 and v < 0.5)
+    -- the logo height only moves the card vertically
+    local q = L.right_half_of_new_game({ logo_h = 220 })
+    t.eq(q.x, p.x)
+    t.eq(q.y - p.y, 50)
+    -- bad numbers fall back to the defaults, an oversized child is clamped
+    t.eq(L.right_half_of_new_game({ logo_h = "x", card_w = 0 / 0 }).w, 397)
+    t.deep_eq({ L.alignment({ x = 5000, y = -5, w = 100, h = 100 }) }, { 1, 0 })
+    t.truthy(L.describe(p):find("x=759 y=", 1, true))
+  end)
+
+  t.test("page: with the layout module the card covers the right half of the New game card", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.layout = M.layout
+    M.page.install(env, ctl)
+    local id = env.detail.makeRecipeId("MainPage")
+    local tree = env.react.recipeReplace[id]()
+    local part, card = tree.a[2], tree.a[2].node
+    t.deep_eq(card.a.size, { 397, 314 })
+    local h, v = M.layout.alignment(M.layout.right_half_of_new_game())
+    t.eq(part.anchor[1], h)
+    t.eq(part.anchor[2], v)
+    -- a broken layout module leaves the card at the bottom centre
+    local env2 = page_env()
+    env2.layout = { right_half_of_new_game = function() error("broken") end, alignment = function() end }
+    M.page.install(env2, make_ctl())
+    local id2 = env2.detail.makeRecipeId("MainPage")
+    t.deep_eq(env2.react.recipeReplace[id2]().a[2].anchor, { 0.5, 0.95 })
+  end)
+
   t.test("page: the card floats over the original page, a click opens the lobby page", function()
     local ctl = make_ctl()
     local env = page_env()
@@ -1238,7 +1278,8 @@ return function(t)
     t.eq(rep.auto, nil)
     t.eq(rep.autoplay, nil)
     for _, n in ipairs(loaded) do t.truthy(n ~= "mf3_menu_auto", "mf3_menu_auto is not loaded") end
-    t.eq(#lines, 0)
+    t.eq(has(lines, "MF3MENUAUTO"), false)
+    t.truthy(has(lines, "tile layout: right half of the New game card"), "the layout numbers are logged")
   end)
 
   t.test("entry: MF3_AUTO_MENU_PROBES=diag logs the probe lines and still installs the tile", function()
