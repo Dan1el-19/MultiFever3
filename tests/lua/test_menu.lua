@@ -190,6 +190,7 @@ return function(t)
       source = function(id) return (st.installed or {})[id] and st.installed[id].source or nil end,
       content_hash = function(id) return st.hashes and st.hashes[id] or (st.installed or {})[id] and st.installed[id].hash end,
       mp_hash = function(ids) if st.mp_seen then st.mp_seen[#st.mp_seen + 1] = ids end return st.mp end,
+      forget = function() st.forgets = (st.forgets or 0) + 1 end,
     }
   end
   local manifest = {
@@ -344,6 +345,22 @@ return function(t)
     t.deep_eq(calls[#calls].mp, { "fallback_1" })
   end)
 
+  t.test("ports: forget drops the cached hashes and asks the bridge to rescan", function()
+    local refreshes, reply = 0, { pending = false, hashes = { a_1 = "AA" } }
+    local bridge = {
+      hashes = function() return reply end,
+      refresh_index = function() refreshes = refreshes + 1; return { pending = true } end,
+    }
+    local lp = M.ports.local_port({}, bridge)
+    t.eq(lp.content_hash("a_1"), "AA")
+    lp.forget()
+    t.eq(refreshes, 1)
+    reply = { pending = true, hashes = {} }
+    t.eq(lp.content_hash("a_1"), "pending") -- asked again, not answered from the cache
+    reply = { pending = false, hashes = { a_1 = "BB" } }
+    t.eq(lp.content_hash("a_1"), "BB")
+  end)
+
   t.test("bridge client: lobby.hashes carries both lists through the codec", function()
     local sent
     local client = M.bridge.new(function(body) sent = body return "ok\npending=b:false\nmp_self=s:ab" end, ipc)
@@ -451,6 +468,19 @@ return function(t)
     g:uninstall()
     app.startReadyGame()
     t.eq(calls, 3)
+  end)
+
+  t.test("gate: a callable-table startReadyGame is wrapped and released once", function()
+    local calls = 0
+    local app = { startReadyGame = setmetatable({}, { __call = function() calls = calls + 1 end }) }
+    local g = M.gate.new(app)
+    t.eq(g:install(), true)
+    app.startReadyGame()
+    t.eq(calls, 0)
+    t.eq(g:release(), true)
+    t.eq(calls, 1)
+    g:uninstall()
+    t.eq(type(app.startReadyGame), "table")
   end)
 
   t.test("gate: read-only app and missing function are reported", function()
@@ -561,7 +591,8 @@ return function(t)
     local env = load_env()
     local fb = over.bridge or fake_bridge()
     local installed = over.installed or {}
-    local lp = local_port({ mp = "mphash", installed = installed })
+    local lp_state = { mp = "mphash", installed = installed }
+    local lp = local_port(lp_state)
     local hub = fake_hub()
     local app_calls = { start = 0 }
     env.app.startReadyGame = function() app_calls.start = app_calls.start + 1 end
@@ -576,7 +607,7 @@ return function(t)
       gate = M.gate.new(env.app), saves = saves, lp = lp, hub = hub, clock = function() return now end,
       mp_ids = { "mf3_menu_1" }, defaults = { name = "Me" },
     })
-    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed }
+    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed, lp_state = lp_state }
   end
 
   t.test("lobby: home, host page lists saves without autosaves and checks the selected one", function()
@@ -677,6 +708,7 @@ return function(t)
     h.now(5); ctl:step()
     t.eq(ctl.diff.ready, true)
     t.eq(ctl:can_ready(), true)
+    t.eq(h.lp_state.forgets, 1) -- the bridge rescans its packages once after the download
     local found
     for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" and c.arg.state == "READY" then found = true end end
     t.truthy(found, "READY reported")
@@ -961,6 +993,70 @@ return function(t)
     rep.uninstall()
   end)
 
+  -- [GAME] probe M4: makeRecipeId is a table in the menu state; game functions may be callable tables
+  local function callable_table(fn)
+    return setmetatable({}, { __call = function(_, ...) return fn(...) end })
+  end
+
+  t.test("page: makeRecipeId and the original recipes may be callable tables", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    local plain = env.detail.makeRecipeId
+    env.detail.makeRecipeId = callable_table(function(name)
+      local id = plain(name)
+      env.react.originalRecipeFn[id] = callable_table(function() return { orig = name } end)
+      return id
+    end)
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    local main = env.detail.makeRecipeId("MainPage")
+    t.truthy(env.react.recipeReplace[main])
+    local tree = env.react.recipeReplace[main]()
+    t.eq(tree.kind, "floating")
+    t.deep_eq(tree.a[1].node, { orig = "MainPage" })
+    rep.uninstall()
+    t.eq(type(env.detail.makeRecipeId), "table")
+  end)
+
+  t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.detail.makeRecipeId = 42
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "makeRecipeId_not_callable")
+    env.detail.makeRecipeId = nil
+    t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
+    t.eq(M.page.callable(print), true)
+    t.eq(M.page.callable(42), false)
+  end)
+
+  t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
+    -- the game calls makeRecipeId itself (main_page.tl), so the wrapper accepts it whatever getmetatable shows
+    local ctl = make_ctl()
+    local env = page_env()
+    local orig = env.detail.makeRecipeId
+    local logged = {}
+    env.log = function(line) logged[#logged + 1] = line end
+    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, name) return orig(name) end })
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    t.eq(rep.make_shape, "hidden")
+    local found = false
+    for _, line in ipairs(logged) do if line == "page makeRecipeId shape=hidden" then found = true end end
+    t.eq(found, true)
+    local id = env.detail.makeRecipeId("MainPage")
+    t.eq(type(env.react.recipeReplace[id]), "function")
+    rep.uninstall()
+    t.eq(M.page.call_shape(print), "function")
+    t.eq(M.page.call_shape(setmetatable({}, { __call = function() end })), "__call")
+    t.eq(M.page.call_shape(setmetatable({}, {})), "no_call")
+    t.eq(M.page.call_shape({}), "no_metatable")
+    t.eq(M.page.call_shape(42), "not_callable")
+    t.eq(M.page.game_callable({}), true)
+    t.eq(M.page.game_callable("x"), false)
+  end)
+
   t.test("page: the card floats over the original page, a click opens the lobby page", function()
     local ctl = make_ctl()
     local env = page_env()
@@ -1095,12 +1191,13 @@ return function(t)
     t.eq(env.detail.makeRecipeId, env.detail.makeRecipeId)
     local env2 = entry_env({ ui = false })
     t.eq(entry.install(env2).reason, "no_ui_adapter")
-    -- without an adapter the game binding is used, and it reports that it does not exist yet
+    -- without an adapter the game binding is used; outside the game it finds no module loader
     local env4 = entry_env()
     env4.ui = nil
     local rep4 = entry.install(env4)
-    t.eq(rep4.reason, "no_ui_adapter")
-    t.truthy(rep4.ui_reason:find("M5", 1, true))
+    -- the adapter's reason is folded into `reason`, which is the field the menu prefix logs
+    t.eq(rep4.reason, "no_ui_adapter:no_ug_require")
+    t.eq(rep4.ui_reason, "no_ug_require")
     local env3 = entry_env({ app = false })
     t.eq(entry.install(env3).reason, "no_app_api")
     t.eq(entry.install(nil).reason, "no_loader")

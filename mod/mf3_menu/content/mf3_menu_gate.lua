@@ -10,6 +10,15 @@
 local M = {}
 M.__index = M
 
+-- The game's functions may be callable tables (mf3_menu_page, probe M4): accept a __call metatable.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+
 function M.new(app, log)
   return setmetatable({ app = app, log = log or function() end, is_open = false, installed = false, released = false }, M)
 end
@@ -17,7 +26,7 @@ end
 function M:install()
   if self.installed then return true end
   local orig = self.app.startReadyGame
-  if type(orig) ~= "function" then return nil, "no_startReadyGame" end
+  if not callable(orig) then return nil, "no_startReadyGame" end
   local gate = self
   local ok = pcall(function()
     self.app.startReadyGame = function(...)
@@ -38,7 +47,7 @@ function M:set_open(open) self.is_open = open and true or false end
 function M:release()
   if self.released then return false end
   local fn = self.orig or self.app.startReadyGame
-  if type(fn) ~= "function" then return nil, "no_startReadyGame" end
+  if not callable(fn) then return nil, "no_startReadyGame" end
   self.is_open, self.released = true, true
   local ok, err = pcall(fn)
   if not ok then

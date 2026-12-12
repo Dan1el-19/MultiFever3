@@ -11,15 +11,56 @@
 --                    present the lobby and loading pages draw the session bar, the player list and the
 --                    mod bar through it, otherwise the plain text rendering below is used (D-106)
 --   env.use_step     optional: use_step(fn) registers a per-step callback (engine_react_util.useStepState)
--- ui interface: floating({ {node=, anchor={x,y}}... }), card_button{title,subtitle,onClick},
+-- ui interface: floating({ {node=, anchor={x,y}, fill=bool}... }) (fill: the node fills the page, as the
+--   game's original page does), card_button{title,subtitle,onClick},
 --   panel{title, children, message}, text{text,tone}, button{label,enabled,onClick},
---   text_field{label,value,onChange}, list_item{text,selected,onClick}, banner{text}.
+--   text_field{label,value,onChange}, list_item{text,selected,onClick}, banner{text}; optional react
+--   helpers recipe(name, fn), use_refresh(), use_step(fn) of the game adapter (mf3_menu_ui_game, D-132).
 -- Fail closed: any error inside a replacement returns the original page unchanged; a missing piece at
 -- install time installs nothing and reports why.
 
 local M = {}
 
 M.WANTED = { MainPage = true, ProgressPage = true }
+
+-- [GAME] probe M4 (docs/testing/menu_tile_probes.md, 2026-12-09): `type(api.gui.react.detail.makeRecipeId)`
+-- is "table" in the menu state, so the game's functions may be callable tables, as the engine functions
+-- of the game state are (D-118). A table or userdata counts as callable when its metatable has __call;
+-- one whose metatable is hidden is not accepted (fail closed) and is reported as such.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+M.callable = callable
+
+-- How a value would be called, for the log: "function", "__call", "no_call" (a visible metatable
+-- without __call), "hidden" (getmetatable fails or the metatable is protected), "no_metatable" or
+-- "not_callable" (any other type).
+local function call_shape(x)
+  local t = type(x)
+  if t == "function" then return "function" end
+  if t ~= "table" and t ~= "userdata" then return "not_callable" end
+  local ok, mt = pcall(getmetatable, x)
+  if not ok then return "hidden" end
+  if mt == nil then return "no_metatable" end
+  if type(mt) ~= "table" then return "hidden" end
+  return mt.__call ~= nil and "__call" or "no_call"
+end
+M.call_shape = call_shape
+
+-- The game's own code calls these values: main_page.tl calls api.gui.react.detail.makeRecipeId(name)
+-- [STAT, probe M1] and react calls _react.originalRecipeFn[id] when no replacement is set. A wrapper that
+-- calls them the same way adds no failure the game would not hit itself, so any function, table or
+-- userdata is accepted, whatever getmetatable shows. [GAME] 2026-12-12 (PR 107 at 7de04a3): the
+-- stricter check refused makeRecipeId in the menu state (`makeRecipeId_not_callable`).
+local function game_callable(x)
+  local t = type(x)
+  return t == "function" or t == "table" or t == "userdata"
+end
+M.game_callable = game_callable
 
 local function render_panel(ui, vm, act, kit)
   local kids = {}
@@ -58,22 +99,25 @@ local function render_panel(ui, vm, act, kit)
 end
 
 -- Builds the tree for one draw; returns a node or nil (caller falls back to the original).
-function M.render(name, env, ctl, orig_tree)
+function M.render(name, env, ctl, orig_tree, after_act)
   local ui = env.ui
-  local act = function(id, arg) ctl:act(id, arg) end
+  local act = function(id, arg)
+    ctl:act(id, arg)
+    if after_act then after_act() end
+  end
   local kit = env.kit
   local vm = env.view.build(ctl, kit and env.kit_data or nil)
   if name == "MainPage" then
     if vm.page == "none" then
       local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
-      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = card, anchor = { 0.5, 0.95 } } })
+      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = { 0.5, 0.95 } } })
     end
     return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
   end
   -- ProgressPage: draw the game's page; during a session add the barrier banner
   if ctl.in_session or vm.page == "loading" then
     local banner = ui.banner({ text = vm.lines[1] and vm.lines[1].text or "Multiplayer session" })
-    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 } }, { node = banner, anchor = { 0.5, 0.05 } } }
+    local parts = { { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = banner, anchor = { 0.5, 0.05 } } }
     if kit and vm.session and vm.player_rows then
       -- who has finished loading: the barrier waits for every row to read "loaded"
       local status = kit:column_of({ kit:session_status_bar({ summary = vm.session }), kit:player_list({ rows = vm.player_rows }) })
@@ -84,10 +128,10 @@ function M.render(name, env, ctl, orig_tree)
   return nil
 end
 
-local function make_replacement(name, id, env, ctl)
+local function inline_replacement(name, id, env, ctl)
   return function(...)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
-    if type(orig) ~= "function" then return nil end
+    if not game_callable(orig) then return nil end
     local tree = orig(...)
     local ok, out = pcall(function()
       if env.use_step then env.use_step(function() ctl:step() end) else ctl:step() end
@@ -99,12 +143,76 @@ local function make_replacement(name, id, env, ctl)
   end
 end
 
+-- Body of the page recipe of the game adapter (D-132). The hooks come first and run on every draw, so
+-- their order never changes; a hook the game refuses fails the same way on every draw. The lobby
+-- controller steps on the adapter's timer and the page draws again while the lobby page is open or a
+-- session runs, and after every action of the player.
+local function recipe_body(name, id, env, ctl)
+  local ui, log = env.ui, env.log or function() end
+  return function(...)
+    local rok, refresh = pcall(ui.use_refresh)
+    if not rok then refresh = nil end
+    pcall(ui.use_step, function()
+      local sok, err = pcall(function() ctl:step() end)
+      if not sok then log("page " .. name .. " step failed: " .. tostring(err)) end
+      if refresh and (ctl.in_session or (ctl.page ~= nil and ctl.page ~= "none")) then refresh() end
+    end)
+    local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
+    if not callable(orig) then return nil end
+    local tree = orig(...)
+    local ok, out = pcall(M.render, name, env, ctl, tree, refresh)
+    if ok and out ~= nil then return out end
+    if not ok then log("page " .. name .. " failed: " .. tostring(out)) end
+    return tree
+  end
+end
+
+-- With the game adapter (ui.recipe, ui.use_refresh, ui.use_step) the replacement returns an element of
+-- a recipe of our own, registered on the first draw, and the original page is drawn inside it, as
+-- MPFever's menu page does [THEIR CODE]; react hooks then belong to that recipe. If the recipe cannot be
+-- registered, the replacement removes itself and the game's page is drawn. Without the adapter (the
+-- test fakes) the replacement draws inline.
+local function make_replacement(name, id, env, ctl)
+  local ui = env.ui
+  if not (type(ui) == "table" and callable(ui.recipe) and callable(ui.use_refresh) and callable(ui.use_step)) then
+    return inline_replacement(name, id, env, ctl)
+  end
+  local log = env.log or function() end
+  local recipe = nil
+  local function original(...)
+    local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
+    if callable(orig) then return orig(...) end
+    return nil
+  end
+  return function(...)
+    if recipe == nil then
+      local ok, r = pcall(ui.recipe, "MF3Menu" .. name, recipe_body(name, id, env, ctl))
+      if ok and callable(r) then
+        recipe = r
+      else
+        recipe = false
+        log("page " .. name .. ": recipe not registered, game page kept: " .. tostring(r))
+        pcall(function() env.react.recipeReplace[id] = nil end)
+      end
+    end
+    if recipe then
+      local ok, el = pcall(recipe, ...)
+      if ok and el ~= nil then return el end
+      log("page " .. name .. ": recipe call failed: " .. tostring(el))
+    end
+    return original(...)
+  end
+end
+
 -- Wraps detail.makeRecipeId so that the ids of the wanted recipes are caught when the game registers
 -- them (main_menu.tl requires our file before it requires the pages). Returns report.
 function M.install(env, ctl)
   local report = { installed = {}, ok = false }
   local detail, react, ui = env.detail, env.react, env.ui
-  if type(detail) ~= "table" or type(detail.makeRecipeId) ~= "function" then report.reason = "no_makeRecipeId"; return report end
+  if type(detail) ~= "table" or detail.makeRecipeId == nil then report.reason = "no_makeRecipeId"; return report end
+  if not game_callable(detail.makeRecipeId) then report.reason = "makeRecipeId_not_callable"; return report end
+  report.make_shape = call_shape(detail.makeRecipeId)
+  if env.log then pcall(env.log, "page makeRecipeId shape=" .. report.make_shape) end
   if type(react) ~= "table" or type(react.recipeReplace) ~= "table" then report.reason = "no_recipeReplace"; return report end
   if type(ui) ~= "table" then report.reason = "no_ui_adapter"; return report end
   local orig = detail.makeRecipeId

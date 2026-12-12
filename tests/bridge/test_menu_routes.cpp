@@ -173,6 +173,38 @@ TEST_CASE("lobby.hashes: pending first, then hashes, unavailable and the MF3 dig
   REQUIRE(str(second.fields, "mp_self").size() == 64);
 }
 
+TEST_CASE("lobby.refresh_index: a package installed after the scan is found after a rescan",
+          "[menuroutes]") {
+  const PackageDir d;
+  d.package("modhub", "1", "h_1", "one");
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+  MenuRoutes routes(kSha, index);
+  const std::string body = "lobby.hashes\nmods.1=s:h_1\nmods.2=s:h_2";
+  (void)call(routes, body);
+  settle(index, {"h_1", "h_2"});
+
+  // A Mod Hub download in the lobby adds h_2 after the scan: still unavailable without a rescan.
+  d.package("modhub", "2", "h_2", "two");
+  const ipc::Reply stale = call(routes, body);
+  REQUIRE(stale.ok);
+  REQUIRE(stale.fields.find("unavailable")->find(std::int64_t{1})->as_string() == "h_2");
+
+  const ipc::Reply refreshed = call(routes, "lobby.refresh_index");
+  REQUIRE(refreshed.ok);
+  REQUIRE(refreshed.fields.find("pending")->as_boolean() == true);
+  const ipc::Reply during = call(routes, body);
+  REQUIRE(during.fields.find("pending")->as_boolean() == true);
+  REQUIRE(during.fields.find("unavailable") == nullptr);
+
+  settle(index, {"h_1", "h_2"});
+  const ipc::Reply after = call(routes, body);
+  REQUIRE(after.ok);
+  REQUIRE(after.fields.find("pending")->as_boolean() == false);
+  REQUIRE(after.fields.find("unavailable") == nullptr);
+  REQUIRE(str(*after.fields.find("hashes"), "h_2").size() == 64);
+  REQUIRE(str(*after.fields.find("hashes"), "h_1").size() == 64);
+}
+
 TEST_CASE("lobby.hashes: the digest is present once every MF3 id is ready", "[menuroutes]") {
   const PackageDir d;
   d.package("user/mods", "bridge", "mf3_bridge_1", "bridge code", 3);

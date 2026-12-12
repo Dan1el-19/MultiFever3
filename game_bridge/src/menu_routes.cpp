@@ -350,7 +350,7 @@ ManifestParse manifest_from_value(const Value& table) {
 
 // ---- router -----------------------------------------------------------------------------------
 
-MenuRoutes::MenuRoutes(const mf3::core::ISha256& sha, const HashingPackageIndex& index,
+MenuRoutes::MenuRoutes(const mf3::core::ISha256& sha, HashingPackageIndex& index,
                        IMenuLobbyNet* net)
     : sha_(sha), index_(index), net_(net) {}
 
@@ -376,6 +376,14 @@ ipc::Reply MenuRoutes::dispatch(const ipc::Request& request) {
   const Value& fields = request.fields;
   if (route == "lobby.hashes") {
     return route_hashes(fields);
+  }
+  if (route == "lobby.refresh_index") {
+    // After a download the index still holds the scan from before it: the new package would be
+    // reported unavailable. The rescan runs on the index worker; lookups answer Pending until then.
+    index_.refresh();
+    Value out;
+    out.set("pending", Value::boolean(true));
+    return ipc::Reply{true, {}, std::move(out)};
   }
   if (route == "lobby.host") {
     return route_host(fields);
