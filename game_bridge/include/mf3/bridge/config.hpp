@@ -98,6 +98,19 @@ struct BridgeConfig {
   // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
   // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
   bool build_preview_refuse = false;
+  // build_wire=1: EXPERIMENTAL (docs/DECISIONS.md D-113). Type 52 is captured by a complete
+  // reflective dump (cached member lists) and sent as a binary value tree with a session string
+  // dictionary instead of the hand-written schema. The Lua side asks for it through
+  // `cmd.build_wire`; the receiving side decodes both formats without the switch. Needs
+  // lua_bridge=1; it switches nothing on by itself.
+  bool build_wire = false;
+  // build_costs=1: EXPERIMENTAL (docs/DECISIONS.md D-123). In tree mode the builder's cost travels
+  // with type 52; a replaying game that charged a different amount books the difference on the
+  // local player's account (journal command inside the replay scope), so that demolition refunds
+  // and town-building costs do not make the balances of the peers drift apart. Off: the costs are
+  // only compared and logged. Needs lua_bridge=1 and build_wire=1 on the builder's side; switch it
+  // on for BOTH peers. The booking command is unverified on build 40444.
+  bool build_costs = false;
   // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
@@ -106,6 +119,11 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
+  // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
+  // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
+  // tools/mf3_auto.ps1 for the scenarios that build, never by a player.
+  bool auto_jobs = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -155,8 +173,9 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || world_sums || probe_alloc || probe_gametime ||
-           det_script_pool || det_sim_step || det_free_id_sort || det_getlocaltime;
+           resync_provider || autosave || world_sums || auto_jobs || probe_alloc ||
+           probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
+           det_getlocaltime;
   }
 };
 
