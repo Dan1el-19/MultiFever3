@@ -72,7 +72,12 @@ local function make_world()
     rebuild_context = function() return {} end,
   }
   w.capture = {
-    handle_event = function(_, name) w.events[#w.events + 1] = name; return true end,
+    handle_event = function(_, name, param)
+      w.events[#w.events + 1] = name
+      w.event_params = w.event_params or {}
+      w.event_params[name] = param
+      return true
+    end,
   }
   w.diag_lines = {}
   w.new_agent = function()
@@ -935,6 +940,50 @@ return function(t)
     local logs = table.concat(w.diag_lines, "\n")
     truthy(logs:find("station inventory total=3 rail=1 pick=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
     truthy(logs:find("station inventory rail1=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
+  end)
+
+  test("auto_agent: the station build carries the engine's cost of the tool's form (D-143)", function()
+    local w = station_world()
+    local base = w.api.engine.util.proposal.makeProposalData
+    local checked = {}
+    w.api.engine.util.proposal.makeProposalData = function(sp, ctx)
+      -- the dry runs of the conversion (a construction twice) are refused; only the final form is priced
+      local d = base(sp, ctx)
+      if type(sp) == "table" and sp.toAdd ~= nil and #sp.toAdd == 1 and sp.proposal ~= nil
+        and sp.proposal.addedSegments ~= nil and #sp.proposal.addedSegments == 3 then
+        checked[#checked + 1] = sp
+        d.costs = 1447474
+        d.errorState = { critical = true, messages = { "Kolizja" } }
+      end
+      return d
+    end
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.sent, 1, "the build is sent although the dry run of the final form carried a message")
+    eq(#checked, 1, "the final form is priced once")
+    local pd = w.event_params["builder.proposalPrepareForApply"][2]
+    truthy(pd ~= nil, "the capture gets the proposal data")
+    eq(pd.costs, 1447474, "the engine's cost travels with the station")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station cost costs=1447474", 1, true), logs)
+  end)
+
+  test("auto_agent: a station whose pricing dry run raises is still sent, without a cost", function()
+    local w = station_world()
+    local base = w.api.engine.util.proposal.makeProposalData
+    w.api.engine.util.proposal.makeProposalData = function(sp, ctx)
+      if type(sp) == "table" and sp.proposal ~= nil and sp.proposal.addedSegments ~= nil
+        and #sp.proposal.addedSegments == 3 then
+        error("assertion")
+      end
+      return base(sp, ctx)
+    end
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.sent, 1, "the build is sent")
+    eq(w.event_params["builder.proposalPrepareForApply"][2], nil, "no data, so no cost is carried")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station cost none why=raised", 1, true), logs)
   end)
 
   test("auto_agent: station is placed in line beyond the track end and built in the tool's form", function()

@@ -632,6 +632,8 @@ function M.new(deps)
 
   -- Sends the build like the game's tool does. Returns a state table that `poll_submit` completes.
   -- opts.skip_check: no dry run (a native `Proposal`, which `makeProposalData` is not known to take).
+  -- opts.price (with skip_check): a dry run that only prices the build (its data goes to the capture, which carries
+  -- the cost to the other game); its verdict never stops the build (D-143).
   -- opts.require_clean: a dry run with any message stops the build before anything is staged or sent
   -- (returns nil, "dry_run_message", check): the engine refuses it when it executes (ignoreErrors=false).
   local function submit(api, args, opts)
@@ -639,7 +641,20 @@ function M.new(deps)
     local sp, ctx = args[1], args[2]
     local before_bal = player_balance(api)
     local chk = nil
-    if not (opts and opts.skip_check) then chk = engine_check(api, sp, ctx) end
+    if not (opts and opts.skip_check) then
+      chk = engine_check(api, sp, ctx)
+    elseif opts.price then
+      -- priced only, never a gate (D-143): the data of the dry run is what the capture reads the builder's cost
+      -- from; a dry run that raises or comes back empty leaves the build as it was, without a cost
+      local pchk, perr = engine_check(api, sp, ctx)
+      if pchk ~= nil then
+        chk = pchk
+        log(fmt("station cost costs=%s critical=%s messages=%d", tostring(pchk.costs), tostring(pchk.critical),
+          pchk.messages or 0))
+      else
+        log("station cost none why=" .. short(perr or "unknown"))
+      end
+    end
     if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
       return nil, "dry_run_message", chk
     end
@@ -1885,7 +1900,7 @@ function M.new(deps)
       if not args then return "fail", { why = aerr, file = file } end
       log("station build " .. aerr .. " file=" .. file)
       st.bal0 = player_balance(api)
-      local sub, serr = submit(api, args, { skip_check = true })
+      local sub, serr = submit(api, args, { skip_check = true, price = true })
       if not sub then
         if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
         if tostring(serr):sub(1, 8) == "factory_" then self.raised.station = (self.raised.station or 0) + 1 end
