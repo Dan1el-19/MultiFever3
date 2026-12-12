@@ -294,6 +294,83 @@ Result<LobbyStart> LobbyStart::decode(std::span<const std::uint8_t> payload) {
   return done(r, m);
 }
 
+// ---- LobbyState / LobbyReady -------------------------------------------------
+
+namespace {
+// Upper bound of one encoded status inside LOBBY_STATE (kMaxLobbyIssuesPerPlayer issues).
+constexpr std::size_t kMaxLobbyStatusBytes = std::size_t{64} * 1024;
+// client_id(4) + name_len(2) + ready(1) + issue_count(4) + status_len(4)
+constexpr std::size_t kMinLobbyPlayerBytes = 15;
+}  // namespace
+
+void LobbyStateMsg::encode(ByteWriter& w) const {
+  if (save_name.size() > kMaxLobbySaveName || players.size() > kMaxLobbyPlayers) {
+    w.mark_failed();
+    return;
+  }
+  w.string(save_name);
+  w.hash(save_sha256);
+  w.u32(static_cast<std::uint32_t>(players.size()));
+  for (const LobbyPlayer& p : players) {
+    if (p.player_name.size() > kMaxPlayerName ||
+        p.status.issues.size() > kMaxLobbyIssuesPerPlayer) {
+      w.mark_failed();
+      return;
+    }
+    w.u32(p.client_id);
+    w.string(p.player_name);
+    w.u8(p.ready ? 1 : 0);
+    w.u32(p.issue_count);
+    const auto status = encode_status(p.status);
+    if (!status || status->size() > kMaxLobbyStatusBytes) {
+      w.mark_failed();
+      return;
+    }
+    w.blob(*status);
+  }
+}
+
+Result<LobbyStateMsg> LobbyStateMsg::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbyStateMsg m;
+  m.save_name = r.string(kMaxLobbySaveName);
+  m.save_sha256 = r.hash();
+  const std::uint32_t n = r.count(kMinLobbyPlayerBytes, kMaxLobbyPlayers);
+  m.players.reserve(n);
+  for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+    LobbyPlayer p;
+    p.client_id = r.u32();
+    p.player_name = r.string(kMaxPlayerName);
+    p.ready = read_bool(r);
+    p.issue_count = r.u32();
+    const auto bytes = r.blob(kMaxLobbyStatusBytes);
+    if (!r.ok()) {
+      break;
+    }
+    auto status = decode_status(bytes);
+    if (!status) {
+      r.set_error(status.error());
+      break;
+    }
+    if (status->issues.size() > kMaxLobbyIssuesPerPlayer || status->issues.size() > p.issue_count) {
+      r.set_error(Errc::BadValue);
+      break;
+    }
+    p.status = std::move(*status);
+    m.players.push_back(std::move(p));
+  }
+  return done(r, m);
+}
+
+void LobbyReady::encode(ByteWriter& w) const { w.u8(ready ? 1 : 0); }
+
+Result<LobbyReady> LobbyReady::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbyReady m;
+  m.ready = read_bool(r);
+  return done(r, m);
+}
+
 // ---- CmdSubmit -------------------------------------------------------------
 
 void CmdSubmit::encode(ByteWriter& w) const {

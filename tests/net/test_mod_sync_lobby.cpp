@@ -803,3 +803,231 @@ TEST_CASE("a resync takes in only running clients, never a lobby client", "[net]
   CHECK(lobby.state() == ClientState::Lobby);
   CHECK(rig.host->lobby_client_count() == 1);
 }
+
+// ---- LOBBY_STATE / LOBBY_READY (docs/PROTOCOL.md §3.1) ----------------------------------------
+
+namespace {
+
+const LobbyPlayer* player_named(const LobbyStateMsg& s, const std::string& name) {
+  for (const LobbyPlayer& p : s.players) {
+    if (p.player_name == name) {
+      return &p;
+    }
+  }
+  return nullptr;
+}
+
+std::size_t count_frames(const std::vector<Frame>& frames, MsgType type) {
+  std::size_t n = 0;
+  for (const Frame& f : frames) {
+    n += f.header.msg_type == type ? 1U : 0U;
+  }
+  return n;
+}
+
+}  // namespace
+
+TEST_CASE("a lobby client receives the lobby state right after the manifest", "[net][lobby]") {
+  Rig rig;
+  rig.host->set_lobby_details({.host_name = "Ann", .save_name = "Lakeside", .host_ready = false});
+  LockstepClient& c = rig.add_client(lobby_client_config("Bob"));
+  REQUIRE(rig.pump_until([&] { return c.lobby_state() != nullptr; }));
+
+  const LobbyStateMsg& s = *c.lobby_state();
+  CHECK(s.save_name == "Lakeside");
+  CHECK(s.save_sha256 == make_hash(0xC3));
+  REQUIRE(s.players.size() == 2);
+  CHECK(s.players[0].client_id == 0);
+  CHECK(s.players[0].player_name == "Ann");
+  CHECK(s.players[0].status.state == SyncState::Ready);
+  CHECK_FALSE(s.players[0].ready);
+  CHECK(s.players[1].player_name == "Bob");
+  CHECK_FALSE(s.players[1].ready);
+  CHECK(c.lobby_state_revision() >= 1);
+}
+
+TEST_CASE("ready marks, statuses and the host details reach every lobby client", "[net][lobby]") {
+  Rig rig;
+  rig.host->set_lobby_details({.host_name = "Ann", .save_name = "Lakeside"});
+  LockstepClient& bob = rig.add_client(lobby_client_config("Bob"));
+  LockstepClient& cid = rig.add_client(lobby_client_config("Cid"));
+  REQUIRE(rig.pump_until([&] { return bob.lobby_state() && cid.lobby_state(); }));
+
+  rig.report(bob, status(SyncState::Downloading, 1, 3));
+  REQUIRE(bob.send_lobby_ready(true).has_value());
+  rig.host->set_lobby_details({.host_name = "Ann", .save_name = "Lakeside", .host_ready = true});
+  rig.pump_for(400);
+
+  CHECK(rig.host->lobby_ready_mark(bob.client_id()) == std::optional<bool>{true});
+
+  for (LockstepClient* c : {&bob, &cid}) {
+    REQUIRE(c->lobby_state() != nullptr);
+    const LobbyStateMsg& s = *c->lobby_state();
+    REQUIRE(s.players.size() == 3);
+    CHECK(s.players[0].ready);  // the host
+    const LobbyPlayer* b = player_named(s, "Bob");
+    REQUIRE(b != nullptr);
+    CHECK(b->ready);
+    CHECK(b->status.state == SyncState::Downloading);
+    CHECK(b->status.completed == 1);
+    CHECK(b->status.total == 3);
+    const LobbyPlayer* other = player_named(s, "Cid");
+    REQUIRE(other != nullptr);
+    CHECK_FALSE(other->ready);
+  }
+}
+
+TEST_CASE("a departing lobby client disappears from the lobby state", "[net][lobby]") {
+  Rig rig;
+  LockstepClient& bob = rig.add_client(lobby_client_config("Bob"));
+  LockstepClient& cid = rig.add_client(lobby_client_config("Cid"));
+  REQUIRE(rig.pump_until([&] {
+    return bob.lobby_state() && cid.lobby_state() && cid.lobby_state()->players.size() == 3;
+  }));
+  bob.disconnect();
+  rig.pump_for(400);
+  REQUIRE(cid.lobby_state() != nullptr);
+  CHECK(cid.lobby_state()->players.size() == 2);
+  CHECK(player_named(*cid.lobby_state(), "Bob") == nullptr);
+}
+
+TEST_CASE("lobby state broadcasts are throttled and only sent on change", "[net][lobby]") {
+  Rig rig;
+  auto peer = raw_lobby_join(rig);
+  rig.pump_for(400);
+  (void)peer->drain();
+
+  // Nothing changes: no further LOBBY_STATE, only heartbeats.
+  rig.pump_for(1000);
+  CHECK(count_frames(peer->drain(), MsgType::LobbyState) == 0);
+
+  // A burst of status changes within 200 ms yields at most two broadcasts.
+  for (std::uint32_t i = 1; i <= 8; ++i) {
+    peer->send(ModSyncStatusMsg{status(SyncState::Downloading, i, 10)});
+    rig.pump(20);
+  }
+  rig.pump_for(400);
+  const auto frames = peer->drain();
+  const std::size_t n = count_frames(frames, MsgType::LobbyState);
+  CHECK(n >= 1);
+  CHECK(n <= 2);
+  // The last one carries the newest status.
+  std::optional<LobbyStateMsg> last;
+  for (const Frame& f : frames) {
+    if (f.header.msg_type == MsgType::LobbyState) {
+      const auto s = LobbyStateMsg::decode(f.payload);
+      REQUIRE(s.has_value());
+      last = *s;
+    }
+  }
+  REQUIRE(last.has_value());
+  const LobbyPlayer* raw = player_named(*last, "Raw");
+  REQUIRE(raw != nullptr);
+  CHECK(raw->status.completed == 8);
+}
+
+TEST_CASE("LOBBY_READY and LOBBY_STATE out of place are protocol errors", "[net][lobby]") {
+  SECTION("LOBBY_READY from a peer that is not in the lobby") {
+    Rig rig;
+    auto [c, h] = rig.net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    REQUIRE(rig.host->accept_connection(std::move(h), rig.net.now_ms()).has_value());
+    RawPeer peer(std::move(c));
+    HelloReq hello = raw_lobby_hello();
+    hello.mod_set_sha256 = make_hash(0xB2);
+    hello.save_sha256 = make_hash(0xC3);
+    hello.client_caps = 0;
+    peer.send(hello, FrameLimits{}.pre_handshake_max_payload);
+    rig.pump_for(40);
+    peer.conn.set_phase(Phase::Established);
+    (void)peer.drain();
+    peer.send(LobbyReady{.ready = true});
+    rig.pump_for(40);
+    CHECK(disconnect_reason_in(peer.drain()) == DisconnectReason::ProtoError);
+  }
+  SECTION("an undecodable LOBBY_READY") {
+    Rig rig;
+    auto peer = raw_lobby_join(rig);
+    peer->send_raw(MsgType::LobbyReady, Bytes{7});
+    rig.pump_for(40);
+    CHECK(disconnect_reason_in(peer->drain()) == DisconnectReason::ProtoError);
+    CHECK(rig.host->lobby_client_count() == 0);
+  }
+  SECTION("a LOBBY_STATE from a client") {
+    Rig rig;
+    auto peer = raw_lobby_join(rig);
+    peer->send(LobbyStateMsg{});
+    rig.pump_for(40);
+    CHECK(disconnect_reason_in(peer->drain()) == DisconnectReason::ProtoError);
+  }
+  SECTION("a flood of ready toggles") {
+    Rig rig;
+    auto peer = raw_lobby_join(rig);
+    for (int i = 0; i < 400; ++i) {
+      peer->send(LobbyReady{.ready = (i % 2) == 0});
+    }
+    rig.pump_for(100);
+    CHECK(disconnect_reason_in(peer->drain()) == DisconnectReason::ProtoError);
+  }
+}
+
+TEST_CASE("the client checks where LOBBY_STATE and LOBBY_READY may appear", "[net][lobby]") {
+  const auto fake_host = [](Rig& rig) {
+    auto [c, h] = rig.net.create_link(LinkConfig{.one_way_latency_ms = 5});
+    auto raw = std::make_unique<RawPeer>(std::move(h));
+    rig.clients.push_back(
+        std::make_unique<LockstepClient>(std::move(c), lobby_client_config("Bob")));
+    REQUIRE(rig.clients.back()->start(rig.net.now_ms()).has_value());
+    rig.pump_for(30);
+    (void)raw->drain();
+    raw->conn.set_phase(Phase::Established);
+    HelloAccept accept;
+    accept.client_id = 1;
+    accept.assigned_company_id = 1;
+    accept.world_session_nonce = 1001;
+    accept.save_sha256 = make_hash(0xC3);
+    raw->send(accept, FrameLimits{}.pre_handshake_max_payload);
+    rig.pump_for(30);
+    return raw;
+  };
+
+  SECTION("LOBBY_STATE before the manifest") {
+    Rig rig;
+    auto raw = fake_host(rig);
+    raw->send(LobbyStateMsg{});
+    rig.pump_for(40);
+    CHECK(rig.clients.back()->state() == ClientState::Disconnected);
+  }
+  SECTION("LOBBY_READY from the host") {
+    Rig rig;
+    auto raw = fake_host(rig);
+    ModManifestMsg m;
+    m.manifest = make_manifest();
+    raw->send(m);
+    rig.pump_for(40);
+    REQUIRE(rig.clients.back()->state() == ClientState::Lobby);
+    raw->send(LobbyReady{.ready = true});
+    rig.pump_for(40);
+    CHECK(rig.clients.back()->state() == ClientState::Disconnected);
+  }
+  SECTION("a valid LOBBY_STATE after the manifest is taken") {
+    Rig rig;
+    auto raw = fake_host(rig);
+    ModManifestMsg m;
+    m.manifest = make_manifest();
+    raw->send(m);
+    LobbyStateMsg s;
+    s.save_name = "Lakeside";
+    raw->send(s);
+    rig.pump_for(40);
+    REQUIRE(rig.clients.back()->lobby_state() != nullptr);
+    CHECK(rig.clients.back()->lobby_state()->save_name == "Lakeside");
+  }
+}
+
+TEST_CASE("the client API refuses a ready mark outside the lobby", "[net][lobby]") {
+  Rig rig;
+  LockstepClient& c = rig.add_client(lobby_client_config("Bob"));
+  CHECK_FALSE(c.send_lobby_ready(true).has_value());
+  REQUIRE(rig.pump_until([&] { return c.mod_manifest() != nullptr; }));
+  CHECK(c.send_lobby_ready(true).has_value());
+}
