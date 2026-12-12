@@ -487,7 +487,7 @@ return function(t)
     local tree = env.react_internal.recipeReplace["id:MainPage"]({ commonParams = {} })
     t.eq(#find(tree, function(n) return n.kind == "OriginalMainPage" end), 1)
     local env2 = menu_env("gallery")
-    env2.detail.makeRecipeId = {}
+    env2.detail.makeRecipeId = 42
     local rep2 = menu.install(env2)
     t.eq(rep2.replacement, false)
     t.eq(has_line(rep2.sink, "not armed: makeRecipeId_not_callable"), true)
