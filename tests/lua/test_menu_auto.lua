@@ -263,6 +263,12 @@ return function(t)
     function c:join()
       self.join_calls = (self.join_calls or 0) + 1
       if self.join_calls <= (over.refuse or 0) then self.message = "refused" return nil, "CONNECT" end
+      if self.join_calls <= (over.drop or 0) then
+        -- accepted at once, connecting on the bridge's thread (the test ends it in before_tick)
+        self.snapshot = { phase = "connecting", role = "join", players = {} }
+        self.page, self.in_session = "lobby", true
+        return true
+      end
       self.snapshot = { phase = "lobby", role = "join", players = { { name = "Host" }, { name = "Join", self = true } }, save = { match = over.save_match or "equal" } }
       self.page, self.in_session = "lobby", true
       return true
@@ -334,6 +340,29 @@ return function(t)
     t.truthy(has(lines, "MF3MENUAUTO lobby joined after 4 attempt(s)"))
     t.truthy(has(lines, "MF3MENUAUTO lobby diff ready=true errors=- downloadable=0 save_match=equal"))
     t.truthy(has(lines, "MF3MENUAUTO lobby DONE world started"))
+  end)
+
+  t.test("lobby script (join): a connection that ends before the lobby opens is tried again, and joined is logged only in the lobby phase", function()
+    local ctl = fake_ctl({ drop = 2 })
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1" }, 80, function(i, c)
+      if c.snapshot and c.snapshot.phase == "connecting" and i % 2 == 0 then
+        c.snapshot, c.in_session, c.message = nil, false, "Session ended: CONNECT (refused)"
+      end
+      if c.snapshot and c.diff == nil and c.snapshot.phase == "lobby" then c.diff = { ready = true, errors = {}, downloadable = {} } end
+      if c.readied and c.load_state == "idle" then c.load_state = "begun" end
+      if c.readied and i > 60 then c.load_state = "released" end
+    end)
+    t.eq(ctl.join_calls, 3)
+    t.truthy(has(lines, "MF3MENUAUTO lobby join attempt 1 ended before the lobby opened"))
+    t.eq(has(lines, "joined after 1 attempt"), false)
+    t.truthy(has(lines, "MF3MENUAUTO lobby joined after 3 attempt(s)"))
+    t.truthy(p.done and not p.failed)
+    -- nobody ever listens: the run ends with a reason of its own, counted from the first attempt
+    local never = fake_ctl({ drop = 1000 })
+    local _, l2 = run_player(never, { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1", MF3_AUTO_MENU_TIMEOUT = "20" }, 200, function(_, c)
+      if c.snapshot and c.snapshot.phase == "connecting" then c.snapshot, c.in_session, c.message = nil, false, "Session ended" end
+    end)
+    t.truthy(has(l2, "FAIL stage=wait_diff reason=join_never_connected"))
   end)
 
   t.test("lobby script (join): a mismatching save is fetched first; a diff that is not ready ends with FAIL and the codes", function()

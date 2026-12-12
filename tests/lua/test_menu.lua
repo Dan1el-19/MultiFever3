@@ -639,6 +639,25 @@ return function(t)
     t.truthy(vm.lines[1].text:find("mine_1", 1, true))
   end)
 
+  t.test("lobby: the host sends the port as an integer, a bad port is refused before the bridge", function()
+    local ctl, h = make_ctl()
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    ctl:act("set_field", { name = "port", value = "27150" })
+    t.truthy(ctl:host())
+    t.eq(h.fb.calls[#h.fb.calls].arg.port, 27150)
+    local ctl2, h2 = make_ctl()
+    ctl2:act("go_host"); ctl2:act("select_save", 1)
+    local n = #h2.fb.calls
+    for _, bad in ipairs({ "", "abc", "0", "70000", "12.5" }) do
+      ctl2:act("set_field", { name = "port", value = bad })
+      local r, why = ctl2:host()
+      t.eq(r, nil)
+      t.eq(why, "bad_port")
+    end
+    t.eq(#h2.fb.calls, n)
+    t.truthy(ctl2.message:find("port", 1, true))
+  end)
+
   t.test("lobby: host flow up to the world start behind the barrier", function()
     local ctl, h = make_ctl()
     ctl:act("go_host"); ctl:act("select_save", 1)

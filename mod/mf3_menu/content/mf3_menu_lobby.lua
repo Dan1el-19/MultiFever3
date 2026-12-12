@@ -136,8 +136,15 @@ function M:host()
     self.snapshot, self.changing_save, self.page, self.message = snap, false, "lobby", nil
     return true
   end
+  -- the form keeps what the text field gave (a string): the bridge's route wants an integer
+  -- ([GRA] 2026-12-12: `bad_request port` for the string "27150")
+  local port = tonumber(self.form.port)
+  if not port or port < 1 or port > 65535 or port % 1 ~= 0 then
+    self.message = "Enter a port between 1 and 65535."
+    return nil, "bad_port"
+  end
   local snap, err, detail = self.deps.bridge:host({
-    name = self.form.name, port = self.form.port,
+    name = self.form.name, port = port,
     save = { name = s.name }, manifest = self.host_check.manifest,
     options = { autosave = self.options.autosave, auto_resync = self.options.auto_resync },
   })

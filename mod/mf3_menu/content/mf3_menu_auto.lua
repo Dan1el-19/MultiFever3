@@ -373,27 +373,44 @@ function M.lobby_player(ctl, settings, env)
     go("join")
   end
 
-  -- The host's lobby opens a few seconds after the join's menu is up: a refused connection is tried again
-  -- every JOIN_RETRY_S seconds within the stage timeout; a bad form is final.
+  -- The host's lobby opens a few seconds after the join's menu is up. The bridge accepts a join at once and
+  -- connects on its own thread ([GRA] 2026-12-12: `phase=connecting`, then `closed` when nobody listens), so a
+  -- refusal shows up in two places: the call itself (a bad form) or, later, a session that ends before the
+  -- lobby phase (wait_diff). Both are tried again every JOIN_RETRY_S seconds within the timeout counted from
+  -- the first attempt; a bad form is final.
+  local function join_timed_out() return elapsed() - (p.join_t0 or p.t_stage) > settings.timeout end
+
   function stages.join()
     if p.next_join and elapsed() < p.next_join then return end
+    p.join_t0 = p.join_t0 or elapsed()
     p.join_attempts = (p.join_attempts or 0) + 1
     local ok, err = ctl:join()
     if ok then
-      emit("lobby", sfmt("joined after %d attempt(s)", p.join_attempts))
+      emit("lobby", sfmt("join requested, attempt %d", p.join_attempts))
       return go("wait_diff")
     end
     if err == "bad_form" then return fail("join bad_form message=" .. tostring(ctl.message)) end
     if p.join_attempts == 1 or p.join_attempts % 5 == 0 then
       emit("lobby", sfmt("join attempt %d refused err=%s message=%s", p.join_attempts, tostring(err), tostring(ctl.message)))
     end
-    if waiting_too_long() then return fail(sfmt("join err=%s message=%s", tostring(err), tostring(ctl.message))) end
+    if join_timed_out() then return fail(sfmt("join err=%s message=%s", tostring(err), tostring(ctl.message))) end
     p.next_join = elapsed() + M.JOIN_RETRY_S
   end
 
   function stages.wait_diff()
     local d = ctl.diff
     local s = ctl.snapshot
+    if not p.joined and s and s.phase == "lobby" then
+      p.joined = true
+      emit("lobby", sfmt("joined after %d attempt(s)", p.join_attempts or 1))
+    end
+    if not p.joined and not ctl.in_session and s == nil then
+      -- the connection ended before the lobby phase (nobody listens yet): try again
+      emit("lobby", sfmt("join attempt %d ended before the lobby opened message=%s", p.join_attempts or 1, clean(ctl.message or "-")))
+      if join_timed_out() then return fail(sfmt("join_never_connected message=%s", clean(ctl.message or "-"))) end
+      p.next_join = elapsed() + M.JOIN_RETRY_S
+      return go("join")
+    end
     if d and not d.pending then
       local codes = {}
       for _, e in ipairs(d.errors or {}) do codes[#codes + 1] = tostring(e.code) end
