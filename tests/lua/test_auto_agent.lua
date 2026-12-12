@@ -582,7 +582,7 @@ return function(t)
         return { x = px + c * lx, y = py + sn * lx, z = 0 }
       end
       local conv = {
-        toAdd = { { fileName = con.fileName, frozenNodes = {}, segmentsBefore = 0 } },
+        toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 } },
         proposal = {
           addedNodes = { { entity = -1, comp = { position = at(-40) } }, { entity = -2, comp = { position = at(0) } },
             { entity = -3, comp = { position = at(40) } } },
@@ -590,6 +590,10 @@ return function(t)
             { entity = -5, comp = { node0 = -2, node1 = -3 } } },
         },
       }
+      if opts.low_id then
+        local segs = conv.proposal.addedSegments
+        segs[#segs + 1] = { entity = opts.low_id, comp = { node0 = -2, node1 = -3 } }
+      end
       w.conversions[#w.conversions + 1] = { file = con.fileName, x = px, y = py }
       return { errorState = { critical = false, messages = {} }, costs = 30000, proposal = conv }
     end
@@ -649,6 +653,37 @@ return function(t)
     local logs = table.concat(w.diag_lines, "\n")
     truthy(logs:find("station inventory total=3 rail=2 pick=station/rail/small.con", 1, true), logs)
     truthy(logs:find("station build stretch=-6 node0=2 node1=-1 sb=0>1", 1, true), logs)
+  end)
+
+  test("auto_agent: the station's tool form keeps frozen nodes and counts the stretch once", function()
+    -- a conversion that already has segments before the station and the free end frozen
+    local w = station_world({ frozen = { 0, 2 }, sb = 2, low_id = -9 })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local conv = w.sent[1].sp
+    local segs = conv.proposal.addedSegments
+    eq(#segs, 4, "the stretch and the three segments of the conversion")
+    eq(segs[1].entity, -10, "the stretch id is below every id of the conversion")
+    local ids = {}
+    for _, sg in ipairs(segs) do
+      truthy(ids[sg.entity] == nil, "segment ids are unique")
+      ids[sg.entity] = true
+    end
+    eq(conv.toAdd[1].segmentsBefore, 3, "one more segment before the station")
+    local fz = conv.toAdd[1].frozenNodes
+    eq(#fz, 2, "the free end is frozen once")
+    eq(fz[1], 0)
+    eq(fz[2], 2)
+    truthy(table.concat(w.diag_lines, "\n"):find("sb=2>3 fz=0+2>0", 1, true), table.concat(w.diag_lines, "\n"))
+    -- without the free end among the frozen nodes it is added after the existing ones
+    local w2 = station_world({ frozen = { 2 }, sb = 1 })
+    w2.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w2.agent.pump() end
+    local fz2 = w2.sent[1].sp.toAdd[1].frozenNodes
+    eq(#fz2, 2)
+    eq(fz2[1], 2)
+    eq(fz2[2], 0)
+    eq(w2.sent[1].sp.toAdd[1].segmentsBefore, 2)
   end)
 
   test("auto_agent: a station whose track runs along the other axis is turned", function()

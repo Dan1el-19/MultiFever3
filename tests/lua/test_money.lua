@@ -240,6 +240,111 @@ return function(t)
     truthy(find(diags, "book=no_build"))
   end)
 
+  test("money: a builder refunded for a demolition (negative cost) gets the replay's full charge credited", function()
+    -- the builder's engine refunded 800 (costs = -800); this game charged the full 200: book +1000
+    local world = new_world(200)
+    local api = money_api(world)
+    local diags = {}
+    codec.replay(api, encode_with(-800), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function(m) diags[#diags + 1] = m end })
+    eq(#world.booked, 1)
+    eq(world.booked[1].entry.amount, 1000, "a credit: the amount is positive")
+    eq(world.balance, 1000000 + 800, "the balance ends where the builder's did")
+    local line = find(diags, "MF3BRIDGE prop result")
+    truthy(line:find("host_costs=-800", 1, true), line)
+    truthy(line:find("correction=1000", 1, true), line)
+  end)
+
+  test("money: a replay that charged less than the builder debits the difference", function()
+    local world = new_world(1000)
+    local api = money_api(world)
+    codec.replay(api, encode_with(4000), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function() end })
+    eq(#world.booked, 1)
+    eq(world.booked[1].entry.amount, -3000, "a debit: the amount is negative")
+    eq(world.balance, 1000000 - 4000)
+  end)
+
+  test("money: a difference of exactly MIN_CORRECTION is booked, a smaller one is rounding", function()
+    eq(money.correction(1000, 1000 + money.MIN_CORRECTION), money.MIN_CORRECTION)
+    eq(money.correction(1000, 1000 - money.MIN_CORRECTION), -money.MIN_CORRECTION)
+    eq(money.correction(1000, 1000.999), nil)
+    eq(money.correction(-0.5, 0.25), nil)
+    local world = new_world(1001)
+    local api = money_api(world)
+    codec.replay(api, encode_with(1000), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function() end })
+    eq(#world.booked, 1)
+    eq(world.booked[1].entry.amount, 1)
+  end)
+
+  test("money: costs keep their exact value through encode and decode, bounds included", function()
+    for _, c in ipairs({ 0, 1234567.25, -0.5, -98765.125, money.MAX_ABS, -money.MAX_ABS }) do
+      local bytes, info = encode_with(c)
+      truthy(bytes, info)
+      local d, err = codec.decode(bytes, { build_wire = build_wire.new() })
+      truthy(d, err)
+      eq(d.money.costs, c, "costs " .. tostring(c))
+    end
+    local _, info = encode_with(money.MAX_ABS * 10)
+    eq(info.money, "-", "a cost out of range is not carried")
+  end)
+
+  test("money: builds of one session carry their own cost each", function()
+    local sender, receiver = build_wire.new(), build_wire.new()
+    local api = mock.new({ strict_tf3_userdata = true })
+    local costs = { 5000, -1200, 5000, 0.75 }
+    for _, c in ipairs(costs) do
+      local bytes, info = codec.encode(52, road_data(), { api = api, build_wire = sender,
+        money = money.describe(c, "create") })
+      truthy(bytes, info)
+      local d, err = codec.decode(bytes, { build_wire = receiver })
+      truthy(d, err)
+      eq(d.money.costs, c)
+      eq(d.money.src, "create")
+    end
+  end)
+
+  test("money: the booking carries its amount and the position of the build's first node", function()
+    local world = new_world(4000)
+    local api = money_api(world)
+    codec.replay(api, encode_with(1000), { api = api, build_wire = build_wire.new(), build_costs = true,
+      with_scope = scope_of(world), diag = function() end })
+    local b = world.booked[1]
+    truthy(b, "booked")
+    eq(b.player, api.engine.util.getPlayer())
+    truthy(b.pos, "a position")
+    eq(b.pos.x, 0.0)
+    eq(b.pos.z, 30.5)
+  end)
+
+  test("money: book refuses bad amounts and a missing player, and retries without a callback", function()
+    local world = new_world(0)
+    local api = money_api(world)
+    eq(select(2, money.book(api, 0 / 0)), "bad_amount")
+    eq(select(2, money.book(api, 1 / 0)), "bad_amount")
+    eq(select(2, money.book(api, money.MAX_ABS * 2)), "bad_amount")
+    local saved = api.engine.util.getPlayer
+    api.engine.util.getPlayer = nil
+    eq(select(2, money.book(api, 10)), "no_player")
+    api.engine.util.getPlayer = saved
+    local sent = {}
+    api.cmd.sendCommand = function(cmd, cb)
+      if cb ~= nil then error("callbacks are not allowed in this state") end
+      sent[#sent + 1] = cmd
+    end
+    local ok, via = money.book(api, -250, { position = { x = 1, y = 2, z = 3 } })
+    eq(ok, true)
+    eq(via, "journal_book_asset")
+    eq(#sent, 1)
+    eq(sent[1].entry.amount, -250)
+    eq(sent[1].pos.y, 2)
+    api.cmd.sendCommand = function() error("engine said no") end
+    local ok2, why2 = money.book(api, 5)
+    eq(ok2, nil)
+    truthy(tostring(why2):find("journal_book_asset:send_", 1, true), why2)
+  end)
+
   test("money: inventory lists what the game offers for booking", function()
     local api = money_api(new_world(0))
     local line = money.inventory(api)
