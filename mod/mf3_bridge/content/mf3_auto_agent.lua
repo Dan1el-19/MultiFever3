@@ -40,17 +40,20 @@ local pi = math.pi
 local fmt = string.format
 
 local ROAD_TEMPLATE = "::/infrastructure/street/country/country_new_small.street_template"
-local TRACK_TEMPLATE = "::/infrastructure/track/standard.track_template"
+local TRACK_TEMPLATE = "::/infrastructure/track/standard/standard.street_template" -- [GRA] 2026-12-11: the game's own name
 local TOOL = "mf3_auto"
 local CALLBACK_TIMEOUT_S = 30
 local RAISE_LIMIT = 1 -- raised dry runs (engine assertions) per kind before the agent stops trying: each one stalls
                       -- the game for seconds and the join can lose the host (second run, 2026-12-10)
+-- jobs that only read the world: asked again after the agent was reloaded (D-133); the others are not repeated
+local RESUMABLE = { caps = true, scan = true, probe = true, wait_edge = true }
 local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
 -- Least distance in metres between a planned build and the centre line of any existing street or track. A
 -- scripted proposal adds a free-standing edge: it does not split a street it crosses into a junction as the
 -- game's tool does, and a new node on an existing one collides ([GRA] 2026-12-11, fourth run: no planned
 -- candidate near the town centre was free of a message).
 local STREET_CLEARANCE = 18
+local LAND_MIN_HEIGHT = 0.5 -- [HYPOTHESIS] terrain below this is water: the engine refuses a road there ("place on land")
 local STREET_CLEARANCE_THROUGH = 12 -- a road through town buildings: those stand next to streets
 
 local function safe_get(obj, key)
@@ -238,21 +241,34 @@ end
 --- `Proposal`): its added nodes (id, position, 0-based index) and segments (id, end nodes). Field names
 --- are those of the native proposals the codec already builds (`proposal.addedNodes/addedSegments`,
 --- `toAdd`); unverified as a result of `makeProposalData` on build 40444. Returns the table or nil, why.
-function M.read_conversion(conv)
+function M.read_conversion(conv, kept_sp, kept_ta)
   if conv == nil then return nil, "no_conversion" end
-  local sp = safe_get(conv, "proposal")
+  local sp = kept_sp or safe_get(conv, "proposal")
   if sp == nil then return nil, "no_street_part" end
   local raw_nodes = safe_get(sp, "addedNodes") or safe_get(sp, "nodesToAdd")
   local raw_segs = safe_get(sp, "addedSegments") or safe_get(sp, "edgesToAdd")
-  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(safe_get(conv, "toAdd")) }
+  -- `dropped` holds the ids of nodes that repeat the position of an earlier node: the conversion of a command
+  -- with the construction twice (D-140) carries its street part twice, and the engine refuses a proposal with
+  -- two base nodes at one position ([GRA] 2026-12-12, `03c2da2`). Those nodes and the segments at them are left
+  -- out, so the first copy stays; `idx0` counts the kept nodes, which is the first copy's own order.
+  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(kept_ta or safe_get(conv, "toAdd")), dropped = {},
+    dup_nodes = 0, dup_segs = 0, dropped_segs = {}, seg_kept = {} }
+  local seen_pos = {}
   for i = 1, list_len(raw_nodes) do
     local n = list_at(raw_nodes, i)
     local id = tonumber(safe_get(n, "entity"))
     local pos = vec_of(safe_get(safe_get(n, "comp") or n, "position"))
     if id ~= nil and pos ~= nil then
-      local rec = { id = id, pos = pos, idx0 = i - 1, degree = 0 }
-      out.nodes[#out.nodes + 1] = rec
-      out.by_id[id] = rec
+      local key = string.format("%.2f,%.2f,%.2f", pos.x, pos.y, pos.z or 0)
+      if seen_pos[key] then
+        out.dropped[id] = true
+        out.dup_nodes = out.dup_nodes + 1
+      else
+        seen_pos[key] = true
+        local rec = { id = id, pos = pos, idx0 = #out.nodes, degree = 0 }
+        out.nodes[#out.nodes + 1] = rec
+        out.by_id[id] = rec
+      end
     end
   end
   for i = 1, list_len(raw_segs) do
@@ -260,7 +276,12 @@ function M.read_conversion(conv)
     local comp = safe_get(sg, "comp") or sg
     local id = tonumber(safe_get(sg, "entity"))
     local n0, n1 = tonumber(safe_get(comp, "node0")), tonumber(safe_get(comp, "node1"))
-    if id ~= nil and n0 ~= nil and n1 ~= nil then
+    -- position i of the raw list, kept or not: per-segment lists of the conversion (the tags) follow that order
+    out.seg_kept[i] = not (n0 ~= nil and n1 ~= nil and (out.dropped[n0] or out.dropped[n1])) and true or false
+    if id ~= nil and n0 ~= nil and n1 ~= nil and (out.dropped[n0] or out.dropped[n1]) then
+      out.dup_segs = out.dup_segs + 1
+      out.dropped_segs[id] = true
+    elseif id ~= nil and n0 ~= nil and n1 ~= nil then
       out.segs[#out.segs + 1] = { id = id, n0 = n0, n1 = n1 }
       if out.by_id[n0] then out.by_id[n0].degree = out.by_id[n0].degree + 1 end
       if out.by_id[n1] then out.by_id[n1].degree = out.by_id[n1].degree + 1 end
@@ -326,6 +347,7 @@ function M.new(deps)
   local next_ask_pump = 0
   local job = nil
   local node_cache = nil -- per pump: node id -> position (cleared when a job starts a step)
+  local persist_plan, site_variant -- defined with the plan slot below, used by the handlers
 
   local function log(text) pcall(diag, "MF3AGENT " .. text) end
 
@@ -466,6 +488,19 @@ function M.new(deps)
     return fallback or 0
   end
 
+  -- Lowest terrain height at five points of the segment a-b; nil when the game offers no height lookup.
+  local function lowest_terrain(api, a, b)
+    local fn = resolve(api, "engine.terrain.getHeightAt")
+    if fn == nil or resolve(api, "type.Vec2f.new") == nil then return nil end
+    local lowest
+    for k = 0, 4 do
+      local t = k / 4
+      local h = terrain_z(api, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, nil)
+      if h ~= nil and h ~= 0 and (lowest == nil or h < lowest) then lowest = h end
+    end
+    return lowest
+  end
+
   -- Town buildings (centre positions) when the game offers a way to list them; nil, reason otherwise.
   -- Fallback when the town map yields nothing: every CONSTRUCTION entity (the enumeration that the
   -- reference lookup of mf3_codec already uses on build 40444).
@@ -604,7 +639,9 @@ function M.new(deps)
     local sp, ctx = args[1], args[2]
     local before_bal = player_balance(api)
     local chk = nil
-    if not (opts and opts.skip_check) then chk = engine_check(api, sp, ctx) end
+    if not (opts and opts.skip_check) then
+      chk = engine_check(api, sp, ctx)
+    end
     if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
       return nil, "dry_run_message", chk
     end
@@ -793,6 +830,96 @@ function M.new(deps)
     return found or nil
   end
 
+  -- Track templates that the game itself lists, for a save without a single track edge to copy from (D-138):
+  -- every resource repository under `api.res` that answers `getAll` (index -> name) is read, and the names that
+  -- are track templates are kept: a `.street_template` resource of a `track` folder, never a
+  -- crossing (a railroad crossing resource is not a template and makes the engine assert in FindExisting,
+  -- [GRA] 2026-12-11 rail run). Unverified on build 40444: the two `catalog` lines are how the next run tells which
+  -- repositories and names exist. Names are sorted so that both instances take the same ones.
+  local function is_track_template(name)
+    local n = name:lower()
+    -- only the street templates of the track folder: styles (`standard.street`), models, textures and the like live
+    -- in the same folder and are no templates ([GRA] 2026-12-11: `FindExisting` asserted on `standard.street`)
+    if n:sub(-16) ~= ".street_template" then return false end
+    if n:find("crossing", 1, true) or n:find("signal", 1, true) or n:find("station", 1, true) then return false end
+    return n:find("/track/", 1, true) ~= nil
+  end
+
+  -- The style of a track template is the resource of the same name without `_template`
+  -- (`standard.street_template` names `standard.street` as its `streetStyle`, confirmed in the game's files
+  -- 2026-12-11). A template sent with an empty style made the engine assert in `StreetStyleRep::GetIndexExact`
+  -- ([GRA] 2026-12-11, rail run on `98bfead`).
+  local function style_of(template)
+    return template:sub(1, -10)
+  end
+
+  local function track_catalog(api)
+    if self.catalog ~= nil then return self.catalog end
+    local names, repos, seen = {}, {}, {}
+    local res = resolve(api, "res")
+    local keys = { "trackTypeRep", "streetTypeRep" }
+    if res ~= nil then
+      pcall(function() for k in pairs(res) do keys[#keys + 1] = tostring(k) end end)
+    end
+    table.sort(keys)
+    local nrepos = 0
+    for _, key in ipairs(keys) do
+      if not seen[key] then
+        seen[key] = true
+        local repo = safe_get(res, key)
+        local getall = safe_get(repo, "getAll")
+        if getall ~= nil then
+          nrepos = nrepos + 1
+          local ok, all = call(getall)
+          if not ok or type(all) ~= "table" then ok, all = call(getall, repo) end
+          local hits = 0
+          if ok and type(all) == "table" then
+            pcall(function()
+              for _, v in pairs(all) do
+                if type(v) == "string" and is_track_template(v) then
+                  names[#names + 1] = v
+                  hits = hits + 1
+                end
+              end
+            end)
+          end
+          if hits > 0 then repos[#repos + 1] = key .. ":" .. hits end
+        end
+      end
+    end
+    -- the plain standard track first, the electrified and the fast ones last (the track folder of the base game
+    -- holds standard, simple and high_speed templates, each with a catenary variant)
+    local function rank(n)
+      local l = n:lower()
+      local r = l:find("catenary", 1, true) and 10 or 0
+      if l:find("/standard/standard.", 1, true) then return r end
+      if l:find("/standard", 1, true) then return r + 1 end
+      if l:find("/simple", 1, true) then return r + 2 end
+      return r + 3
+    end
+    table.sort(names, function(p, q)
+      local rp, rq = rank(p), rank(q)
+      if rp ~= rq then return rp < rq end
+      return p < q
+    end)
+    local list, once = {}, {}
+    for _, n in ipairs(names) do
+      if not once[n] then
+        once[n] = true
+        list[#list + 1] = { template = n, style = style_of(n) }
+      end
+    end
+    -- two short lines: a long line is cut by the log
+    log("catalog repos=" .. nrepos .. " with_tracks=" .. (#repos > 0 and table.concat(repos, ",") or "none") ..
+      " tracks=" .. #list)
+    for i = 1, math.min(#list, 4) do
+      log("catalog track" .. i .. "=" .. list[i].template)
+      log("catalog style" .. i .. "=" .. list[i].style)
+    end
+    self.catalog = list
+    return list
+  end
+
   -- Ways to describe the street part, most faithful first: the template of an existing edge with the
   -- template's own lanes, the same template with explicit lanes (roads), the constants.
   local function variants(api, kind)
@@ -804,12 +931,25 @@ function M.new(deps)
         list[#list + 1] = { name = "profile_edge", template = pf.template, style = pf.style, lane_list = pf.lanes }
       end
       list[#list + 1] = { name = "profile", template = pf.template, style = pf.style, lanes = "none" }
-      -- a guessed lane layout is only tried for roads; a track without lanes asserts in the engine
-      if kind == "road" then
-        list[#list + 1] = { name = "profile_lanes", template = pf.template, style = pf.style, lanes = "default" }
+    end
+    -- A guessed lane layout is only a last resort for a road in a save without an edge to copy from: with a
+    -- profile it asserted in the engine's MakeArcEdge (edge_geometry_util.cpp:103) for a candidate that the copied
+    -- layouts had only refused with a message ([GRA] 2026-12-11, PR 112 run: 2 minidumps and a stalled planning),
+    -- and a track without lanes asserts in the engine as well (D-134)
+    if kind == "road" and #list == 0 then
+      list[#list + 1] = { name = "const", lanes = "default" }
+    end
+    -- A track in a save without one: the game's own track list. A lane layout of one train lane is tried before
+    -- the lane-less form, which asserts in the engine (D-134). At most three entries, the first one that the
+    -- engine's dry run accepts is taken; the circuit breaker stops after the first engine assertion.
+    if kind == "track" and #list == 0 and self.allow_catalog then
+      local cat = track_catalog(api)
+      for i = 1, math.min(#cat, 3) do
+        list[#list + 1] = { name = "catalog" .. i .. "_lane", template = cat[i].template, style = cat[i].style,
+          lanes = "track" }
+        list[#list + 1] = { name = "catalog" .. i, template = cat[i].template, style = cat[i].style, lanes = "none" }
       end
     end
-    if kind == "road" then list[#list + 1] = { name = "const", lanes = "default" } end
     return list
   end
 
@@ -866,7 +1006,10 @@ function M.new(deps)
     if base == nil then return "fail", { why = berr } end
     local name = j.args.name or j.args.site_id or j.id
     local start_existing = j.args.start == "existing"
-    if kind == "track" and profile(api, "track") == nil then
+    -- the game's own track list is used only when the job asks for it (catalog=1, scenario D_build_suite_rail): an
+    -- unverified track attempt can assert in the engine and must not disturb the other scenarios (D-138)
+    if kind == "track" and j.args.catalog == "1" then self.allow_catalog = true end
+    if kind == "track" and #variants(api, "track") == 0 then
       -- no existing track edge to copy the template and the lanes from: a guessed track asserts in the engine
       self.skipped[name] = "no_track_profile"
       return "unsupported", { why = "no_track_profile" }
@@ -877,6 +1020,7 @@ function M.new(deps)
     local tries, max_tries, checked = 0, num(j.args.max_tries, 300), 0
     local clearance = want_through and STREET_CLEARANCE_THROUGH or STREET_CLEARANCE
     local streets = street_segments(api)
+    local engine_messages = 0 -- candidates the engine's dry run refused with a message
     local found
     local blind = false
     local reasons, logged = {}, 0
@@ -937,6 +1081,8 @@ function M.new(deps)
         if want_through and n == 0 then return reject("no_building_on_the_way", true) end
         if not want_through and n > 0 then return reject("buildings_on_the_way", true) end
       end
+      local low = lowest_terrain(api, a, b)
+      if low ~= nil and low < LAND_MIN_HEIGHT then return reject("water_on_the_way", true) end
       local start_node
       if start_existing and j.args.plan ~= "1" then
         start_node = node_near(api, a, 4)
@@ -944,10 +1090,13 @@ function M.new(deps)
       end
       tries = tries + 1
       local ok, why, chk, variant = try_candidate(api, kind, a, b, start_node)
-      if not ok then return reject(why) end
+      if not ok then
+        if tostring(why):find(":message ", 1, true) then engine_messages = engine_messages + 1 end
+        return reject(why)
+      end
       if why ~= nil then blind = true end
       found = { a = a, b = b, kind = kind, start_node = start_node, costs = chk and chk.costs or nil,
-        variant = variant }
+        variant = variant, low = low }
       return true
     end
 
@@ -1015,13 +1164,22 @@ function M.new(deps)
       if (self.raised.road or 0) + (self.raised.track or 0) > 0 then
         table.insert(parts, 1, "raised=" .. tostring((self.raised.road or 0) + (self.raised.track or 0)))
       end
+      if want_through and engine_messages > 0 then
+        -- the engine's dry run puts a message on every road across buildings that it priced: whether the build
+        -- command (which gathers the buildings itself) would still be accepted is not known, and a build that
+        -- is sent anyway is refused on both games. The job is reported as unsupported with the engine's words.
+        self.skipped[name] = "through_buildings_message"
+        return "unsupported", { why = "through_buildings_message", tries = tries, checked = checked,
+          buildings = blds and #blds or "-", engine_messages = engine_messages, reasons = table.concat(parts, "|") }
+      end
       return "fail", { why = "no_site", tries = tries, checked = checked, buildings = blds and #blds or "-",
         reasons = table.concat(parts, "|") }
     end
     found.id = name
     self.sites[name] = found
     return "ok", { site = name, a = vec_str(found.a), b = vec_str(found.b),
-      kind = kind, tries = tries, checked = checked, blind = blind and "1" or "0", variant = found.variant and found.variant.name or "-",
+      kind = kind, tries = tries, checked = checked, blind = blind and "1" or "0",
+      low = found.low and fmt("%.1f", found.low) or "-", variant = found.variant and found.variant.name or "-",
       start_node = found.start_node or "-", costs = found.costs and fmt("%d", floor(found.costs)) or "-",
       buildings_hit = (blds and #blds > 0) and buildings_near(blds, found.a, found.b, 14) or "-" }
   end
@@ -1049,7 +1207,7 @@ function M.new(deps)
         if start_node == nil then return "fail", { why = "no_node_at_start" } end
       end
       self.player = self.player or player_entity(api)
-      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site.variant))
+      local args, err = rebuild(api, candidate_data(site.kind, site.a, site.b, start_node, site_variant(api, site)))
       if not args then return "fail", { why = err } end
       local sub, serr, schk = submit(api, args, { require_clean = true })
       if not sub then
@@ -1066,7 +1224,7 @@ function M.new(deps)
     local sub = st.sent
     if not sub.done and not sub.no_callback and elapsed(sub.t) < CALLBACK_TIMEOUT_S then return "wait" end
     if sub.no_callback and elapsed(sub.t) < 3 then return "wait" end
-    local f = { site = j.args.site, check_critical = sub.check and (sub.check.critical and "1" or "0") or "-",
+    local f = { site = j.args.site, low = site.low and fmt("%.1f", site.low) or "-", check_critical = sub.check and (sub.check.critical and "1" or "0") or "-",
       check_messages = sub.check and tostring(sub.check.messages or 0) or "-",
       costs = sub.check and sub.check.costs and fmt("%d", floor(sub.check.costs)) or "-",
       balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
@@ -1164,7 +1322,12 @@ function M.new(deps)
             for _, v in pairs(all) do
               total = total + 1
               local name = type(v) == "string" and v or tostring(safe_get(v, "fileName") or "")
-              if name:find("station/rail/", 1, true) and name:sub(-4) == ".con" then names[#names + 1] = name end
+              -- the game's rail stations live under `stations/rail/` ([GRA] 2026-12-11: no name contained
+              -- `station/rail/`, 584 constructions, 0 matches)
+              local low = name:lower()
+              if (low:find("stations/rail/", 1, true) or low:find("station/rail/", 1, true)) and low:sub(-4) == ".con" then
+                names[#names + 1] = name
+              end
             end
           end)
           if total > 0 then break end
@@ -1182,83 +1345,386 @@ function M.new(deps)
     self.station_pick_why = pick and "constructionRep" or why
     log("station inventory total=" .. total .. " rail=" .. #names .. " pick=" .. tostring(pick or "-") ..
       " why=" .. self.station_pick_why)
+    for i = 1, math.min(#names, 3) do log("station inventory rail" .. i .. "=" .. names[i]) end
     return pick, self.station_pick_why
   end
 
-  -- The engine's conversion of one construction at a placement, without building it (D-125): the dry
-  -- run `makeProposalData` of a SimpleProposal with only the construction. Returns the check (with
-  -- `.conv` = ProposalData.proposal and `.rd` = its street part) or nil, why.
+  -- The parameters of a modular station (D-139). The game's only rail construction, `modular_station`, builds
+  -- itself from `params.modules` (slot id -> module), which the game's tool fills by running the construction's
+  -- own `createTemplateFn`; a conversion with empty params raised a Lua error in the construction script
+  -- (`pairs(params.modules)`, nil; [GRA] 2026-12-11, rail run on `f18cdce`). The function is resolved the way the
+  -- game does (`createTemplateScript` of the construction's description, `util.useFn("file@function")`),
+  -- called with the parameters of the smallest passenger through station (one track) and its result is wrapped
+  -- into module tables. All of it is unverified on build 40444 (the description's field names, `useFn`, the
+  -- parameter indices): every step reports why it failed, and a station whose parameters cannot be built is
+  -- `unsupported` (`station_params_<why>`) instead of sending a guess.
+  local STATION_PARAMS = { templateIndex = 0, year = 2000, tracks = 1, length = 2, trackType = 2, catenary = 1 }
+
+  local function module_entry(name)
+    local low = tostring(name):lower()
+    local meta = {}
+    if low:find("platform_cargo", 1, true) then
+      meta.platform = true; meta.cargo_platform = true
+    elseif low:find("platform_passenger", 1, true) and not low:find("roof", 1, true) then
+      meta.platform = true; meta.passenger_platform = true
+    elseif low:find(".street_template", 1, true) then
+      meta.track = true
+    end
+    return { name = name, variant = 0, metadata = meta }
+  end
+
+  -- `util.useFn("file@name.sub")` of the game's script module `util` (`scripts/util.tl`): it asks the global
+  -- `loaderHelper` to load the file and walks the global `game` along `file`, then the dotted parts of the name
+  -- (the coordinator's reading of the game's scripts, 2026-12-11; [GRA]: `util` and `useFn` are not on `api`).
+  -- Tried in order: a `useFn` on `api`, the module through `ug_require`, `loaderHelper` and `game` by hand.
+  -- Returns the function, or nil and a line saying which globals exist and what failed.
+  local function use_fn(api, spec)
+    local g = type(_G) == "table" and _G or {}
+    local api_fail
+    for _, where in ipairs({ "util.useFn", "useFn", "engine.util.useFn" }) do
+      local f = resolve(api, where)
+      if f ~= nil then
+        local ok, fn = call(f, spec)
+        if ok and fn ~= nil then return fn end
+        api_fail = "api." .. where .. "_" .. short(fn)
+      end
+    end
+    local notes = { api_fail }
+    local function have(name) return safe_get(g, name) ~= nil and "1" or "0" end
+    notes[#notes + 1] = "globals loaderHelper=" .. have("loaderHelper") .. " ug_require=" .. have("ug_require") ..
+      " require=" .. have("require") .. " game=" .. have("game") .. " util=" .. have("util")
+    local ugr = safe_get(g, "ug_require") or safe_get(g, "require")
+    if ugr ~= nil then
+      local ok, util = call(ugr, "::/scripts/util.tl")
+      if not ok or util == nil then ok, util = call(ugr, "scripts/util") end
+      local f = ok and safe_get(util, "useFn") or nil
+      if f ~= nil then
+        local ok2, fn = call(f, spec)
+        if ok2 and fn ~= nil then return fn end
+        notes[#notes + 1] = "util.useFn_" .. short(fn)
+      else
+        notes[#notes + 1] = "util_" .. (ok and "no_useFn" or short(util))
+      end
+    end
+    local lh = safe_get(g, "loaderHelper")
+    local file, name = tostring(spec):match("^(.-)@(.+)$")
+    if lh ~= nil and file ~= nil then
+      local f = safe_get(lh, "useFn")
+      local ok = call(f, lh, file)
+      local node = safe_get(safe_get(g, "game"), file)
+      for part in name:gmatch("[^.]+") do node = safe_get(node, part) end
+      if node ~= nil then return node end
+      notes[#notes + 1] = "loaderHelper_" .. (ok and "walk_empty" or "failed")
+    end
+    return nil, table.concat(notes, " ")
+  end
+
+  local function station_params(api, file)
+    self.station_params_cache = self.station_params_cache or {}
+    local cached = self.station_params_cache[file]
+    if cached ~= nil then return cached[1], cached[2] end
+    local function remember(params, why)
+      self.station_params_cache[file] = { params, why }
+      log("station params file=" .. file .. " " .. (params and "ok" or ("why=" .. tostring(why))))
+      return params, why
+    end
+    local rep = resolve(api, "res.constructionRep")
+    if rep == nil then return remember(nil, "no_constructionRep") end
+    local okall, all = call(safe_get(rep, "getAll"))
+    if not okall or all == nil then return remember(nil, "no_getAll") end
+    local index
+    pcall(function()
+      for k, v in pairs(all) do
+        if v == file then index = k; break end
+      end
+    end)
+    if index == nil then return remember(nil, "file_not_listed") end
+    local okget, desc = call(safe_get(rep, "get"), index)
+    if not okget or desc == nil then okget, desc = call(safe_get(rep, "get"), rep, index) end
+    if not okget or desc == nil then return remember(nil, "no_description") end
+    local ref = safe_get(desc, "createTemplateScript")
+    local fname = safe_get(ref, "fileName")
+    if type(fname) ~= "string" or fname == "" then return remember(nil, "no_createTemplateScript") end
+    local spec = fname:find("@", 1, true) and fname or (fname .. "@createTemplateFn")
+    local fn, ufail = use_fn(api, spec)
+    if fn == nil then
+      log("station params ref=" .. short(fname) .. " " .. ufail)
+      return remember(nil, "no_useFn")
+    end
+    local params = {}
+    for k, v in pairs(STATION_PARAMS) do params[k] = v end
+    local okrun, mods = call(fn, {}, params)
+    if not okrun then return remember(nil, "createTemplateFn_" .. short(mods)) end
+    if type(mods) ~= "table" then return remember(nil, "createTemplateFn_returned_" .. type(mods)) end
+    local modules, n, keys = {}, 0, {}
+    for slot, m in pairs(mods) do
+      modules[slot] = type(m) == "table" and m or module_entry(m)
+      n = n + 1
+      keys[#keys + 1] = slot
+    end
+    if n == 0 then return remember(nil, "createTemplateFn_empty") end
+    table.sort(keys, function(p, q) return tostring(p) < tostring(q) end)
+    for i = 1, math.min(#keys, 3) do
+      local m = modules[keys[i]]
+      log("station params module" .. i .. " slot=" .. tostring(keys[i]) .. " name=" .. short(m.name))
+    end
+    params.modules = modules
+    return remember(params, nil)
+  end
+
+  -- The engine's conversion of one construction at a placement, without building it (D-125, D-140). The conversion
+  -- is the `proposal` of a build command's result, not a field of `makeProposalData`'s answer ([GRA] 2026-12-11,
+  -- rail run on `fbc9f0c`: `no_conversion` for both orientations): the way the replay obtains it (MPFever
+  -- `replayNativeConstruction`, D-121) is a command with the construction twice, a guaranteed collision, so that
+  -- nothing is built, and the callback carries the converted proposal. The command is sent inside a replay scope
+  -- (the sync layer lets it pass untouched). Returns the pending conversion (`done` is set by the callback) or nil,
+  -- why.
   local function convert_station(api, file, theta, p)
+    local station_params_for, pwhy = station_params(api, file)
+    if station_params_for == nil then return nil, "params_" .. tostring(pwhy) end
+    local function one()
+      return { fileName = file, params = station_params_for, transf = M.station_transf(theta, p),
+        playerEntity = self.player or -1, name = "" }
+    end
     local data = {
-      proposal = {
-        constructionsToAdd = { { fileName = file, params = {}, transf = M.station_transf(theta, p),
-          playerEntity = self.player or -1, name = "" } },
-        constructionsToRemove = {},
-      },
+      proposal = { constructionsToAdd = { one(), one() }, constructionsToRemove = {} },
       context = nil, ignoreErrors = false, playerInitiated = true,
     }
     local args, err = rebuild(api, data)
     if not args then return nil, err end
-    local chk, cerr = engine_check(api, args[1], args[2])
-    if chk == nil then
-      if tostring(cerr):sub(1, 6) == "raised" then self.raised.station = (self.raised.station or 0) + 1 end
-      return nil, cerr
+    -- the flags of the replay's dry run (proposal.lua build_station_dry)
+    pcall(function()
+      args[2].checkTerrainAlignment = false
+      args[2].cleanupStreetGraph = false
+      args[2].gatherBuildings = true
+      args[2].gatherFields = true
+    end)
+    local maker = resolve(api, "cmd.makeWorldBuildProposalCmd")
+    local sendf = resolve(api, "cmd.sendCommand")
+    if maker == nil or sendf == nil then return nil, "no_makeWorldBuildProposalCmd" end
+    local okm, cmd = call(maker, args[1], args[2], false, true)
+    if not okm then return nil, "factory_" .. short(cmd) end
+    local pd = { done = false, t = mark(), ctx = args[2] }
+    local scoped = false
+    if type(native.begin_replay_scope) == "function" then
+      local okc, oks, serr = pcall(native.begin_replay_scope)
+      if not okc or not oks then return nil, "replay_scope_" .. short(not okc and oks or serr) end
+      scoped = true
     end
-    chk.conv = safe_get(chk.data, "proposal")
-    local rd, rerr = M.read_conversion(chk.conv)
+    local oks, serr = call(sendf, cmd, function(res, success)
+      pd.done = true
+      pd.success = success
+      -- The conversion is a native object: its parts are taken here, with the result that owns them kept, because
+      -- reading `proposal` and `toAdd` again many pumps later came back nil on `4473cc8` (the parent had been
+      -- collected, [HYPOTHESIS]) although the same read worked at the placement.
+      pd.res = res
+      pd.conv = safe_get(res, "proposal")
+      pd.sp = safe_get(pd.conv, "proposal")
+      pd.ta = safe_get(pd.conv, "toAdd")
+      -- what the engine priced the refused two-construction command at (logged only: the figure is not the
+      -- station's price, D-143)
+      pd.rcosts = tonumber(safe_get(safe_get(res, "resultProposalData"), "costs"))
+    end)
+    if scoped then
+      local okc, oke = pcall(native.end_replay_scope)
+      if not okc or not oke then
+        if type(native.reset_replay_scope) == "function" then pcall(native.reset_replay_scope) end
+        log("station replay scope not closed cleanly")
+      end
+    end
+    if not oks then
+      self.raised.station = (self.raised.station or 0) + 1
+      return nil, "send_" .. short(serr)
+    end
+    return pd
+  end
+
+  local function read_converted(pd)
+    if pd.conv == nil then return nil, "no_conversion" end
+    local rd, rerr = M.read_conversion(pd.conv, pd.sp, pd.ta)
     if rd == nil then return nil, rerr end
-    chk.rd, chk.ctx = rd, args[2]
-    return chk
+    return { conv = pd.conv, sp = pd.sp, ta = pd.ta, res = pd.res, rd = rd, ctx = pd.ctx, success = pd.success,
+      rcosts = pd.rcosts }
   end
 
   -- Placement of the station beyond the end `b` of the track site, its track in line with the site's
   -- and its nearest free end `gap` metres from `b`: one conversion per orientation (the station's
   -- track may run along either axis of its model), the parallel one is shifted and converted again.
-  local function place_station(api, site, file, gap)
-    local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
-    local l = sqrt(dx * dx + dy * dy)
-    if l < 1 then return nil, "degenerate_site" end
-    local d = { x = dx / l, y = dy / l }
-    local heading = math.atan2 and math.atan2(dy, dx) or math.atan(dy, dx)
-    local p0 = { x = site.b.x + d.x * 150, y = site.b.y + d.y * 150 }
-    p0.z = terrain_z(api, p0.x, p0.y, site.b.z)
-    local trail = {}
-    for k, ori in ipairs({ 0, pi / 2 }) do
-      if (self.raised.station or 0) >= RAISE_LIMIT then
-        trail[#trail + 1] = "circuit_open"
-        break
-      end
-      local theta = heading + ori
-      local chk, err = convert_station(api, file, theta, p0)
-      if chk == nil then
-        trail[#trail + 1] = "o" .. k .. ":" .. short(err)
-      else
-        local fit, ferr = M.station_fit(chk.rd, site.b, d)
-        log(fmt("station conv try=%d nodes=%d segs=%d cons=%d critical=%s %s", k, #chk.rd.nodes, #chk.rd.segs,
-          chk.rd.cons, chk.critical and "1" or "0", fit and fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat,
-          fit.par) or ("why=" .. tostring(ferr))))
-        if fit == nil then
-          trail[#trail + 1] = "o" .. k .. ":" .. tostring(ferr)
-        elseif fit.par < 0.95 then
-          trail[#trail + 1] = fmt("o%d:not_parallel_%.2f", k, fit.par)
+  -- The conversions are asynchronous: this is called again until it stops answering "wait"; `ps` is its
+  -- state. Returns "wait", the placement, or nil, why.
+  local function place_station(api, site, file, gap, ps)
+    local ori = { 0, pi / 2 }
+    if not ps.init then
+      local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
+      local l = sqrt(dx * dx + dy * dy)
+      if l < 1 then return nil, "degenerate_site" end
+      ps.d = { x = dx / l, y = dy / l }
+      ps.heading = math.atan2 and math.atan2(dy, dx) or math.atan(dy, dx)
+      ps.p0 = { x = site.b.x + ps.d.x * 150, y = site.b.y + ps.d.y * 150 }
+      ps.p0.z = terrain_z(api, ps.p0.x, ps.p0.y, site.b.z)
+      ps.trail, ps.k, ps.stage, ps.init = {}, 1, "first", true
+    end
+    local d, trail = ps.d, ps.trail
+    while true do
+      if ps.pending ~= nil then
+        local pd = ps.pending
+        if not pd.done and elapsed(pd.t) < CALLBACK_TIMEOUT_S then return "wait" end
+        ps.pending = nil
+        local chk, cerr
+        if pd.done then
+          chk, cerr = read_converted(pd)
         else
-          local p1 = { x = p0.x - fit.lat * -d.y + (gap - fit.lon) * d.x,
-            y = p0.y - fit.lat * d.x + (gap - fit.lon) * d.y }
-          p1.z = terrain_z(api, p1.x, p1.y, p0.z)
-          local chk2, err2 = convert_station(api, file, theta, p1)
-          if chk2 == nil then return nil, table.concat(trail, "|") .. "|o" .. k .. "_shifted:" .. short(err2) end
-          local fit2, ferr2 = M.station_fit(chk2.rd, site.b, d)
+          cerr = "conversion_timeout"
+        end
+        local theta = ps.heading + ori[ps.k]
+        if ps.stage == "first" then
+          if chk == nil then
+            trail[#trail + 1] = "o" .. ps.k .. ":" .. tostring(cerr)
+            ps.k = ps.k + 1
+          else
+            local fit, ferr = M.station_fit(chk.rd, site.b, d)
+            log(fmt("station conv try=%d nodes=%d segs=%d cons=%d success=%s rcosts=%s %s", ps.k, #chk.rd.nodes,
+              #chk.rd.segs, chk.rd.cons, tostring(chk.success), tostring(chk.rcosts), fit and
+              fmt("lon=%.1f lat=%.1f par=%.2f", fit.lon, fit.lat, fit.par) or ("why=" .. tostring(ferr))))
+            if fit == nil then
+              trail[#trail + 1] = "o" .. ps.k .. ":" .. tostring(ferr)
+              ps.k = ps.k + 1
+            elseif fit.par < 0.95 then
+              trail[#trail + 1] = fmt("o%d:not_parallel_%.2f", ps.k, fit.par)
+              ps.k = ps.k + 1
+            else
+              ps.p1 = { x = ps.p0.x - fit.lat * -d.y + (gap - fit.lon) * d.x,
+                y = ps.p0.y - fit.lat * d.x + (gap - fit.lon) * d.y }
+              ps.p1.z = terrain_z(api, ps.p1.x, ps.p1.y, ps.p0.z)
+              ps.stage = "shifted"
+            end
+          end
+        else
+          if chk == nil then return nil, table.concat(trail, "|") .. "|o" .. ps.k .. "_shifted:" .. tostring(cerr) end
+          local fit2, ferr2 = M.station_fit(chk.rd, site.b, d)
           if fit2 == nil then return nil, "shifted_" .. tostring(ferr2) end
-          log(fmt("station shifted lon=%.1f lat=%.1f par=%.2f critical=%s costs=%s text=%s", fit2.lon, fit2.lat,
-            fit2.par, chk2.critical and "1" or "0", tostring(chk2.costs), short(chk2.text)))
+          log(fmt("station shifted lon=%.1f lat=%.1f par=%.2f success=%s", fit2.lon, fit2.lat, fit2.par,
+            tostring(chk.success)))
           if math.abs(fit2.lat) > 1 or math.abs(fit2.lon - gap) > 2 then
             return nil, fmt("misplaced_lon%.1f_lat%.1f", fit2.lon, fit2.lat)
           end
-          return { chk = chk2, fit = fit2, theta = theta, pos = p1, ori = k }
+          return { chk = chk, fit = fit2, theta = theta, pos = ps.p1, ori = ps.k }
         end
       end
+      if ps.k > #ori then return nil, table.concat(trail, "|") end
+      if (self.raised.station or 0) >= RAISE_LIMIT then
+        trail[#trail + 1] = "circuit_open"
+        return nil, table.concat(trail, "|")
+      end
+      local theta = ps.heading + ori[ps.k]
+      local pd, perr = convert_station(api, file, theta, ps.stage == "first" and ps.p0 or ps.p1)
+      if pd == nil then
+        if ps.stage == "shifted" then return nil, table.concat(trail, "|") .. "|o" .. ps.k .. "_shifted:" .. short(perr) end
+        trail[#trail + 1] = "o" .. ps.k .. ":" .. short(perr)
+        ps.k = ps.k + 1
+      else
+        ps.pending = pd
+        return "wait"
+      end
     end
-    return nil, table.concat(trail, "|")
+  end
+
+  -- Names of the data members of a native object (`obj.__members`, as the reflection of tree mode reads it), or {}.
+  local function member_names(obj)
+    local names, seen = {}, {}
+    local ok, mem = pcall(function() return obj.__members end)
+    if not ok or type(mem) ~= "table" then return names end
+    for k, v in pairs(mem) do
+      local name = type(k) == "string" and k or (type(v) == "string" and v or nil)
+      if name ~= nil and not seen[name] and type(v) ~= "function" then
+        seen[name] = true
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names)
+    return names
+  end
+
+  -- `name#size` of every member that is a list or a map (the diagnostic of the station's conversion).
+  local function members_brief(obj)
+    local out = {}
+    for _, name in ipairs(member_names(obj)) do
+      local v = safe_get(obj, name)
+      if type(v) == "table" or type(v) == "userdata" then
+        local n = list_len(v)
+        out[#out + 1] = name .. (n > 0 and ("#" .. n) or "")
+      end
+      if #out >= 40 then break end
+    end
+    return table.concat(out, ",")
+  end
+
+  -- Removes from the member `name` of `obj` every entry that belongs to a dropped node or segment (the second
+  -- copy of the construction in the conversion, D-140): the entries of a list that carry an `entity`, `segment`,
+  -- `edge` or `node` field naming a dropped id, and the entries of a map keyed by a dropped id. Returns the
+  -- size before and after, or nil when nothing was removed.
+  local function prune_member(obj, name, rd)
+    local v = safe_get(obj, name)
+    if v == nil or type(v) == "number" or type(v) == "string" or type(v) == "boolean" then return nil end
+    local n0 = list_len(v)
+    if name == "segmentTags" and n0 > 0 and n0 == #rd.seg_kept then
+      -- one tag per segment in the order of the segments (36 tags for the 36 segments of the two copies on
+      -- `4473cc8`): keep the first copy's, with an empty tag first for the stretch that is put in front
+      local first = list_at(v, 1)
+      local blank = type(first) == "string" and "" or {}
+      local kept = { blank }
+      for i = 1, n0 do
+        if rd.seg_kept[i] then kept[#kept + 1] = list_at(v, i) end
+      end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n0, #kept
+    end
+    if name == "frozenNodes" and n0 > 0 and type(list_at(v, 1)) == "number" then
+      -- 0-based indices into the added nodes: the second copy's lie beyond the kept nodes
+      local kept, removed = {}, 0
+      for i = 1, n0 do
+        local x = list_at(v, i)
+        if type(x) == "number" and x >= #rd.nodes then removed = removed + 1 else kept[#kept + 1] = x end
+      end
+      if removed == 0 then return nil end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n0, #kept
+    end
+    local function gone(id)
+      id = tonumber(id)
+      return id ~= nil and (rd.dropped[id] == true or rd.dropped_segs[id] == true)
+    end
+    local n = list_len(v)
+    local first = n > 0 and list_at(v, 1) or nil
+    local kept, removed = {}, 0
+    if first ~= nil and (type(first) == "table" or type(first) == "userdata") then
+      for i = 1, n do
+        local e = list_at(v, i)
+        local drop = false
+        for _, f in ipairs({ "entity", "segment", "edge", "node", "edgeEntity" }) do
+          if gone(safe_get(e, f)) then drop = true end
+        end
+        if drop then removed = removed + 1 else kept[#kept + 1] = e end
+      end
+      if removed == 0 then return nil end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n, #kept
+    end
+    -- a map keyed by entity ids (iterated, never read by key)
+    local entries, total = {}, 0
+    local okp = pcall(function()
+      for k, val in pairs(v) do
+        total = total + 1
+        if gone(k) then removed = removed + 1 else entries[k] = val end
+      end
+    end)
+    if not okp or removed == 0 then return nil end
+    local ok = pcall(function() obj[name] = entries end)
+    if not ok then return nil, "assign" end
+    return total, total - removed
   end
 
   -- The tool's form of a station snapped onto a track end (the shape captured from the game's tool,
@@ -1268,7 +1734,7 @@ function M.new(deps)
   -- lanes of an existing track edge). Returns the build args and a summary, or nil, why.
   local function station_args(api, site, place, end_node)
     local conv, rd, fit = place.chk.conv, place.chk.rd, place.fit
-    local variant = site.variant or variants(api, "track")[1]
+    local variant = site_variant(api, site) or variants(api, "track")[1]
     local stretch_args, serr = rebuild(api, candidate_data("track", site.b, fit.node.pos, end_node, variant))
     if not stretch_args then return nil, "stretch_" .. tostring(serr) end
     local edge = list_at(safe_get(safe_get(stretch_args[1], "streetProposal"), "edgesToAdd"), 1)
@@ -1277,13 +1743,16 @@ function M.new(deps)
     for _, n in ipairs(rd.nodes) do if n.id < min_id then min_id = n.id end end
     for _, sg in ipairs(rd.segs) do if sg.id < min_id then min_id = sg.id end end
     local sid = min_id - 1
-    local sp = safe_get(conv, "proposal")
-    local con = list_at(safe_get(conv, "toAdd"), 1)
-    if sp == nil or con == nil then return nil, "conversion_without_construction" end
+    local sp = place.chk.sp or safe_get(conv, "proposal")
+    local con = list_at(place.chk.ta or safe_get(conv, "toAdd"), 1)
+    if sp == nil or con == nil then
+      return nil, fmt("conversion_without_construction_%s%s", sp == nil and "sp" or "", con == nil and "con" or "")
+    end
     local sb0 = tonumber(safe_get(con, "segmentsBefore")) or 0
     local fz0 = {}
     local raw_fz = safe_get(con, "frozenNodes")
     for i = 1, list_len(raw_fz) do fz0[#fz0 + 1] = tonumber(list_at(raw_fz, i)) end
+    local trim_note = ""
     local ok, err = pcall(function()
       edge.entity = sid
       local comp = edge.comp
@@ -1291,9 +1760,36 @@ function M.new(deps)
       edge.comp = comp -- a struct field may come back as a copy
       local segs = { edge }
       local raw = sp.addedSegments
-      for i = 1, list_len(raw) do segs[#segs + 1] = list_at(raw, i) end
+      for i = 1, list_len(raw) do
+        local sg = list_at(raw, i)
+        local sc = safe_get(sg, "comp") or sg
+        if not (rd.dropped[tonumber(safe_get(sc, "node0"))] or rd.dropped[tonumber(safe_get(sc, "node1"))]) then
+          segs[#segs + 1] = sg
+        end
+      end
+      if rd.dup_nodes > 0 then
+        local kept, rawn = {}, sp.addedNodes
+        for i = 1, list_len(rawn) do
+          local n = list_at(rawn, i)
+          if not rd.dropped[tonumber(safe_get(n, "entity"))] then kept[#kept + 1] = n end
+        end
+        sp.addedNodes = kept
+      end
       sp.addedSegments = segs
       conv.proposal = sp
+      if rd.dup_nodes > 0 then
+        -- the rest of the conversion that is keyed by node or segment (tags, node configurations, edge objects ...)
+        local notes = {}
+        for _, holder in ipairs({ { "conv", conv }, { "sp", sp } }) do
+          for _, name in ipairs(member_names(holder[2])) do
+            if name ~= "addedNodes" and name ~= "addedSegments" and name ~= "toAdd" and name ~= "proposal" then
+              local before, after = prune_member(holder[2], name, rd)
+              if before ~= nil then notes[#notes + 1] = fmt("%s.%s %d>%s", holder[1], name, before, tostring(after)) end
+            end
+          end
+        end
+        trim_note = table.concat(notes, ",")
+      end
       local fz = {}
       for i, v in ipairs(fz0) do fz[i] = v end
       local seen = false
@@ -1304,9 +1800,48 @@ function M.new(deps)
       conv.toAdd = { con }
     end)
     if not ok then return nil, "assemble_" .. short(err) end
-    local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s", sid, tostring(end_node), fit.node.id, sb0,
-      sb0 + 1, table.concat(fz0, "+"), fit.node.idx0)
+    -- one short line each: the bridge's log cuts a line at about 256 characters (the first run lost `pruned`)
+    log("station members conv[" .. members_brief(conv) .. "]")
+    log("station members sp[" .. members_brief(sp) .. "]")
+    log("station members pruned[" .. trim_note .. "]")
+    local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s dup=%d/%d", sid, tostring(end_node), fit.node.id, sb0,
+      sb0 + 1, table.concat(fz0, "+"), fit.node.idx0, rd.dup_nodes, rd.dup_segs)
     return { n = 4, conv, place.chk.ctx, false, true }, summary
+  end
+
+  -- How unfit the ground beyond the end `e` of a track is for a station running on (unit direction `dir`): the
+  -- largest height difference to the end over the next 200 m, plus 1000 when any of it is water. Rail run on
+  -- `8425041`: the end of the track looked into water and a drop of 8.6 m over 20 m (the engine's words: "Za duza
+  -- pochylosc", "Umiesc na ladzie"). nil when the game offers no height lookup.
+  local function end_unfitness(api, e, dir)
+    if resolve(api, "engine.terrain.getHeightAt") == nil or resolve(api, "type.Vec2f.new") == nil then return nil end
+    local z0 = terrain_z(api, e.x, e.y, nil)
+    local worst, wet = 0, false
+    for k = 1, 10 do
+      local h = terrain_z(api, e.x + dir.x * 20 * k, e.y + dir.y * 20 * k, nil)
+      if math.abs(h - z0) > worst then worst = math.abs(h - z0) end
+      if h < LAND_MIN_HEIGHT then wet = true end
+    end
+    return worst + (wet and 1000 or 0)
+  end
+
+  -- The track site as seen from the end the station is attached to: the end `b` unless the ground beyond it is
+  -- worse than beyond the start `a`, then the site turned round (a and b swapped), which the placement, the
+  -- stretch and the registered site follow. Both instances reach the same choice from the same terrain.
+  local function station_end(api, site)
+    local dx, dy = site.b.x - site.a.x, site.b.y - site.a.y
+    local l = sqrt(dx * dx + dy * dy)
+    if l < 1 then return site end
+    local d = { x = dx / l, y = dy / l }
+    local ub = end_unfitness(api, site.b, d)
+    local ua = end_unfitness(api, site.a, { x = -d.x, y = -d.y })
+    if ub ~= nil and ua ~= nil then
+      log(fmt("station ends b=%.1f a=%.1f", ub, ua))
+      if ua + 1 < ub then
+        return { id = site.id, kind = site.kind, a = site.b, b = site.a, variant = site.variant, turned = true, orig = site }
+      end
+    end
+    return site
   end
 
   -- station site=S [name=N] [file=F] [gap=20] [plan=1]: a rail station attached to the end `b` of the
@@ -1331,13 +1866,22 @@ function M.new(deps)
         self.skipped[name] = fwhy
         return "unsupported", { why = fwhy }
       end
+      local sparams, spwhy = station_params(api, file)
+      if sparams == nil then
+        self.skipped[name] = "station_params_" .. tostring(spwhy)
+        return "unsupported", { why = "station_params_" .. tostring(spwhy), file = file }
+      end
       local gap = num(j.args.gap, 20)
-      local place, perr = place_station(api, site, file, gap)
+      st.ps = st.ps or {}
+      st.end_site = st.end_site or station_end(api, site)
+      site = st.end_site
+      local place, perr = place_station(api, site, file, gap, st.ps)
+      if place == "wait" then return "wait" end
       if place == nil then
         self.skipped[name] = "station_not_placed"
         return "fail", { why = "not_placed", file = file, trail = perr }
       end
-      self.sites[name] = { a = site.b, b = place.fit.node.pos, kind = "track", variant = site.variant, id = name }
+      self.sites[name] = { a = site.b, b = place.fit.node.pos, kind = "track", variant = site_variant(api, site), id = name }
       local f = { site = j.args.site, name = name, file = file, ori = place.ori, pos = vec_str(place.pos),
         free_end = vec_str(place.fit.node.pos), lat = fmt("%.1f", place.fit.lat), lon = fmt("%.1f", place.fit.lon) }
       if j.args.plan == "1" then return "ok", f end
@@ -1346,6 +1890,9 @@ function M.new(deps)
       local args, aerr = station_args(api, site, place, end_node)
       if not args then return "fail", { why = aerr, file = file } end
       log("station build " .. aerr .. " file=" .. file)
+      -- `makeProposalData` takes only a SimpleProposal ([GRA] 2026-12-12), so the station's price is not known
+      -- before the send and no cost travels with the build (D-143)
+      log("station cost not carried (makeProposalData takes a SimpleProposal only)")
       st.bal0 = player_balance(api)
       local sub, serr = submit(api, args, { skip_check = true })
       if not sub then
@@ -1368,17 +1915,110 @@ function M.new(deps)
     return "fail", f
   end
 
+  -- ------------------------------------------------------------------ plan that survives a reload (D-133)
+
+  -- A resync or a change of the world reloads the GUI Lua state, and with it this agent: its planned sites
+  -- and the job in flight would be gone (round 3 of the suite: the join, after the host's resync, answered
+  -- every job with `unknown_site`). The bridge process lives on, so the plan is kept there in two text slots
+  -- (`plan`, `job`) and read back when the agent starts again.
+  local function save_slot(slot, text)
+    if type(native.auto_set_state) ~= "function" then return end
+    pcall(native.auto_set_state, slot, text)
+  end
+
+  local function load_slot(slot)
+    if type(native.auto_get_state) ~= "function" then return nil end
+    local ok, text = pcall(native.auto_get_state, slot)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+  end
+
+  local function num_str(v) return fmt("%.3f", v) end
+  local function vec_text(p) return num_str(p.x) .. "," .. num_str(p.y) .. "," .. num_str(p.z or 0) end
+
+  --- The plan as one line: sites (`S|name|kind|a|b|variant`), reasons of unsupported sites (`K|name|why`),
+  --- the anchor (`A|x,y,z`) and the area of the network (`B|x0,y0,x1,y1`), separated by `;`.
+  function self.plan_text()
+    local rec = {}
+    local names = {}
+    for name in pairs(self.sites) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+      local st = self.sites[name]
+      rec[#rec + 1] = table.concat({ "S", name, st.kind or "road", vec_text(st.a), vec_text(st.b),
+        (st.variant and st.variant.name) or "-" }, "|")
+    end
+    names = {}
+    for name in pairs(self.skipped) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do rec[#rec + 1] = "K|" .. name .. "|" .. short(self.skipped[name]) end
+    if self.anchor then rec[#rec + 1] = "A|" .. vec_text(self.anchor) end
+    if self.bbox then
+      rec[#rec + 1] = fmt("B|%.3f,%.3f,%.3f,%.3f", self.bbox.x0, self.bbox.y0, self.bbox.x1, self.bbox.y1)
+    end
+    return table.concat(rec, ";")
+  end
+
+  persist_plan = function() save_slot("plan", self.plan_text()) end
+
+  --- Reads a plan text back. Returns the number of sites restored.
+  function self.restore_plan(text)
+    local n = 0
+    if type(text) ~= "string" then return 0 end
+    for rec in text:gmatch("[^;]+") do
+      local f = {}
+      for part in (rec .. "|"):gmatch("([^|]*)|") do f[#f + 1] = part end
+      if f[1] == "S" and f[2] and f[3] and f[4] and f[5] then
+        local a, b = parse_vec(f[4]), parse_vec(f[5])
+        if a and b then
+          local vname = f[6]
+          if vname and vname:find("^catalog") then self.allow_catalog = true end
+          -- the variant (template, style, lanes) is read from the game when a build needs it (site_variant)
+          self.sites[f[2]] = { id = f[2], kind = f[3] == "track" and "track" or "road", a = a, b = b,
+            variant = (vname and vname ~= "-") and { name = vname, pending = true } or nil }
+          n = n + 1
+        end
+      elseif f[1] == "K" and f[2] then
+        self.skipped[f[2]] = f[3] or "unsupported"
+      elseif f[1] == "A" and f[2] then
+        self.anchor = parse_vec(f[2])
+      elseif f[1] == "B" and f[2] then
+        local x0, y0, x1, y1 = f[2]:match("^(-?[%d%.]+),(-?[%d%.]+),(-?[%d%.]+),(-?[%d%.]+)$")
+        if x0 then self.bbox = { x0 = tonumber(x0), y0 = tonumber(y0), x1 = tonumber(x1), y1 = tonumber(y1) } end
+      end
+    end
+    return n
+  end
+
+  -- The variant of a site, read from the game once for a site that came back from the bridge's slot.
+  site_variant = function(api, site)
+    local v = site.variant
+    if v == nil or not v.pending then return v end
+    local list = variants(api, site.kind)
+    for _, cand in ipairs(list) do
+      if cand.name == v.name then site.variant = cand; return cand end
+    end
+    site.variant = list[1]
+    return site.variant
+  end
+
   -- ------------------------------------------------------------------ pump
 
   local function finish(status, fields)
     local parts = { "id=" .. job.id, "op=" .. job.op, "status=" .. status }
     if type(fields) == "table" then
       local keys = {}
-      for k in pairs(fields) do keys[#keys + 1] = k end
+      for k in pairs(fields) do if k ~= "why" then keys[#keys + 1] = k end end
       table.sort(keys)
+      -- the reason comes first: the runner's report keeps only the start of the line of a failed job
+      if fields.why ~= nil then parts[#parts + 1] = "why=" .. short(fields.why) end
       for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. short(fields[k]) end
     end
     local line = table.concat(parts, " ")
+    -- the plan and the end of the job are kept before the result goes out: a reload of the state between the
+    -- two loses the answer (the driver's timeout reports it), never the other way round (a second answer)
+    if job.op == "site" or job.op == "station" or job.op == "scan" then persist_plan() end
+    save_slot("job", "")
     pcall(native.auto_put_result, line)
     log("result " .. line)
     if status == "ok" then self.jobs_done = self.jobs_done + 1 else self.jobs_failed = self.jobs_failed + 1 end
@@ -1411,6 +2051,26 @@ function M.new(deps)
       end
       if self.enabled ~= true then return end
     end
+    if not self.restored then
+      self.restored = true
+      local n = self.restore_plan(load_slot("plan"))
+      local pending = load_slot("job")
+      if n > 0 or pending then
+        log("restored sites=" .. n .. " job=" .. short(pending or "-"))
+      end
+      if pending then
+        local parsed = M.parse_job(pending)
+        if parsed and RESUMABLE[parsed.op] then
+          job = parsed -- read-only: asked again from the start, the timeout restarts
+        else
+          -- a build or a plan interrupted by the reload: whether it ran is unknown, so it is not repeated
+          save_slot("job", "")
+          pcall(native.auto_put_result, "id=" .. (parsed and parsed.id or "?") .. " op=" ..
+            (parsed and parsed.op or "?") .. " status=fail why=agent_restarted")
+          return
+        end
+      end
+    end
     if job ~= nil then return step() end
     local ok, text = pcall(native.auto_take_job)
     if not ok or type(text) ~= "string" or text == "" then return end
@@ -1420,6 +2080,7 @@ function M.new(deps)
       return
     end
     job = parsed
+    save_slot("job", text)
     log("job " .. text)
     return step()
   end
