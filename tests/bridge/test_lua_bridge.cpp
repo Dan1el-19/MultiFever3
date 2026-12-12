@@ -439,6 +439,28 @@ TEST_CASE("cmd.build_wire reports the config switch (build_wire, D-113)",
   CHECK(on.handle_ipc("cmd.status", 1).find("wire") == std::string::npos);
 }
 
+TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs, D-122)",
+          "[bridge][lua_bridge][auto]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.auto_enabled", 1) == "OK:0");
+  CHECK(off.handle_ipc("cmd.auto_put_job:road id=a", 1) == "ERR:off_or_full");
+  CHECK(off.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+
+  BridgeConfig cfg;
+  cfg.auto_jobs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.auto_enabled", 1) == "OK:1");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_put_job:road id=a from=1,2", 1) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_put_res:r id=a ok=1", 2) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "JOB:road id=a from=1,2");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_take_res", 1) == "RES:r id=a ok=1");
+  CHECK(on.handle_ipc("cmd.auto_take_res", 1) == "EMPTY");
+  // The status line is unchanged (a parser of it must not meet a new field).
+  CHECK(on.handle_ipc("cmd.status", 1).find("auto") == std::string::npos);
+}
+
 TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",
           "[bridge][lua_ipc]") {
   LuaIpcDispatcher disp;

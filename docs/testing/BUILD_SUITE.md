@@ -1,0 +1,84 @@
+# Scripted build suite (`D_build_suite`)
+
+Status: implemented and unit-tested (Lua, C++, Pester); **not yet run in the game**. The first real run is the test of the automation itself, so every step has a timeout and reports a reason (`why=`, `verdict=`) instead of hanging or raising.
+
+The suite replaces the manual build rounds of the tree-mode work (PR 83, task 7): it builds and demolishes roads and a track on the host and on the join through the same code path a player's tool uses, waits for the other instance to replay them, and compares the two games.
+
+## 1. Run
+
+One command, on the Windows machine with the game, from a checkout of the branch under test:
+
+```powershell
+.\tools\mf3_auto.ps1 run D_build_suite -Pr <PR number> -Save MF3_TEST_B -Comment
+```
+
+- `-Pr N` installs the DLL built by CI for that pull request; the Lua mods (`mf3_bridge`, `mf3_resync`, the driver) are installed from the working tree, which must be on the same branch.
+- `-Save` is a copy of a save with a map that has towns (for the road through buildings). Both games load it; both exit without saving; `mf3_dev` restores the installation afterwards.
+- `-Comment` posts the result as a comment on the pull request (`-CommentPr N` selects another one). The same text is always written to comment.md in the run folder, next to report.md, `driver.txt` and the logs.
+- Nothing needs to be clicked. The scenario starts both games, loads the save, starts the session (host and join), runs about 15 to 20 minutes of jobs, triggers one resync at the end and quits both games.
+
+## 2. How it works
+
+```
+scenario step { op: "job", job: "build site=R1" }          (driver, --script Lua state)
+   -> IPC cmd.auto_put_job            -> C++ AutoMailbox (bounded, thread safe, off unless auto_jobs=1)
+   -> native.auto_take_job            <- build agent (mf3_auto_agent.lua) in the GUI state of mf3_bridge
+        plans / builds / demolishes / probes through the game API
+        build: proposal -> mf3_build_capture (Prepare) -> api.cmd.sendCommand(cmd, callback) -> Apply
+   <- native.auto_put_result          -> IPC cmd.auto_take_res  -> driver logs MF3AUTO ev=JOBRES ...
+```
+
+The agent runs in the GUI state because that is where a player's builds and the replays of the other player's builds already run; the `--script` state of the driver is not known to see the build API. The mailbox is the only link between the Lua states (they share no memory). A build therefore exercises the real capture, staging, `CommandList::Add`, network and join replay path; the engine's verdict comes back in the command callback and, on the join, in `MF3BRIDGE prop result`.
+
+Both instances plan the same sites before anything is built (same save, same deterministic search), so the join knows the coordinates of what the host will build without any message between the games. The join synchronizes with the host through the world: `wait_edge` waits until the road of a site exists in its own world. The host pauses the game after each build (the join replays only while paused, and the world sums are sampled only while paused and settled).
+
+Everything is off by default: `auto_jobs=1` in `config.txt` (set by the scenario, never by a player) opens the mailbox; without it the agent asks once and stays idle.
+
+## 3. Jobs
+
+A job line is `<op> key=value ...` (values without spaces). The result line is `id=<id> op=<op> status=ok|fail|unsupported key=value ...`, logged by the agent as `MF3AGENT result ...` (one line per job, `bridge.log` of that instance) and by the driver as `MF3AUTO ... ev=JOBRES part=N ...` (split in parts of about 120 characters).
+
+| op | Arguments | Meaning |
+| :--- | :--- | :--- |
+| `caps` | | Which game functions exist (`proposal_data`, `remove_proposal`, `terrain`, `town_buildings`, `build_cmd`, ...), the balance. |
+| `scan` | | Number of street nodes and edges, the anchor (the node nearest to the centre of the network), the area of the network, balance, number of buildings (town map, else all constructions). |
+| `probe` | `label=`, `site=` | Balance, loan, node and edge counts, the game's update counter (`uc`), edges at a site. |
+| `site` | `name=`, `kind=road\|track`, `len=`, `near=anchor\|x,y\|site:NAME.a\|b`, `dir=site:NAME`, `start=existing`, `plan=1`, `through=buildings`, `rot=`, `max_tries=` | Searches a straight site the engine accepts in a dry run (`makeProposalData`), inside the area of the street network, at least 40 m from earlier sites, and registers it under `name`. The street part is tried with the template, style and lanes of an existing edge of that kind in the save first (`profile_edge`, the closest thing to what the game's tool sends; the segment carries the positions, the distance and the player entity like a captured one), then with the template alone (`profile`), then with explicit road lanes (`profile_lanes`, `const`); the variant that passed is stored and used by `build`. A track is only planned when the save has a track edge to copy from (a guessed track layout asserts in the engine); otherwise `site` and the steps that use the site report `unsupported` (`no_track_profile`). A failed search reports `reasons=` (the most frequent rejections) and the first rejections are logged as `MF3AGENT reject ... why=` with the outcome of every variant. A dry run that raises is an engine assertion (a minidump and a stall of several seconds each): after three of them for a kind the agent stops trying that kind (`circuit_open` in the log, `raised=` in `reasons=`). |
+| `build` | `site=`, `start=existing` | Builds the site as the game's tool would; completes with the engine's verdict (callback, 30 s timeout). |
+| `demolish` | `site=`, `pick=first\|mid\|last\|all` | Sends the engine's own removal proposal for segments of the site. |
+| `wait_edge` | `site=`, `gone=1`, `min=`, `timeout=` | Waits until the road of the site exists (or is gone) in this world. |
+| `station` | `site=` | Reports `unsupported` (see section 6). |
+
+## 4. Scenario and verdicts
+
+Host: plans five sites (road R1, road R2 from the end of R1, road R3 through buildings, track T1 when the save has a track, road RJ for the join), then builds R1, builds R2 from an existing node, demolishes the middle of R1, builds R3 and T1, each followed by a 15 s pause and a `probe`. It then stays paused while the join builds RJ and demolishes R2, waits until both replays arrived, probes the final state and triggers one resync.
+
+Join: plans the same sites, waits until R3 exists in its world (the host built it and the join replayed it), builds RJ, demolishes R2, probes the final state.
+
+| Check | Fails when |
+| :--- | :--- |
+| `S.running`, `S.agent`, `L.bridge_alive` | the session did not start, the agent did not come up (`auto_jobs`), the Lua bridge is not alive |
+| `S.plan1`, `S.plan2`, `S.plan_equal` | a site could not be planned, or the two instances planned different coordinates |
+| `B.host_builds`, `B.host_demolish`, `B.join_build`, `B.join_demolish` | the engine did not accept a scripted build or demolition |
+| `B.job_failed` (and warning `B.job_unsupported`, `B.capture`) | any job failed (reason in `why=` or `verdict=`) |
+| `R.host_to_join`, `R.join_to_host`, `R.refused` | the engine of the other instance refused a replayed command (`prop result success=false`) |
+| `E.asserts` | the engine asserted (`map_util.h:22`, `GetComponentDataIndex`, `ProposalData error`) |
+| `D.desync`, `D.blind`, `D.sums_seen` | a `DESYNC` was raised, or the world sums were blind or never read real data |
+| `P.balance`, `P.edges`, `P.nodes` | the last `final` probe of the two instances differs (balance, number of road edges, nodes) |
+| `X.resync_host`, `X.resync_client` | (warning) the final resync did not complete |
+
+The `pair` check type compares the last value of one key per instance; the probes are keyed by their label, so both instances must probe `final` while the game is paused and settled.
+
+## 5. Reading a result
+
+report.md has the table of checks with evidence; `driver.txt` has every `JOB` and `JOBRES` line in order, and `bridge.log` of each instance has the `MF3AGENT` lines (`job`, `result`) next to the replay and engine lines (`prop pre`, `prop variant_ok`, `prop result`). A `FAIL` of a build job names the engine's verdict; a `FAIL` of `P.balance` with equal edges is the known balance divergence after demolitions and buildings (D-121, hypothesis: the builder's game is refunded, replays pay in full), not an automation fault.
+
+## 6. Limits (stated, not hidden)
+
+- A **station snapped onto a track end** is not scripted: it needs the tool's street part and the engine's conversion (D-121) and cannot be reproduced from a hand-made proposal. `station` reports `unsupported`, shown as a warning. The GUI station tool stays a manual item.
+- The proposals are **built by the agent**, not produced by the game's tools; they are straight segments with fixed templates (`country_new_small.street_template`, `standard.track_template`). They exercise capture, tree or schema wire, replay variants and the engine's acceptance, not every shape a tool can produce.
+- **Unverified on build 40444** (each under `pcall`, reported by `caps` and as `unsupported`/`fail` with a reason, never an exception): `engine.util.proposal.makeProposalData` (dry run), `engine.terrain.getHeightAt`, `engine.system.townBuildingSystem.getTown2BuildingMap` (needed for the road through buildings; without it that site is `unsupported`), the template names, `cmd.sendCommand` with a callback for these proposals.
+- The comparison of balances needs a save in which money matters: with the mod `urbangames_no_costs` active every probe reads `balance=0`, and `P.balance` then proves nothing (the road and node counts and the world sums still do).
+- The world sums, and with them `DESYNC`, are only sampled while the game is paused and settled (D-112); balances and builds are not checked while the game runs.
+- A resync reloads the world; the driver may report a restart afterwards, so the resync is the last step.
+- Timing between the two instances is bounded by waits and by world conditions (`wait_edge`), not by messages; a very slow machine may need `-TimeoutScale`.

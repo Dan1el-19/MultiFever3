@@ -2355,4 +2355,7 @@ function M.probe_min_edge(api, maker, values, opts)
   return ok and res ~= nil, lc_count, ok and (res ~= nil and "ok" or "nil_cmd") or tostring(res)
 end
 
+-- exposed for the in-game build agent (lanes of an existing edge, normalized like a capture)
+M.extract_lane_configs = extract_lane_configs
+
 return M

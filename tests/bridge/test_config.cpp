@@ -334,3 +334,12 @@ TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") 
   CHECK_FALSE(parse_config("world_sums=yes").world_sums);
   CHECK_FALSE(parse_config("world_sums=0").world_sums);
 }
+
+TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[config][auto_jobs]") {
+  CHECK_FALSE(parse_config("").auto_jobs);
+  CHECK_FALSE(parse_config("lua_bridge=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").auto_jobs);
+  CHECK(parse_config("auto_jobs=1").any());
+  CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
+  CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
+}
