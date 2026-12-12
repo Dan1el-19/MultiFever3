@@ -34,7 +34,7 @@ local function os_getenv()
   return nil
 end
 
-M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat", "async", "auto" }
+M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "layout", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat", "async", "auto" }
 
 function M.install(env)
   local report = { ok = false, stage = "start" }
@@ -115,6 +115,7 @@ function M.install(env)
     report.stage = "page"
     local page_env = {
       detail = env.detail, react = env.react, ui = ui, use_step = env.use_step, log = log, view = mods.view,
+      layout = mods.layout,
     }
     -- the UI kit is optional: an adapter without the required primitives keeps the plain rendering
     local kit, kit_reason = mods.ui_kit.new(ui, mods.ui_theme, mods.ui_model)
@@ -123,6 +124,8 @@ function M.install(env)
     else
       report.kit_reason = kit_reason
     end
+    local lok, place = pcall(mods.layout.right_half_of_new_game)
+    if lok then log("tile layout: right half of the New game card " .. mods.layout.describe(place)) end
     local page = mods.page.install(page_env, ctl)
     report.page = page
     if not page.ok then report.reason = page.reason return end

@@ -192,6 +192,16 @@
       "title": "the UI adapter resolved (otherwise the MF3MENUAUTO ui lines list every missing member)"
     },
     {
+      "id": "T.layout",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "tile layout: right half of the New game card x=\\d+ y=\\d+ w=397 h=314",
+      "level": "warn",
+      "slot": 1,
+      "title": "The card is placed over the right half of the New game card (D-146)",
+      "note": "The numbers used are logged; the vertical position (logo height) is a hypothesis: compare with the menu on screen."
+    },
+    {
       "id": "T.agent",
       "type": "log",
       "file": "bridge.log",

@@ -271,6 +271,12 @@ return function(t)
     t.deep_eq(card.p.images, UG.CARD_IMAGES)
     card.p.onClick()
     t.eq(clicked, 1)
+    -- with a size the card sits in a box of that size (D-146); without a style sheet it stays as it is
+    local boxed = ui.card_button({ title = "Multiplayer", subtitle = "x", size = { 397, 314 }, onClick = function() end })
+    t.eq(boxed.kind, "Component")
+    t.eq(boxed.p.layout.p.children[1].kind, "CardButton")
+    t.deep_eq(boxed.p.meta.styleSheet.size, { 397, 314 })
+    t.eq(ui.card_button({ title = "M", size = { "x" }, onClick = function() end }).kind, "CardButton")
     -- buttons and list items
     local btn = ui.button({ label = "Start", enabled = false, onClick = function() end })
     t.eq(btn.kind, "Button")
