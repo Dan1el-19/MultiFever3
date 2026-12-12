@@ -3,6 +3,7 @@
 # Independent of game_bridge/mf3_bridge.
 add_library(mf3_net STATIC
   src/framed_connection.cpp
+  src/lobby_save_transfer.cpp
   src/memory_transport.cpp
   src/session.cpp
   src/tcp_transport.cpp)

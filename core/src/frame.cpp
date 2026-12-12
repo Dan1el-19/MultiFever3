@@ -23,6 +23,11 @@ bool is_known_msg_type(std::uint16_t raw) noexcept {
     case MsgType::LobbyStart:
     case MsgType::LobbyState:
     case MsgType::LobbyReady:
+    case MsgType::LobbySaveReq:
+    case MsgType::LobbySaveStart:
+    case MsgType::LobbySaveChunk:
+    case MsgType::LobbySaveEnd:
+    case MsgType::LobbySaveAbort:
     case MsgType::CmdSubmit:
     case MsgType::CmdAck:
     case MsgType::TickBundle:
