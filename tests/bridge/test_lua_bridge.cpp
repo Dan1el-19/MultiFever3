@@ -474,6 +474,25 @@ TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs
   CHECK(on.handle_ipc("cmd.status", 1).find("auto") == std::string::npos);
 }
 
+TEST_CASE(
+    "cmd.auto_set and cmd.auto_get keep the agent's plan across a reload of the GUI state (D-133)",
+    "[bridge][lua_bridge][auto]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.auto_set:plan:R1", 1) == "ERR:off_or_full");
+  CHECK(off.handle_ipc("cmd.auto_get:plan", 1) == "EMPTY");
+
+  BridgeConfig cfg;
+  cfg.auto_jobs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.auto_get:plan", 1) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_set:plan:R1|road|1,2,3|4,5,6|profile", 1) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_get:plan", 2) == "STATE:R1|road|1,2,3|4,5,6|profile");
+  CHECK(on.handle_ipc("cmd.auto_set:plan:", 1) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_get:plan", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_set:plan", 1) == "ERR:bad_args");
+  CHECK(on.handle_ipc("cmd.auto_set:Bad Name:x", 1) == "ERR:off_or_full");
+}
+
 TEST_CASE("LuaIpcDispatcher supports concurrent cmd. and resync. routes with route_count",
           "[bridge][lua_ipc]") {
   LuaIpcDispatcher disp;
