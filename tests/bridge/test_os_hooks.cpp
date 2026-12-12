@@ -16,6 +16,7 @@
 #include "mf3/bridge/os_hooks.hpp"
 #include "mf3/bridge/os_time.hpp"
 #include "mf3/bridge/sync_hook.hpp"
+#include "mf3/core/cmd/api_cmd.hpp"
 #include "os_image.hpp"
 
 namespace {
@@ -420,7 +421,8 @@ TEST_CASE("os.getenv IPC works standalone and coexists cleanly with reseed os_ho
   REQUIRE(mf3::bridge::activate_lua_bridge(module.image, record, *build).has_value());
   REQUIRE(mf3::bridge::active_lua_bridge() != nullptr);
 
-  const std::string ping_req = mf3::bridge::wrap_lua_ipc_request("cmd.ping:2:abcdef01");
+  const std::string ping_req = mf3::bridge::wrap_lua_ipc_request(
+      "cmd.ping:" + std::to_string(mf3::core::kApiCmdCodecVersion) + ":abcdef01");
   CHECK(module.getenv_arg(ping_req).text == "OK:bridge_v1:0");
   CHECK(module.getenv_arg("PATH").from_fake);
 
