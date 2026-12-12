@@ -942,22 +942,80 @@ return function(t)
     truthy(logs:find("station inventory rail1=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
   end)
 
-  test("auto_agent: the station is not priced with makeProposalData, which takes only a SimpleProposal (D-143)", function()
+  test("auto_agent: station_price sums the construction and the stretch and refuses an unsure part (D-144)", function()
+    eq(agent_mod.station_price({ costs = 1400000 }, { costs = 47474 }), 1447474)
+    eq(agent_mod.station_price({ costs = 0 }, { costs = 0 }), 0, "a free build is priced 0, not refused")
+    local cases = {
+      { nil, { costs = 1 }, "con_missing" },
+      { "raised_boom", { costs = 1 }, "con_raised_boom" },
+      { { costs = 1, critical = true }, { costs = 1 }, "con_critical" },
+      { { costs = 1 }, { costs = nil }, "str_no_costs" },
+      { { costs = 1 }, { costs = 0 / 0 }, "str_no_costs" },
+      { { costs = 1 }, { costs = math.huge }, "str_no_costs" },
+      { { costs = 1 }, "rebuild_x", "str_rebuild_x" },
+    }
+    for i, c in ipairs(cases) do
+      local price, why = agent_mod.station_price(c[1], c[2])
+      eq(price, nil, "case " .. i)
+      eq(why, c[3], "case " .. i)
+    end
+  end)
+
+  test("auto_agent: the station's price travels with the build from the dry runs of its script parts (D-144)", function()
     local w = station_world()
-    local native_priced = 0
-    local base = w.api.engine.util.proposal.makeProposalData
+    local native_priced, priced = 0, {}
     w.api.engine.util.proposal.makeProposalData = function(sp, ctx)
       -- the engine's own message of [GRA] 2026-12-12: "bad argument #2 ... (SimpleProposal expected, got Proposal)"
       if type(sp) == "table" and sp.toAdd ~= nil then native_priced = native_priced + 1 end
-      return base(sp, ctx)
+      local cons = sp.constructionsToAdd or {}
+      local edges = sp.streetProposal and sp.streetProposal.edgesToAdd or {}
+      priced[#priced + 1] = { cons = #cons, edges = #edges, flags = ctx and ctx.checkTerrainAlignment }
+      return { errorState = { critical = false, messages = {} }, costs = #cons > 0 and 1400000 or 47474 }
     end
     w.jobs[1] = "j1 station site=T1"
     for _ = 1, 5 do w.agent.pump() end
     eq(#w.sent, 1, "the build is sent")
     eq(native_priced, 0, "a native Proposal never goes to makeProposalData")
+    eq(#priced, 2, "two dry runs: the construction and the stretch")
+    eq(priced[1].cons, 1, "the construction once, not the conversion's two copies")
+    eq(priced[1].edges, 0)
+    eq(priced[2].cons, 0)
+    eq(priced[2].edges, 1, "the stretch alone")
+    eq(priced[1].flags, false, "the build's context flags")
+    eq(priced[2].flags, false)
+    local data = w.event_params["builder.proposalPrepareForApply"][2]
+    truthy(data ~= nil, "the capture gets proposal data")
+    eq(data.costs, 1447474, "the sum travels as the builder's cost")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station cost priced=1447474 con=1400000 str=47474", 1, true), logs)
+    w.callback({ resultProposalData = { costs = 1447500 } }, true)
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "status"), "ok")
+    eq(field(line, "priced"), "1447474")
+    eq(field(line, "actual"), "1447500")
+    logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station cost check priced=1447474 actual=1447500 diff=26", 1, true), logs)
+  end)
+
+  test("auto_agent: a critical part leaves the station's cost uncarried, the build still goes (D-144)", function()
+    local w = station_world()
+    w.api.engine.util.proposal.makeProposalData = function(sp)
+      local cons = sp.constructionsToAdd or {}
+      return { errorState = { critical = #cons > 0, messages = {} }, costs = 5 }
+    end
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.sent, 1, "the build is sent")
     eq(w.event_params["builder.proposalPrepareForApply"][2], nil, "no data, so no cost is carried")
     local logs = table.concat(w.diag_lines, "\n")
-    truthy(logs:find("station cost not carried", 1, true), logs)
+    truthy(logs:find("station cost not carried why=con_critical con=5 str=5", 1, true), logs)
+    w.callback({ resultProposalData = { costs = 9 } }, true)
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "priced"), "-")
+    eq(field(line, "actual"), "9")
+    truthy(not table.concat(w.diag_lines, "\n"):find("station cost check", 1, true), "nothing to compare")
   end)
 
   test("auto_agent: the price of the engine's refused conversion is logged next to the placement (D-143)", function()
