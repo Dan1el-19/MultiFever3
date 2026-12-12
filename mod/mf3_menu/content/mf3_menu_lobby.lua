@@ -444,7 +444,10 @@ function M:_begin_load()
     save = { name = snap.save and (snap.save.stored or snap.save.name) }
   end
   local gok, gerr
-  if self.deps.gate then gok, gerr = self.deps.gate:install() end
+  if self.deps.gate then
+    gok, gerr = self.deps.gate:install()
+    self.deps.gate.on_click = function() self:_on_start_click() end
+  end
   local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
   self:_log(("start requested: role=%s save=%s gate=%s loader=%s"):format(
     tostring(snap.role), tostring(save.name), self.deps.gate and (gok and "installed" or tostring(gerr)) or "none",
@@ -456,6 +459,39 @@ function M:_begin_load()
     self.message = "Could not start loading: " .. tostring(err)
     self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
   end
+end
+
+-- The game's Start button was clicked while the barrier is closed. The step timer of the page stops once the
+-- world waits for the start ([GRA] 2026-12-12), so this click is where the lobby reports "loaded" and waits
+-- for the other players: it asks the bridge for the snapshot in a loop (this blocks the window for up to
+-- CLICK_WAIT_S; a click after that waits again) and opens the gate when SESSION_START has arrived.
+M.CLICK_WAIT_S = 60
+M.CLICK_MAX_SPINS = 20000
+function M:_on_start_click()
+  if not self.in_session or (self.load_state ~= "begun" and self.load_state ~= "loaded") then return end
+  if self.load_state == "begun" then
+    self.load_state = "loaded"
+    local rok, rerr = self.deps.bridge:report_loaded()
+    self:_log("start clicked: world loaded, reported to the bridge: " .. tostring(rok ~= nil) .. (rerr and (" " .. tostring(rerr)) or ""))
+  end
+  local t0, spins = self.deps.clock(), 0
+  repeat
+    self.last_poll = nil
+    self:_poll()
+    local snap = self.snapshot
+    if snap and snap.session_start then
+      self.deps.gate:set_open(true)
+      self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("start clicked: session start seen, releasing the world")
+      return
+    end
+    if snap and (snap.phase == "idle" or snap.phase == "closed") then
+      self:_log("start clicked: the session ended while waiting")
+      return
+    end
+    spins = spins + 1
+  until self.deps.clock() - t0 >= M.CLICK_WAIT_S or spins >= M.CLICK_MAX_SPINS
+  self:_log("start clicked: still waiting for the other players")
 end
 
 function M:step()

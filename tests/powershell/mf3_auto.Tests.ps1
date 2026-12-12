@@ -1523,3 +1523,100 @@ Describe 'Invoke-AutoScenario: the env of a slot reaches the game process (D-144
         }
     }
 }
+
+Describe 'Injected window clicks (D-150)' {
+    BeforeAll {
+        function New-ClickPlanFixture {
+            param([hashtable]$Extra = @{})
+            $entry = [pscustomobject]@{ after = 'start requested'; until = 'session start seen'; delay_s = 20; every_s = 10; max = 3; x = 0.9; y = 0.9 }
+            foreach ($key in $Extra.Keys) { $entry | Add-Member -NotePropertyName $key -NotePropertyValue $Extra[$key] -Force }
+            return New-AutoClickPlan -Entry $entry -Slot 1 -ProcessId 4242
+        }
+        $script:T0 = [datetime]'2026-12-12T10:00:00'
+    }
+
+    It 'builds a plan from the scenario entry with defaults' {
+        $plan = New-AutoClickPlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 7
+        $plan.Slot | Should -Be 2
+        $plan.ProcessId | Should -Be 7
+        $plan.After | Should -Be '.'
+        $plan.Max | Should -Be 8
+        $plan.Done | Should -BeFalse
+    }
+
+    It 'does not click before the trigger line has been logged' {
+        $plan = New-ClickPlanFixture
+        Test-AutoClickDue -Plan $plan -Line @('MF3BRIDGE something') -Now $script:T0.AddSeconds(100) | Should -BeFalse
+        $plan.TriggerAt | Should -BeNullOrEmpty
+    }
+
+    It 'waits for the delay after the trigger and then clicks' {
+        $plan = New-ClickPlanFixture
+        $lines = @('x pid=4242 start requested: role=host')
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $script:T0 | Should -BeFalse
+        $plan.TriggerAt | Should -Be $script:T0
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $script:T0.AddSeconds(19) | Should -BeFalse
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $script:T0.AddSeconds(20) | Should -BeTrue
+    }
+
+    It 'repeats at the interval and stops after max clicks' {
+        $plan = New-ClickPlanFixture
+        $lines = @('start requested')
+        [void](Test-AutoClickDue -Plan $plan -Line $lines -Now $script:T0)
+        $now = $script:T0.AddSeconds(20)
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $now | Should -BeTrue
+        Register-AutoClick -Plan $plan -Now $now
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $now.AddSeconds(9) | Should -BeFalse
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $now.AddSeconds(10) | Should -BeTrue
+        Register-AutoClick -Plan $plan -Now $now.AddSeconds(10)
+        Register-AutoClick -Plan $plan -Now $now.AddSeconds(20)
+        $plan.Count | Should -Be 3
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $now.AddSeconds(30) | Should -BeFalse
+        $plan.Done | Should -BeTrue
+    }
+
+    It 'stops for good once the until line appears' {
+        $plan = New-ClickPlanFixture
+        $lines = @('start requested', 'start clicked: session start seen, releasing the world')
+        Test-AutoClickDue -Plan $plan -Line $lines -Now $script:T0.AddSeconds(500) | Should -BeFalse
+        $plan.Done | Should -BeTrue
+        Test-AutoClickDue -Plan $plan -Line @('start requested') -Now $script:T0.AddSeconds(600) | Should -BeFalse
+    }
+
+    It 'clicks the instance of the plan from the lines of its own pid only' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path $ctx.Layout.Mf3Dir | Out-Null
+        $log = Join-Path $ctx.Layout.Mf3Dir 'bridge.log'
+        [System.IO.File]::WriteAllText($log, "a pid=1 start requested: role=host`nb pid=2 other`n")
+        $plan = @(
+            (New-AutoClickPlan -Entry ([pscustomobject]@{ after = 'start requested'; delay_s = 0 }) -Slot 1 -ProcessId 1),
+            (New-AutoClickPlan -Entry ([pscustomobject]@{ after = 'start requested'; delay_s = 0 }) -Slot 2 -ProcessId 2)
+        )
+        $inst = @(
+            [pscustomobject]@{ Slot = 1; Process = [pscustomobject]@{ HasExited = $false; Id = 1 } },
+            [pscustomobject]@{ Slot = 2; Process = [pscustomobject]@{ HasExited = $false; Id = 2 } }
+        )
+        $script:Clicked = @()
+        Mock Invoke-AutoWindowClick { $script:Clicked += $Process.Id; return 'ok' }
+        Invoke-AutoClickPlan -Plan $plan -Instances $inst -Ctx $ctx -Now $script:T0
+        @($script:Clicked) | Should -Be @(1)
+        $plan[0].Count | Should -Be 1
+        $plan[1].Count | Should -Be 0
+    }
+
+    It 'ships clicks in M_lobby for both slots and in M_saves' {
+        foreach ($slot in @((Get-Scenario -Id 'M_lobby').slots)) { @($slot.clicks).Count | Should -Be 1 }
+        @((Get-Scenario -Id 'M_saves').slots[0].clicks).Count | Should -Be 1
+    }
+
+    It 'rejects a bad regex, a bad fraction and a bad max in clicks' {
+        $base = '{"id":"X_c","slots":[{"steps":[{"op":"quit"}],"clicks":[CLICKS]}]}'
+        foreach ($bad in '{"after":"("}', '{"x":1.5}', '{"y":0}', '{"max":0}') {
+            $sc = ($base -replace 'CLICKS', $bad) | ConvertFrom-Json
+            { Assert-AutoScenario -Scenario $sc -Source 't' } | Should -Throw
+        }
+        $good = ($base -replace 'CLICKS', '{"after":"a","until":"b","x":0.5,"y":0.5,"max":2}') | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $good -Source 't' } | Should -Not -Throw
+    }
+}

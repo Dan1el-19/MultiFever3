@@ -203,6 +203,19 @@ function Assert-AutoScenario {
         foreach ($entry in @(Get-AutoProp -Object $slot -Name 'config' -Default @())) {
             if ([string]$entry -notmatch '^[A-Za-z0-9_]+=\S.*$') { throw "Scenariusz '$id', slot ${number}: zły wpis config '$entry'." }
         }
+        foreach ($click in @(Get-AutoProp -Object $slot -Name 'clicks' -Default @())) {
+            foreach ($rx in 'after', 'until') {
+                $text = [string](Get-AutoProp -Object $click -Name $rx -Default '')
+                if ($text) {
+                    try { [void][regex]::new($text) } catch { throw "Scenariusz '$id', slot ${number}: zły regex w clicks.${rx}: '$text'." }
+                }
+            }
+            foreach ($coord in 'x', 'y') {
+                $value = [double](Get-AutoProp -Object $click -Name $coord -Default 0.5)
+                if ($value -le 0 -or $value -ge 1) { throw "Scenariusz '$id', slot ${number}: clicks.${coord} musi być ułamkiem z przedziału (0, 1)." }
+            }
+            if ([int](Get-AutoProp -Object $click -Name 'max' -Default 8) -lt 1) { throw "Scenariusz '$id', slot ${number}: clicks.max musi być co najmniej 1." }
+        }
         $slotEnv = Get-AutoProp -Object $slot -Name 'env' -Default $null
         if ($null -ne $slotEnv) {
             foreach ($prop in $slotEnv.PSObject.Properties) {
@@ -1304,11 +1317,132 @@ function Get-AutoCrashReport {
     $result.TestSessions = $testSet.Count
     return $result
 }
+# ----------------------------------------------------------------------------------------------
+# Wstrzyknięte kliknięcia w okno gry (D-150): scenariusz slotu może mieć `clicks`
+# ----------------------------------------------------------------------------------------------
+
+# Plan kliknięć jednego slotu z wpisu `clicks` scenariusza. Pola wpisu: after (regex linii bridge.log tej instancji,
+# po której zaczyna się odliczanie), until (regex linii, po której kończą się kliknięcia), delay_s, every_s, max,
+# x i y (ułamek obszaru klienta okna, 0..1).
+function New-AutoClickPlan {
+    param($Entry, [int]$Slot, [int]$ProcessId)
+    return @{
+        Slot = $Slot
+        ProcessId = $ProcessId
+        After = [string](Get-AutoProp -Object $Entry -Name 'after' -Default '.')
+        Until = [string](Get-AutoProp -Object $Entry -Name 'until' -Default '')
+        DelayS = [double](Get-AutoProp -Object $Entry -Name 'delay_s' -Default 20)
+        EveryS = [double](Get-AutoProp -Object $Entry -Name 'every_s' -Default 10)
+        Max = [int](Get-AutoProp -Object $Entry -Name 'max' -Default 8)
+        X = [double](Get-AutoProp -Object $Entry -Name 'x' -Default 0.5)
+        Y = [double](Get-AutoProp -Object $Entry -Name 'y' -Default 0.5)
+        TriggerAt = $null
+        LastAt = $null
+        Count = 0
+        Done = $false
+    }
+}
+
+# Czy w tej chwili trzeba kliknąć. Czysta funkcja stanu planu: oznacza plan jako zakończony po `until` albo po `max`
+# kliknięciach. Wołający po kliknięciu zwiększa Count i ustawia LastAt (Register-AutoClick).
+function Test-AutoClickDue {
+    param($Plan, [string[]]$Line, [datetime]$Now)
+    if ($Plan.Done) { return $false }
+    $lines = @($Line)
+    if ($Plan.Until -and @($lines | Where-Object { $_ -match $Plan.Until }).Count -gt 0) { $Plan.Done = $true; return $false }
+    if ($Plan.Count -ge $Plan.Max) { $Plan.Done = $true; return $false }
+    if ($null -eq $Plan.TriggerAt) {
+        if (@($lines | Where-Object { $_ -match $Plan.After }).Count -eq 0) { return $false }
+        $Plan.TriggerAt = $Now
+    }
+    if ($Now -lt $Plan.TriggerAt.AddSeconds($Plan.DelayS)) { return $false }
+    if ($null -ne $Plan.LastAt -and ($Now - $Plan.LastAt).TotalSeconds -lt $Plan.EveryS) { return $false }
+    return $true
+}
+
+function Register-AutoClick {
+    param($Plan, [datetime]$Now)
+    $Plan.Count = [int]$Plan.Count + 1
+    $Plan.LastAt = $Now
+}
+
+# Jedno kliknięcie lewym przyciskiem w obszar klienta okna procesu. Zwraca tekst wyniku ("ok x=.. y=.." albo powód).
+# [HIPOTEZA]: okno gry nie jest w trybie wyłącznego pełnego ekranu (inaczej SetCursorPos/mouse_event trafiają gdzie indziej).
+function Invoke-AutoWindowClick {
+    param($Process, [double]$FractionX, [double]$FractionY)
+    if (-not ('Mf3ClickNative' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Mf3ClickNative {
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static string Click(IntPtr hwnd, double fx, double fy) {
+        if (hwnd == IntPtr.Zero) return "no_window";
+        SetProcessDPIAware();
+        if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(hwnd);
+        System.Threading.Thread.Sleep(300);
+        RECT r;
+        if (!GetClientRect(hwnd, out r)) return "no_client_rect";
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        if (w < 100 || h < 100) return "client_too_small " + w + "x" + h;
+        POINT p; p.X = (int)(w * fx); p.Y = (int)(h * fy);
+        if (!ClientToScreen(hwnd, ref p)) return "no_screen_point";
+        SetCursorPos(p.X, p.Y);
+        System.Threading.Thread.Sleep(150);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        return "ok x=" + p.X + " y=" + p.Y + " client=" + w + "x" + h;
+    }
+}
+'@
+    }
+    try { $Process.Refresh() } catch { Write-Verbose 'Refresh failed' }
+    return [Mf3ClickNative]::Click([IntPtr]$Process.MainWindowHandle, $FractionX, $FractionY)
+}
+
+# Przechodzi po planach: czyta bridge.log, linie każdej instancji (po pid) i klika, gdy plan tego chce.
+function Invoke-AutoClickPlan {
+    param($Plan, $Instances, $Ctx, [datetime]$Now)
+    $paths = @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'bridge.log')
+    if ($paths.Count -eq 0) { return }
+    $all = @()
+    foreach ($path in $paths) {
+        try { $all += @(Read-LogLine -Path $path) } catch { Write-Verbose "bridge.log not readable: $path" }
+    }
+    $groups = Split-LogByPid -Line $all
+    foreach ($entry in @($Plan)) {
+        if ($entry.Done) { continue }
+        $own = @()
+        if ($groups.ContainsKey("$($entry.ProcessId)")) { $own = @($groups["$($entry.ProcessId)"]) }
+        if (-not (Test-AutoClickDue -Plan $entry -Line $own -Now $Now)) { continue }
+        $instance = @($Instances | Where-Object { $_.Slot -eq $entry.Slot })[0]
+        if ($null -eq $instance -or $instance.Process.HasExited) { continue }
+        $result = Invoke-AutoWindowClick -Process $instance.Process -FractionX $entry.X -FractionY $entry.Y
+        Register-AutoClick -Plan $entry -Now $Now
+        Write-Info ("  slot {0}: kliknięcie {1}/{2}: {3}" -f $entry.Slot, $entry.Count, $entry.Max, $result)
+    }
+}
+
 # Czeka, aż wszystkie instancje wyjdą. Zwraca @{ Reason; ElapsedSec; ExitCodes; Dumps }.
 # Reason: exited | timeout | stall | hang.
 function Wait-AutoRun {
-    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollMs = 500)
+    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollMs = 500, $ClickPlan = @())
     $started = Get-Date
+    $lastClickCheck = Get-Date
     $lastSize = -1
     $lastActivity = Get-Date
     $lastProgress = Get-Date
@@ -1354,6 +1488,10 @@ function Wait-AutoRun {
             }
             foreach ($instance in $Instances) { [void]$instance.Process.WaitForExit(15000) }
             break
+        }
+        if (@($ClickPlan).Count -gt 0 -and ($now - $lastClickCheck).TotalSeconds -ge 2) {
+            $lastClickCheck = $now
+            Invoke-AutoClickPlan -Plan $ClickPlan -Instances $alive -Ctx $Ctx -Now $now
         }
         if (($now - $lastProgress).TotalSeconds -ge 20) {
             $lastProgress = $now
@@ -1485,8 +1623,16 @@ function Invoke-AutoScenario {
         $pids = @{}
         foreach ($instance in $instances) { $pids["$($instance.Slot)"] = $instance.Process.Id }
 
+        $clickPlan = @()
+        foreach ($instance in $instances) {
+            $slotSpec = @($Scenario.slots)[$instance.Slot - 1]
+            foreach ($entry in @(Get-AutoProp -Object $slotSpec -Name 'clicks' -Default @())) {
+                $clickPlan += New-AutoClickPlan -Entry $entry -Slot $instance.Slot -ProcessId $instance.Process.Id
+                Write-Info "  slot $($instance.Slot): kliknięcia w okno po '$([string](Get-AutoProp -Object $entry -Name 'after' -Default '.'))'"
+            }
+        }
         $wait = Wait-AutoRun -Instances $instances -Ctx $Ctx -TimeoutSec $timeout -StallSec $stall -DumpDir $dir `
-            -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump
+            -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump -ClickPlan $clickPlan
     } finally {
         if ($protected.Count -gt 0) {
             $back = Restore-AutoPlayerSave -Kept $protected

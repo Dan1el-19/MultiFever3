@@ -74,6 +74,17 @@
         {
           "op": "quit"
         }
+      ],
+      "clicks": [
+        {
+          "after": "start requested: role=",
+          "until": "start clicked: session start seen|lobby session taken over",
+          "delay_s": 25,
+          "every_s": 10,
+          "max": 12,
+          "x": 0.932,
+          "y": 0.907
+        }
       ]
     },
     {
@@ -123,6 +134,17 @@
         },
         {
           "op": "quit"
+        }
+      ],
+      "clicks": [
+        {
+          "after": "start requested: role=",
+          "until": "start clicked: session start seen|lobby session taken over",
+          "delay_s": 25,
+          "every_s": 10,
+          "max": 12,
+          "x": 0.932,
+          "y": 0.907
         }
       ]
     }
@@ -215,7 +237,7 @@
       "id": "L.barrier",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "MF3MENUAUTO lobby world loaded, waiting for the start barrier",
+      "pattern": "(MF3MENUAUTO lobby world loaded, waiting for the start barrier|start clicked: world loaded, reported to the bridge: true)",
       "slot": "all",
       "level": "warn",
       "title": "both: the world reached the start barrier (M8)"
@@ -224,7 +246,7 @@
       "id": "L.done",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "MF3MENUAUTO lobby DONE world started",
+      "pattern": "(MF3MENUAUTO lobby DONE world started|start clicked: session start seen, releasing the world)",
       "slot": "all",
       "title": "both: the barrier was released on SESSION_START and the world started"
     },

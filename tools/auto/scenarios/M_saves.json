@@ -50,7 +50,18 @@
         "MF3_AUTO_MENU_PROBES": "m8",
         "MF3_AUTO_MENU_SAVE": "{SAVE}",
         "MF3_AUTO_MENU_TIMEOUT": "300"
-      }
+      },
+      "clicks": [
+        {
+          "after": "MF3MENUAUTO m8 load ok=true",
+          "until": "MF3MENUAUTO m8 start ok=",
+          "delay_s": 30,
+          "every_s": 10,
+          "max": 12,
+          "x": 0.932,
+          "y": 0.907
+        }
+      ]
     }
   ],
   "checks": [

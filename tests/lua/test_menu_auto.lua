@@ -113,6 +113,29 @@ return function(t)
     t.truthy(has(lines3, "MF3MENUAUTO m8 FAIL stage=wait reason=save_not_found MF3_TEST_B"))
   end)
 
+  t.test("auto: the m8 player logs the barrier and the start when the click runs the game's Start button", function()
+    local calls = {}
+    local app = {
+      setWaitForStartReadyGame = function() end,
+      loadGame = function() end,
+      isWaitForStartReadyGame = function() return true end,
+      getProgressMonitor = function() return { getProgress = function() return 0.9 end } end,
+      startReadyGame = function() calls[#calls + 1] = "start" end,
+    }
+    local lines, log = recorder()
+    local s = auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "m8", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_TIMEOUT = "30" }))
+    local p = auto.m8_player(s, { log = log, clock = function() return 0 end, app = app, saves = { find = function() return "REF" end } })
+    for _ = 1, 8 do p.tick() end
+    -- the step timer has stopped: only the click calls the wrapped function
+    app.startReadyGame()
+    t.eq(calls[1], "start")
+    t.truthy(has(lines, "MF3MENUAUTO m8 barrier t_load=0.0 via=click"))
+    t.truthy(has(lines, "MF3MENUAUTO m8 start ok=true err=- via=click"))
+    t.eq(p.done and not p.failed, true)
+    app.startReadyGame()
+    t.eq(#calls, 2) -- later calls pass through without another log line
+  end)
+
   t.test("auto: probe_m5 loads the probe host in a state without rawget and rawset", function()
     local fake_g = { require = nil, pcall = pcall }
     local requested, installed = {}, {}

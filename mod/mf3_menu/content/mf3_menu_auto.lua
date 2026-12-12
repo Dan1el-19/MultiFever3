@@ -554,6 +554,24 @@ function M.m8_player(settings, deps)
     emit("m8", sfmt("load ok=%s err=%s", tostring(ok), ok and "-" or tostring(err)))
     if not ok then return fail("load_failed") end
     p.stage, p.t0 = "load", elapsed()
+    -- [GRA] 2026-12-12: once the world waits for the start the page's step timer stops, but a click on the
+    -- game's Start button still runs Lua. The click (the runner injects one) is therefore the moment that
+    -- logs the barrier and the start when the tick cannot.
+    p.orig_start = member("startReadyGame")
+    if p.orig_start ~= nil then
+      pcall(function()
+        app.startReadyGame = function(...)
+          if p.done then return p.orig_start(...) end
+          if not p.t_barrier then
+            p.stage, p.t_barrier = "hold", elapsed()
+            emit("m8", sfmt("barrier t_load=%.1f via=click", p.t_barrier - p.t0))
+          end
+          local sok, serr = pcall(p.orig_start, ...)
+          emit("m8", sfmt("start ok=%s err=%s via=click", tostring(sok), sok and "-" or tostring(serr)))
+          p.done, p.failed = true, not sok
+        end
+      end)
+    end
   end
 
   function p.tick()
@@ -583,7 +601,7 @@ function M.m8_player(settings, deps)
       return
     end
     if p.stage == "hold" and elapsed() - p.t_barrier >= 3 then
-      local ok, err = pcall(function() app.startReadyGame() end)
+      local ok, err = pcall(function() (p.orig_start or app.startReadyGame)() end)
       emit("m8", sfmt("start ok=%s err=%s", tostring(ok), ok and "-" or tostring(err)))
       p.done, p.failed = true, not ok
     end

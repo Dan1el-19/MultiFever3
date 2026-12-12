@@ -697,14 +697,13 @@ return function(t)
     h.now(3); ctl:step()
     t.eq(ctl.page, "loading")
     t.eq(ctl.load_state, "begun")
-    h.app.startReadyGame()
-    t.eq(h.app_calls.start, 0)
     -- the world finishes loading: LOADED goes to the bridge, the world still waits
     h.env.progress = 1
     h.now(4); ctl:step()
     t.eq(ctl.load_state, "loaded")
     local last = h.fb.calls[#h.fb.calls]
     t.eq(last.name, "loaded")
+    h.app.startReadyGame() -- an early click: blocked, the gate waits for the other players and gives up
     t.eq(h.app_calls.start, 0)
     -- SESSION_START
     h.fb.snap.session_start = true
@@ -712,6 +711,42 @@ return function(t)
     t.eq(h.app_calls.start, 1)
     t.eq(ctl.page, "none")
     t.eq(ctl.in_session, false)
+  end)
+
+  t.test("lobby: the Start click reports loaded and waits for SESSION_START when the step timer has stopped", function()
+    local ctl, h = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    ctl.snapshot = { phase = "loading", role = "join", start_requested = true, players = {} }
+    ctl.deps.gate:install()
+    ctl.deps.gate.on_click = function() ctl:_on_start_click() end
+    ctl.deps.clock = h.clock_fn or ctl.deps.clock
+    -- no SESSION_START: the click reports loaded once, polls, gives up and the world does not start
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.app.startReadyGame()
+    t.eq(h.app_calls.start, 0)
+    t.eq(ctl.load_state, "loaded")
+    local reports = 0
+    for _, c in ipairs(h.fb.calls) do if c.name == "loaded" then reports = reports + 1 end end
+    t.eq(reports, 1)
+    h.app.startReadyGame() -- a second click does not report again
+    reports = 0
+    for _, c in ipairs(h.fb.calls) do if c.name == "loaded" then reports = reports + 1 end end
+    t.eq(reports, 1)
+    t.eq(h.app_calls.start, 0)
+    -- SESSION_START arrived in the meantime: the click opens the gate and the game's function runs once
+    h.fb.snap = { phase = "loading", role = "join", session_start = true, players = {} }
+    h.app.startReadyGame()
+    t.eq(h.app_calls.start, 1)
+    t.eq(ctl.load_state, "released")
+    t.eq(ctl.in_session, false)
+    -- a session that ended while waiting does not start the world
+    local ctl2, h2 = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl2.in_session, ctl2.load_state = true, "begun"
+    ctl2.deps.gate:install()
+    ctl2.deps.gate.on_click = function() ctl2:_on_start_click() end
+    h2.fb.snap = { phase = "closed", players = {} }
+    h2.app.startReadyGame()
+    t.eq(h2.app_calls.start, 0)
   end)
 
   t.test("lobby: join flow, mod check, download consent, ready", function()
