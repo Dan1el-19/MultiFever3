@@ -215,6 +215,24 @@ function M.station_transf(theta, p)
   return { c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, p.x, p.y, p.z or 0, 1 }
 end
 
+--- The scripted station's price from two dry runs of `makeProposalData` on `SimpleProposal`s (D-144): the
+--- construction alone at its placement (`con`) and the stretch of track from the track's end node to the
+--- station's free end (`str`); each is the table of `engine_check` or nil. The build itself is a native
+--- `Proposal`, which `makeProposalData` refuses ([GRA] 2026-12-12, D-143), so its price is the sum of its two
+--- script parts [HYPOTHESIS: the engine prices the tool form as the sum; the in-game log compares the sum with
+--- the engine's figure after the build]. A part that is missing, critical or unpriced gives no price (nil, why):
+--- a wrong figure would book a wrong correction on the replaying game.
+function M.station_price(con, str)
+  for _, part in ipairs({ { "con", con }, { "str", str } }) do
+    local name, chk = part[1], part[2]
+    if type(chk) ~= "table" then return nil, name .. "_" .. tostring(chk == nil and "missing" or chk) end
+    if chk.critical then return nil, name .. "_critical" end
+    local c = chk.costs
+    if type(c) ~= "number" or c ~= c or c == math.huge or c == -math.huge then return nil, name .. "_no_costs" end
+  end
+  return con.costs + str.costs
+end
+
 local function list_len(v)
   if v == nil then return 0 end
   local ok, n = pcall(function() return #v end)
@@ -645,7 +663,8 @@ function M.new(deps)
     if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
       return nil, "dry_run_message", chk
     end
-    local pd = chk and chk.data or nil
+    -- opts.data: proposal data priced elsewhere (the station's script parts, D-144); the capture reads its `costs`
+    local pd = chk and chk.data or (opts and opts.data) or nil
     local st = { before = before_bal, check = chk, done = false, t = mark() }
     local prep_ok, prep_why = capture.handle_event(TOOL, "builder.proposalPrepareForApply", { sp, pd })
     if not prep_ok then return nil, "stage_" .. short(prep_why) end
@@ -663,6 +682,8 @@ function M.new(deps)
       st.done = true
       st.success = success
       st.after = player_balance(api)
+      -- what the engine priced the executed build at (the receiver's `local_costs`, D-123)
+      st.result_costs = tonumber(safe_get(safe_get(res, "resultProposalData"), "costs"))
       if codec ~= nil and type(codec.describe_result) == "function" then
         local okd, line = pcall(codec.describe_result, res, success)
         st.verdict = okd and line or ("unreadable_" .. short(line))
@@ -1479,6 +1500,17 @@ function M.new(deps)
   -- nothing is built, and the callback carries the converted proposal. The command is sent inside a replay scope
   -- (the sync layer lets it pass untouched). Returns the pending conversion (`done` is set by the callback) or nil,
   -- why.
+  -- the flags of the replay's dry run (proposal.lua build_station_dry); the conversion's context is also the
+  -- context of the station's build
+  local function station_flags(ctx)
+    pcall(function()
+      ctx.checkTerrainAlignment = false
+      ctx.cleanupStreetGraph = false
+      ctx.gatherBuildings = true
+      ctx.gatherFields = true
+    end)
+  end
+
   local function convert_station(api, file, theta, p)
     local station_params_for, pwhy = station_params(api, file)
     if station_params_for == nil then return nil, "params_" .. tostring(pwhy) end
@@ -1492,13 +1524,7 @@ function M.new(deps)
     }
     local args, err = rebuild(api, data)
     if not args then return nil, err end
-    -- the flags of the replay's dry run (proposal.lua build_station_dry)
-    pcall(function()
-      args[2].checkTerrainAlignment = false
-      args[2].cleanupStreetGraph = false
-      args[2].gatherBuildings = true
-      args[2].gatherFields = true
-    end)
+    station_flags(args[2])
     local maker = resolve(api, "cmd.makeWorldBuildProposalCmd")
     local sendf = resolve(api, "cmd.sendCommand")
     if maker == nil or sendf == nil then return nil, "no_makeWorldBuildProposalCmd" end
@@ -1732,6 +1758,39 @@ function M.new(deps)
   -- existing end node of the track to the station's free end first in the street part, and that free end
   -- frozen in the construction. The stretch is a segment rebuilt like a scripted track (the template and
   -- lanes of an existing track edge). Returns the build args and a summary, or nil, why.
+  -- The station's price before the send (D-144): `makeProposalData` takes only a `SimpleProposal` (D-143), so the
+  -- two script parts of the build are priced separately, each with the context flags of the build: the
+  -- construction alone at the placement (the script form whose dry run ran without an error on `fbc9f0c`, D-140)
+  -- and the stretch from the track's end node to the station's free end (the stretch's own track site form).
+  -- Returns the price or nil, why, and both checks for the log.
+  local function price_station(api, site, place, end_node, file)
+    local sparams, pwhy = station_params(api, file)
+    if sparams == nil then return nil, "params_" .. tostring(pwhy) end
+    local con, cerr
+    local con_args, rerr = rebuild(api, {
+      proposal = { constructionsToAdd = { { fileName = file, params = sparams, transf = M.station_transf(place.theta,
+        place.pos), playerEntity = self.player or -1, name = "" } }, constructionsToRemove = {} },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    })
+    if con_args then
+      station_flags(con_args[2])
+      con, cerr = engine_check(api, con_args[1], con_args[2])
+    else
+      cerr = "rebuild_" .. tostring(rerr)
+    end
+    local str, serr
+    local variant = site_variant(api, site) or variants(api, "track")[1]
+    local str_args, srerr = rebuild(api, candidate_data("track", site.b, place.fit.node.pos, end_node, variant))
+    if str_args then
+      station_flags(str_args[2])
+      str, serr = engine_check(api, str_args[1], str_args[2])
+    else
+      serr = "rebuild_" .. tostring(srerr)
+    end
+    local price, why = M.station_price(con or cerr, str or serr)
+    return price, why, con, str
+  end
+
   local function station_args(api, site, place, end_node)
     local conv, rd, fit = place.chk.conv, place.chk.rd, place.fit
     local variant = site_variant(api, site) or variants(api, "track")[1]
@@ -1890,11 +1949,19 @@ function M.new(deps)
       local args, aerr = station_args(api, site, place, end_node)
       if not args then return "fail", { why = aerr, file = file } end
       log("station build " .. aerr .. " file=" .. file)
-      -- `makeProposalData` takes only a SimpleProposal ([GRA] 2026-12-12), so the station's price is not known
-      -- before the send and no cost travels with the build (D-143)
-      log("station cost not carried (makeProposalData takes a SimpleProposal only)")
+      -- `makeProposalData` takes only a SimpleProposal ([GRA] 2026-12-12, D-143): the price is the sum of the
+      -- construction's and the stretch's dry runs and travels with the build as its proposal data (D-144)
+      local price, pwhy, pcon, pstr = price_station(api, site, place, end_node, file)
+      local function part(chk) return chk and chk.costs and fmt("%d", floor(chk.costs)) or "-" end
+      if price ~= nil then
+        log(fmt("station cost priced=%d con=%s str=%s", floor(price), part(pcon), part(pstr)))
+        f.priced = fmt("%d", floor(price))
+      else
+        log(fmt("station cost not carried why=%s con=%s str=%s", short(pwhy), part(pcon), part(pstr)))
+        f.priced = "-"
+      end
       st.bal0 = player_balance(api)
-      local sub, serr = submit(api, args, { skip_check = true })
+      local sub, serr = submit(api, args, { skip_check = true, data = price ~= nil and { costs = price } or nil })
       if not sub then
         if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
         if tostring(serr):sub(1, 8) == "factory_" then self.raised.station = (self.raised.station or 0) + 1 end
@@ -1910,6 +1977,13 @@ function M.new(deps)
     f.balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
       (sub.after and fmt("%d", floor(sub.after)) or "-")
     f.verdict = short(sub.verdict or (sub.no_callback and "no_callback" or "timeout"))
+    -- the engine's own figure for the executed build next to the carried one: the residue a replaying game keeps
+    -- after its booking when the sum of the script parts is not the engine's price (D-144)
+    f.actual = sub.result_costs and fmt("%d", floor(sub.result_costs)) or "-"
+    if sub.done and f.priced ~= "-" and sub.result_costs ~= nil then
+      log(fmt("station cost check priced=%s actual=%s diff=%d", f.priced, f.actual,
+        floor(sub.result_costs) - tonumber(f.priced)))
+    end
     if sub.done and sub.success == true then return "ok", f end
     if sub.no_callback then return "ok", f end
     return "fail", f
