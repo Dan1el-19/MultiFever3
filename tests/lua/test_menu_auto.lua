@@ -69,6 +69,35 @@ return function(t)
     assert(pcall(assert(loadfile(DIR .. "mf3_menu_auto.lua", "t", env))))
   end)
 
+  t.test("auto: probe_m5 loads the probe host in a state without rawget and rawset", function()
+    local fake_g = { require = nil, pcall = pcall }
+    local requested, installed = {}, {}
+    fake_g.require = function(path)
+      requested[#requested + 1] = path
+      return { install = function(e) installed[#installed + 1] = e.mod_id return { ok = true } end }
+    end
+    local env = setmetatable({ _G = fake_g }, {
+      __index = function(_, k)
+        if k == "rawget" or k == "rawset" then return nil end
+        return _G[k]
+      end,
+    })
+    local mod = assert(loadfile(DIR .. "mf3_menu_auto.lua", "t", env))()
+    local lines = {}
+    local ok = mod.probe_m5({ log = function(l) lines[#lines + 1] = l end, api = {}, app = {} },
+      function(section, text) lines[#lines + 1] = section .. " " .. text end, { getenv = function() return nil end })
+    t.eq(ok, true)
+    t.eq(requested[1], "mf3_ui_probe_1::/mf3_ui_probe_menu.lua")
+    t.eq(installed[1], "mf3_ui_probe_1")
+    -- a failing require restores the game's globals without rawset
+    fake_g.require = function() fake_g._currentModIdTr = "other" error("boom") end
+    fake_g._currentModIdTr = "orig"
+    local ok2 = mod.probe_m5({ api = {}, app = {} }, function(section, text) lines[#lines + 1] = section .. " " .. text end, { getenv = function() return nil end })
+    t.eq(ok2, false)
+    t.eq(fake_g._currentModIdTr, "orig")
+    t.truthy(lines[#lines]:find("FAIL load mf3_ui_probe_menu", 1, true))
+  end)
+
   -- diagnosis of the ui adapter -------------------------------------------------------------------
   t.test("ui_game.diagnose lists every missing piece and ends with the verdict of resolve", function()
     local lines = ui_game.diagnose({ api = {} })

@@ -162,6 +162,21 @@ function M.probe_m6(env, emit)
   emit("m6", "app.refreshMods " .. type(refresh))
 end
 
+-- [GRA] 2026-12-12: the menu state has no `rawget` and no `rawset` (the upvalue was nil in the M5 run).
+-- Without them the globals are read and written through the table itself, under pcall.
+local function raw_get(t, k)
+  if rawget ~= nil then
+    local ok, v = pcall(rawget, t, k)
+    if ok then return v end
+  end
+  return field(t, k)
+end
+
+local function raw_set(t, k, v)
+  if rawset ~= nil and pcall(rawset, t, k, v) then return end
+  pcall(function() t[k] = v end)
+end
+
 -- Safe require of a mod of another id from the menu state: restores the game's require stack on failure, as
 -- the prefix of the bridge does for mf3_menu_1.
 local function safe_loader(mod_id)
@@ -169,15 +184,15 @@ local function safe_loader(mod_id)
     local g = _G
     local rq = field(g, "require")
     if type(rq) ~= "function" then error("no_require") end
-    local st = rawget(g, "_ug_filePathRequireStack")
+    local st = raw_get(g, "_ug_filePathRequireStack")
     local n = type(st) == "table" and #st or 0
-    local om = rawget(g, "_currentModIdTr")
+    local om = raw_get(g, "_currentModIdTr")
     local ok, res = pcall(rq, mod_id .. "::/" .. name .. ".lua")
     if not ok then
       if type(st) == "table" then
         while #st > n do st[#st] = nil end
       end
-      rawset(g, "_currentModIdTr", om)
+      raw_set(g, "_currentModIdTr", om)
       error(res, 0)
     end
     return res

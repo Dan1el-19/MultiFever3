@@ -5,13 +5,16 @@
   "title": "Probes M7 and M8: save info and a load that waits for the start (driver state)",
   "description": "One instance. The driver (the --script state, which has the app functions) lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result (M7: info.mods, metadata.gameModDescs, modParams, path, user data folder), then sets app.setWaitForStartReadyGame(), loads the same save and logs the progress, whether the world's counter stays still at the barrier, app.startReadyGame() and whether the world then runs (M8). Read-only apart from the load. This is not the menu state of the tile: the shapes are those of the app functions, the privileges of the state are probed by M_tile (M6) and by M_lobby (the tile's own load). Documentation: docs/testing/MENU_AUTOMATION.md.",
   "needs": [
-    "a copy of a save (-Save)"
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B): the game refuses to load a save whose required mods are not installed",
+    "build from CI of the pull request that carries these scenarios: -Pr <N>"
   ],
   "timeoutSec": 900,
   "stallSec": 300,
   "slots": [
     {
-      "config": [],
+      "config": [
+        "lua_bridge=1"
+      ],
       "steps": [
         {
           "op": "wait_event",
@@ -131,5 +134,18 @@
   ],
   "manual": [
     "The tile's own load is checked by M_lobby (menu state, the gate over app.startReadyGame)."
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
   ]
 }

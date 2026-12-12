@@ -17,7 +17,7 @@ From a checkout of the branch under test on the Windows machine with the game (t
 ```
 
 - `-Pr N` is the pull request that carries these scenarios. The DLL of the PR 107 chain alone is not enough: the prefix change of D-144 (the tile's log reaches `bridge.log`, the adapter's reasons are logged) is in `game_bridge/src/menu_tile.cpp`.
-- `M_lobby` needs a save copy with `mf3_bridge_1` and `mf3_resync_1` enabled (`MF3_TEST_B`), the same save for both instances, and no other game running. The other scenarios need no mods in the save.
+- `M_lobby` and `M_saves` need a save copy with `mf3_bridge_1` and `mf3_resync_1` enabled (`MF3_TEST_B`); both install those mods and set `lua_bridge=1` (without it no `ev=M7_*` line reaches `bridge.log`, and the game refuses a save whose required mods are missing [GRA] 2026-12-12). `M_lobby` uses the same save for both instances and needs no other game running. `M_tile` and `M_ui_probe` need no save.
 - Everything runs unattended. After the run read report.md (and comment.md, which `-Comment` posts), then the `MF3MENUAUTO` and `MF3UIP` lines of `bridge.log`.
 
 ## 2. How it works

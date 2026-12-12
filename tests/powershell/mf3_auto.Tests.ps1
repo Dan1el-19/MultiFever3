@@ -1470,6 +1470,14 @@ Describe 'M scenarios and the slot env (menu automation, D-144)' {
         foreach ($step in $named) { $step['name'] | Should -Be 'MF3_TEST_B' }
     }
 
+    It 'M_saves installs the mods of the save and enables the Lua bridge' {
+        $scenario = Get-Scenario -Id 'M_saves'
+        foreach ($mod in 'mod/mf3_bridge', 'mod/mf3_resync') {
+            @(Get-AutoModSpec -Scenario $scenario | Where-Object { $_.Path -eq $mod }).Count | Should -Be 1
+        }
+        @($scenario.slots[0].config) | Should -Contain 'lua_bridge=1'
+    }
+
     It 'M_lobby and M_tile ship the mods of the tile and the menu config' {
         foreach ($id in 'M_tile', 'M_lobby', 'M_ui_probe') {
             $scenario = Get-Scenario -Id $id
