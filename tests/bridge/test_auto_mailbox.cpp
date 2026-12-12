@@ -1,0 +1,45 @@
+#include <catch2/catch_test_macros.hpp>
+#include <string>
+
+#include "mf3/bridge/auto_mailbox.hpp"
+
+using mf3::bridge::AutoMailbox;
+
+TEST_CASE("a disabled mailbox refuses everything", "[auto_mailbox]") {
+  AutoMailbox box(false);
+  CHECK_FALSE(box.enabled());
+  CHECK_FALSE(box.put_job("road id=a"));
+  CHECK_FALSE(box.put_result("ok"));
+  CHECK_FALSE(box.take_job().has_value());
+  CHECK_FALSE(box.take_result().has_value());
+}
+
+TEST_CASE("jobs and results are separate first-in first-out queues", "[auto_mailbox]") {
+  AutoMailbox box(true);
+  REQUIRE(box.put_job("one"));
+  REQUIRE(box.put_job("two"));
+  REQUIRE(box.put_result("r1"));
+  CHECK(box.pending_jobs() == 2U);
+  CHECK(box.pending_results() == 1U);
+  CHECK(box.take_job().value() == "one");
+  CHECK(box.take_result().value() == "r1");
+  CHECK(box.take_job().value() == "two");
+  CHECK_FALSE(box.take_job().has_value());
+  CHECK_FALSE(box.take_result().has_value());
+}
+
+TEST_CASE("lines are sanitised and cut", "[auto_mailbox]") {
+  CHECK(AutoMailbox::sanitize("a\nb\xC3\xA9") == "a?b??");
+  const std::string long_line(5000, 'x');
+  CHECK(AutoMailbox::sanitize(long_line).size() == AutoMailbox::kMaxLineBytes);
+}
+
+TEST_CASE("a full queue refuses further lines", "[auto_mailbox]") {
+  AutoMailbox box(true);
+  for (std::size_t i = 0; i < AutoMailbox::kMaxJobs; ++i) {
+    REQUIRE(box.put_job("job"));
+  }
+  CHECK_FALSE(box.put_job("one too many"));
+  REQUIRE(box.take_job().has_value());
+  CHECK(box.put_job("now it fits"));
+}
