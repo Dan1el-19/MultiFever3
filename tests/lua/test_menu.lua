@@ -1029,12 +1029,13 @@ return function(t)
     t.eq(env.detail.makeRecipeId, env.detail.makeRecipeId)
     local env2 = entry_env({ ui = false })
     t.eq(entry.install(env2).reason, "no_ui_adapter")
-    -- without an adapter the game binding is used, and it reports that it does not exist yet
+    -- without an adapter the game binding is used; outside the game it finds no module loader
     local env4 = entry_env()
     env4.ui = nil
     local rep4 = entry.install(env4)
-    t.eq(rep4.reason, "no_ui_adapter")
-    t.truthy(rep4.ui_reason:find("M5", 1, true))
+    -- the adapter's reason is folded into `reason`, which is the field the menu prefix logs
+    t.eq(rep4.reason, "no_ui_adapter:no_ug_require")
+    t.eq(rep4.ui_reason, "no_ug_require")
     local env3 = entry_env({ app = false })
     t.eq(entry.install(env3).reason, "no_app_api")
     t.eq(entry.install(nil).reason, "no_loader")

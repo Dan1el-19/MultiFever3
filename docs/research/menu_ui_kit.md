@@ -17,7 +17,7 @@ In scope: four components, their data model, the primitive contract of the `ui` 
 | `mf3_menu_ui_theme.lua` | design tokens: tones, abstract spacing, ping thresholds, name length, ASCII glyphs | none |
 | `mf3_menu_ui_model.lua` | pure helpers: ping class, name shortening, player rows, mod summary, session summary | none |
 | `mf3_menu_ui_kit.lua` | the four components over the `ui` adapter | only through `ui` |
-| `mf3_menu_ui_game.lua` | binding of the adapter to the game's react helpers: **not written** (probe M5) | `env` |
+| `mf3_menu_ui_game.lua` | binding of the adapter to the game's react framework (D-132): written in the shapes MPFever and the UI probe use, **not run in the game** (probe M5) | `env` |
 
 The view (`mf3_menu_view.build(ctl, kit_data)`) adds `session`, `player_rows` and `mod_summary` to the lobby and loading pages when `kit_data = { model, theme }` is given; the page (`mf3_menu_page`) draws them through the kit when `env.kit` is present and otherwise renders exactly as before. The entry (`mf3_menu.install`) builds the kit and reports `kit_reason` when it cannot.
 
@@ -48,7 +48,7 @@ Mod summary states: `waiting` (no manifest yet), `checking` (hash checks pending
 
 `gap` is a spacing unit from the theme (1 tight, 2 normal, 4 loose); the adapter multiplies it by the menu's base unit. The existing primitives of the page (`floating`, `card_button`, `panel`, `button`, `text_field`, `list_item`, `banner`) are unchanged. If a required primitive is missing, `kit.new` returns `nil, "missing_primitive:<name>"` and the page keeps the plain text rendering; if a component fails at run time, the page returns the game's original page (the existing fail-closed rule).
 
-**Pending probe M5 [TO VERIFY]:** how `row` and `column` map to the game's layout (flow layouts of the react framework against `FloatingLayout` anchors), which text class each tone maps to, whether a bar can be built from the game's own primitives or needs a styled box, and what unit the spacing is expressed in. All of it is isolated in the adapter; the kit and the tests do not change when probe M5 is done.
+**Game binding (D-132), pending probe M5 [TO VERIFY]:** `row` and `column` are `Component`s with a `BoxLayout` of the orientation and fixed-size spacer components (one theme unit = 6 layout units), tones other than `normal` set `styleSheet.color` on a `TextView` of class `font-scale-body`, `bar` is the game's `ProgressBar`, `dot` a 10 x 10 styled component. Open: how `row` and `column` map to the game's layout (flow layouts of the react framework against `FloatingLayout` anchors), which text class each tone maps to, whether a bar can be built from the game's own primitives or needs a styled box, and what unit the spacing is expressed in. All of it is isolated in the adapter; the kit and the tests do not change when probe M5 is done.
 
 ## 5. Data the bridge must supply
 

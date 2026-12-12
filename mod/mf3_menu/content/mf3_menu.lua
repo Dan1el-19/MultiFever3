@@ -1,5 +1,5 @@
 -- mf3_menu: entry of the main-menu Multiplayer tile (D-102). The bridge prefixes gui/menu/main_menu.tl
--- with `pcall(require, "<modId>::/mf3_menu.lua")` (menu_tile=1, native hook not implemented yet) and the
+-- with `pcall(require, "<modId>::/mf3_menu.lua")` (menu_tile=1, the `lua_load` hook of D-109) and the
 -- statement that follows hands the game's menu environment to install().
 --
 -- install(env) never throws. It checks every precondition first and installs nothing unless all hold
@@ -10,7 +10,10 @@
 --   env.app, env.api    the menu state's app and api tables
 --   env.detail, env.react, env.ui, env.use_step   see mf3_menu_page
 --   env.transport       function(body) -> reply: the bridge channel (mf3_native IPC), nil = no bridge
---   env.ui              optional ui adapter; default mf3_menu_ui_game (not written, probe M5)
+--   env.ui              optional ui adapter; default mf3_menu_ui_game (D-132, written before probe M5, not run
+--                       in the game)
+--   env.ug_require      optional: the game's module loader for mf3_menu_ui_game (default: the menu state's
+--                       global `ug_require`)
 --   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7)
 --   env.clock, env.log, env.config  (config.name, port, address defaults)
 --   env.game_build      optional integer: the game build the compatibility list is matched against
@@ -42,7 +45,11 @@ function M.install(env)
       ui = built
       report.ui_reason = why
     end
-    if type(ui) ~= "table" then report.reason = "no_ui_adapter" return end
+    if type(ui) ~= "table" then
+      -- the adapter's reason goes into `reason` too: the menu prefix logs only one of the two fields
+      report.reason = report.ui_reason and ("no_ui_adapter:" .. tostring(report.ui_reason)) or "no_ui_adapter"
+      return
+    end
 
     report.stage = "wire"
     local log = env.log or function() end
