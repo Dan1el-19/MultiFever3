@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "mf3/core/modset/mod_sync.hpp"
@@ -241,6 +242,9 @@ enum class CmdKind : std::uint16_t {
   Invalid = 0,
   ApiCmd = 1,
   NativeCmd = 2,
+  // Synchronised save (docs/AUTOSAVE_DESIGN.md P1): host-only, payload = SaveNowPayload
+  // (core/cmd/save_now.hpp). Every peer saves its own copy when the tick comes up.
+  SaveNow = 3,
 };
 
 // Axis-aligned box {min_x, min_y, min_z, max_x, max_y, max_z} in Q24.8 (1/256 m).
@@ -274,6 +278,37 @@ enum class CmdRejectReason : std::uint16_t {
   DesyncHalted = 10,
   PayloadTooLarge = 11,
 };
+
+// Stable names for logs (host_reason of a rejected command).
+[[nodiscard]] constexpr std::string_view to_string(CmdRejectReason r) noexcept {
+  switch (r) {
+    case CmdRejectReason::None:
+      return "none";
+    case CmdRejectReason::OwnershipDenied:
+      return "ownership_denied";
+    case CmdRejectReason::BboxConflict:
+      return "bbox_conflict";
+    case CmdRejectReason::InvalidNonce:
+      return "invalid_nonce";
+    case CmdRejectReason::UnknownCmd:
+      return "unknown_cmd";
+    case CmdRejectReason::ResyncInProgress:
+      return "resync_in_progress";
+    case CmdRejectReason::QueueFull:
+      return "queue_full";
+    case CmdRejectReason::OutOfOrderSeq:
+      return "out_of_order_seq";
+    case CmdRejectReason::PermissionDenied:
+      return "permission_denied";
+    case CmdRejectReason::NotReady:
+      return "not_ready";
+    case CmdRejectReason::DesyncHalted:
+      return "desync_halted";
+    case CmdRejectReason::PayloadTooLarge:
+      return "payload_too_large";
+  }
+  return "?";
+}
 
 struct CmdAck {
   static constexpr MsgType kType = MsgType::CmdAck;

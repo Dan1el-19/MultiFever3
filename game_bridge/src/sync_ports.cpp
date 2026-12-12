@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <utility>
+
+#include "mf3/bridge/lua_bridge.hpp"
 
 namespace mf3::bridge {
 namespace {
@@ -24,18 +27,53 @@ mf3::sync::Origin UiThreadClassifier::classify(mf3::sync::EntryPoint /*entry*/,
 mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall& call,
                                                                    std::uint8_t type) {
   using mf3::core::Errc;
+  if (type == kGameSaveType) {
+    // Only reached for the game's timer autosave in SaveHandling::Synced: defer the command
+    // (the autosave controller decides what becomes of it, docs/AUTOSAVE_DESIGN.md P1).
+    const auto token = store_.take(call);
+    if (!token) return mf3::core::fail(token.error());
+    return mf3::sync::Encoded{mf3::sync::EncodedSave{.local_token = *token}};
+  }
   if (mode_ == EncoderMode::Strict) {
-    if (type != kGameSetSpeedType) return mf3::core::fail(Errc::BadValue);
-    // The command data is behind the first pointer of the Command; speedup is its first int.
-    std::uint64_t data = 0;
-    std::int32_t speedup = 0;
-    if (!read_(call.command, &data, sizeof data) || data == 0 ||
-        !read_(data, &speedup, sizeof speedup)) {
+    if (type == kGameSetSpeedType) {
+      // The command data is behind the first pointer of the Command; speedup is its first int.
+      std::uint64_t data = 0;
+      std::int32_t speedup = 0;
+      if (!read_(call.command, &data, sizeof data) || data == 0 ||
+          !read_(data, &speedup, sizeof speedup)) {
+        return mf3::core::fail(Errc::BadValue);
+      }
+      // The original command is dropped with its arguments (a few hundred bytes); the speed
+      // goes over SIM_CONTROL_REQ and every peer shows it from the bundle.
+      return mf3::sync::Encoded{mf3::sync::EncodedSpeed{.speedup = speedup, .local_token = 0}};
+    }
+    if (bridge_ == nullptr) {
       return mf3::core::fail(Errc::BadValue);
     }
-    // The original command is dropped with its arguments (a few hundred bytes); the speed
-    // goes over SIM_CONTROL_REQ and every peer shows it from the bundle.
-    return mf3::sync::Encoded{mf3::sync::EncodedSpeed{.speedup = speedup, .local_token = 0}};
+    const std::uint32_t tid = current_thread_ != nullptr ? current_thread_() : 0U;
+    auto staged = bridge_->take_staged_cmd(tid, type);
+    if (!staged) {
+      return mf3::core::fail(Errc::BadValue);
+    }
+    const auto token = store_.take(call);
+    if (!token) return mf3::core::fail(token.error());
+    mf3::sync::EncodedCommand command;
+    command.kind = mf3::core::CmdKind::ApiCmd;
+    command.data = std::move(*staged);
+    command.local_token = *token;
+    return mf3::sync::Encoded{std::move(command)};
+  }
+  if (bridge_ != nullptr) {
+    const std::uint32_t tid = current_thread_ != nullptr ? current_thread_() : 0U;
+    if (auto staged = bridge_->take_staged_cmd(tid, type)) {
+      const auto token = store_.take(call);
+      if (!token) return mf3::core::fail(token.error());
+      mf3::sync::EncodedCommand command;
+      command.kind = mf3::core::CmdKind::ApiCmd;
+      command.data = std::move(*staged);
+      command.local_token = *token;
+      return mf3::sync::Encoded{std::move(command)};
+    }
   }
   const auto token = store_.take(call);
   if (!token) return mf3::core::fail(token.error());
@@ -100,8 +138,254 @@ void GameClock::show_sim_state(bool paused, std::uint8_t speed) {
   if (size > 0) env_.log(std::string_view(line.data(), static_cast<std::size_t>(size)));
 }
 
+void GameClock::show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) {
+  show_sim_state(paused, speed);
+  if (bridge_ == nullptr) {
+    return;
+  }
+  if (apply_sim_state_) {
+    if (!sim_state_started_) {
+      // The session's first state is a convention (running, 1x), not a reading of the game: it
+      // overwrites whatever pause/speed each game had when the session began, so both peers
+      // start identically. Said once so the B1 test (docs/testing/README.md) can read it.
+      sim_state_started_ = true;
+      std::array<char, 144> line{};
+      const int size = std::snprintf(
+          line.data(), line.size(),
+          "sync: session start overwrites the game's pause/speed with paused=%d speed=%u",
+          paused ? 1 : 0, static_cast<unsigned>(speed));
+      if (size > 0) env_.log(std::string_view(line.data(), static_cast<std::size_t>(size)));
+    }
+    if (!bridge_->enqueue_sim_control(tick, paused, speed)) {
+      env_.log("sync WARNING: could not enqueue lockstep pause/speed to Lua replay queue");
+    }
+  }
+  bridge_->set_paused(paused);
+}
+
+void GameClock::clear_world_changed() noexcept {
+  world_changed_ = false;
+  base_.reset();
+  last_seen_.reset();
+  last_drift_.reset();
+}
+
+void GameClock::reset() noexcept {
+  clear_world_changed();
+  apply_sim_state_ = false;
+  expected_ = 0;
+  stepped_ticks_ = 0;
+  max_abs_drift_ = 0;
+  paused_ = false;
+  speed_ = 1;
+  pending_desync_offset_.store(0, std::memory_order_relaxed);
+}
+
+void GameClock::inject_one_shot_desync_offset(std::uint64_t delta) noexcept {
+  pending_desync_offset_.fetch_add(delta, std::memory_order_relaxed);
+}
+
 std::vector<mf3::core::SumEntry> GameClock::sample(mf3::core::Tick /*tick*/) {
-  return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_}};
+  const std::uint64_t offset = pending_desync_offset_.exchange(0, std::memory_order_relaxed);
+  return {{.sum_id = mf3::sync::kLaneSimTick, .value = expected_ + offset}};
+}
+
+void WorldStartGate::reset() noexcept {
+  last_calls_.reset();
+  streak_start_.reset();
+  last_advance_ = 0;
+}
+
+bool WorldStartGate::observe(mf3::sync::TimeMs now, std::uint64_t update_calls) noexcept {
+  if (!last_calls_) {
+    last_calls_ = update_calls;
+    return false;
+  }
+  if (update_calls != *last_calls_) {
+    last_calls_ = update_calls;
+    if (!streak_start_ || now - last_advance_ > max_gap_ms_) streak_start_ = now;
+    last_advance_ = now;
+  }
+  return streak_start_ && now - last_advance_ <= max_gap_ms_ &&
+         last_advance_ - *streak_start_ >= min_span_ms_;
+}
+
+const char* world_exit_reason_name(WorldExitReason reason) noexcept {
+  switch (reason) {
+    case WorldExitReason::ExplicitExit:
+      return "explicit_exit";
+    case WorldExitReason::UpdateCountRewound:
+      return "update_count_rewound";
+    case WorldExitReason::TickCountRewound:
+      return "tick_count_rewound";
+    case WorldExitReason::WorldEntityChanged:
+      return "world_entity_changed";
+    case WorldExitReason::CounterUnreadableTimeout:
+      return "counter_unreadable_timeout";
+    case WorldExitReason::HeartbeatTimeout:
+      return "heartbeat_timeout";
+    case WorldExitReason::WorldStopped:
+      return "world_stopped";
+    case WorldExitReason::WorldGenerationChanged:
+      return "world_generation_changed";
+  }
+  return "unknown";
+}
+
+WorldLifecycleMonitor::WorldLifecycleMonitor(WorldLifecycleConfig cfg) noexcept : cfg_(cfg) {}
+
+void WorldLifecycleMonitor::reset() noexcept {
+  last_update_count_.reset();
+  last_tick_count_.reset();
+  last_world_entity_.reset();
+  last_update_calls_.reset();
+  last_world_generation_.reset();
+  last_world_stop_count_.reset();
+  last_gui_heartbeats_ = 0;
+  seen_gui_heartbeat_ = false;
+  last_local_saves_ = 0;
+  save_grace_until_.reset();
+  last_now_.reset();
+  silent_ms_ = 0;
+  unreadable_ms_ = 0;
+}
+
+std::optional<WorldExitReason> WorldLifecycleMonitor::observe(
+    mf3::sync::TimeMs now, const WorldSnapshot& snap, std::uint64_t gui_heartbeats,
+    std::uint64_t local_saves, bool explicit_exit, bool resyncing) noexcept {
+  if (explicit_exit) {
+    return WorldExitReason::ExplicitExit;
+  }
+  if (gui_heartbeats > 0) {
+    seen_gui_heartbeat_ = true;
+  }
+  if (resyncing) {
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+    save_grace_until_.reset();
+    last_now_ = now;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
+    if (snap.has_world_lifecycle) {
+      last_world_generation_ = snap.world_generation;
+      last_world_stop_count_ = snap.world_stop_count;
+    }
+    last_gui_heartbeats_ = gui_heartbeats;
+    last_local_saves_ = local_saves;
+    last_update_count_.reset();
+    last_tick_count_.reset();
+    last_world_entity_.reset();
+    return std::nullopt;
+  }
+
+  if (snap.has_world_lifecycle) {
+    // Method A (loop_state_ptr_40444.md): StartGameSim / StopGameSim lifecycle
+    // signals replace Method B silence timeouts (which falsely trigger on 12-16 s
+    // manual GameSave stalls and world-load gaps).
+    if (!snap.world_active) {
+      return WorldExitReason::WorldStopped;
+    }
+    if (last_world_stop_count_.has_value() && snap.world_stop_count > *last_world_stop_count_) {
+      return WorldExitReason::WorldStopped;
+    }
+    if (last_world_generation_.has_value() && snap.world_generation != *last_world_generation_) {
+      return WorldExitReason::WorldGenerationChanged;
+    }
+    last_world_generation_ = snap.world_generation;
+    last_world_stop_count_ = snap.world_stop_count;
+    if (snap.update_count.has_value() && last_update_count_.has_value() &&
+        *snap.update_count < *last_update_count_) {
+      return WorldExitReason::UpdateCountRewound;
+    }
+    if (snap.update_count.has_value()) {
+      last_update_count_ = snap.update_count;
+    }
+    last_now_ = now;
+    last_local_saves_ = local_saves;
+    last_gui_heartbeats_ = gui_heartbeats;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
+    return std::nullopt;
+  }
+
+  if (local_saves > last_local_saves_) {
+    last_local_saves_ = local_saves;
+    save_grace_until_ = now + cfg_.save_grace_ms;
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+  }
+
+  if (snap.update_count.has_value() && last_update_count_.has_value() &&
+      *snap.update_count < *last_update_count_) {
+    return WorldExitReason::UpdateCountRewound;
+  }
+  if (snap.tick_count.has_value() && last_tick_count_.has_value() &&
+      *snap.tick_count < *last_tick_count_) {
+    return WorldExitReason::TickCountRewound;
+  }
+  if (snap.world_entity.has_value() && *snap.world_entity >= 0) {
+    if (last_world_entity_.has_value() && *snap.world_entity != *last_world_entity_) {
+      return WorldExitReason::WorldEntityChanged;
+    }
+    last_world_entity_ = snap.world_entity;
+  }
+
+  if (snap.update_count.has_value()) {
+    last_update_count_ = snap.update_count;
+  }
+  if (snap.tick_count.has_value()) {
+    last_tick_count_ = snap.tick_count;
+  }
+
+  const mf3::sync::TimeMs dt = (last_now_.has_value() && now > *last_now_)
+                                   ? std::min(now - *last_now_, cfg_.max_silent_step_ms)
+                                   : 0;
+  last_now_ = now;
+
+  if (save_grace_until_.has_value() && now < *save_grace_until_) {
+    silent_ms_ = 0;
+    unreadable_ms_ = 0;
+    if (snap.has_update_calls) {
+      last_update_calls_ = snap.update_calls;
+    }
+    last_gui_heartbeats_ = gui_heartbeats;
+    return std::nullopt;
+  }
+
+  if (cfg_.gone_timeout_ms > 0) {
+    if (last_update_count_.has_value() && !snap.update_count.has_value()) {
+      unreadable_ms_ += dt;
+      if (unreadable_ms_ >= cfg_.gone_timeout_ms) {
+        return WorldExitReason::CounterUnreadableTimeout;
+      }
+    } else {
+      unreadable_ms_ = 0;
+    }
+
+    const bool has_heartbeat = snap.has_update_calls || seen_gui_heartbeat_;
+    if (has_heartbeat) {
+      const bool update_active =
+          snap.has_update_calls &&
+          (!last_update_calls_.has_value() || snap.update_calls != *last_update_calls_);
+      const bool gui_active = seen_gui_heartbeat_ && gui_heartbeats != last_gui_heartbeats_;
+      if (snap.has_update_calls) {
+        last_update_calls_ = snap.update_calls;
+      }
+      last_gui_heartbeats_ = gui_heartbeats;
+      if (update_active || gui_active) {
+        silent_ms_ = 0;
+      } else {
+        silent_ms_ += dt;
+        if (silent_ms_ >= cfg_.gone_timeout_ms) {
+          return WorldExitReason::HeartbeatTimeout;
+        }
+      }
+    }
+  }
+
+  return std::nullopt;
 }
 
 }  // namespace mf3::bridge

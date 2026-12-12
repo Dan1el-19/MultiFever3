@@ -2,6 +2,7 @@
 find_package(zstd CONFIG REQUIRED)
 
 add_library(mf3_core STATIC
+  src/api_cmd.cpp
   src/barrier.cpp
   src/frame.cpp
   src/handshake.cpp
@@ -10,6 +11,8 @@ add_library(mf3_core STATIC
   src/mod_sync_codec.cpp
   src/protocol.cpp
   src/resync_codec.cpp
+  src/save_now.cpp
+  src/save_provider.cpp
   src/sequencer.cpp
   src/state_sum.cpp
   src/version.cpp)

@@ -111,3 +111,44 @@ TEST_CASE("reset forgets the previous session", "[state_sum]") {
   REQUIRE(d.record_client(5, sums(1, 60, {{1, 1}})).error() == Errc::WrongNonce);
   REQUIRE(d.record_client(5, sums(2, 60, {{1, 99}}))->empty());  // old host sums are gone
 }
+
+TEST_CASE("an unsampled lane on either side is skipped, the others are still compared",
+          "[state_sum]") {
+  const auto host = sums(1, 60, {{1, 100}, {8, kSumUnsampled}, {9, 5}});
+  const auto client = sums(1, 60, {{1, 100}, {8, 777}, {9, 5}});
+
+  SECTION("host unsampled") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(host)->empty());
+    REQUIRE(d.record_client(5, client)->empty());
+  }
+  SECTION("client unsampled, other order") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_client(5, host)->empty());
+    REQUIRE(d.record_host(client)->empty());
+  }
+  SECTION("a real difference next to an unsampled lane is still found") {
+    DesyncDetector d(1);
+    const auto other = sums(1, 60, {{1, 100}, {8, 777}, {9, 6}});
+    REQUIRE(d.record_host(host)->empty());
+    REQUIRE(*d.record_client(5, other) == std::vector<DesyncFinding>{{5, 60, 9}});
+  }
+  SECTION("both sides unsampled") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(host)->empty());
+    REQUIRE(d.record_client(5, host)->empty());
+  }
+}
+
+TEST_CASE("a lane missing on one side is a mismatch even when the other is unsampled",
+          "[state_sum]") {
+  DesyncDetector d(1);
+  REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {8, kSumUnsampled}}))->empty());
+  REQUIRE(*d.record_client(5, sums(1, 60, {{1, 100}})) == std::vector<DesyncFinding>{{5, 60, 8}});
+}
+
+TEST_CASE("a digest never takes the wildcard value", "[state_sum]") {
+  REQUIRE(sum_value_from_digest(kSumUnsampled) != kSumUnsampled);
+  REQUIRE(sum_value_from_digest(42) == 42);
+  REQUIRE(sum_value_from_digest(0) == 0);
+}

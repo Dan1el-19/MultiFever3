@@ -1,6 +1,6 @@
 # Autozapis w sesji (`sync_intercept=1`): projekt
 
-Stan: 2026-12-04, projekt, nic nie zaimplementowane poza P0 (na gałęzi PR 24, nietestowane w grze). Decyzja właściciela (D-58): **autozapisu nie wyłączamy**; przy crashach gry traci się duży postęp. Znaczniki: **[STAT]**, **[GRA]**, **[ICH KOD]** (MPFever, `docs/re_notes/mpfever_blockers_40444.md`), **[HIPOTEZA]**.
+Stan: 2026-12-07 (sekcje 8 i 9: D-103, D-104). P0 na gałęzi PR 24 (nietestowane w grze). **P1 zaimplementowane w wariancie z §6 (kod i testy na atrapach, nieuruchomione w grze)**; §3 poniżej to oryginalny projekt, odchylenia opisuje §6. Decyzja właściciela (D-58): **autozapisu nie wyłączamy**; przy crashach gry traci się duży postęp. Znaczniki: **[STAT]**, **[GRA]**, **[ICH KOD]** (MPFever, `docs/re_notes/mpfever_blockers_40444.md`), **[HIPOTEZA]**.
 
 ## 1. Fakty
 
@@ -72,3 +72,61 @@ Idea: **wszyscy peerzy zapisują ten sam świat w tym samym ticku, równolegle**
 2. Odczyt `isAutosave` i test zakończenia komendy bez zapisu.
 3. Krokowanie pod tick i pauza (osobna pozycja v1).
 4. Protokół (`net/`), P1 w `sync/`, test dwóch instancji.
+
+## 6. Implementacja P1 (2026-12-05, D-84): odchylenia od §3
+
+Zakres: `core/` (`CmdKind::SaveNow`, `core/cmd/save_now.hpp`), `sync/` (`autosave.hpp`: `AutosaveController`, `IAutosaveWriter`; bramka: `SaveHandling`, `OutboundSave`; `SyncDriver`), `game_bridge/` (`autosave_writer`: `SaveChannelAutosaveWriter`, koder typu 13, `read_game_save_flags`, opcje `autosave=1`, `autosave_interval_min`). **`net/` bez zmian.**
+
+| Projekt (§3) | Wykonanie | Dlaczego |
+| :--- | :--- | :--- |
+| `SAVE_REQ` C->H, `save_flags` i `save_slot` w `TICK_BUNDLE`, `SAVE_DONE` | jedna komenda lockstepu `CmdKind::SaveNow` (6 B), tylko od hosta | nie wymaga zmian w `net/`; ten sam tick i miejsce w bundlu u każdego peera z definicji |
+| host wstrzymuje emisję do kompletu `SAVE_DONE` | peer trzyma tick T po komendach (bez kroków i `TICK_DONE`) do końca swojego zapisu; barierą jest istniejący `max_lead_ticks` | host czeka na najwolniejszego bez nowej wiadomości |
+| zawieszenie zegarów bezczynności na czas zapisu | `idle_timeout_ms` = 60 s przy `autosave=1` (host i klient), `save_timeout_ms` = 180 s | zmiana w `net/` odłożona; UI blokuje się na czas zapisu (12-16 s) |
+| host: zapis komendą `app.saveGame` z mostu GUI, klient tak samo | wszyscy przez `SaveBridgeChannel` (`start_save`, pliki `mf3_autosave_1/2`); własna komenda `GameSave` hosta jest odroczona w `DeferredStore` i **porzucona** (`discard`) | jedna droga zapisu u wszystkich; zamiast zwalniać oryginał |
+| klient zgłasza hostowi `SAVE_REQ` informacyjnie | własny autozapis klienta kończy się bez pliku (`CommandRejected`, zdarzenie `skipped reason=client_request`), plik powstanie z zamówienia hosta | nie ma po co wysyłać informacji, której host nie używa |
+
+Reguły hosta (`AutosaveController::plan_order`): pomija zapis, gdy poprzednie zamówienie jest młodsze niż `autosave_interval_min / 2` (`TooSoon`), gdy od ostatniego zapisu nic się nie zmieniło (`NoChanges`: tick bez pauzy albo komenda gracza; w pauzie bez komend zero) i gdy zamówienie lub zapis trwa (`Busy`). Sloty 1 i 2 na zmianę, `save_seq` rośnie. Pominięta komenda `GameSave` jest kończona jak odrzucona (`release_failed`, dla komendy bez encji to `discard`: **callback nie jest wołany**).
+
+Peer po `SaveNow`: czeka na opróżnienie kolejki odtwarzania `LuaBridge` (`pending == 0 && in_flight == 0`, do 10 s, potem pomija zapis), `begin()`, odpytuje do końca albo 180 s (wtedy `cancel`). Nieudany, przeterminowany lub pominięty zapis to **nie** rozjazd: wynik `on_save_now` zależy tylko od bundla (trafia do exec digest), nie od lokalnego zapisu. Resync i halt przerywają zapis (`cancel`). `WorldLifecycleMonitor` dostaje zapis zsynchronizowany jak lokalny (okres łaski 30 s).
+
+Stan na dziś, do sprawdzenia w grze (`docs/testing/autosave_p1.md`): (1) czy odroczona i porzucona komenda `GameSave` zostawia grę w normie (`IsCurrentlySaving`, timer autozapisu, okno zapisu); (2) czy `app.saveGame` pod pniem `mf3_autosave_N` tworzy plik i woła callback; (3) offsety `isAutosave`/`isMapsave` (0x2d0/0x2d1, **[STAT]**); (4) czas blokady UI i czy 60 s bezczynności wystarcza; (5) czy sumy po zapisie zgadzają się (hipoteza z §3: czyszczenie `TerrainTileBrush` u wszystkich jednakowo); (6) **tick T to ten sam stan świata dopiero po krokowaniu pod tick** (STATUS §4.2 pkt 2): do tego czasu P1 daje ten sam tick sieci, nie ten sam `updateCount`.
+
+## 7. Two instances on one PC, file check, dropped command (2026-12-05, D-93)
+
+Evidence: `docs/testing/wyniki_2026-12-05.md` section 3.2 (two instances of one PC, build of the PR 37 stack with the PR 50 fixes).
+
+- **Shared files.** Both instances share `%APPDATA%\Transport Fever 3\save` and wrote `mf3_autosave_1.*` at the same time; each got a `Rename filesystem_error` (`.sav` on one, `.jpg` on the other). Fix: `autosave_tag=NAME` in the config gives each instance its own stems (`mf3_autosave_<tag>_<slot>`). `tools/mf3_auto.ps1` sets `autosave_tag=slot<N>` automatically for scenarios with `autosave=1` and two or more slots. Two computers do not need it.
+- **False `saved`.** The `app.saveGame` callback reported success although the rename failed. The writer now checks the file (exists, not empty, written after `begin()`, waits up to `autosave_verify_timeout_ms` = 3 s for it) and reports `FAILED` otherwise. The check needs the save folder of the resync provider, so it is active exactly when `resync_provider=1` is. [HIPOTEZA] that the game writes `.sav` before it calls the callback: if it does not, the 3 s wait covers a short lag; a longer lag would show up as `FAILED` with `file is missing` although the file appears later, and the log line names the path to look at.
+- **Crash ~3.5 min after the save.** `nlohmann::json::type_error` 316 (invalid UTF-8) in the game's own code, with `mf3_bridge.dll` frames on the stack (stack scan, not an unwind). Hypothesis in the results: the localized Windows error text of the failed rename is serialized into a periodic report. With distinct files there is no failed rename, so the next test shows whether the crash disappears with its cause. If it does not, the minidumps decide (D-90 keeps them).
+- **Does the game order autosaves after its command was dropped?** Not decided by the 2026-12-05 run: the host's game made no second request in 3.5 minutes at a 1-minute interval and the join's game requested once, but both games were already failing or hung, and the first save itself had failed. Static facts: `UI::CGameUI::AutoSave` asserts `!IsCurrentlySaving()` [STAT, MPFever notes]; the dropped command is never completed (its callback is never called, D-84). If `IsCurrentlySaving()` depends on that command, the game would stay "saving" and either stop ordering or hit the fatal assertion at the next timer. Instrumentation (D-93): `autosave status: game_requests=N ...` every 30 s and a one-time `autosave WARNING: the game has not requested an autosave for ...` after three intervals of silence following a save; `B_autosave` must see at least two requests of the host's game (`docs/testing/autosave_p1.md`, criterion 3).
+- **Fallbacks if the game stops ordering** (not implemented, each needs the game to be decided on): (a) after our own save, release the game's held `GameSave` instead of dropping it (the game then writes its own `autosave_N`; the cost is a second save and a write outside the synchronised tick), (b) zero the game's autosave timer while a session is active and let the host order the saves from our own timer (what MPFever does with `UI::CGameUI::AutoSave`, needs a new hook target), (c) complete the dropped command's callback with a failure result once a way to do it without running the command is found.
+
+
+## 8. Release of the game's command and the host's own timer (2026-12-06, D-103)
+
+Evidence: PR 37 head `90f268b`, `B_autosave` (comment on PR 37, 2026-12-06). The first synchronised autosave worked on both instances (same `seq=1 tick=280`, about 0.9 s, files of about 18.8 MB, no `DESYNC`). The host's game then requested no further autosave for about 6 minutes at a 1 minute interval (`game_requests=1`), and the autosave indicator stayed visible in both games. This is consistent with the hypothesis of section 7: the dropped `GameSave` command is never completed, so the game keeps its autosave state busy.
+
+Change (fallback (a) of section 7 plus a watchdog):
+
+- **The game's command is never dropped.** The controller owns the token of the held command and releases it (the original `Add` runs) once the synchronised save is over, whatever the outcome. The game then completes its own autosave and can order the next one. The cost is a second, native save of the same world inside the held tick: on a large save it doubles the freeze of each autosave (12-16 s in the prior-art figures). If the native save turns out to be unwanted, the next step is fallback (b) of section 7 (hook the game's autosave and zero its timer), which needs a new target.
+- **Where the release happens.** Host, order placed: after the synchronised save of that order (the tick is held until then, so the command is queued before the next steps of every peer alike). Host, order skipped (`no_changes`, `too_soon`, `busy`): at once, or after the running save. Client: held until the host's save is over, at most `hold_for_order_ms` (20 s), because the client's own timer fires independently of the host's order. Saves that fail, time out, or whose replay queue never drains also release the command, so the game still saves natively in those cases. Resync and halt release nothing; held commands go out after the session runs again (`service()`), or with the deferred store when the session stops.
+- **The command no longer travels with the order.** It was tracked together with the `SaveNow` order, so an order rejected by a resync dropped it. The controller keeps it instead; a lost order is forgotten after `order_timeout_ms` (30 s) and its command released.
+- **Own timer (host).** `own_timer_ms` = 1.5 x `autosave_interval_min`. When the game has requested at least once and neither a request nor an order happened for that long, the host orders a save itself (`CmdKind::SaveNow`, no game command behind it, so there is nothing to release). One attempt per period; `no_changes` still skips. It is a safety net: if the game stays silent after the release, the synchronised saves continue. Clients never order.
+- **Log.** `autosave status:` now prints `game_saves_released`, `game_saves_held` and `timer_orders` next to `game_requests`.
+
+Still open (game test, `docs/testing/autosave_p1.md`): (1) does the released command complete the game's autosave state (indicator disappears, `game_requests` grows every interval), (2) does the native save after ours change the world or the next sums, (3) is the native save acceptable on a large save, (4) behaviour of slot 2, the rotation back to slot 1 and manual saves, which the 2026-12-06 run did not reach.
+
+## 9. The release crashed the host; back to dropping, the host timer carries the saves (2026-12-07, D-104)
+
+Evidence: PR 69 head `f1db7ae`, `B_autosave` (comment on PR 69, 2026-12-07). The first synchronised autosave worked on both peers (`seq=1 tick=280`, `took_ms` 922 and 938). The released `GameSave` command of the host then wrote the game's own `autosave_*.sav` (about 0.7 s), and about one second after our save the host stopped responding: `GameUI.cpp:2511: UI::CGameUI::AutoSave::<lambda_1>::operator (): Assertion 'IsCurrentlySaving()' failed`. The join did not crash.
+
+Reading (a [HIPOTEZA], not verified): the game's `AutoSave` sets a saving state before it queues the command, and the completion lambda of that command asserts that the state is still set and then clears it. Our own save goes through `app.saveGame`, which uses the same facility and clears the state when it ends. When the released command completes afterwards, the state is already false and the assertion fails. With the command dropped (2026-12-06) the lambda never runs, so there is no crash, but the game's scheduler never orders again.
+
+Consequences for the design:
+
+- **Release is not usable** with `app.saveGame` as the save path. It stays as `autosave_release_game_save=1` (diagnosis only).
+- **Default: drop the command, the host's own timer orders the saves** (D-104). The game's own autosave is effectively off for the session, which is what MPFever achieves with its hook on `UI::CGameUI::AutoSave`. The timer starts after the game's first request, fires one interval after the last order (`own_timer_ms` = 2 x `min_gap_ms`), and `no_changes` / `busy` still skip. `autosave_interval_min` therefore sets the cadence.
+- **Open risks of the default** (game test): (1) the dropped command leaves the game's autosave state as it was on 2026-12-06 (indicator visible); whether `app.saveGame` for the second and third slot still works in that state was not exercised, because that run had only one save; (2) whether a manual save or quick save still works; (3) whether the host timer keeps the cadence.
+- **Proper fix**, if (1) or (2) fail: hook `UI::CGameUI::AutoSave` so that the game never creates the command (the fallback (b) of section 7). It needs a target found from the exe: `docs/testing/prompts/ghidra_game_autosave.md`.
+
+**Game result 2026-12-09 (`8bfc645`) [GRA]:** the default (drop plus host timer) passed `B_autosave`: 9 consecutive synchronised saves on both peers over about 10 minutes, slots alternating, manual and quick save unaffected, no assertion. Risks (1) and (2) above did not materialise in this run. Details: `docs/testing/autosave_p1.md`.

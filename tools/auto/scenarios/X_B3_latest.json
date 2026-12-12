@@ -1,0 +1,187 @@
+{
+ "id": "B3_latest",
+ "group": "X",
+ "instances": 2,
+ "title": "B3 budowa drogi recznie (computer-use), stage_match=latest",
+ "description": "Reczne B3 (budowa drogi w trakcie sesji), NIEURUCHOMIONE. Lokalny scenariusz rundy 2026-12-05.",
+ "needs": [
+  "MF3_TEST_B"
+ ],
+ "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync"
+  ],
+ "timeoutSec": 1100,
+ "stallSec": 600,
+ "slots": [
+  {
+   "config": [
+    "sync=host",
+    "sync_intercept=1",
+    "lua_bridge=1",
+    "world_sums=1",
+    "resync_provider=1",
+    "reseed=1",
+    "stage_match=latest"
+   ],
+   "steps": [
+    {
+     "op": "wait_event",
+     "name": "mainMenuReady",
+     "timeout": 240
+    },
+    {
+     "op": "load_save",
+     "timeout": 300
+    },
+    {
+     "op": "wait_sec",
+     "sec": 90
+    },
+    {
+     "op": "set_speed",
+     "speed": 0
+    },
+    {
+     "op": "mark",
+     "label": "B3_buduj"
+    },
+    {
+     "op": "wait_sec",
+     "sec": 240
+    },
+    {
+     "op": "snapshot",
+     "label": "srodek"
+    },
+    {
+     "op": "wait_sec",
+     "sec": 240
+    },
+    {
+     "op": "snapshot",
+     "label": "koniec"
+    },
+    {
+     "op": "quit"
+    }
+   ]
+  },
+  {
+   "config": [
+    "sync=join",
+    "sync_intercept=1",
+    "lua_bridge=1",
+    "world_sums=1",
+    "resync_provider=1",
+    "reseed=1",
+    "stage_match=latest"
+   ],
+   "steps": [
+    {
+     "op": "wait_event",
+     "name": "mainMenuReady",
+     "timeout": 240
+    },
+    {
+     "op": "load_save",
+     "timeout": 300
+    },
+    {
+     "op": "wait_sec",
+     "sec": 420
+    },
+    {
+     "op": "snapshot",
+     "label": "srodek"
+    },
+    {
+     "op": "wait_sec",
+     "sec": 180
+    },
+    {
+     "op": "snapshot",
+     "label": "koniec"
+    },
+    {
+     "op": "quit"
+    }
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "id": "L.bridge_alive",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "lua bridge status:.* gui_hb=[1-9]",
+   "title": "mf3_bridge (Lua) dziala",
+   "slot": "all"
+  },
+  {
+   "id": "L.resync_alive",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "resync lua status: hellos=[1-9]",
+   "title": "mf3_resync (Lua) dziala",
+   "slot": "all"
+  },
+  {
+   "id": "X.running",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "sync: session running",
+   "title": "sesja uruchomiona",
+   "slot": "all"
+  },
+  {
+   "id": "B3.stage",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "lua bridge stage:",
+   "title": "linie stage",
+   "level": "info"
+  },
+  {
+   "id": "B3.encode_failed",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "encode_failed type=52",
+   "title": "brak encode_failed type=52",
+   "max": 0
+  },
+  {
+   "id": "B3.status",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "lua bridge status:.* enqueued=[1-9]",
+   "title": "cos trafilo do kolejki Lua",
+   "level": "warn"
+  },
+  {
+   "id": "B3.desync",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "sync: DESYNC tick=",
+   "title": "desync",
+   "level": "info"
+  },
+  {
+   "id": "B3.reject",
+   "type": "log",
+   "file": "bridge.log",
+   "pattern": "host_reason=|command suppressed",
+   "title": "odrzucenia",
+   "level": "info"
+  }
+ ],
+ "manual": []
+}

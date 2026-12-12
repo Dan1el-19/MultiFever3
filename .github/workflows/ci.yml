@@ -34,6 +34,20 @@ jobs:
       - name: Tests
         run: lua5.2 tests/lua/run.lua
 
+  teal:
+    name: teal (tl check, mod/teal)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Lua 5.4 (Teal 0.24.8 needs table.move)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.4
+      - name: Fetch pinned tl.lua
+        run: sh tools/teal/fetch_tl.sh
+      - name: tl check and generated Lua up to date
+        run: lua5.4 tools/teal/tlcheck.lua --verify
+
   powershell:
     name: powershell (tools/mf3_dev)
     runs-on: windows-2025
@@ -73,6 +87,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Tests
         run: python3 -I -m unittest discover -s tests/tools -v
+
+  docs:
+    name: docs (tools/check_docs)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Links, ENTRY.md coverage, unique D-xx
+        run: python3 -I tools/check_docs.py
 
   build:
     name: ${{ matrix.preset }}

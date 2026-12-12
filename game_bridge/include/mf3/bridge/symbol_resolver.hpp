@@ -98,4 +98,122 @@ struct ReseedTargets {
     std::span<const std::byte> image, std::uint64_t image_base, const ScriptTargets& scripts,
     const char** failed_step = nullptr);
 
+// Where `os.clock`, `os.time`, `os.date` and `os.getenv` of the Lua scripts get their
+// values, as the call sites inside the game's own `os` functions. The hooks replace
+// the result of a call; nothing outside these functions is touched.
+struct CallSites {
+  static constexpr std::size_t kMax = 4;
+  std::array<std::uint32_t, kMax> rva{};  // of the call instruction
+  std::uint32_t count = 0;
+
+  [[nodiscard]] std::span<const std::uint32_t> sites() const noexcept {
+    return std::span(rva).first(count);
+  }
+};
+
+struct OsTimeTargets {
+  // The functions behind the entries of the `os` table (luaL_Reg: name, function).
+  std::uint32_t os_clock = 0;
+  std::uint32_t os_time = 0;
+  std::uint32_t os_date = 0;
+  std::uint32_t os_getenv = 0;
+  // The function `os_date` calls for the local calendar (it calls `_localtime64`).
+  std::uint32_t local_time = 0;
+  CallSites clock;                // `call [clock]` in os_clock
+  CallSites time_in_time;         // `call [_time64]` in os_time (no argument)
+  CallSites mktime;               // `call [_mktime64]` in os_time (a table argument)
+  CallSites time_in_date;         // `call [_time64]` in os_date (no time argument)
+  CallSites strftime;             // `call [strftime]` in os_date
+  CallSites local;                // `call [_localtime64]` in local_time
+  CallSites getenv;               // `call rel32` in os_getenv to the function that calls `getenv`
+  std::uint32_t gmtime_slot = 0;  // IAT slot of `_gmtime64`: the UTC twin of `_localtime64`
+};
+
+// The `os` library of the game's Lua VM is the standard one (Lua 5.2 luaL_Reg table of
+// `clock`, `date`, `difftime`, `execute`, ..., `time`, `tmpname`, ended by a null
+// entry, in a data section). The table is found by its strings: the one table that has
+// at least the five names the hooks need, every function pointer in code. In those
+// functions the call sites are found by the imports they call (`clock`, `_time64`,
+// `_mktime64`, `strftime`, `_localtime64`, `getenv`): at least one and at most
+// CallSites::kMax of each kind, all of them are returned. `local_time` is the one
+// function `os_date` calls that calls `_localtime64`, and `os_date` is its only caller.
+// `image_base` is the address the absolute pointers in `image` refer to.
+// Errors: BadValue (not a PE32+ image), NotFound, Ambiguous.
+[[nodiscard]] core::Result<OsTimeTargets> resolve_os_time_targets(
+    std::span<const std::byte> image, std::uint64_t image_base, const char** failed_step = nullptr);
+
+// Hook 1 (thread_pools_40444.md): GetGameScriptSystemPool and the two
+// `_Thrd_hardware_concurrency` call sites inside it so the script pool is forced
+// to a single worker on first world load.
+struct ScriptPoolTargets {
+  std::uint32_t pool_fn_rva = 0;     // GetGameScriptSystemPool
+  std::uint32_t tp_ctor_rva = 0;     // ThreadPool::ThreadPool
+  std::uint32_t hwc_call_1_rva = 0;  // 1st call to _Thrd_hardware_concurrency
+  std::uint32_t hwc_post_1_rva = 0;  // instruction right after hwc_call_1_rva
+  std::uint32_t hwc_call_2_rva = 0;  // 2nd call to _Thrd_hardware_concurrency
+  std::uint32_t hwc_post_2_rva = 0;  // instruction right after hwc_call_2_rva
+};
+
+// Resolves GetGameScriptSystemPool via "GameScriptSystem Pool", verifies
+// exactly two callers (including `expected_update_rva` when non-zero), locates
+// ThreadPool::ThreadPool and _Thrd_hardware_concurrency, and verifies exact
+// call counts (2 and 1) and non-overlapping hook windows. Errors: BadValue,
+// NotFound, Ambiguous.
+[[nodiscard]] core::Result<ScriptPoolTargets> resolve_script_pool_targets(
+    std::span<const std::byte> image, std::uint32_t expected_update_rva = 0,
+    const char** failed_step = nullptr);
+
+// Hook 2 (loop_state_ptr_40444.md): simulation loop, batch step, zero-offset
+// CGameTime getters, and StartGameSim/StopGameSim world lifecycle boundaries.
+struct SimStepTargets {
+  std::uint32_t sim_loop_rva = 0;          // CGame::RunGameSimLoop
+  std::uint32_t sync_rva = 0;              // CGame::Sync
+  std::uint32_t sim_step_rva = 0;          // GameSim::Step
+  std::uint32_t get_speed_rva = 0;         // CGameTime::GetSpeed
+  std::uint32_t get_speed_call_rva = 0;    // unique CALL GetSpeed inside GameSim::Step
+  std::uint32_t get_update_count_rva = 0;  // CGameTime::GetUpdateCount
+  std::uint32_t get_game_time_rva = 0;     // CGameTime::GetGameTime
+  std::uint32_t replicate_rva = 0;         // GameState::Replicate
+  std::uint32_t start_sim_rva = 0;         // CGame::StartGameSim
+  std::uint32_t stop_sim_rva = 0;          // CGame::StopGameSim
+};
+
+// Resolves all simulation-step and world-lifecycle targets with exact
+// uniqueness (count == 1 at every step). Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<SimStepTargets> resolve_sim_step_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 3 (free_id_queue_40444.md): ecs::Engine free-ID queue bulk insert inside
+// EndModification (`std::deque<int32_t>::insert`, binary-wide caller count == 1).
+struct FreeIdSortTargets {
+  std::uint32_t add_entity_rva = 0;        // ecs::Engine::AddEntity
+  std::uint32_t remove_entity_rva = 0;     // ecs::Engine::RemoveEntity
+  std::uint32_t end_modification_rva = 0;  // ecs::Engine::EndModification
+  std::uint32_t insert_rva = 0;            // std::deque<int32_t>::insert
+  std::uint32_t insert_call_rva = 0;       // unique CALL site inside EndModification
+};
+
+// Resolves AddEntity, RemoveEntity, EndModification, and the unique
+// single-caller bulk-insert helper called inside EndModification. Errors:
+// BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<FreeIdSortTargets> resolve_free_id_sort_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 4 (getlocaltime_40444.md): api.util.getLocalTime implementation and the
+// instruction immediately following CALL _Xtime_get_ticks inside it.
+struct GetLocalTimeTargets {
+  std::uint32_t setup_core_rva = 0;  // SetupCoreInterface
+  std::uint32_t reg_rva = 0;         // LuaBridge registration template for getLocalTime
+  std::uint32_t closure_rva = 0;     // "__call" C closure
+  std::uint32_t impl_rva = 0;        // getLocalTime_impl body
+  std::uint32_t xtime_call_rva = 0;  // CALL _Xtime_get_ticks inside impl_rva
+  std::uint32_t post_call_rva = 0;   // instruction right after xtime_call_rva
+};
+
+// Resolves getLocalTime from SetupCoreInterface through its LuaBridge
+// registration template and __call closure to its _Xtime_get_ticks call site
+// and post-call MidHook site. Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<GetLocalTimeTargets> resolve_get_local_time_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge

@@ -176,6 +176,15 @@ std::size_t DeferredStore::release_all() noexcept {
   return count;
 }
 
+std::size_t DeferredStore::discard_all() noexcept {
+  const std::lock_guard lock(mutex_);
+  const std::size_t count = entries_.size();
+  entries_.clear();
+  stats_.discarded += count;  // the unloaded world's objects stay leaked intentionally
+  stats_.leaked += count;
+  return count;
+}
+
 std::size_t DeferredStore::pending() const noexcept {
   const std::lock_guard lock(mutex_);
   return entries_.size();

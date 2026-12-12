@@ -12,11 +12,54 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
   Licencja: GPL-3.0-or-later dla wersji po 0.4.5 (LICENSE, README, NOTICE.txt); wersje do 0.4.5 włącznie: MIT.
   Autorzy: arthur (dkdknight) i współtwórcy MPFever (SlikerDev, Steelworm i inni, lista w README MPFever).
   Część kodu MPFever pochodzi z TPF3-MP (Julian Cooper, MIT): https://github.com/Juliansgith/Transport-Fever-3-Multiplayer-Mod
-  Stan: na dzień wpisu NIC jeszcze nie skopiowano (analiza: docs/re_notes/mpfever_blockers_40444.md).
+  Stan (2026-12-05, gałąź PR 37): jedyna sekcja MPFever w tym pliku (PR 29, 30, 31, 33 dopisywały osobne kopie; scalone).
+  Dosłownie skopiowanego kodu MPFever nie wpisano: opisy PR 29-33 mówią o adaptacji pomysłów i reguł. Pliki MF3 nie
+  mają nagłówków plik/commit; dosłowne przepisanie nie jest ani potwierdzone, ani wykluczone, bo autora PR 29-33 nie
+  zapytano [DO WERYFIKACJI]. Jeśli któryś fragment okaże się dosłowny, dopisać nagłówek pliku i wiersz tu (D-57).
+  Analiza: docs/re_notes/mpfever_blockers_40444.md.
+  Miejsca w kodzie MF3 odwołujące się do MPFever:
+  - mod/mf3_bridge/content/mf3_ui_wrap.res.lua i mf3_bridge.script.lua: forma wpisu react-replacement-config
+    (filePath "<mod>::/plik.script" + doReplaceFn "doReplace") jak w mpfever_ui.res.lua / mpfever_ui.script.lua;
+  - mod/mf3_resync/content/mf3_resync_core.lua: typowany api.type.SavegameId.new() i app.loadGame(id, false) jak w
+    mpfever_menu.lua (loadSave);
+  - mod/mf3_bridge/content/mf3_build_capture.lua: reguły kopii budowy (niżej, PR 33).
+  - mod/mf3_bridge/content/mf3_bridge.gs.lua i mod/mf3_bridge.script.lua (PR 66, 2026-12-06, D-101): wzorzec rejestracji
+    callbacków skryptu gry (`update`, `handleEvent`, `guiUpdate`, `guiHandleEvent`), subskrypcji zdarzeń na argumencie
+    `state` w ścieżce symulacji oraz odbioru `builder.*` w `guiHandleEvent`, zaadaptowany z `mod/mpfever_1/content/mpfever.gs.lua`
+    i `mpfever_bridge.script.lua` (linie 3347-3350, 25324-25387, commit `a9e75db`, GPL-3.0-or-later). Serializacja
+    propozycji pozostaje własnym kodekiem binarnym MF3 (`mod/mf3_codec/`, typ 52, `CODEC_VERSION = 4`).
+  - mod/mf3_codec/proposal.lua, mod/mf3_codec/codec.lua, mod/mf3_bridge/content/mf3_replay.lua, game_bridge/src/lua_bridge.cpp
+    (PR 66, 2026-12-06/07, D-116, D-117): reguły odbudowy propozycji TF3 40444 (`streetTemplateRep` + `LaneConfig.new()` dla
+    `BaseEdge.laneConfigs`, sonda `transportModesWriteShift()` dla kolejności `lua_next`, rozłączna numeracja ujemna
+    segmentów i węzłów w `SimpleStreetProposal`, filtrowanie segmentów wewnętrznych konstrukcji `is_construction_segment` /
+    `filter_construction_street`, `BaseNodeLaneConnectionAndEntity`/`BaseNodeConfig`/`cfgGuard`, `position0/1`,
+    `distance`, `edgeDecorations`, domyślny `Context.new()` oraz wyłączna ścieżka odtwarzania budowy na Main Thread w `guiUpdate`)
+    zaadaptowane z `mod/mpfever_1/content/mpfever_common.lua` (linie 738-920, 1004-1084, 1545-1695, 2385-2400) i
+    `mpfever_bridge.script.lua` (linie 5919, 7134-7140, 8640-8660, commit `a9e75db`, GPL-3.0-or-later). Serializacja binarna pozostaje własna MF3.
+  - mod/mf3_codec/money.lua (2026-12-11, D-126): `kind_of`/`file_kind` (rodzaj budowy dla kategorii wpisu dziennika:
+    DEPOT, WAREHOUSE, STATION, OTHER, SIGNAL, TRACK, STREET, BULLDOZER; pominięcie budynków miasta i przemysłu) zaadaptowane
+    z `G.costKind` w `mod/mpfever_1/content/mpfever_bridge.script.lua` (linie 23884-23908, commit `035b8c2`,
+    GPL-3.0-or-later), przepisane na znormalizowane wartości dekodera MF3 (`constructionsToAdd`, `streetProposal.edgesToAdd`,
+    `edgeObjectsToAdd[].model` zamiast `category`, `edgesToRemove`/`nodesToRemove`/`constructionsToRemove`). Forma wpisu
+    księgowania (`JournalEntry.Type.CONSTRUCTION` + `JournalEntry.Construction[rodzaj]`, inaczej `Type.OTHER`, `time = -1`,
+    kwota zaokrąglona do pełnej jednostki) wg `REFUND.book` (linie 634-672 tego pliku); kod własny.
+  Zaadaptowane pomysły i reguły (MF3 pisze własną implementację):
+  - zamknięcie sesji po wyjściu do menu: bez zwalniania odroczonych wywołań CommandList::Add po rozładowaniu świata, brak
+    wykrywania zniknięcia świata podczas resyncu, który wczytuje zapis (PR 29);
+  - łączenie powtórzonych próśb o prędkość gry w oknie 1 s (PR 30);
+  - ręczny resync: tylko host, odmowa w trakcie resyncu, odstęp między resyncami (PR 31);
+  - kopia budowy (typ 52): właściwości copy-on-read w SimpleProposal.streetProposal, NodeAndEntity.comp, SegmentAndEntity.comp;
+    playerEntity == -1 (budynki miasta) i deterministyczny params.seed dla ConstructionEntity; narzędzia konstrukcyjne
+    (builder.proposalPrepareForApply) a uliczne (builder.proposalCreate z errorState.critical, budżet 8 ms i 1 s przerwy) (PR 33).
+  - kształt wywołań API React w stanie UI gry dla okna sesji MF3 (mod/teal/mf3_ui.script.tl, mod/mf3_ui_1/content/mf3_ui.res.lua):
+    RegisterPluginRecipe na ModEntryPointExtension, RegisterWrapperRecipe + builtin.Window, TextView/Button/BoxLayout,
+    addSingletonWindow przez getDefaultWindowContainer, forma filePath "<mod>::/<plik>.script@<Receptura>". Źródło:
+    mod/mpfever_1/content/mpfever_ui.script.lua (linie ok. 2020-2030, 3050-3060, 6310-6360, 7660-7720) i mpfever_bar.res.lua,
+    commit a9e75db. Dosłownie nic nie skopiowano (nazwy funkcji API gry nie są wyrażeniem twórczym); wpis dla przejrzystości.
   Przy każdym skopiowanym fragmencie dopisać tu: plik MF3, plik i commit MPFever, zakres, zmiany; w nagłówku pliku MF3 ta sama informacja.
   Kopiowany kod GPL wiąże repozytorium z GPL-3.0 (D-03, D-57).
 
-Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT).
+Narzędzia budowania (nie linkowane): CMake, vcpkg (MIT), Teal `tl` 0.24.8 (MIT, https://github.com/teal-language/tl; pobierany w CI i lokalnie przez tools/teal/fetch_tl.sh z SHA-256, nie jest w repo; sprawdza i generuje Lua dla mod/teal/).
 Pełne teksty licencji dołączane przy pierwszym użyciu zależności w kodzie.
 Poniżej: zależności linkowane do mf3_core / mf3_bridge.dll.
 

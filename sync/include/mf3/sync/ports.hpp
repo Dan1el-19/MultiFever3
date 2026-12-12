@@ -51,7 +51,13 @@ struct EncodedSpeed {
   std::uint64_t local_token = 0;
 };
 
-using Encoded = std::variant<EncodedCommand, EncodedSpeed>;
+// The game's own autosave (GameSave, isAutosave=1), deferred in the store under `local_token`.
+// Goes to the autosave controller, not to CMD_SUBMIT (docs/AUTOSAVE_DESIGN.md P1).
+struct EncodedSave {
+  std::uint64_t local_token = 0;
+};
+
+using Encoded = std::variant<EncodedCommand, EncodedSpeed, EncodedSave>;
 
 // Serialises a captured command. Runs on the game thread inside the hook, because
 // the `Command&` is valid only for the duration of the call. Lua codec
@@ -90,6 +96,10 @@ class IGameControl {
   [[nodiscard]] virtual bool steps_finished() const = 0;
   // Shows the session's pause and speed in the game UI.
   virtual void show_sim_state(bool paused, std::uint8_t speed) = 0;
+  // Same, tagged with the bundle's lockstep tick so a bridge can schedule replay on that tick.
+  virtual void show_sim_state_at(mf3::core::Tick /*tick*/, bool paused, std::uint8_t speed) {
+    show_sim_state(paused, speed);
+  }
 };
 
 // Sum lanes (sum_id in STATE_SUM). Ids below 0x100 are for the sampler;
@@ -101,6 +111,11 @@ inline constexpr std::uint16_t kLaneVehicles = 4;
 inline constexpr std::uint16_t kLaneLines = 5;
 inline constexpr std::uint16_t kLaneConstruction = 6;
 inline constexpr std::uint16_t kLaneLua = 7;
+// World lanes read by the Lua side while the game is paused and settled (world_sums.hpp, D-112).
+// kLaneFinance carries the balances of all accounts when world sums are on. A lane the peer could
+// not sample carries mf3::core::kSumUnsampled and is skipped by the desync detector.
+inline constexpr std::uint16_t kLaneRoadEdges = 8;
+inline constexpr std::uint16_t kLaneRoadNodes = 9;
 inline constexpr std::uint16_t kLaneExecDigest = 0x100;
 
 [[nodiscard]] constexpr const char* lane_name(std::uint16_t id) noexcept {
@@ -119,6 +134,10 @@ inline constexpr std::uint16_t kLaneExecDigest = 0x100;
       return "construction";
     case kLaneLua:
       return "lua";
+    case kLaneRoadEdges:
+      return "road_edges";
+    case kLaneRoadNodes:
+      return "road_nodes";
     case kLaneExecDigest:
       return "exec_digest";
     default:

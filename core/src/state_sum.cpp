@@ -25,7 +25,8 @@ std::optional<std::uint16_t> first_mismatch(const Sums& a, const Sums& b) {
   std::size_t j = 0;
   while (i < a.size() && j < b.size()) {
     if (a[i].sum_id == b[j].sum_id) {
-      if (a[i].value != b[j].value) {
+      const bool unsampled = a[i].value == kSumUnsampled || b[j].value == kSumUnsampled;
+      if (!unsampled && a[i].value != b[j].value) {
         return a[i].sum_id;
       }
       ++i;
