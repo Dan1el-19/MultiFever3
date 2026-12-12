@@ -170,7 +170,7 @@ Decisions D-85, D-86, D-87, D-89, D-90 and D-91 were ported from the former fix 
 
 ## 8. Documentation language
 
-Until the migration is complete, older documents are in Polish. Rule: every new or substantially edited document is written in English; no mass translation is done opportunistically inside feature PRs. A dedicated translation task (see `AGENTS.md` section 6) converts the remaining documents, starting with `README.md`, `AGENTS.md`, `ENTRY.md`, `docs/STATUS.md`, `docs/DECISIONS.md`.
+Until the migration is complete, older documents are in Polish. Rule: every new or substantially edited document is written in English; no mass translation is done opportunistically inside feature PRs. A dedicated translation task (see `AGENTS.md` section 6) converts the remaining documents, starting with `README.md`, `AGENTS.md`, `ENTRY.md`, `docs/STATUS.md`, `docs/DECISIONS.md`. Done: `README.md` (already English) and `AGENTS.md` (translated 2026-12-11, content unchanged, section and item numbers kept because other documents cite them). Next: `ENTRY.md`, `docs/STATUS.md` and `docs/DECISIONS.md`, each best translated once the open branches that append to them are merged, to avoid conflicts.
 
 ## 9. Documents
 
