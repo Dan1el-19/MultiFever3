@@ -296,6 +296,12 @@ function M.new(deps)
     last_staged = nil,
   }
 
+  -- True while a build prepared by the game's own event (Prepare) waits for its command: the command wrapper of
+  -- mf3_ui_wrap must not stage its own (schema) form over it, or the other game never gets the tree form (D-134)
+  function self.has_prepared_stage()
+    return self.last_staged ~= nil and self.last_staged.at == "prepare"
+  end
+
   local function clear_pending_stage()
     if self.last_staged ~= nil then
       self.last_staged = nil

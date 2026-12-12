@@ -147,6 +147,28 @@ return function(t)
     eq(env.quit, 1)
   end)
 
+  test("auto: ensure_running sends the speed again until the update counter advances", function()
+    local env = make_env()
+    env.uc = 100
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "ensure_running", timeout = 60, probe_sec = 2 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 12) -- 6 s: the counter stands still
+    truthy(#env.speeds >= 2, "the speed command is repeated")
+    eq(find(env, "label=po"), nil)
+    env.uc = 130
+    pump(env, drv, 3)
+    truthy(find(env, "ev=RUNNING"))
+    truthy(find(env, "label=po"))
+
+    local env2 = make_env()
+    env2.uc = 5
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "ensure_running", timeout = 5, probe_sec = 2 } } })
+    pump(env2, drv2, 30)
+    truthy(find(env2, "game_not_running"))
+  end)
+
   test("auto: brak api.cmd -> unsupported, bez wyjatku; required przerywa scenariusz", function()
     local env = make_env({ no_api_cmd = true })
     local drv = module.build(env, {

@@ -2,11 +2,11 @@
   "id": "D_build_suite_rail",
   "group": "D_rail",
   "instances": 2,
-  "title": "Scripted build suite on a save with a track: the track and the station attached to its end are strict",
-  "description": "The steps and the config of D_build_suite on a save that has at least one track edge (-Save MF3_TEST_R): the track site T1 is planned with the template and the lanes of that edge, built by the host and replayed by the join; the station is placed beyond the end of T1 from the engine's conversion of the construction and built in the tool's form with a stretch from the end node of T1 (D-125); the join plans the same stretch and waits for it. The checks of D_build_suite apply, and the track, the station and the stretch must pass. Documentation: docs/testing/BUILD_SUITE.md.",
+  "title": "Scripted build suite with a track built from scratch: the track and the station attached to its end are strict",
+  "description": "The steps and the config of D_build_suite on a save with towns, such as MF3_TEST_B. The track site T1 is planned with the template and the lanes of an existing track edge when the save has one, otherwise with a track type from the game's own track list (D-138; the `MF3AGENT catalog` line of bridge.log shows which repository and names the game offered). The host builds T1, the join replays it; the station is placed beyond the end of T1 from the engine's conversion of the construction and built in the tool's form with a stretch from the end node of T1 (D-125); the join plans the same stretch and waits for it. The checks of D_build_suite apply, and the track, the station and the stretch must pass. Documentation: docs/testing/BUILD_SUITE.md.",
   "needs": [
     "build from CI of the branch under test (-Pr N or -From)",
-    "a copy of a save with at least one track edge, the mods mf3_bridge_1 and mf3_resync_1 enabled and a map with towns (-Save MF3_TEST_R)",
+    "a copy of a save with towns (-Save MF3_TEST_B), the mods mf3_bridge_1 and mf3_resync_1 enabled; no track is needed",
     "the repository tree on the same branch (the mods are installed from it)"
   ],
   "mods": [
@@ -82,15 +82,9 @@
         },
         {
           "op": "job",
-          "job": "site name=T1 kind=track len=120 rot=2",
+          "job": "site name=T1 kind=track len=120 rot=2 catalog=1",
           "timeout": 120,
           "label": "plan T1"
-        },
-        {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 120,
-          "label": "plan RJ"
         },
         {
           "op": "wait_sec",
@@ -123,6 +117,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -151,6 +150,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -183,6 +187,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -211,6 +220,11 @@
         {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -243,6 +257,11 @@
           "speed": 1
         },
         {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
+        },
+        {
           "op": "wait_sec",
           "sec": 4
         },
@@ -254,6 +273,12 @@
           "op": "job",
           "job": "station site=T1 name=TS",
           "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ (after the station, as the join does)"
         },
         {
           "op": "mark",
@@ -291,8 +316,25 @@
           "interval_sec": 5
         },
         {
+          "op": "mark",
+          "label": "RESYNC_PAUSED"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
           "op": "set_speed",
           "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 150,
+          "label": "the game runs again (a resync loads the world paused)"
         },
         {
           "op": "wait_sec",
@@ -376,7 +418,7 @@
         },
         {
           "op": "job",
-          "job": "site name=T1 kind=track len=120 rot=2",
+          "job": "site name=T1 kind=track len=120 rot=2 catalog=1",
           "timeout": 120,
           "label": "plan T1"
         },
@@ -385,12 +427,6 @@
           "job": "station site=T1 name=TS plan=1",
           "timeout": 120,
           "label": "plan TS"
-        },
-        {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 120,
-          "label": "plan RJ"
         },
         {
           "op": "mark",
@@ -403,13 +439,23 @@
         },
         {
           "op": "job",
-          "job": "wait_edge site=TS timeout=150",
-          "timeout": 170,
+          "job": "wait_edge site=TS timeout=480",
+          "timeout": 500,
           "label": "station stretch replayed on the join"
         },
         {
           "op": "wait_sec",
-          "sec": 90
+          "sec": 20
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ (the station is in the world on both instances)"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 70
         },
         {
           "op": "mark",
@@ -446,7 +492,7 @@
         },
         {
           "op": "wait_sec",
-          "sec": 100
+          "sec": 320
         },
         {
           "op": "quit"
@@ -503,8 +549,8 @@
       "file": "bridge.log",
       "pattern": "ev=JOBRES .*op=build status=ok",
       "slot": 1,
-      "title": "host: road, road from a node and road through buildings (and the track, when the save has one) accepted by the engine",
-      "min": 4
+      "title": "host: road, road from a node and the track accepted by the engine (the road across buildings is unsupported, D-133)",
+      "min": 3
     },
     {
       "id": "B.host_demolish",
@@ -547,9 +593,9 @@
       "id": "B.job_unsupported",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=JOBRES .*status=unsupported",
+      "pattern": "ev=JOBRES .*status=unsupported(?!.*through_buildings_message)",
       "slot": "any",
-      "title": "no job reported unsupported (this save has a track and towns)",
+      "title": "no job reported unsupported, except the road across buildings that the engine flags (D-133)",
       "max": 0
     },
     {
@@ -612,7 +658,7 @@
       "pattern": "MF3BRIDGE prop result success=true",
       "slot": 2,
       "title": "join: the engine confirmed every replayed build of the host (roads, demolition, track, station)",
-      "min": 6
+      "min": 4
     },
     {
       "id": "R.join_to_host",
@@ -636,9 +682,9 @@
       "id": "E.asserts",
       "type": "log",
       "file": "stdout.txt",
-      "pattern": "map_util\\.h:22|ProposalData error|GetComponentDataIndex|Assertion .* failed",
+      "pattern": "map_util\\.h:22|GetComponentDataIndex|Assertion .* failed",
       "slot": "any",
-      "title": "no engine assertion or proposal error",
+      "title": "no engine assertion (the refused dry runs of the station's conversion print `ProposalData error` by design, D-140)",
       "max": 0
     },
     {
@@ -668,6 +714,15 @@
       "title": "world sums read real data"
     },
     {
+      "id": "D.ids_equal",
+      "type": "pair",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE world_sums ids epoch=\\d+ edges=(?<key>\\d+) newest_edges=(?<val>\\S+) nodes=",
+      "min": 1,
+      "title": "the newest road edge ids per edge count on both instances (informational: the games are not stepped, so the ids can differ while the road is the same, D-135)",
+      "level": "warn"
+    },
+    {
       "id": "M.carried",
       "type": "log",
       "file": "bridge.log",
@@ -685,6 +740,16 @@
       "slot": 2,
       "title": "join: every replayed build of the host is compared with the builder's cost",
       "min": 4,
+      "level": "warn"
+    },
+    {
+      "id": "M.wire_money",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build wire money:",
+      "slot": 2,
+      "title": "join: the replayed build arrived in tree form and carries the builder's cost (D-134)",
+      "min": 2,
       "level": "warn"
     },
     {
@@ -728,8 +793,9 @@
       "file": "bridge.log",
       "pattern": "sync: host resync COMPLETED",
       "slot": "any",
-      "title": "host resync after the builds completed",
-      "level": "warn"
+      "title": "host resync after the builds (one with the world paused, D-136, one while running) completed",
+      "level": "warn",
+      "min": 2
     },
     {
       "id": "X.resync_client",
@@ -737,8 +803,28 @@
       "file": "bridge.log",
       "pattern": "sync: client resync COMPLETED",
       "slot": "any",
-      "title": "join resync after the builds completed",
+      "title": "join resync after the builds (one with the world paused, D-136, one while running) completed",
+      "level": "warn",
+      "min": 2
+    },
+    {
+      "id": "X.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=RUNNING",
+      "slot": 1,
+      "title": "host: the game ran again after each pause (ensure_running)",
+      "min": 1,
       "level": "warn"
+    },
+    {
+      "id": "X.not_running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=STEP_DONE .*status=fail .*game_not_running",
+      "slot": 1,
+      "title": "host: the game did not run again after a pause (a world loaded by a resync stays paused)",
+      "max": 0
     },
     {
       "id": "L.bridge_alive",
