@@ -315,16 +315,42 @@ bool SyncRuntime::poll_handshake_hashes() {
   return true;
 }
 
+// One line now and then while no session runs, with the inputs of the start gate (WorldWaitLog).
+void SyncRuntime::report_wait(mf3::sync::TimeMs now, WorldWaitReason reason,
+                              const WorldSnapshot& snap, std::optional<std::int64_t> counter) {
+  WorldWaitInputs in;
+  in.reason = reason;
+  in.counter = counter;
+  in.has_update_calls = snap.has_update_calls;
+  in.update_calls = snap.update_calls;
+  in.has_gui = opt_.lua_bridge != nullptr;
+  in.gui_heartbeats = in.has_gui ? opt_.lua_bridge->gui_heartbeats() : 0U;
+  if (auto line = wait_log_.observe(now, in)) say(*line);
+}
+
 void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   // The world is there when its simulation counter can be read and, where the update
   // heartbeat is known (without Method A lifecycle), keeps being called: the counter
   // is readable during the load too.
   const WorldSnapshot snap = env_.world_snapshot();
   const auto counter = snap.update_count.has_value() ? snap.update_count : env_.update_count();
-  if (!counter) return;
-  if (snap.has_world_lifecycle && !snap.world_active) return;
-  if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) return;
-  if (!poll_handshake_hashes()) return;
+  if (!counter) {
+    report_wait(now, WorldWaitReason::NoCounter, snap, counter);
+    return;
+  }
+  if (snap.has_world_lifecycle && !snap.world_active) {
+    report_wait(now, WorldWaitReason::LifecycleIdle, snap, counter);
+    return;
+  }
+  if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) {
+    report_wait(now, WorldWaitReason::NoUpdateStreak, snap, counter);
+    return;
+  }
+  if (!poll_handshake_hashes()) {
+    report_wait(now, WorldWaitReason::HandshakeHashes, snap, counter);
+    return;
+  }
+  wait_log_.reset();
   say("sync: world found, starting " +
       std::string(opt_.mode == SyncMode::Loopback ? "loopback"
                   : opt_.mode == SyncMode::Host   ? "host"
@@ -989,6 +1015,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   }
   world_monitor_.reset();
   start_gate_.reset();
+  wait_log_.reset();
   try {
     local_saves_baseline_ = local_saves_total();
     if (driver_) last_tick_ = driver_->last_completed_tick();

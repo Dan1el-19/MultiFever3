@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "mf3/bridge/deferred_add.hpp"
@@ -230,6 +231,45 @@ class WorldStartGate {
   std::optional<std::uint64_t> last_calls_;
   std::optional<mf3::sync::TimeMs> streak_start_;
   mf3::sync::TimeMs last_advance_ = 0;
+};
+
+// Why a runtime that waits for a world has not started its session yet, as one bridge.log line.
+// [GRA] 2026-12-09 (comment on PR 37): a join that loaded a save written while paused started
+// its session only once the game was set to 1x; the cause is not known ([HYPOTHESIS]: the
+// script update stays silent in a world loaded paused, so WorldStartGate never opens, while the
+// GUI keeps polling). The line gives the inputs of the gate so the next run tells the cases
+// apart. It is returned at most every `every_ms`, and only when something in it changed, so a
+// game left in the main menu writes it once.
+enum class WorldWaitReason : std::uint8_t {
+  NoCounter,        // the simulation counter cannot be read (main menu, no world)
+  LifecycleIdle,    // Method A lifecycle says no world is active
+  NoUpdateStreak,   // the script update has not kept coming for the gate's span
+  HandshakeHashes,  // the gate is open; the handshake digests are not ready yet
+};
+
+[[nodiscard]] const char* world_wait_reason_name(WorldWaitReason reason) noexcept;
+
+struct WorldWaitInputs {
+  WorldWaitReason reason = WorldWaitReason::NoCounter;
+  std::optional<std::int64_t> counter;
+  bool has_update_calls = false;
+  std::uint64_t update_calls = 0;
+  bool has_gui = false;  // a Lua bridge is there to count the GUI polls
+  std::uint64_t gui_heartbeats = 0;
+};
+
+class WorldWaitLog {
+ public:
+  explicit WorldWaitLog(mf3::sync::TimeMs every_ms = 5000) noexcept : every_ms_(every_ms) {}
+
+  void reset() noexcept;
+  [[nodiscard]] std::optional<std::string> observe(mf3::sync::TimeMs now,
+                                                   const WorldWaitInputs& in);
+
+ private:
+  mf3::sync::TimeMs every_ms_;
+  std::optional<mf3::sync::TimeMs> last_ms_;
+  std::optional<WorldWaitInputs> last_;
 };
 
 // Detects world exit to main menu or world switch while guarding against long frame hitches,
