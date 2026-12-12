@@ -68,3 +68,27 @@ TEST_CASE("named state slots survive between reads and are bounded", "[auto_mail
   CHECK_FALSE(box.set_state("one_more", "v"));
   CHECK(box.set_state("slot0", "changed"));  // an existing slot can still be written
 }
+
+TEST_CASE("the menu agent has its own job queue (D-145)", "[auto_mailbox]") {
+  AutoMailbox off(false);
+  CHECK_FALSE(off.put_menu_job("hello"));
+  CHECK_FALSE(off.take_menu_job().has_value());
+
+  AutoMailbox box(true);
+  REQUIRE(box.put_job("site name=R1"));
+  REQUIRE(box.put_menu_job("j1_1 hello"));
+  REQUIRE(box.put_menu_job("j1_2 state"));
+  CHECK(box.pending_jobs() == 1U);
+  CHECK(box.pending_menu_jobs() == 2U);
+  // neither agent takes the other's job
+  CHECK(box.take_job().value() == "site name=R1");
+  CHECK_FALSE(box.take_job().has_value());
+  CHECK(box.take_menu_job().value() == "j1_1 hello");
+  CHECK(box.take_menu_job().value() == "j1_2 state");
+  CHECK_FALSE(box.take_menu_job().has_value());
+  for (std::size_t i = 0; i < AutoMailbox::kMaxJobs; ++i) {
+    REQUIRE(box.put_menu_job("job"));
+  }
+  CHECK_FALSE(box.put_menu_job("one too many"));
+  CHECK(box.put_job("the build queue is not affected"));
+}

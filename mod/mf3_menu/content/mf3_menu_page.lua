@@ -109,8 +109,18 @@ function M.render(name, env, ctl, orig_tree, after_act)
   local vm = env.view.build(ctl, kit and env.kit_data or nil)
   if name == "MainPage" then
     if vm.page == "none" then
-      local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
-      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = { 0.5, 0.95 } } })
+      -- D-146: the card covers the right half of the game's "New game" card; without the layout module
+      -- (or when its arithmetic fails) it sits at the bottom centre as before
+      local anchor, size = { 0.5, 0.95 }, nil
+      if env.layout then
+        local lok, place = pcall(env.layout.right_half_of_new_game, env.layout_opts)
+        if lok and type(place) == "table" then
+          local h, v = env.layout.alignment(place)
+          anchor, size = { h, v }, { place.w, place.h }
+        end
+      end
+      local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, size = size, onClick = function() act("open") end })
+      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = anchor } })
     end
     return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
   end

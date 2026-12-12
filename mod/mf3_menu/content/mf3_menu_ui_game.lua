@@ -123,6 +123,40 @@ function M.resolve(env)
   return { react = react, builtin = builtin, menu = menu, api = env.api, V = V, H = H, log = env.log }
 end
 
+-- Every check of resolve() without stopping at the first failure, as text lines for the automated probe
+-- (docs/testing/MENU_AUTOMATION.md): "<what>=<ok|reason>". The last line is the verdict of resolve().
+function M.diagnose(env)
+  local out = {}
+  local function add(k, v) out[#out + 1] = k .. "=" .. tostring(v) end
+  if type(env) ~= "table" then add("env", "no_env") return out end
+  local ug = find_loader(env)
+  add("ug_require", ug and "ok" or "missing")
+  local mods = {}
+  if ug then
+    for _, k in ipairs({ "react", "builtin", "menu" }) do
+      local m, err = load(ug, M.PATHS[k])
+      mods[k] = m
+      add("module_" .. k, m and "ok" or tostring(err))
+    end
+  end
+  for _, k in ipairs(M.REQUIRED_REACT) do
+    add("react." .. k, mods.react and (callable(field(mods.react, k)) and "ok" or "missing") or "no_module")
+  end
+  for _, k in ipairs(M.REQUIRED_BUILTIN) do
+    add("builtin." .. k, mods.builtin and (callable(field(mods.builtin, k)) and "ok" or "missing") or "no_module")
+  end
+  local orient = field(field(mods.builtin, "type"), "Orientation")
+  add("builtin.type.Orientation", (field(orient, "Vertical") ~= nil and field(orient, "Horizontal") ~= nil) and "ok" or "missing")
+  add("menu.CardButton", callable(field(mods.menu, "CardButton")) and "ok" or "missing")
+  local gui_t, type_t = field(env.api, "gui"), field(env.api, "type")
+  add("api.gui.StyleSheet.new", callable(field(field(gui_t, "StyleSheet"), "new")) and "ok" or "missing")
+  add("api.type.Vec2f.new", callable(field(field(type_t, "Vec2f"), "new")) and "ok" or "missing")
+  add("api.type.Vec4f.new", callable(field(field(type_t, "Vec4f"), "new")) and "ok" or "missing")
+  local g, why = M.resolve(env)
+  add("resolve", g and "ok" or why)
+  return out
+end
+
 -- Builds the ui table over resolved game modules (M.resolve). Exposed for tests.
 function M.make(g)
   local b, react, api, log = g.builtin, g.react, g.api, g.log or function() end
@@ -228,7 +262,19 @@ function M.make(g)
           class = "small-rectangle-card",
         })
       end)
-      if ok and card ~= nil then return card end
+      if ok and card ~= nil then
+        -- a size (layout units) puts the card in a box of that size, so that it fills the half of the
+        -- game's card that it covers ([HYPOTHESIS]: the box does not stretch the card, M5)
+        if has_style and type(a.size) == "table" and tonumber(a.size[1]) and tonumber(a.size[2]) then
+          local wok, wrapped = pcall(function()
+            return b.Component({ meta = { styleSheet = style({ size = { a.size[1], a.size[2] } }) },
+              layout = b.BoxLayout({ children = { card } }) })
+          end)
+          if wok and wrapped ~= nil then return wrapped end
+          log("ui_game: card size box failed, card kept: " .. tostring(wrapped))
+        end
+        return card
+      end
       log("ui_game: CardButton failed, plain button used: " .. tostring(card))
       card_ok = false
     end

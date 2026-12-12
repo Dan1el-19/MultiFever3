@@ -18,6 +18,9 @@
     Z DLL: -Pr <nr> | -CiRun <id> | -From <folder|zip> instaluje artefakt (jak mf3_dev install) i po
     testach przywraca oryginały. Bez źródła używa tego, co jest już zainstalowane.
 
+    -Save2 <nazwa>: drugi zapis dla scenariuszy menu i lobby (znacznik {SAVE2} w zadaniach, np. zmiana
+    zapisu w otwartym lobby, D-145); bez niego takie scenariusze są pomijane (SKIP).
+
 .EXAMPLE
     .\tools\mf3_auto.ps1 list
 .EXAMPLE
@@ -39,6 +42,7 @@ param(
     [long]$CiRun,
     [string]$From,
     [string]$Save,
+    [string]$Save2,
     [string]$OutDir,
     [double]$TimeoutScale = 1.0,
     [int]$DelaySeconds = 5,
@@ -63,6 +67,7 @@ $script:AutoOption = @{
     CiRun = $CiRun
     From = $From
     Save = $Save
+    Save2 = $Save2
     OutDir = $OutDir
     TimeoutScale = $TimeoutScale
     DelaySeconds = $DelaySeconds
@@ -84,7 +89,8 @@ function Get-AutoDir { return (Join-Path $PSScriptRoot 'auto') }
 function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
-        'set_speed', 'ensure_running', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job', 'quit')
+        'set_speed', 'ensure_running', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
+        'script_saves', 'script_load', 'quit')
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -201,6 +207,13 @@ function Assert-AutoScenario {
         }
         foreach ($entry in @(Get-AutoProp -Object $slot -Name 'config' -Default @())) {
             if ([string]$entry -notmatch '^[A-Za-z0-9_]+=\S.*$') { throw "Scenariusz '$id', slot ${number}: zły wpis config '$entry'." }
+        }
+        $slotEnv = Get-AutoProp -Object $slot -Name 'env' -Default $null
+        if ($null -ne $slotEnv) {
+            foreach ($prop in $slotEnv.PSObject.Properties) {
+                if ($prop.Name -notmatch '^MF3_[A-Z0-9_]+$') { throw "Scenariusz '$id', slot ${number}: zła nazwa zmiennej środowiska '$($prop.Name)' (MF3_ i wielkie litery)." }
+                if ([string]$prop.Value -notmatch '^[^\r\n]*$') { throw "Scenariusz '$id', slot ${number}: wartość zmiennej '$($prop.Name)' nie może mieć nowej linii." }
+            }
         }
     }
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
@@ -374,14 +387,41 @@ function New-AutoDriverSource {
 }
 
 # Scenariusz jednego slotu jako tabela dla sterownika. -Save wstawiane do load_save bez nazwy.
+# Wartość w linii zadania (`job`): bez spacji i '=' (agent menu dekoduje %XX, D-145).
+function ConvertTo-AutoJobValue {
+    param([string]$Text)
+    return $Text.Replace('%', '%25').Replace(' ', '%20').Replace('=', '%3D').Replace("`t", '%09')
+}
+
+# Znaczniki {SAVE} i {SAVE2} w linii zadania = nazwy zapisów z -Save i -Save2 (zakodowane).
+function Resolve-AutoJobText {
+    param([string]$Text, [string]$Save = '', [string]$Save2 = '')
+    return $Text.Replace('{SAVE2}', (ConvertTo-AutoJobValue -Text $Save2)).Replace('{SAVE}', (ConvertTo-AutoJobValue -Text $Save))
+}
+
+# Znaczniki w krokach `job` scenariusza, których wartości brak (np. {SAVE2} bez -Save2): scenariusz pomijany.
+function Get-AutoMissingJobValue {
+    param($Scenario, [string]$Save = '', [string]$Save2 = '')
+    $missing = @()
+    foreach ($slot in @($Scenario.slots)) {
+        foreach ($step in @($slot.steps)) {
+            $job = [string](Get-AutoProp -Object $step -Name 'job' -Default '')
+            if ($job -like '*{SAVE2}*' -and -not $Save2 -and $missing -notcontains '-Save2') { $missing += '-Save2' }
+            if ($job -like '*{SAVE}*' -and -not $Save -and $missing -notcontains '-Save') { $missing += '-Save' }
+        }
+    }
+    return $missing
+}
+
 function New-AutoSlotScenario {
-    param($Scenario, [int]$SlotNumber, [string]$RunId, [string]$Save, [double]$TimeoutScale)
+    param($Scenario, [int]$SlotNumber, [string]$RunId, [string]$Save, [double]$TimeoutScale, [string]$Save2 = '')
     $slot = @($Scenario.slots)[$SlotNumber - 1]
     $steps = @()
     foreach ($step in @($slot.steps)) {
         $copy = [ordered]@{}
         foreach ($prop in $step.PSObject.Properties) { $copy[$prop.Name] = $prop.Value }
-        if ($copy['op'] -in 'load_save', 'reload_save' -and $Save -and -not $copy.Contains('name')) { $copy['name'] = $Save }
+        if ($copy['op'] -in 'load_save', 'reload_save', 'script_saves', 'script_load' -and $Save -and -not $copy.Contains('name')) { $copy['name'] = $Save }
+        if ($copy['op'] -eq 'job' -and $copy.Contains('job')) { $copy['job'] = Resolve-AutoJobText -Text ([string]$copy['job']) -Save $Save -Save2 $Save2 }
         $steps += , $copy
     }
     $limit = [double](Get-AutoProp -Object $Scenario -Name 'timeoutSec' -Default 900) * $TimeoutScale
@@ -453,7 +493,7 @@ function New-AutoExtraMod {
 
 # Tworzy folder moda <Root>\mf3_auto_1 z plikami moda i sterownikiem per slot.
 function New-AutoStagingMod {
-    param([string]$Root, [string]$Template, $Scenario, [string]$RunId, [string]$Save, [double]$TimeoutScale)
+    param([string]$Root, [string]$Template, $Scenario, [string]$RunId, [string]$Save, [double]$TimeoutScale, [string]$Save2 = '')
     $mod = Join-Path $Root (Get-AutoModId)
     if (Test-Path -LiteralPath $mod) { Remove-Item -LiteralPath $mod -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Join-Path $mod 'content'), (Join-Path $mod '_metadata') | Out-Null
@@ -463,7 +503,7 @@ function New-AutoStagingMod {
     Copy-Item -LiteralPath (Join-Path $static 'content/mod.script.lua') -Destination (Join-Path $mod 'content/mod.script.lua')
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     for ($n = 1; $n -le @($Scenario.slots).Count; $n++) {
-        $table = New-AutoSlotScenario -Scenario $Scenario -SlotNumber $n -RunId $RunId -Save $Save -TimeoutScale $TimeoutScale
+        $table = New-AutoSlotScenario -Scenario $Scenario -SlotNumber $n -RunId $RunId -Save $Save -TimeoutScale $TimeoutScale -Save2 $Save2
         $source = New-AutoDriverSource -Template $Template -ScenarioLiteral (ConvertTo-LuaLiteral -Value $table)
         [System.IO.File]::WriteAllText((Join-Path $mod "content/mf3_auto_s$n.lua"), $source, $utf8)
     }
@@ -1134,8 +1174,22 @@ function Format-AutoReport {
 # Uruchomienie i pilnowanie gry
 # ----------------------------------------------------------------------------------------------
 
+# Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znacznik
+# {SAVE} w wartości = nazwa zapisu z -Save. Tylko nazwy MF3_*: skrypt nie dotyka cudzych zmiennych.
+function Get-AutoSlotEnv {
+    param($Scenario, [int]$SlotNumber, [string]$Save = '')
+    $table = @{}
+    $slot = @($Scenario.slots)[$SlotNumber - 1]
+    $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
+    if ($null -eq $spec) { return $table }
+    foreach ($prop in $spec.PSObject.Properties) {
+        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE}', $Save)
+    }
+    return $table
+}
+
 function Start-AutoInstance {
-    param([string]$ExePath, [string]$WorkDir, [string]$ConfigPath, [string]$ScriptUri)
+    param([string]$ExePath, [string]$WorkDir, [string]$ConfigPath, [string]$ScriptUri, [hashtable]$ExtraEnv = @{})
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $ExePath
     $info.WorkingDirectory = $WorkDir
@@ -1144,6 +1198,7 @@ function Start-AutoInstance {
     $info.Arguments = '--script "' + $ScriptUri + '"'
     if ($ConfigPath) { $info.EnvironmentVariables['MF3_CONFIG'] = $ConfigPath }
     elseif ($info.EnvironmentVariables.ContainsKey('MF3_CONFIG')) { $info.EnvironmentVariables.Remove('MF3_CONFIG') }
+    foreach ($key in $ExtraEnv.Keys) { $info.EnvironmentVariables[[string]$key] = [string]$ExtraEnv[$key] }
     return [System.Diagnostics.Process]::Start($info)
 }
 
@@ -1396,9 +1451,16 @@ function Invoke-AutoScenario {
         return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
     }
 
+    $missingValue = @(Get-AutoMissingJobValue -Scenario $Scenario -Save ([string]$Opt.Save) -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default '')))
+    if ($missingValue.Count -gt 0) {
+        $hint = "brak: $($missingValue -join ', ') (nazwa zapisu w zadaniach scenariusza)"
+        Write-Warn "  POMINIĘTY: $hint"
+        return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
+    }
+
     $staging = Join-Path $RunDir "_staging_$id"
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale
+    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default ''))
     $mods = @($modDir)
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         $mods += New-AutoExtraMod -Spec $spec -Root (Join-Path $staging 'extra')
@@ -1450,7 +1512,12 @@ function Invoke-AutoScenario {
         for ($n = 1; $n -le $instanceCount; $n++) {
             if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
             $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
-            $proc = Start-AutoInstance -ExePath $Ctx.Layout.ExePath -WorkDir $Ctx.GameDir -ConfigPath $configPaths[$n - 1] -ScriptUri $uri
+            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save)
+            if ($slotEnv.Count -gt 0) {
+                $envText = (@($slotEnv.Keys | Sort-Object) | ForEach-Object { '{0}={1}' -f $_, $slotEnv[$_] }) -join ' '
+                Write-Info "  slot ${n}: env $envText"
+            }
+            $proc = Start-AutoInstance -ExePath $Ctx.Layout.ExePath -WorkDir $Ctx.GameDir -ConfigPath $configPaths[$n - 1] -ScriptUri $uri -ExtraEnv $slotEnv
             $instances += [pscustomobject]@{ Slot = $n; Process = $proc }
             Write-Info "  slot ${n}: PID $($proc.Id), --script $uri"
         }

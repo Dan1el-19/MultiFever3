@@ -736,6 +736,71 @@ Describe 'scenarios' {
     }
 }
 
+Describe 'menu and lobby scenarios (D-145)' {
+    It 'ships the menu probes in group M and the lobby runs in group L' {
+        $all = @(Get-AutoScenarioList)
+        (@($all | Where-Object { $_.group -eq 'M' } | ForEach-Object { $_.id } | Sort-Object) -join ',') | Should -Be 'M_menu,M_saves,M_ui_probe'
+        (@($all | Where-Object { $_.group -eq 'L' } | ForEach-Object { $_.id } | Sort-Object) -join ',') | Should -Be 'L_lobby,L_lobby_kick,L_lobby_save'
+        @((Get-Scenario -Id 'M_menu').slots).Count | Should -Be 1
+        foreach ($id in 'L_lobby', 'L_lobby_kick', 'L_lobby_save') { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+    }
+
+    It 'enables the menu tile and the job mailbox, and the lobby runs use sync=menu on both instances' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            foreach ($slot in @((Get-Scenario -Id $id).slots)) {
+                @($slot.config) | Should -Contain 'menu_tile=1'
+                @($slot.config) | Should -Contain 'auto_jobs=1'
+                @($slot.config) | Should -Contain 'lua_bridge=1'
+                if ($id -like 'L_*') { @($slot.config) | Should -Contain 'sync=menu' }
+            }
+        }
+    }
+
+    It 'sends every job to the menu agent and starts each slot with an agent hello' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            foreach ($slot in @((Get-Scenario -Id $id).slots)) {
+                $jobs = @($slot.steps | Where-Object { $_.op -eq 'job' })
+                $jobs.Count | Should -BeGreaterThan 1
+                foreach ($job in $jobs) { $job.target | Should -Be 'menu' }
+                $jobs[0].job | Should -Be 'hello'
+                @($slot.steps)[0].op | Should -Be 'wait_event'
+                @($slot.steps)[0].name | Should -Be 'mainMenuReady'
+            }
+        }
+    }
+
+    It 'checks the tile install, the agent and failed jobs on every instance' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            $ids = @((Get-Scenario -Id $id).checks | ForEach-Object { $_.id })
+            foreach ($want in 'T.install', 'T.agent', 'T.hello', 'J.failed') { $ids | Should -Contain $want }
+        }
+        $lobby = @((Get-Scenario -Id 'L_lobby').checks | ForEach-Object { $_.id })
+        foreach ($want in 'L.takeover_host', 'L.takeover_join', 'L.single') { $lobby | Should -Contain $want }
+    }
+
+    It 'encodes save names for job lines and replaces {SAVE} and {SAVE2}' {
+        ConvertTo-AutoJobValue -Text 'My Save=1 50%' | Should -Be 'My%20Save%3D1%2050%25'
+        Resolve-AutoJobText -Text 'host save={SAVE} player=Host' -Save 'Kopia A' | Should -Be 'host save=Kopia%20A player=Host'
+        Resolve-AutoJobText -Text 'change_save save={SAVE2}' -Save 'A' -Save2 'B 2' | Should -Be 'change_save save=B%202'
+        Resolve-AutoJobText -Text 'state' -Save 'A' | Should -Be 'state'
+    }
+
+    It 'names the missing -Save2 for the save change scenario and nothing for the others' {
+        (@(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby_save') -Save 'A') -join ',') | Should -Be '-Save2'
+        @(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby_save') -Save 'A' -Save2 'B').Count | Should -Be 0
+        @(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby') -Save 'A').Count | Should -Be 0
+        (@(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby') -Save '') -join ',') | Should -Be '-Save'
+    }
+
+    It 'substitutes the save names in the slot scenario and keeps the job target' {
+        $table = New-AutoSlotScenario -Scenario (Get-Scenario -Id 'L_lobby_save') -SlotNumber 1 -RunId 'T' -Save 'Kopia A' -Save2 'Kopia B' -TimeoutScale 1.0
+        $jobs = @($table.steps | Where-Object { $_['op'] -eq 'job' })
+        @($jobs | Where-Object { $_['job'] -like 'host save=*' })[0]['job'] | Should -Be 'host save=Kopia%20A player=Host'
+        @($jobs | Where-Object { $_['job'] -like 'change_save*' })[0]['job'] | Should -BeLike 'change_save save=Kopia%20B *'
+        foreach ($job in $jobs) { $job['target'] | Should -Be 'menu' }
+    }
+}
+
 Describe 'New-AutoStagingMod' {
     It 'creates the mod folder with one driver per slot and injects the save name' {
         $template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
@@ -1413,5 +1478,73 @@ Describe 'Protect-AutoPlayerSave and Restore-AutoPlayerSave' {
         $kept = @(Protect-AutoPlayerSave -UserDataDir (Join-Path $TestDrive 'nowhere') -Glob @('autosave_*') -BackupDir (Join-Path $TestDrive 'b'))
         $kept.Count | Should -Be 0
         (Restore-AutoPlayerSave -Kept @()) | Should -Be 0
+    }
+}
+
+Describe 'M5 through the UI probe, M7 and M8 in the script state, and the slot env (D-145)' {
+    It 'ships M_ui_probe and M_saves as one-instance scenarios' {
+        foreach ($id in 'M_ui_probe', 'M_saves') { @((Get-Scenario -Id $id).slots).Count | Should -Be 1 }
+        @(Get-AutoModSpec -Scenario (Get-Scenario -Id 'M_ui_probe') | Where-Object { $_.Path -eq 'mod/mf3_ui_probe' }).Count | Should -Be 1
+        @(Get-AutoModSpec -Scenario (Get-Scenario -Id 'M_ui_probe') | Where-Object { $_.Path -eq 'mod/mf3_menu' }).Count | Should -Be 1
+        @((Get-Scenario -Id 'M_ui_probe').slots[0].config) | Should -Contain 'menu_tile=1'
+    }
+
+    It 'accepts the script-state driver ops and gives them the save name' {
+        foreach ($op in 'script_saves', 'script_load') { (Get-AutoOpName) | Should -Contain $op }
+        $table = New-AutoSlotScenario -Scenario (Get-Scenario -Id 'M_saves') -SlotNumber 1 -RunId 'T' -Save 'MF3_TEST_B' -TimeoutScale 1.0
+        $named = @($table['steps'] | Where-Object { $_['op'] -in @('script_saves', 'script_load') })
+        $named.Count | Should -Be 2
+        foreach ($step in $named) { $step['name'] | Should -Be 'MF3_TEST_B' }
+    }
+
+    It 'Get-AutoSlotEnv returns the env of a slot and replaces {SAVE}' {
+        $probe = Get-AutoSlotEnv -Scenario (Get-Scenario -Id 'M_ui_probe') -SlotNumber 1 -Save 'MF3_TEST_B'
+        $probe['MF3_AUTO_MENU_PROBES'] | Should -Be 'm5'
+        $probe['MF3_UI_PROBE_OPEN'] | Should -Be '1'
+        (Get-AutoSlotEnv -Scenario (Get-Scenario -Id 'smoke') -SlotNumber 1).Count | Should -Be 0
+        $withSave = '{"id":"X","slots":[{"env":{"MF3_X":"{SAVE}"},"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        (Get-AutoSlotEnv -Scenario $withSave -SlotNumber 1 -Save 'A B')['MF3_X'] | Should -Be 'A B'
+    }
+
+    It 'rejects a slot env with a bad name or a newline in a value' {
+        $bad = '{"id":"X","slots":[{"env":{"PATH":"x"},"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*MF3_ i wielkie*'
+        $nl = ('{"id":"X","slots":[{"env":{"MF3_X":"a\nb"},"steps":[{"op":"mark"}]}]}') | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $nl -Source 't' } | Should -Throw '*nowej linii*'
+        $ok = '{"id":"X","slots":[{"env":{"MF3_X":"a"},"steps":[{"op":"mark"}]}],"checks":[{"id":"a","type":"log","pattern":"p"}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $ok -Source 't' } | Should -Not -Throw
+    }
+}
+
+Describe 'Invoke-AutoScenario: the env of a slot reaches the game process (D-145)' {
+    BeforeEach {
+        $script:Fx = New-AutoFixture
+        $script:Template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
+        Mock Start-AutoInstance {
+            $dir = Join-Path $script:AutoFx.User 'crash_dump'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir 'stdout.txt'), "MF3AUTO run=r slot=1 t=0.0 ev=START steps=1 title=x`r`n")
+            return [pscustomobject]@{ Id = 4242; HasExited = $true; ExitCode = 0 }
+        }
+        Mock Wait-AutoRun { return @{ Reason = 'exited'; ElapsedSec = 3; ExitCodes = @{ '1' = 0 }; Dumps = @() } }
+        $script:FakeRepo = Join-Path $script:Fx.Root 'repo'
+        foreach ($name in @('mf3_bridge', 'mf3_resync')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo "mod/$name/content") | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:FakeRepo "mod/$name/mod.json") -Value '{}' -NoNewline
+        }
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:FakeRepo 'mod/mf3_codec') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:FakeRepo 'mod/mf3_codec/wire.lua') -Value 'wire' -NoNewline
+        Mock Get-AutoRoot { return $script:FakeRepo }
+    }
+
+    It 'passes the slot env with {SAVE} replaced to Start-AutoInstance' {
+        $scenario = Get-Scenario -Id 'smoke' | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $scenario.slots[0] | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{ MF3_AUTO_MENU_PROBES = 'm5'; MF3_AUTO_X = '{SAVE}' })
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ Save = 'MF3_TEST_B' }
+        $null = Invoke-AutoScenario -Scenario $scenario -Ctx $ctx -Opt $opt -RunDir (Join-Path $script:Fx.Root 'out/env1') -Template $script:Template
+        Should -Invoke Start-AutoInstance -Times 1 -ParameterFilter {
+            $ExtraEnv -and $ExtraEnv['MF3_AUTO_X'] -eq 'MF3_TEST_B' -and $ExtraEnv['MF3_AUTO_MENU_PROBES'] -eq 'm5'
+        }
     }
 }

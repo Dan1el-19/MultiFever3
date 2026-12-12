@@ -1,0 +1,148 @@
+{
+  "id": "M_ui_probe",
+  "group": "M",
+  "instances": 1,
+  "title": "Probe M5: the UI framework probe in the main-menu state (inventory and an automatic tour of the gallery)",
+  "description": "One instance, main menu only. MF3_AUTO_MENU_PROBES=m5 makes mf3_menu.install load mod mf3_ui_probe_1 in the menu state instead of installing the tile (both replace MainPage). The probe runs its read-only inventory and opens the gallery by itself (MF3_UI_PROBE_OPEN=1, MF3_UI_PROBE_MODE=gallery), then walks through every low-risk stage, 4 s each (MF3_UI_PROBE_AUTO=4). Its lines (`MF3UIP|menu|<section>|...`) are forwarded to bridge.log, at most 150 lines of each bulk section. Stages marked guess stay off. Verdicts: the replacement was armed, the page drew, every stage logged built and drawn, the tour ended. A screenshot per stage stays a manual item. Documentation: docs/testing/MENU_SUITE.md, docs/research/ui_framework_probe.md.",
+  "needs": [
+    "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain of PR 107, and the prefix change of D-145): -Pr <N>",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    "mod/mf3_ui_probe"
+  ],
+  "timeoutSec": 600,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "menu_tile=1",
+        "lua_bridge=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_PROBES": "m5",
+        "MF3_UI_PROBE_MODE": "gallery",
+        "MF3_UI_PROBE_OPEN": "1",
+        "MF3_UI_PROBE_AUTO": "4"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "MENU_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 180
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "P.installed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m5 install ok=true",
+      "title": "the probe's menu host installed (settings read from the environment, inventory ran)"
+    },
+    {
+      "id": "P.settings",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|run\\|start mode=gallery",
+      "title": "the process variables reach the menu state (os.getenv with plain names)"
+    },
+    {
+      "id": "P.armed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|menu\\|replacement armed",
+      "title": "the MainPage replacement was armed"
+    },
+    {
+      "id": "P.caught",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|menu\\|MainPage recipe id caught",
+      "title": "the id of the MainPage recipe was caught when the game registered it"
+    },
+    {
+      "id": "P.page",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|menu\\|probe page ready",
+      "title": "the probe's page was built and replaced the game's main page"
+    },
+    {
+      "id": "P.restored",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|menu\\|setup failed, game page restored",
+      "max": 0,
+      "title": "the replacement did not fall back to the game's page"
+    },
+    {
+      "id": "P.react",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|modules\\|ok ::/gui/main/(react|builtin)\\.lua",
+      "min": 2,
+      "title": "react.lua and builtin.lua load in the menu state"
+    },
+    {
+      "id": "P.module_fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|modules\\|FAIL ",
+      "max": 0,
+      "level": "warn",
+      "title": "no game GUI module failed to load (the lines name the ones that did)"
+    },
+    {
+      "id": "P.stages_drawn",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|stage\\|drawn \\w+",
+      "min": 10,
+      "title": "the gallery's low-risk stages built and drew"
+    },
+    {
+      "id": "P.stage_errors",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|stage\\|build error",
+      "max": 0,
+      "level": "warn",
+      "title": "no stage raised while building (the lines name the stage and the error)"
+    },
+    {
+      "id": "P.tour",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|stage\\|tour done",
+      "title": "the automatic tour reached its end (no stage crashed the game)"
+    },
+    {
+      "id": "P.run_error",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3UIP\\|menu\\|run\\|ERROR",
+      "max": 0,
+      "level": "warn",
+      "title": "the inventory raised no error"
+    }
+  ],
+  "manual": [
+    "Screenshots per stage and the card position at 1280x720, 1920x1080, 2560x1440 and an ultrawide mode (docs/testing/prompts/ui_probe_m5.md, part 3).",
+    "Guess stages (S3, S4, I2, E2): one launch each with MF3_UI_PROBE_RISKY=1 and MF3_UI_PROBE_STAGES=<id>; the engine can assert on them."
+  ]
+}

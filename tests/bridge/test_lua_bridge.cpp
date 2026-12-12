@@ -474,6 +474,23 @@ TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs
   CHECK(on.handle_ipc("cmd.status", 1).find("auto") == std::string::npos);
 }
 
+TEST_CASE("cmd.auto_put_mjob and cmd.auto_take_mjob serve the menu agent's queue (D-145)",
+          "[bridge][lua_bridge][auto]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.auto_put_mjob:j1_1 hello", 1) == "ERR:off_or_full");
+  CHECK(off.handle_ipc("cmd.auto_take_mjob", 2) == "EMPTY");
+
+  BridgeConfig cfg;
+  cfg.auto_jobs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.auto_put_mjob:j1_1 act id=open", 1) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_take_job", 2) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_take_mjob", 3) == "JOB:j1_1 act id=open");
+  CHECK(on.handle_ipc("cmd.auto_take_mjob", 3) == "EMPTY");
+  CHECK(on.handle_ipc("cmd.auto_put_res:id=j1_1 op=act status=ok", 3) == "OK");
+  CHECK(on.handle_ipc("cmd.auto_take_res", 1) == "RES:id=j1_1 op=act status=ok");
+}
+
 TEST_CASE(
     "cmd.auto_set and cmd.auto_get keep the agent's plan across a reload of the GUI state (D-133)",
     "[bridge][lua_bridge][auto]") {

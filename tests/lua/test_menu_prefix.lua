@@ -186,6 +186,33 @@ return function(t)
     t.truthy(#logs >= 1, "install report sent over IPC")
   end)
 
+  t.test("prod prefix logs the adapter's reasons in the install line and routes the tile's log through the IPC", function()
+    local ipc, printed, log_fn = {}, {}, nil
+    local env = make_strict_env({
+      pcall = pcall, type = type, tostring = tostring, error = error,
+      print = function(m) printed[#printed + 1] = m end,
+      _ug_filePathRequireStack = { "::/gui/menu/main_menu.tl" },
+      _currentModIdTr = "",
+      app = {}, api = {}, _react = {},
+      os = { getenv = function(a) ipc[#ipc + 1] = a return "OK" end, clock = os.clock },
+      require = function()
+        return {
+          install = function(e)
+            log_fn = e.log
+            e.log("probe line from the tile")
+            return { ok = false, stage = "preconditions", reason = "no_ui_adapter", ui_reason = "no_ug_require", kit_reason = "kit_broke" }
+          end,
+        }
+      end,
+    })
+    assert(load(prod_prefix .. "return 1", "::/gui/menu/main_menu.tl", "t", env))()
+    local joined = table.concat(ipc, "\n")
+    t.truthy(joined:find("auto.log:probe line from the tile", 1, true) ~= nil, "env.log reaches bridge.log, not print")
+    t.truthy(joined:find("menu_tile install ok=false stage=preconditions reason=no_ui_adapter ui_reason=no_ug_require kit_reason=kit_broke", 1, true) ~= nil, "reasons in the install line")
+    t.eq(#printed, 0, "nothing printed while the IPC works")
+    t.eq(type(log_fn), "function")
+  end)
+
   t.test("m4 probe prefix reports env without side effects or globals", function()
     local stack = { "::/gui/menu/main_menu.tl" }
     local ipc_msgs = {}
