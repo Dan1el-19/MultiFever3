@@ -3,7 +3,7 @@
   "group": "M",
   "instances": 1,
   "title": "Probes M7 and M8: save info and a load that waits for the start (driver state)",
-  "description": "One instance. M7 in the driver (the --script state): lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result. M8 in the menu state of the tile (MF3_AUTO_MENU_PROBES=m8; the driver is not stepped while a world loads [GRA] 2026-12-12): app.setWaitForStartReadyGame(), loadGame, the progress up to the start barrier, a hold and app.startReadyGame(); the driver then sees the world run (counter advances). Read-only apart from the load. Documentation: docs/testing/MENU_AUTOMATION.md.",
+  "description": "One instance. M7 in the driver (the --script state): lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result. M8 in the menu state of the tile (MF3_AUTO_MENU_PROBES=m8; the driver is not stepped while a world loads [GRA] 2026-12-12): app.setWaitForStartReadyGame(), loadGame, the progress up to the start barrier, a hold and app.startReadyGame(), all from the page's pump with no click (D-151: react.onStep per frame next to the timer); the driver then sees the world run (counter advances). Read-only apart from the load. Documentation: docs/testing/MENU_AUTOMATION.md.",
   "needs": [
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B): the game refuses to load a save whose required mods are not installed",
     "build from CI of the pull request that carries these scenarios: -Pr <N>"
@@ -50,18 +50,7 @@
         "MF3_AUTO_MENU_PROBES": "m8",
         "MF3_AUTO_MENU_SAVE": "{SAVE}",
         "MF3_AUTO_MENU_TIMEOUT": "300"
-      },
-      "clicks": [
-        {
-          "after": "MF3MENUAUTO m8 load ok=true",
-          "until": "MF3MENUAUTO m8 start ok=",
-          "delay_s": 30,
-          "every_s": 10,
-          "max": 12,
-          "x": 0.932,
-          "y": 0.907
-        }
-      ]
+      }
     }
   ],
   "checks": [
@@ -136,6 +125,14 @@
       "file": "bridge.log",
       "pattern": "MF3MENUAUTO m8 start ok=true",
       "title": "M8: app.startReadyGame() works"
+    },
+    {
+      "id": "M8.no_click",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "via=click",
+      "max": 0,
+      "title": "M8: the barrier and the start came from the pump, not from a click on the game's Start button (D-151)"
     },
     {
       "id": "M8.running",

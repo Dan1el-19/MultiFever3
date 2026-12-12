@@ -3,7 +3,7 @@
   "group": "M",
   "instances": 2,
   "title": "Multiplayer tile on two instances: host, join, ready, start, load in the menu state and the hand-over of the session",
-  "description": "Two instances on one PC. Both reach the main menu; the tile's lobby controller is driven without clicks by mf3_menu_auto (MF3_AUTO_MENU_LOBBY): the host opens the host page, selects the save of -Save (app.getSavegameInfo through the info awaiter, M7), checks its mods and opens the lobby; the join connects to 127.0.0.1 (retrying while the host's lobby opens), checks the host's manifest, and marks ready; the host starts; both load the save from the menu state with the start barrier (M8) and release it on SESSION_START; the session is taken over in the world. Every stage is logged as `MF3MENUAUTO lobby ...` with its time, a stage that does not finish within 150 s ends the run with `lobby FAIL` and the reason. Needs a build in which the tile installs (M_tile); otherwise the first check names the reason. The save needs mf3_bridge_1 and mf3_resync_1 enabled (MF3_TEST_B). Documentation: docs/testing/MENU_AUTOMATION.md.",
+  "description": "Two instances on one PC. Both reach the main menu; the tile's lobby controller is driven without clicks by mf3_menu_auto (MF3_AUTO_MENU_LOBBY): the host opens the host page, selects the save of -Save (app.getSavegameInfo through the info awaiter, M7), checks its mods and opens the lobby; the join connects to 127.0.0.1 (retrying while the host's lobby opens), checks the host's manifest, and marks ready; the host starts; both load the save from the menu state with the start barrier (M8); the page's pump (react.onStep per frame, D-151) reports the loaded world and releases the barrier on SESSION_START, with no click by anyone (the runner injects none); the session is taken over in the world. Every stage is logged as `MF3MENUAUTO lobby ...` with its time, a stage that does not finish within 150 s ends the run with `lobby FAIL` and the reason. Needs a build in which the tile installs (M_tile); otherwise the first check names the reason. The save needs mf3_bridge_1 and mf3_resync_1 enabled (MF3_TEST_B). Documentation: docs/testing/MENU_AUTOMATION.md.",
   "needs": [
     "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain of PR 107, and the prefix change of D-144): -Pr <N>",
     "the repository tree on the same branch (the mods are installed from it)",
@@ -74,17 +74,6 @@
         {
           "op": "quit"
         }
-      ],
-      "clicks": [
-        {
-          "after": "start requested: role=",
-          "until": "start clicked: session start seen|lobby session taken over",
-          "delay_s": 25,
-          "every_s": 10,
-          "max": 12,
-          "x": 0.932,
-          "y": 0.907
-        }
       ]
     },
     {
@@ -134,17 +123,6 @@
         },
         {
           "op": "quit"
-        }
-      ],
-      "clicks": [
-        {
-          "after": "start requested: role=",
-          "until": "start clicked: session start seen|lobby session taken over",
-          "delay_s": 25,
-          "every_s": 10,
-          "max": 12,
-          "x": 0.932,
-          "y": 0.907
         }
       ]
     }
@@ -251,6 +229,24 @@
       "title": "both: the barrier was released on SESSION_START and the world started"
     },
     {
+      "id": "L.pump_release",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "session start seen, world released by the step",
+      "slot": "all",
+      "title": "both: the page's pump released the world on SESSION_START, with no click (D-151)"
+    },
+    {
+      "id": "L.no_click",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "start clicked:",
+      "slot": "any",
+      "max": 0,
+      "level": "warn",
+      "title": "nobody clicked Start: the world did not wait for a click (the click path is only the fallback of a stalled pump)"
+    },
+    {
       "id": "L.fail",
       "type": "log",
       "file": "bridge.log",
@@ -268,7 +264,7 @@
       "slot": "any",
       "max": 0,
       "level": "warn",
-      "title": "nothing pressed the game's Start button before the host's SESSION_START"
+      "title": "nothing pressed the game's Start button before the host's SESSION_START (no click is injected or needed)"
     },
     {
       "id": "L.takeover_host",

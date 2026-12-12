@@ -169,7 +169,7 @@ local function inline_replacement(name, id, env, ctl)
     if not game_callable(orig) then return nil end
     local tree = orig(...)
     local ok, out = pcall(function()
-      if env.use_step then env.use_step(function() ctl:step() end) else ctl:step() end
+      if env.use_step then env.use_step(function(source) ctl:step(source) end) else ctl:step() end
       return M.render(name, env, ctl, tree)
     end)
     if ok and out ~= nil then return out end
@@ -187,8 +187,8 @@ local function recipe_body(name, id, env, ctl)
   return function(...)
     local rok, refresh = pcall(ui.use_refresh)
     if not rok then refresh = nil end
-    pcall(ui.use_step, function()
-      local sok, err = pcall(function() ctl:step() end)
+    pcall(ui.use_step, function(source)
+      local sok, err = pcall(function() ctl:step(source) end)
       if not sok then log("page " .. name .. " step failed: " .. tostring(err)) end
       if refresh and (ctl.in_session or (ctl.page ~= nil and ctl.page ~= "none")) then refresh() end
     end)
