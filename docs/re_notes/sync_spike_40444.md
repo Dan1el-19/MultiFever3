@@ -153,7 +153,7 @@ Awaryjne usunięcie ostatniego elementu (cofnięcie `end -= 0x38` z destrukcją 
 | GPU 3D | ~45% | ~44% |
 
   W menu głównym: ok. 0,58 GB working set i 0,79 GB private na instancję. Razem w grze ok. 4,4 GB VRAM i 12,9 GB wolnego RAM z 32 GB.
-- **Pułapka loggera (nie gry):** `commands.log` jest otwierany z `FILE_SHARE_READ` bez `FILE_SHARE_WRITE` (`rotating_log.cpp`), więc **druga instancja po cichu nie zapisuje** `commands.log` (naruszenie współdzielenia; w tej sesji 4075 wierszy tylko od pid 21196, 0 od 8136). `bridge.log` działa, bo `dllmain.cpp` otwiera go przy każdym zapisie. Do testu dwóch instancji z lockstepem logi muszą mieć nazwy per `pid` (lub `FILE_SHARE_WRITE`).
+- **Pułapka loggera (nie gry; naprawiona 2026-12-05, D-52: `FILE_SHARE_WRITE` + jeden `WriteFile` na wiersz w `rotating_log.cpp`):** `commands.log` był otwierany z `FILE_SHARE_READ` bez `FILE_SHARE_WRITE` (`rotating_log.cpp`), więc **druga instancja po cichu nie zapisuje** `commands.log` (naruszenie współdzielenia; w tej sesji 4075 wierszy tylko od pid 21196, 0 od 8136). `bridge.log` działa, bo `dllmain.cpp` otwiera go przy każdym zapisie. Do testu dwóch instancji z lockstepem logi muszą mieć nazwy per `pid` (lub `FILE_SHARE_WRITE`).
 - Zmiana kodu loggera nie jest częścią tego PR (zakres: tylko notatki).
 
 ## 5. Do przeniesienia do `SYNC_DESIGN.md` (gdy właściciel zdecyduje)

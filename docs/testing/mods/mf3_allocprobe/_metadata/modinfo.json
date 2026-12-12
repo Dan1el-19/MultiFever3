@@ -1,0 +1,14 @@
+{
+    "name": "MF3 Allocator Probe",
+    "summary": "Test of the replies of mf3_bridge.dll longer than 15 characters (writes MF3ALLOCPROBE lines to stdout.txt).",
+    "description": "Needs mf3_bridge.dll with probe_alloc=1 in config.txt. Asks the bridge for long strings through os.getenv many times and checks them. Does not change the game.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

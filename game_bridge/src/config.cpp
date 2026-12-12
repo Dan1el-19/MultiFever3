@@ -1,6 +1,17 @@
 #include "mf3/bridge/config.hpp"
 
 namespace mf3::bridge {
+
+bool is_valid_autosave_tag(std::string_view tag) noexcept {
+  if (tag.empty() || tag.size() > 16) return false;
+  for (const char c : tag) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 namespace {
 
 constexpr std::string_view kBlanks = " \t\r";
@@ -40,6 +51,27 @@ bool plausible_address(std::string_view value) noexcept {
   return true;
 }
 
+// A file path: no control characters (a newline cannot occur: the line is already split).
+bool plausible_path(std::string_view value) noexcept {
+  if (value.empty() || value.size() > 1024) return false;
+  for (const char c : value) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u < 0x20U || u == 0x7FU) return false;
+  }
+  return true;
+}
+
+// Mod ids, commas and blanks only; ids are letters, digits and `_-.`.
+bool plausible_mod_list(std::string_view value) noexcept {
+  if (value.empty() || value.size() > 2048) return false;
+  for (const char c : value) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '_' || c == '-' || c == '.' || c == ',' || c == ' ';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 BridgeConfig parse_config(std::string_view text) noexcept {
@@ -71,6 +103,14 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       }
     } else if (key == "sync_intercept") {
       config.sync_intercept = on;
+    } else if (key == "sync_verify") {
+      config.sync_verify = trim(line.substr(equals + 1)) != "0";
+    } else if (key == "sync_save") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      if (plausible_path(value)) config.sync_save = std::string(value);
+    } else if (key == "sync_mods") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      if (plausible_mod_list(value)) config.sync_mods = std::string(value);
     } else if (key == "sync_steps_per_tick") {
       if (const auto n = parse_number(trim(line.substr(equals + 1)), 64); n != 0) {
         config.sync_steps_per_tick = n;
@@ -79,6 +119,52 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       if (const auto n = parse_number(trim(line.substr(equals + 1)), 32); n != 0) {
         config.sync_input_delay = n;
       }
+    } else if (key == "lua_bridge") {
+      config.lua_bridge = on;
+    } else if (key == "stage_match") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      config.stage_match = value == "latest" ? StageMatch::Latest : StageMatch::Thread;
+    } else if (key == "stage_ttl_ms") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 600'000); n != 0) {
+        config.stage_ttl_ms = n;
+      }
+    } else if (key == "build_preview_refuse") {
+      config.build_preview_refuse = on;
+    } else if (key == "build_wire") {
+      config.build_wire = on;
+    } else if (key == "build_costs") {
+      config.build_costs = on;
+    } else if (key == "world_sums") {
+      config.world_sums = on;
+    } else if (key == "auto_jobs") {
+      config.auto_jobs = on;
+    } else if (key == "resync_provider") {
+      config.resync_provider = on;
+    } else if (key == "autosave") {
+      config.autosave = on;
+    } else if (key == "autosave_interval_min") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 240); n != 0) {
+        config.autosave_interval_min = n;
+      }
+    } else if (key == "autosave_tag") {
+      const std::string_view value = trim(line.substr(equals + 1));
+      if (is_valid_autosave_tag(value)) config.autosave_tag = std::string(value);
+    } else if (key == "autosave_release_game_save") {
+      config.autosave_release_game_save = on;
+    } else if (key == "resync_debug") {
+      config.resync_debug = on;
+    } else if (key == "probe_alloc") {
+      config.probe_alloc = on;
+    } else if (key == "probe_gametime") {
+      config.probe_gametime = on;
+    } else if (key == "det_script_pool") {
+      config.det_script_pool = on;
+    } else if (key == "det_sim_step") {
+      config.det_sim_step = on;
+    } else if (key == "det_free_id_sort") {
+      config.det_free_id_sort = on;
+    } else if (key == "det_getlocaltime") {
+      config.det_getlocaltime = on;
     }
   }
   return config;

@@ -17,10 +17,20 @@
 -- `args` komendy = kolejność pól przekazywanych do fabryki api.cmd.make*Cmd.
 --
 -- `unsupported` = typ jest w tabeli (stabilne id), ale kodek go nie koduje; powód w tekście.
+-- `local_only` = (tylko z `unsupported`) typ NIE idzie siecią z założenia: każdy peer wykonuje
+-- go lokalnie u siebie (natywna bramka daje mu LocalPassThrough, `game_bridge`, typ 13).
+-- Nie wchodzi do odcisku schematu (nie zmienia formatu bajtów).
 
 local M = {}
 
-M.CODEC_VERSION = 1
+M.CODEC_VERSION = 4
+-- Tree mode of type 52 (build_wire.lua, D-113): the payload keeps the usual header
+-- (u8 CODEC_VERSION, u16 type id, which core/ validates) and continues with TREE_MAGIC instead of the
+-- schema fields. The magic can never open a schema payload (there the next 4 bytes are the count of
+-- constructionsToAdd, at most 64, i.e. low byte <= 64 and three zero bytes). Folded into the
+-- fingerprint so both peers must agree that the tree mode exists; the schema format is unchanged.
+M.TREE_MAGIC = "MF3T"
+M.TREE_FORMAT = 1
 
 -- ------------------------------------------------------------------- enumy
 
@@ -29,6 +39,14 @@ M.enums = {
   LoadMode = {
     path = "Line.LoadMode", -- api.type.Line.LoadMode.<NAZWA> [ścieżka do weryfikacji w grze]
     names = { "LOAD_IF_AVAILABLE", "FULL_LOAD_ANY", "FULL_LOAD_ALL", "LEGACY_UNLOAD_ONLY" },
+  },
+  RoadType = {
+    path = "RoadType", -- [BIN] TF3 40444: TRACK = 0, STREET = 1
+    names = { "TRACK", "STREET" },
+  },
+  TrafficLightPreference = {
+    path = "enum.TrafficLightPreference", -- [BIN] TF3 40444: YES = 0, NO = 1, AUTO = 2
+    names = { "YES", "NO", "AUTO" },
   },
   TransportMode = {
     path = "enum.TransportMode", -- api.type.enum.TransportMode.<NAZWA>
@@ -47,6 +65,7 @@ M.enums = {
 
 local function L(t) return { "list", t } end
 local function S(n) return { "struct", n } end
+local function O(t) return { "opt", t } end
 
 M.structs = {
   Vec2f = { ctor = "Vec2f", new = "positional", fields = { { "x", "num" }, { "y", "num" } } },
@@ -122,6 +141,160 @@ M.structs = {
       { "comfortScale", "num" },
     },
   },
+  EntityPair = {
+    ctor = "EntityPair", verified = false,
+    fields = { { "key", "entity" }, { "value", "int" } },
+  },
+  IdMapEntry = {
+    ctor = "IdMapEntry", verified = false,
+    fields = { { "key", "entity" }, { "values", L("entity") } },
+  },
+  EdgeObjectRef = {
+    ctor = "EdgeObjectRef", verified = false,
+    fields = { { "entity", "entity" }, { "side", "int" } },
+  },
+  ProposalConstruction = {
+    ctor = "SimpleProposal.ConstructionEntity", verified = false,
+    fields = {
+      { "fileName", "str" }, { "params", "any" }, { "transf", L("num") },
+      { "playerEntity", "entity" }, { "name", "str" }, { "setAsHeadquarterHack", "bool" },
+    },
+  },
+  ProposalNodeComp = {
+    ctor = "BaseNode", verified = false,
+    fields = {
+      { "position", S("Vec3f") }, { "doubleSlipSwitch", "bool" }, { "trafficLightPreference", "int" },
+    },
+  },
+  ProposalNode = {
+    ctor = "NodeAndEntity", verified = false,
+    fields = { { "entity", "entity" }, { "comp", S("ProposalNodeComp") } },
+  },
+  LaneConfig = {
+    ctor = "LaneConfig", verified = false,
+    fields = {
+      { "speed", "num" },
+      { "width", "num" },
+      { "height", "num" },
+      { "forward", "bool" },
+      { "transportModes", { "flags", "TransportMode" } },
+      { "offset", "num" },
+    },
+  },
+  EdgeDecoration = {
+    ctor = "EdgeDecoration", verified = false,
+    fields = {
+      { "id", "int" },
+      { "flag", "bool" },
+    },
+  },
+  ProposalEdgeComp = {
+    ctor = "BaseEdge",
+    fields = {
+      { "node0", "entity" }, { "node1", "entity" },
+      { "tangent0", S("Vec3f") }, { "tangent1", S("Vec3f") },
+      { "type", "int" }, { "typeIndex", "int" },
+      { "roadType", "int" }, { "roadTemplate", "str" }, { "roadStyle", "str" },
+      { "roadDevelopmentLocked", "bool" },
+      { "objects", L(S("EdgeObjectRef")) },
+      { "position0", O(S("Vec3f")) },
+      { "position1", O(S("Vec3f")) },
+      { "distance", "num" },
+      { "laneConfigs", L(S("LaneConfig")) },
+      { "edgeDecorations", L(S("EdgeDecoration")) },
+    },
+  },
+  ProposalSegment = {
+    ctor = "SegmentAndEntity",
+    fields = {
+      { "entity", "entity" }, { "type", "int" },
+      { "comp", S("ProposalEdgeComp") },
+      { "precedenceNode0", "int" }, { "precedenceNode1", "int" },
+      { "playerOwned", "entity" },
+    },
+  },
+  ProposalEdgeObject = {
+    ctor = "SimpleStreetProposal.EdgeObject", verified = false,
+    fields = {
+      { "edgeEntity", "entity" }, { "name", "str" }, { "param", "num" },
+      { "left", "bool" }, { "playerEntity", "entity" }, { "model", "str" },
+    },
+  },
+  LaneConnection = {
+    ctor = "LaneConnection",
+    fields = {
+      { "segment0", "entity" },
+      { "lane0", "int" },
+      { "segment1", "entity" },
+      { "lane1", "int" },
+      { "withRoad", "bool" },
+      { "withTram", "bool" },
+    },
+  },
+  TrafficLightState = {
+    ctor = "TrafficLightState", verified = false,
+    fields = {
+      { "lockedLanes", L("int") },
+      { "duration", "num" },
+      { "minDuration", "num" },
+      { "canSkip", "bool" },
+    },
+  },
+  TrafficLightConfig = {
+    ctor = "TrafficLightConfig", verified = false,
+    fields = {
+      { "trafficLightType", "int" },
+      { "states", L(S("TrafficLightState")) },
+    },
+  },
+  BaseNodeConfig = {
+    ctor = "BaseNodeConfig", verified = false,
+    fields = {
+      { "laneConnections", L(S("LaneConnection")) },
+      { "crosswalks", L("entity") },
+      { "trafficLightPreference", "int" },
+      { "doubleSlipSwitch", "bool" },
+      { "userModifiedLaneConnections", "bool" },
+      { "userModifiedTrafficLightStates", "bool" },
+      { "trafficLightConfig", O(S("TrafficLightConfig")) },
+    },
+  },
+  ProposalNodeConfig = {
+    ctor = "BaseNodeLaneConnectionAndEntity",
+    fields = {
+      { "entity", "entity" },
+      { "comp", S("BaseNodeConfig") },
+    },
+  },
+  SimpleStreetProposal = {
+    ctor = "SimpleStreetProposal", verified = false,
+    fields = {
+      { "nodesToAdd", L(S("ProposalNode")) }, { "edgesToAdd", L(S("ProposalSegment")) },
+      { "nodesToRemove", L("entity") }, { "edgesToRemove", L("entity") },
+      { "edgeObjectsToAdd", L(S("ProposalEdgeObject")) }, { "edgeObjectsToRemove", L("entity") },
+      { "nodeConfigsToAdd", L(S("ProposalNodeConfig")) }, { "nodeConfigsToRemove", L("entity") },
+      { "new2oldSegments", L(S("IdMapEntry")) }, { "old2newSegments", L(S("IdMapEntry")) },
+      { "new2oldNodes", L(S("IdMapEntry")) }, { "old2newNodes", L(S("IdMapEntry")) },
+      { "frozenNodes", L("int") },
+    },
+  },
+  SimpleProposal = {
+    ctor = "SimpleProposal", verified = false,
+    fields = {
+      { "constructionsToAdd", L(S("ProposalConstruction")) },
+      { "constructionsToRemove", L("entity") },
+      { "old2new", L(S("EntityPair")) }, { "old2newByRank", L(S("EntityPair")) },
+      { "streetProposal", O(S("SimpleStreetProposal")) },
+    },
+  },
+  BuildContext = {
+    ctor = "Context", verified = false,
+    fields = {
+      { "player", "entity" }, { "checkTerrainAlignment", "bool" },
+      { "cleanupStreetGraph", "bool" }, { "gatherBuildings", "bool" },
+      { "gatherFields", "bool" },
+    },
+  },
 }
 
 -- ------------------------------------------------------------------ komendy
@@ -149,6 +322,8 @@ local function cmd(id, name, maker, kind, fields, o)
     c.args = o.args
     c.debug = o.debug
     c.unsupported = o.unsupported
+    c.local_only = o.local_only
+    c.custom_proposal = o.custom_proposal
     c.note = o.note
   end
   C[#C + 1] = c
@@ -190,6 +365,7 @@ cmd(11, "EntitySetPlayer", "makeEntitySetPlayerCmd", "script", { F("entity", E),
 cmd(12, "GameAddPlayer", "makeGameAddPlayerCmd", "script", { F("name", "str"), F("color", S("Vec3f")) })
 cmd(13, "GameSave", nil, "native", nil, {
   unsupported = "brak fabryki make*Cmd; zapis robi host (resync), nie synchronizujemy komendą",
+  local_only = true,
 })
 cmd(14, "GameSetCalendarSpeed", "makeGameSetCalendarSpeedCmd", "plausible", { F("millisPerDay", "int") })
 cmd(15, "GameSetDate", "makeGameSetDateCmd", "script", { F("date", S("Date")) })
@@ -294,8 +470,14 @@ cmd(50, "VehicleSetStoppedByUser", "makeVehicleSetStoppedByUserCmd", "plausible"
   F("vehicleEntity", E), F("userStopped", "bool"),
 })
 cmd(51, "VehicleTryToDepart", "makeVehicleTryToDepartCmd", "plausible", { F("vehicleEntity", E) })
-cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "native", nil, {
-  unsupported = "Proposal: osobna ścieżka (ulice przez Proposal w Lua, konstrukcje przez SimpleProposal)",
+cmd(52, "WorldBuildProposal", "makeWorldBuildProposalCmd", "observed", {
+  F("proposal", S("SimpleProposal")),
+  F("context", O(S("BuildContext"))),
+  F("ignoreErrors", "bool"),
+  F("playerInitiated", "bool"),
+}, {
+  custom_proposal = true,
+  note = "streets and constructions via mf3_codec.proposal (TF3 40444 api/tealdef layout)",
 })
 cmd(53, "WorldChangeWind", "makeWorldChangeWindCmd", "script", {
   F("emissionGridEntity", E), F("wind", S("Vec2f")),
@@ -338,6 +520,20 @@ for i = 1, #C do
 end
 M.MAX_ID = 62
 
+--- Co sesja robi z typem komendy `id`:
+---   "encode"      kodek koduje, komenda idzie siecią i jest odtwarzana u pozostałych,
+---   "local"       typ bez kodera z założenia, wykonywany lokalnie u każdego peera (13),
+---   "debug"       komendy debug (kodek je obsługuje, ale sesja ich nie wspiera),
+---   "unsupported" kodek go nie koduje (reszta typów, `unsupported` podaje powód),
+--- albo nil dla nieznanego id.
+function M.disposition(id)
+  local c = M.by_id[id]
+  if not c then return nil end
+  if c.unsupported then return c.local_only and "local" or "unsupported" end
+  if c.debug then return "debug" end
+  return "encode"
+end
+
 -- ------------------------------------------------------- odcisk schematu
 
 local function spec_text(t)
@@ -347,7 +543,7 @@ end
 
 --- Kanoniczny tekst całego formatu (enumy, struktury, komendy). Zmiana = zmiana odcisku.
 function M.canonical_text()
-  local out = { "v" .. M.CODEC_VERSION }
+  local out = { "v" .. M.CODEC_VERSION, "tree " .. M.TREE_MAGIC .. M.TREE_FORMAT }
   local names = {}
   for n in pairs(M.enums) do names[#names + 1] = n end
   table.sort(names)

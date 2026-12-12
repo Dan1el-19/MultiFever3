@@ -14,9 +14,16 @@
 #include <safetyhook.hpp>
 #include <string>
 
+#include "mf3/bridge/alloc_probe.hpp"
 #include "mf3/bridge/command_capture.hpp"
+#include "mf3/bridge/determinism.hpp"
+#include "mf3/bridge/determinism_hooks.hpp"
 #include "mf3/bridge/event_queue.hpp"
+#include "mf3/bridge/handshake_hashes.hpp"
+#include "mf3/bridge/os_hooks.hpp"
+#include "mf3/bridge/probe_report.hpp"
 #include "mf3/bridge/reseed.hpp"
+#include "mf3/bridge/resync_bridge.hpp"
 #include "mf3/bridge/sync_hook.hpp"
 
 namespace mf3::bridge {
@@ -29,6 +36,7 @@ constexpr std::uint32_t kMaxReseedLines = 400;
 constexpr std::uint64_t kSamplePeriod = 25;  // Update calls between two GameTime samples
 constexpr std::uint64_t kMaxSamples = 100;
 constexpr std::size_t kDrainBatch = 256;
+constexpr ULONGLONG kProbePeriodMs = 10'000;  // GameTime probe: time between two summaries
 
 // Never destroyed: the hooks and the writer thread live as long as the process.
 //
@@ -57,6 +65,7 @@ struct State {
   std::uint64_t dropped = 0;
 
   std::atomic<std::uint64_t> update_calls{0};  // calls of the script update so far
+  std::atomic<std::uint32_t> last_update_tid{0};
 
   // The game's simulation counter (GameTime.updateCount), read natively. The
   // getter is set before the hooks are enabled and not changed afterwards. The
@@ -66,10 +75,18 @@ struct State {
   ComponentGetter component_getter = nullptr;
   std::atomic<std::uint64_t> engine{0};
   std::atomic<std::int64_t> world_entity{-1};
+  // updateCount as the last script update read it with its own engine (-1: not known). The
+  // script callbacks use this number and never call the getter: the engine they could pass
+  // is a remembered one, and after the world is left it is freed memory (nothing tells the
+  // bridge that it went). A callback also runs on threads that must not touch the ECS.
+  std::atomic<std::int64_t> update_count{-1};
   // The sync runtime reads the counter on the UI thread, where the component must not be
   // touched: the simulation thread publishes it here at every update (-1: not readable).
   std::atomic<bool> publish_counter{false};
   std::atomic<std::int64_t> published_updates{-1};
+  // probe_gametime=1: the hooks also post what they read (GameTimeCall, GameTimeUpdate).
+  std::atomic<bool> probe_time{false};
+  std::atomic<std::int64_t> published_ticks{-1};
 
   // Reseeding. Atomics: written by the hooks (or the session), read by the writer.
   std::atomic<std::uint64_t> world_nonce{0};
@@ -88,6 +105,7 @@ struct State {
   std::uint32_t last_update_thread = 0;
   std::uint64_t update_switches = 0;
   std::uint64_t dumped_total = 0;
+  GameTimeProbe time_probe;  // the statistics of the GameTime probe
 };
 
 thread_local PendingSeed t_pending;
@@ -166,6 +184,7 @@ void on_add(safetyhook::Context& context) noexcept {
 void on_script_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;  // no callback of this thread can still be running
+  os_time_leave_callback();
   // 5th and 6th arguments: the script entity and the resource name of the script.
   post(state, {.kind = EventKind::ScriptRun,
                .thread = GetCurrentThreadId(),
@@ -173,54 +192,174 @@ void on_script_update(safetyhook::Context& context) noexcept {
                .a = stack_value<std::uint64_t>(context, 0x30)});
 }
 
-// The counters in the world's GameTime component; nothing when the pieces are
+// The getter of the game, guarded: with the engine pointer of a world that is gone it reads
+// unmapped memory (in-game test of PR 19, 2026-12-02: the second load of a world in one
+// process crashed with 0xc0000005 inside it). 0 = no component.
+// SEH is available in MSVC and in clang for the MinGW target (CMake adds -fms-extensions there).
+// In-game test of PR 19, 2026-12-03: the local llvm-mingw build without the guard crashed again
+// on the second load of a world.
+#if defined(_MSC_VER) || (defined(__clang__) && defined(__MINGW32__))
+#if defined(_MSC_VER)
+#define MF3_EXCEPTION_CODE() GetExceptionCode()
+#else
+#define MF3_EXCEPTION_CODE() __exception_code()
+#endif
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
+  __try {
+    return state.component_getter(engine, entity);
+  } __except (MF3_EXCEPTION_CODE() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                                 : EXCEPTION_CONTINUE_SEARCH) {
+    return 0;
+  }
+}
+#else
+std::uint64_t call_component_getter_seh(State& state, std::uint64_t engine,
+                                        std::uint32_t entity) noexcept {
+  return state.component_getter(engine, entity);
+}
+#endif
+
+// A C++ exception from the getter (in-game test of PR 24, 2026-12-04: exit code 0xE06D7363 and
+// __clang_call_terminate in the first seconds of a world, 2 of 6 loads) must not reach the
+// noexcept callers: it would end the process. [HIPOTEZA] the getter throws for an entity that is
+// not in the world yet; the type of the exception is not known.
+std::uint64_t call_component_getter(State& state, std::uint64_t engine,
+                                    std::uint32_t entity) noexcept {
+  try {
+    return call_component_getter_seh(state, engine, entity);
+  } catch (...) {  // NOLINT: the game goes on, the counter is just unknown
+    return 0;
+  }
+}
+
+// The counters in the GameTime component of `entity` in `engine`; nothing when the pieces are
 // not known yet or what is read does not look right.
-std::optional<GameTimeCounters> read_game_time(State& state) noexcept {
-  const std::uint64_t engine = state.engine.load();
-  const std::int64_t entity = state.world_entity.load();
+std::optional<GameTimeCounters> read_game_time_of(State& state, std::uint64_t engine,
+                                                  std::int64_t entity) noexcept {
   if (state.component_getter == nullptr || engine < 0x10000 || (engine & 7U) != 0 || entity < 0) {
     return std::nullopt;
   }
   const std::uint64_t component =
-      state.component_getter(engine, static_cast<std::uint32_t>(entity));
+      call_component_getter(state, engine, static_cast<std::uint32_t>(entity));
   std::array<std::byte, kGameTimeSize> bytes{};
   if (!read_memory(component, bytes.data(), bytes.size())) return std::nullopt;
   return decode_game_time(bytes);
+}
+
+// The performance counter in microseconds, low 32 bits (it wraps after about 71 minutes; the
+// probe only subtracts).
+std::uint32_t now_us() noexcept {
+  static const std::uint64_t frequency = [] {
+    LARGE_INTEGER value{};
+    QueryPerformanceFrequency(&value);
+    return value.QuadPart > 0 ? static_cast<std::uint64_t>(value.QuadPart) : std::uint64_t{1};
+  }();
+  LARGE_INTEGER counter{};
+  QueryPerformanceCounter(&counter);
+  const auto ticks = static_cast<std::uint64_t>(counter.QuadPart);
+  return static_cast<std::uint32_t>(ticks / frequency * 1'000'000U +
+                                    ticks % frequency * 1'000'000U / frequency);
+}
+
+// tickCount in the low and updateCount in the high half; 0 where it could not be read.
+std::uint64_t pack_counters(const std::optional<GameTimeCounters>& counters) noexcept {
+  if (!counters) return 0;
+  return static_cast<std::uint64_t>(static_cast<std::uint32_t>(counters->ticks)) |
+         static_cast<std::uint64_t>(static_cast<std::uint32_t>(counters->updates)) << 32U;
 }
 
 // Entry of GameScriptSystem::Update (this, engine, ...).
 void on_update(safetyhook::Context& context) noexcept {
   State& state = *g_state;
   t_pending.pending = false;
+  os_time_leave_callback();
   const std::uint64_t calls = state.update_calls.fetch_add(1) + 1;
+  state.last_update_tid.store(static_cast<std::uint32_t>(GetCurrentThreadId()),
+                              std::memory_order_release);
   post(state, {.kind = EventKind::Update, .thread = GetCurrentThreadId()});
   state.engine.store(context.rdx);
-  if (state.publish_counter.load(std::memory_order_relaxed) && state.component_getter != nullptr) {
-    const DWORD publish_error = GetLastError();
-    try {
-      const auto counters = read_game_time(state);
-      state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
-    } catch (...) {  // NOLINT: the game goes on
-      state.published_updates.store(-1, std::memory_order_release);
+  if (sim_step_hook_active()) {
+    const auto live_updates = sim_step_live_update_count();
+    state.update_count.store(live_updates.value_or(-1), std::memory_order_release);
+    if (live_updates && (state.probe_time.load(std::memory_order_relaxed) ||
+                         (calls % kSamplePeriod == 0 && calls <= kSamplePeriod * kMaxSamples))) {
+      const DWORD last_error = GetLastError();
+      try {
+        const std::optional<GameTimeCounters> counters =
+            GameTimeCounters{.ticks = 0, .updates = static_cast<std::int32_t>(*live_updates)};
+        if (state.probe_time.load(std::memory_order_relaxed)) {
+          post(state, {.kind = EventKind::GameTimeUpdate,
+                       .thread = GetCurrentThreadId(),
+                       .value = 1U,
+                       .extra = now_us(),
+                       .a = pack_counters(counters),
+                       .b = calls});
+        }
+        if (calls % kSamplePeriod == 0 && calls <= kSamplePeriod * kMaxSamples) {
+          post(state, {.kind = EventKind::GameTimeSample,
+                       .thread = GetCurrentThreadId(),
+                       .value = 1U,
+                       .extra = static_cast<std::uint32_t>(calls),
+                       .a = 0,
+                       .b = static_cast<std::uint64_t>(*live_updates)});
+        }
+      } catch (...) {  // NOLINT: a diagnostic must never take the game down
+      }
+      SetLastError(last_error);
     }
-    SetLastError(publish_error);
+    return;
   }
-  // A few samples for comparing the counter with what the scripts see.
-  if (state.component_getter != nullptr && calls % kSamplePeriod == 0 &&
-      calls <= kSamplePeriod * kMaxSamples) {
-    const DWORD last_error = GetLastError();
-    try {
-      const auto counters = read_game_time(state);
+  if (state.component_getter == nullptr) return;
+  // The only place that calls the getter with the engine of the script update: it is the
+  // argument of this very call, so it exists now. One read serves everything below.
+  const DWORD last_error = GetLastError();
+  const auto counters = read_game_time_of(state, context.rdx, state.world_entity.load());
+  state.update_count.store(counters ? counters->updates : -1, std::memory_order_release);
+  if (state.publish_counter.load(std::memory_order_relaxed)) {
+    state.published_updates.store(counters ? counters->updates : -1, std::memory_order_release);
+    state.published_ticks.store(counters ? counters->ticks : -1, std::memory_order_release);
+  }
+  try {
+    if (state.probe_time.load(std::memory_order_relaxed)) {
+      post(state, {.kind = EventKind::GameTimeUpdate,
+                   .thread = GetCurrentThreadId(),
+                   .value = counters ? 1U : 0U,
+                   .extra = now_us(),
+                   .a = pack_counters(counters),
+                   .b = calls});
+    }
+    // A few samples for comparing the counter with what the scripts see.
+    if (calls % kSamplePeriod == 0 && calls <= kSamplePeriod * kMaxSamples) {
       post(state, {.kind = EventKind::GameTimeSample,
                    .thread = GetCurrentThreadId(),
                    .value = counters ? 1U : 0U,
                    .extra = static_cast<std::uint32_t>(calls),
                    .a = counters ? static_cast<std::uint64_t>(counters->ticks) : 0,
                    .b = counters ? static_cast<std::uint64_t>(counters->updates) : 0});
-    } catch (...) {  // NOLINT: a diagnostic must never take the game down
     }
-    SetLastError(last_error);
+  } catch (...) {  // NOLINT: a diagnostic must never take the game down
   }
+  SetLastError(last_error);
+}
+
+// probe_gametime=1: what the hook reads at the entry of CGameTime::GameTimeChanged, with the
+// engine pointer from the CGameTime itself (+8 [HIPOTEZA, the layout of the thin getters of
+// GameTime]) instead of the one from the script update.
+void probe_game_time_changed(State& state, std::uint64_t game_time, bool have_entity,
+                             std::uint32_t entity) noexcept {
+  std::uint64_t engine = 0;
+  const bool have_engine = read_memory(game_time + 8, &engine, sizeof engine);
+  std::optional<GameTimeCounters> counters;
+  if (have_engine && have_entity) counters = read_game_time_of(state, engine, entity);
+  const bool same_engine = have_engine && engine != 0 && engine == state.engine.load();
+  post(state, {.kind = EventKind::GameTimeCall,
+               .thread = GetCurrentThreadId(),
+               .value = (counters ? 1U : 0U) | (same_engine ? 2U : 0U),
+               .extra = now_us(),
+               .a = pack_counters(counters),
+               .b = engine,
+               .c = game_time});
 }
 
 // Entry of CGameTime::GameTimeChanged: rcx is the CGameTime, whose field at +0x10
@@ -231,11 +370,14 @@ void on_game_time_changed(safetyhook::Context& context) noexcept {
   try {
     std::uint64_t pointer = 0;
     std::uint32_t entity = 0;
-    if (read_memory(context.rcx + 0x10, &pointer, sizeof pointer) &&
-        read_memory(pointer, &entity, sizeof entity) &&
-        state.world_entity.exchange(entity) != static_cast<std::int64_t>(entity)) {
+    const bool have_entity = read_memory(context.rcx + 0x10, &pointer, sizeof pointer) &&
+                             read_memory(pointer, &entity, sizeof entity);
+    if (have_entity && state.world_entity.exchange(entity) != static_cast<std::int64_t>(entity)) {
       post(state,
            {.kind = EventKind::GameTimeEntity, .thread = GetCurrentThreadId(), .value = entity});
+    }
+    if (state.probe_time.load(std::memory_order_relaxed)) {
+      probe_game_time_changed(state, context.rcx, have_entity, entity);
     }
   } catch (...) {  // NOLINT: a diagnostic must never take the game down
   }
@@ -266,20 +408,30 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     const std::string first = read_msvc_string(reference, read_memory);
     const std::string second = read_msvc_string(reference + 0x20, read_memory);
     state.reseed_callbacks.fetch_add(1);
+    const std::optional<std::int64_t> updates = sim_step_hook_active()
+                                                    ? sim_step_live_update_count()
+                                                    : [&]() -> std::optional<std::int64_t> {
+      const std::int64_t v = state.update_count.load(std::memory_order_acquire);
+      return v >= 0 ? std::optional<std::int64_t>(v) : std::nullopt;
+    }();
     if (first.empty() && second.empty()) {
       state.reseed_unnamed.fetch_add(1);
       t_pending = {};
-    } else if (const auto counters = read_game_time(state); !counters) {
+      os_time_leave_callback();
+    } else if (!updates || *updates < 0) {
       // No counter of the game: seeding by anything else (the number of script
       // updates of this process) would differ between instances.
       state.reseed_no_counter.fetch_add(1);
       t_pending = {};
+      os_time_leave_callback();
     } else {
-      const auto counter = static_cast<std::uint64_t>(counters->updates);
+      const auto counter = static_cast<std::uint64_t>(*updates);
       t_pending = {.pending = true,
                    .seed = reseed_value(state.world_nonce.load(), first, second, counter),
                    .frame = context.rsp,
                    .return_address = stack_value<std::uint64_t>(context, 0)};
+      // The os.* functions of the callback see the same counter as the generator.
+      os_time_enter_callback(counter, t_pending.frame, t_pending.return_address);
       if (state.reseed_logged.fetch_add(1) < kMaxReseedLines) {
         post(state, {.kind = EventKind::ReseedCallback,
                      .thread = GetCurrentThreadId(),
@@ -290,6 +442,7 @@ void on_script_callback(safetyhook::Context& context) noexcept {
     }
   } catch (...) {  // NOLINT: a diagnostic must never take the game down
     t_pending = {};
+    os_time_leave_callback();
   }
   SetLastError(last_error);
 }
@@ -367,6 +520,30 @@ void sink_line(State& state, const char* format, ...) noexcept {
   }
 }
 
+// Caller holds `output`: feeds the statistics of the GameTime probe and writes what they say.
+void handle_time_probe_event(State& state, const LogEvent& event) noexcept {
+  try {
+    const bool hook = event.kind == EventKind::GameTimeCall;
+    GameTimeProbeSample sample{.thread = event.thread,
+                               .time_us = event.extra,
+                               .readable = (event.value & 1U) != 0,
+                               .ticks = static_cast<std::int32_t>(event.a & 0xFFFFFFFFU),
+                               .updates = static_cast<std::int32_t>(event.a >> 32U)};
+    std::string text;
+    if (hook) {
+      sample.engine = event.b;
+      sample.object = event.c;
+      sample.engine_is_update_engine = (event.value & 2U) != 0;
+      text = state.time_probe.on_hook(sample);
+    } else {
+      sample.update_calls = event.b;
+      text = state.time_probe.on_update(sample);
+    }
+    if (!text.empty()) state.sink(text);
+  } catch (...) {  // NOLINT: diagnostics only
+  }
+}
+
 // Caller holds `output`. Counts, reads the strings and writes the lines.
 void handle_event(State& state, const LogEvent& event) noexcept {
   switch (event.kind) {
@@ -407,6 +584,10 @@ void handle_event(State& state, const LogEvent& event) noexcept {
       break;
     case EventKind::ReseedNonce:
       sink_line(state, "reseed nonce=%llu", static_cast<unsigned long long>(event.a));
+      break;
+    case EventKind::GameTimeCall:
+    case EventKind::GameTimeUpdate:
+      handle_time_probe_event(state, event);
       break;
   }
 }
@@ -480,6 +661,51 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
         static_cast<unsigned long long>(state.reseed_unnamed.load()),
         static_cast<unsigned long long>(state.reseed_stale.load()),
         static_cast<unsigned long long>(state.reseed_no_counter.load())));
+    const OsTimeCounts os = os_time_counts();
+    emit(std::snprintf(
+        line.data(), line.size(),
+        "ostime clock=%llu time=%llu mktime=%llu zone=%llu local=%llu getenv=%llu outside=%llu "
+        "failed=%llu\n",
+        static_cast<unsigned long long>(os.clock), static_cast<unsigned long long>(os.time),
+        static_cast<unsigned long long>(os.mktime), static_cast<unsigned long long>(os.zone),
+        static_cast<unsigned long long>(os.local), static_cast<unsigned long long>(os.getenv),
+        static_cast<unsigned long long>(os.outside), static_cast<unsigned long long>(os.failed)));
+  }
+  if (script_pool_hook_active()) {
+    const ScriptPoolStats sp = script_pool_stats();
+    emit(std::snprintf(line.data(), line.size(),
+                       "det_script_pool branch_overrides=%llu count_overrides=%llu\n",
+                       static_cast<unsigned long long>(sp.branch_overrides),
+                       static_cast<unsigned long long>(sp.count_overrides)));
+  }
+  if (sim_step_hook_active()) {
+    const SimStepStats ss = sim_step_stats();
+    const SimStepWorldState ws = sim_step_world_state();
+    emit(
+        std::snprintf(line.data(), line.size(),
+                      "det_sim_step gen=%llu stops=%llu steps=%llu speed_sim=%llu speed_other=%llu "
+                      "read_fail=%llu\n",
+                      static_cast<unsigned long long>(ws.world_generation),
+                      static_cast<unsigned long long>(ws.world_stop_count),
+                      static_cast<unsigned long long>(ss.step_calls),
+                      static_cast<unsigned long long>(ss.get_speed_sim_calls),
+                      static_cast<unsigned long long>(ss.get_speed_other_calls),
+                      static_cast<unsigned long long>(ss.read_failures)));
+  }
+  if (free_id_sort_hook_active()) {
+    const FreeIdSortStats fi = free_id_sort_stats();
+    emit(std::snprintf(line.data(), line.size(),
+                       "det_free_id_sort calls=%llu sorted_batches=%llu sorted_ids=%llu\n",
+                       static_cast<unsigned long long>(fi.insert_calls),
+                       static_cast<unsigned long long>(fi.sorted_batches),
+                       static_cast<unsigned long long>(fi.sorted_ids)));
+  }
+  if (get_local_time_hook_active()) {
+    const GetLocalTimeStats gl = get_local_time_stats();
+    emit(std::snprintf(
+        line.data(), line.size(), "det_getlocaltime applied=%llu outside=%llu nocounter=%llu\n",
+        static_cast<unsigned long long>(gl.applied), static_cast<unsigned long long>(gl.outside),
+        static_cast<unsigned long long>(gl.no_counter)));
   }
   state.dumped_total = counted_total(state, sampler);
 }
@@ -500,11 +726,18 @@ void write_counts_now(State& state) {
 DWORD WINAPI writer(void* /*unused*/) {
   State& state = *g_state;
   ULONGLONG last_counts = GetTickCount64();
+  ULONGLONG last_probe = last_counts;
   for (;;) {
     WaitForSingleObject(state.wake, kWriterPeriodMs);
     try {
       const std::lock_guard output(state.output);
       write_samples(state);
+      if (state.probe_time.load(std::memory_order_relaxed) &&
+          GetTickCount64() - last_probe >= kProbePeriodMs) {
+        last_probe = GetTickCount64();
+        const std::string text = state.time_probe.take_summary();
+        if (!text.empty()) state.sink(text);
+      }
       if (GetTickCount64() - last_counts >= kCountsPeriodMs) {
         last_counts = GetTickCount64();
         std::uint64_t sampled = 0;
@@ -556,6 +789,36 @@ State* ensure_state(std::span<std::byte> image, SinkFn sink) noexcept {
   } catch (...) {
     return nullptr;
   }
+}
+
+void on_sim_step_world_stopped() noexcept {
+  State* state = g_state;
+  if (state == nullptr) return;
+  state->update_count.store(-1, std::memory_order_release);
+  state->published_updates.store(-1, std::memory_order_release);
+  state->published_ticks.store(-1, std::memory_order_release);
+}
+
+bool is_script_update_thread() noexcept {
+  if (sim_step_hook_active()) return sim_step_is_simulation_thread();
+  const State* state = g_state;
+  if (state == nullptr) return false;
+  const std::uint32_t tid = state->last_update_tid.load(std::memory_order_acquire);
+  return tid != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == tid;
+}
+
+std::optional<std::int64_t> latest_update_count_for_getlocaltime() noexcept {
+  if (sim_step_hook_active()) return sim_step_live_update_count();
+  const State* state = g_state;
+  if (state == nullptr) return std::nullopt;
+  if (const std::int64_t value = state->update_count.load(std::memory_order_acquire); value >= 0) {
+    return value;
+  }
+  if (const std::int64_t value = state->published_updates.load(std::memory_order_acquire);
+      value >= 0) {
+    return value;
+  }
+  return std::nullopt;
 }
 
 template <class Target, class Fn>
@@ -681,19 +944,27 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
     }
     auto draw = make_hook(image.data() + targets->random_call_rva, on_random_draw, failed);
     auto seed = make_hook(image.data() + targets->random_seed_call_rva, on_random_seed, failed);
-    // The simulation counter of the game is required: the number of script updates
-    // of this process is no substitute (it differs between instances).
-    const char* time_step = "image";
-    const auto game_time = resolve_game_time_targets(image, &time_step);
-    if (!game_time) return stop(game_time.error(), time_step);
-    auto game_time_hook =
-        make_hook(image.data() + game_time->changed_rva, on_game_time_changed, failed);
+    const bool use_sim_step = sim_step_hook_active();
+    std::optional<GameTimeTargets> game_time;
+    safetyhook::MidHook game_time_hook;
+    if (!use_sim_step) {
+      // The simulation counter of the game is required: the number of script updates
+      // of this process is no substitute (it differs between instances).
+      const char* time_step = "image";
+      auto resolved_gt = resolve_game_time_targets(image, &time_step);
+      if (!resolved_gt) return stop(resolved_gt.error(), time_step);
+      game_time = *resolved_gt;
+      game_time_hook =
+          make_hook(image.data() + game_time->changed_rva, on_game_time_changed, failed);
+    }
     if (failed) return stop(core::Errc::BadValue, "hooks could not be created");
 
     state.world_nonce.store(world_nonce);
     state.world_entity.store(-1);
     state.component_getter =
-        reinterpret_cast<State::ComponentGetter>(image.data() + game_time->getter_rva);
+        use_sim_step
+            ? nullptr
+            : reinterpret_cast<State::ComponentGetter>(image.data() + game_time->getter_rva);
     state.callback_hooks = std::move(callbacks);
     state.random_draw_hook = std::move(draw);
     state.random_seed_hook = std::move(seed);
@@ -704,24 +975,43 @@ core::Result<ReseedTargets> activate_reseed(std::span<std::byte> image, LogFn lo
     for (std::uint32_t i = 0; enabled && i < targets->callback_count; ++i) {
       enabled = state.callback_hooks[i].enable().has_value();
     }
-    enabled = enabled && state.game_time_hook.enable().has_value();
-    if (!enabled) {
+    if (!use_sim_step) {
+      enabled = enabled && state.game_time_hook.enable().has_value();
+    }
+    const auto rollback = [&state] {
       // All or nothing: no partly reseeded game.
       state.callback_hooks = std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks>{};
       state.random_draw_hook = safetyhook::MidHook{};
       state.random_seed_hook = safetyhook::MidHook{};
       state.game_time_hook = safetyhook::MidHook{};
       state.component_getter = nullptr;
+    };
+    if (!enabled) {
+      rollback();
       return stop(core::Errc::BadValue, "hooks could not be enabled");
     }
+    // The os.* functions of the scripts (time, clock, date, getenv) are part of the same
+    // deterministic world: a game with a seeded generator but real clocks is not.
+    if (const auto os_time = activate_os_time(image, log, expected_build); !os_time) {
+      rollback();
+      return stop(os_time.error(), "deterministic os functions");
+    }
     std::array<char, 400> line{};
-    std::snprintf(line.data(), line.size(),
-                  "reseed ACTIVE: %u callbacks, math.random call rva=0x%x randomseed call rva=0x%x "
-                  "nonce=%llu counter=GameTime.updateCount (GameTimeChanged rva=0x%x getter "
-                  "rva=0x%x)",
-                  targets->callback_count, targets->random_call_rva, targets->random_seed_call_rva,
-                  static_cast<unsigned long long>(world_nonce), game_time->changed_rva,
-                  game_time->getter_rva);
+    if (use_sim_step) {
+      std::snprintf(line.data(), line.size(),
+                    "reseed ACTIVE: %u callbacks, math.random call rva=0x%x randomseed call "
+                    "rva=0x%x nonce=%llu counter=GameSim::Step/CGameTime::GetUpdateCount",
+                    targets->callback_count, targets->random_call_rva,
+                    targets->random_seed_call_rva, static_cast<unsigned long long>(world_nonce));
+    } else {
+      std::snprintf(line.data(), line.size(),
+                    "reseed ACTIVE: %u callbacks, math.random call rva=0x%x randomseed call "
+                    "rva=0x%x nonce=%llu counter=GameTime.updateCount (GameTimeChanged rva=0x%x "
+                    "getter rva=0x%x)",
+                    targets->callback_count, targets->random_call_rva,
+                    targets->random_seed_call_rva, static_cast<unsigned long long>(world_nonce),
+                    game_time->changed_rva, game_time->getter_rva);
+    }
     log(line.data());
     return targets;
   } catch (...) {
@@ -761,6 +1051,7 @@ core::Result<GameTimeTargets> activate_game_time_counter(
       return stop(core::Errc::BadValue, "hook could not be enabled");
     }
     state.published_updates.store(-1);
+    state.published_ticks.store(-1);
     state.publish_counter.store(true);
     std::array<char, 200> line{};
     std::snprintf(line.data(), line.size(),
@@ -773,12 +1064,27 @@ core::Result<GameTimeTargets> activate_game_time_counter(
   }
 }
 
+bool activate_gametime_probe(LogFn log) noexcept {
+  State* state = g_state;
+  if (state == nullptr || !state->update_hook ||
+      (!sim_step_hook_active() && (!state->game_time_hook || state->component_getter == nullptr))) {
+    log("gametime probe DISABLED: needs the script update hook and the GameTime counter hooks");
+    return false;
+  }
+  state->probe_time.store(true, std::memory_order_release);
+  log("gametime probe ACTIVE: logs GameTimeChanged and Update calls and a summary every 10 s "
+      "(docs/testing/probes_alloc_gametime.md)");
+  return true;
+}
+
 bool published_update_count_available() noexcept {
+  if (sim_step_hook_active()) return true;
   const State* state = g_state;
   return state != nullptr && state->publish_counter.load() && state->component_getter != nullptr;
 }
 
 std::optional<std::int64_t> published_update_count() noexcept {
+  if (sim_step_hook_active()) return sim_step_published_update_count();
   const State* state = g_state;
   if (state == nullptr || !state->publish_counter.load(std::memory_order_relaxed)) {
     return std::nullopt;
@@ -786,6 +1092,37 @@ std::optional<std::int64_t> published_update_count() noexcept {
   const std::int64_t value = state->published_updates.load(std::memory_order_acquire);
   if (value < 0) return std::nullopt;
   return value;
+}
+
+PublishedWorldState published_world_state() noexcept {
+  PublishedWorldState out;
+  const State* state = g_state;
+  if (state != nullptr) {
+    out.update_calls = state->update_calls.load(std::memory_order_acquire);
+  }
+  if (sim_step_hook_active()) {
+    const SimStepWorldState sim = sim_step_world_state();
+    out.available = sim.available;
+    out.update_count = sim.update_count;
+    out.update_calls = sim.step_calls;
+    out.has_world_lifecycle = sim.available;
+    out.world_active = sim.world_active;
+    out.world_generation = sim.world_generation;
+    out.world_stop_count = sim.world_stop_count;
+    return out;
+  }
+  if (state == nullptr || !state->publish_counter.load(std::memory_order_acquire) ||
+      state->component_getter == nullptr) {
+    return out;
+  }
+  out.available = true;
+  const std::int64_t updates = state->published_updates.load(std::memory_order_acquire);
+  if (updates >= 0) out.update_count = updates;
+  const std::int64_t ticks = state->published_ticks.load(std::memory_order_acquire);
+  if (ticks >= 0) out.tick_count = ticks;
+  const std::int64_t entity = state->world_entity.load(std::memory_order_acquire);
+  if (entity >= 0) out.world_entity = entity;
+  return out;
 }
 
 void publish_update_count() noexcept {
@@ -796,8 +1133,10 @@ bool set_reseed_world_nonce(std::uint64_t nonce) noexcept {
   State* state = g_state;
   if (state == nullptr || !state->random_draw_hook) return false;
   state->world_nonce.store(nonce);
-  // A new world: the entity of its GameTime component is learned again.
+  // A new world: the entity of its GameTime component is learned again and nothing of the
+  // previous one is used for seeding until its first script update has read the counter.
   state->world_entity.store(-1);
+  state->update_count.store(-1, std::memory_order_release);
   post(*state, {.kind = EventKind::ReseedNonce, .a = nonce});
   return true;
 }
@@ -814,15 +1153,179 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   } else if (config.log_commands) {
     log("log_commands ignored: with sync the sync detour owns CommandList::Add");
   }
-  if (!config.log_scripts && !config.reseed && !sync) return;
-  const auto scripts = activate_script_log(image, log, config.log_scripts);
-  if (!scripts) return;
-  if (config.reseed) {
-    // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
-    static_cast<void>(activate_reseed(image, log, *scripts, 0));
-    if (sync) publish_update_count();
-  } else if (sync) {
-    static_cast<void>(activate_game_time_counter(image, log));
+  if (config.probe_alloc) static_cast<void>(activate_alloc_probe(image, log));
+
+  const auto fail_det = [&](const char* hook_name, const char* step, core::Errc err) {
+    record_host_join_block(hook_name, step, err);
+    const auto reason = core::to_string(err);
+    std::array<char, 256> line{};
+    std::snprintf(line.data(), line.size(),
+                  "FAIL-CLOSED: %s failed at %s (%.*s); Host/Join blocked", hook_name, step,
+                  static_cast<int>(reason.size()), reason.data());
+    log(line.data());
+  };
+
+  const auto rollback_det_fail_closed = [&] {
+    deactivate_get_local_time_hook();
+    deactivate_free_id_sort_hook();
+    deactivate_sim_step_hook();
+    deactivate_script_pool_hook();
+    deactivate_os_time();
+    if (g_state != nullptr) {
+      g_state->callback_hooks = std::array<safetyhook::MidHook, ReseedTargets::kMaxCallbacks>{};
+      g_state->random_draw_hook = safetyhook::MidHook{};
+      g_state->random_seed_hook = safetyhook::MidHook{};
+      g_state->game_time_hook = safetyhook::MidHook{};
+      g_state->update_hook = safetyhook::MidHook{};
+      g_state->script_hook = safetyhook::MidHook{};
+      g_state->random_hook = safetyhook::MidHook{};
+      g_state->component_getter = nullptr;
+      g_state->publish_counter.store(false, std::memory_order_release);
+    }
+    if (config.resync_provider) {
+      static_cast<void>(activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
+    }
+    if (config.sync == SyncMode::Host || config.sync == SyncMode::Join) {
+      static_cast<void>(activate_sync(image, log, config));
+    } else if (sync) {
+      log("FAIL-CLOSED: skipping sync loopback after determinism hook failure");
+    }
+  };
+
+  bool det_failed = false;
+  bool det_script_pool_ok = false;
+  bool det_sim_step_ok = false;
+  bool det_free_id_sort_ok = false;
+  bool det_getlocaltime_ok = false;
+  bool script_update_ok = false;
+  bool reseed_ok = false;
+  bool game_time_counter_ok = false;
+
+  if (config.det_script_pool) {
+    const char* step = "image";
+    if (const auto res = activate_script_pool_hook(image, log, 0U, &step)) {
+      det_script_pool_ok = true;
+    } else {
+      fail_det("det_script_pool", step, res.error());
+      det_failed = true;
+    }
+  }
+  if (config.det_sim_step) {
+    const char* step = "image";
+    if (const auto res = activate_sim_step_hook(image, log, &step)) {
+      set_sim_step_world_stopped_callback(on_sim_step_world_stopped);
+      det_sim_step_ok = true;
+    } else {
+      fail_det("det_sim_step", step, res.error());
+      det_failed = true;
+    }
+  }
+  if (config.det_free_id_sort) {
+    const char* step = "image";
+    if (const auto res = activate_free_id_sort_hook(image, log, &step)) {
+      det_free_id_sort_ok = true;
+    } else {
+      fail_det("det_free_id_sort", step, res.error());
+      det_failed = true;
+    }
+  }
+
+  if (det_failed) {
+    rollback_det_fail_closed();
+    return;
+  }
+
+  const bool need_script_log = config.log_scripts || config.reseed || config.probe_gametime ||
+                               ((sync || config.det_getlocaltime) && !sim_step_hook_active());
+  if (need_script_log) {
+    const auto scripts = activate_script_log(image, log, config.log_scripts);
+    if (scripts) {
+      script_update_ok = true;
+      if (config.reseed) {
+        // Standalone the nonce is 0; a session sets the real one with set_reseed_world_nonce.
+        if (activate_reseed(image, log, *scripts, 0)) {
+          reseed_ok = true;
+        } else if (config.det_getlocaltime && !sim_step_hook_active()) {
+          fail_det("det_getlocaltime", "reseed_counter", core::Errc::NotFound);
+          det_failed = true;
+        }
+        if (sync && reseed_ok) publish_update_count();
+      } else if (!sim_step_hook_active() &&
+                 (sync || config.probe_gametime || config.det_getlocaltime)) {
+        if (const auto gt = activate_game_time_counter(image, log)) {
+          game_time_counter_ok = true;
+        } else if (config.det_getlocaltime) {
+          fail_det("det_getlocaltime", "game_time_counter", gt.error());
+          det_failed = true;
+        }
+      }
+      if (!det_failed && config.probe_gametime) static_cast<void>(activate_gametime_probe(log));
+    } else {
+      if (config.det_getlocaltime && !sim_step_hook_active()) {
+        fail_det("det_getlocaltime", "script_update", scripts.error());
+        rollback_det_fail_closed();
+        return;
+      }
+      if ((config.lua_bridge || config.resync_provider) && !sync) {
+        // Standalone lua_bridge=1 / resync_provider=1 do not depend on script_log.
+        if (config.lua_bridge) {
+          static_cast<void>(
+              activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config)));
+        }
+        if (config.resync_provider) {
+          static_cast<void>(
+              activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug));
+        }
+      }
+      if (det_script_pool_ok) note_active_hook("det_script_pool");
+      if (det_sim_step_ok) note_active_hook("det_sim_step");
+      if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");
+      return;
+    }
+  }
+
+  if (det_failed) {
+    rollback_det_fail_closed();
+    return;
+  }
+
+  if (config.det_getlocaltime) {
+    const char* step = "image";
+    if (const auto res = activate_get_local_time_hook(image, log, is_script_update_thread,
+                                                      latest_update_count_for_getlocaltime,
+                                                      /*with_localtime_utc=*/true, &step)) {
+      det_getlocaltime_ok = true;
+      if (!config.det_script_pool) {
+        log("det_getlocaltime INFO: det_script_pool is off; script updates run on worker pool "
+            "threads");
+      }
+    } else {
+      fail_det("det_getlocaltime", step, res.error());
+      rollback_det_fail_closed();
+      return;
+    }
+  }
+
+  // The hook ids of the handshake (hook_set_sha256): registered only after all requested hooks
+  // succeed so failed fail-closed attempts never leave partial entries.
+  if (det_script_pool_ok) note_active_hook("det_script_pool");
+  if (det_sim_step_ok) note_active_hook("det_sim_step");
+  if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");
+  if (script_update_ok) note_active_hook("script_update");
+  if (reseed_ok) {
+    note_active_hook("reseed");
+    note_active_hook("os_time");
+  }
+  if (game_time_counter_ok) note_active_hook("game_time_counter");
+  if (det_getlocaltime_ok) note_active_hook("det_getlocaltime");
+
+  if (config.lua_bridge &&
+      activate_lua_bridge(image, log, kBuild40444, lua_bridge_config_from(config))) {
+    note_active_hook("lua_bridge");
+  }
+  if (config.resync_provider &&
+      activate_resync_bridge(image, log, kBuild40444, {}, config.resync_debug)) {
+    note_active_hook("resync_bridge");
   }
   if (sync) static_cast<void>(activate_sync(image, log, config));
 }
@@ -832,6 +1335,10 @@ void flush_command_log() noexcept {
   try {
     const std::lock_guard output(g_state->output);
     write_samples(*g_state);
+    if (g_state->probe_time.load(std::memory_order_relaxed)) {
+      const std::string text = g_state->time_probe.take_summary();
+      if (!text.empty()) g_state->sink(text);
+    }
     write_counts_now(*g_state);
   } catch (...) {  // NOLINT: diagnostics only
   }

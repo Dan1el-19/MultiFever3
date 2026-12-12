@@ -1,0 +1,139 @@
+{
+  "id": "B_hash_off",
+  "group": "C",
+  "instances": 2,
+  "title": "Handshake: sync_verify=0 przechodzi mimo różnych modów i zapisu (PR 40, D-83)",
+  "description": "Obie strony mają sync_verify=0 (tylko testy): hashe zerowe po obu stronach, więc sesja startuje nawet gdy host ma sync_save, a join sync_mods=none. Bridge ostrzega w logu.",
+  "needs": [
+    "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38-45)",
+    "ta sama kopia zapisu w obu instancjach (-Save); plik <nazwa>.sav musi leżeć w folderze zapisów gry (<UserDataDir>\\save), skrypt wstawia jego ścieżkę za {SAVE_PATH}",
+    "w zapisie testowym muszą być WŁĄCZONE mody mf3_bridge i mf3_resync (skrypt tylko je instaluje; włącza się je w grze w zapisie, np. kopia MF3_TEST_B)"
+  ],
+  "mods": [
+    "mod/mf3_bridge",
+    "mod/mf3_resync"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "sync_verify=0",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 110
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "sync_verify=0",
+        "sync_mods=none"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 130
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "H.warning",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync WARNING: sync_verify=0",
+      "slot": "all",
+      "title": "ostrzeżenie o wyłączonej weryfikacji"
+    },
+    {
+      "id": "H.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "sesja uruchomiona mimo różnic"
+    },
+    {
+      "id": "H.rejected",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: client rejected|handshake rejected",
+      "max": 0,
+      "title": "brak odrzucenia"
+    },
+    {
+      "id": "H.digests",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: handshake digests",
+      "max": 0,
+      "title": "hashe nie są liczone przy sync_verify=0"
+    },
+    {
+      "id": "L.bridge_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lua bridge status:.* gui_hb=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_bridge (Lua) działa: bridge dostaje odpytania z GUI"
+    },
+    {
+      "id": "L.resync_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync lua status: hellos=[1-9]",
+      "slot": "all",
+      "title": "mod mf3_resync (Lua) działa: hello z Lua dotarło"
+    }
+  ],
+  "manual": [
+    "Hashe są liczone z tych samych folderów modów (jeden PC): test sprawdza mechanizm, nie zgodność dwóch maszyn."
+  ]
+}

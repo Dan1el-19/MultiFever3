@@ -1,0 +1,142 @@
+{
+  "id": "B_logs",
+  "group": "C",
+  "instances": 2,
+  "title": "Dwie instancje, osobne commands_<pid>.log (PR 38)",
+  "description": "Obie instancje z log_commands=1 (bez sync: z sync detour Add należy do sesji i log_commands jest ignorowany). Każda zmienia prędkość, a po zakończeniu w folderze mf3 muszą być dwa niepuste pliki commands_<pid>.log, po jednym na proces.",
+  "needs": [
+    "build z CI gałęzi PR 37 (-Pr 37 albo -From; zawiera PR 38)",
+    "ta sama kopia zapisu w obu instancjach (-Save)"
+  ],
+  "mods": [],
+  "timeoutSec": 900,
+  "stallSec": 240,
+  "slots": [
+    {
+      "config": [
+        "log_commands=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 6
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 6
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 40
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "log_commands=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "load_save",
+          "timeout": 300
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 6
+        },
+        {
+          "op": "set_speed",
+          "speed": 2
+        },
+        {
+          "op": "wait_sec",
+          "sec": 6
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 40
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "LG.files",
+      "type": "file",
+      "dir": "mf3",
+      "glob": "commands_*.log",
+      "nonempty": true,
+      "min": 2,
+      "title": "dwa niepuste pliki commands_<pid>.log (po jednym na instancję)"
+    },
+    {
+      "id": "LG.each",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "counts total=|count caller=",
+      "slot": "all",
+      "level": "warn",
+      "title": "oba procesy zapisały licznik komend w swoim commands.log"
+    },
+    {
+      "id": "LG.speed",
+      "type": "log",
+      "file": "commands.log",
+      "pattern": "count caller=0x[0-9a-f]+ type=17 ",
+      "slot": "all",
+      "level": "warn",
+      "title": "obie instancje zalogowały komendę typu 17 (prędkość)"
+    },
+    {
+      "id": "LG.active",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "log_commands ignored",
+      "max": 0,
+      "title": "log_commands nie jest ignorowane (bez sync)"
+    }
+  ],
+  "manual": [
+    "Stary wspólny commands.log (jedna instancja zapisuje, druga po cichu nie) nie powinien się pojawić: w folderze mf3 tylko commands_<pid>.log."
+  ]
+}

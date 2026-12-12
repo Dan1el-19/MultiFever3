@@ -209,6 +209,33 @@ struct HostSimControlChanged {
   friend bool operator==(const HostSimControlChanged&, const HostSimControlChanged&) = default;
 };
 
+// Wall-clock durations of the stages of one resync, as seen by the host, in milliseconds.
+// Diagnostics only: the struct never takes part in event equality. read/sha/compress are the
+// time spent inside the respective calls summed over all peer streams (CPU on the pump
+// thread), the other fields are elapsed time between two poll() timestamps.
+struct HostResyncTimings {
+  // Start of the attempt -> save captured (game save plus hashing) and metadata known.
+  std::uint64_t capture_ms = 0;
+  // RESYNC_START sent -> last client stream finished (RESYNC_END sent): read, compress, send.
+  std::uint64_t transfer_ms = 0;
+  // Last RESYNC_END sent -> every client reported ready (client load plus acknowledgement).
+  std::uint64_t await_ready_ms = 0;
+  // Host loads the captured save into its own game.
+  std::uint64_t host_load_ms = 0;
+  // start_resync() -> completion; includes retries of failed attempts.
+  std::uint64_t total_ms = 0;
+  std::uint64_t read_ms = 0;
+  std::uint64_t sha_ms = 0;
+  std::uint64_t compress_ms = 0;
+  // Number of pump_resync() calls and ResyncChunk messages during the transfer stage.
+  std::uint64_t transfer_polls = 0;
+  std::uint64_t chunks_sent = 0;
+
+  friend bool operator==(const HostResyncTimings&, const HostResyncTimings&) noexcept {
+    return true;
+  }
+};
+
 struct HostResyncStarted {
   std::uint64_t transfer_id = 0;
   mf3::core::WorldNonce new_world_session_nonce = 0;
@@ -244,6 +271,7 @@ struct HostResyncCompleted {
   std::size_t ready_clients = 0;
   // Accepted but not yet emitted commands that were discarded by the sequencer reset.
   std::size_t dropped_commands = 0;
+  HostResyncTimings timings{};
 
   friend bool operator==(const HostResyncCompleted&, const HostResyncCompleted&) = default;
 };
@@ -696,6 +724,28 @@ struct ClientDisconnected {
   friend bool operator==(const ClientDisconnected&, const ClientDisconnected&) = default;
 };
 
+// Wall-clock durations of the stages of one resync, as seen by a client, in milliseconds.
+// Diagnostics only: the struct never takes part in event equality. decompress/sha/write are the
+// time spent inside the respective calls (pump thread).
+struct ClientResyncTimings {
+  // RESYNC_START received -> RESYNC_END received (network receive plus decompress/write).
+  std::uint64_t receive_ms = 0;
+  // RESYNC_END received -> game reported the save loaded and verified (RESYNC_READY sent).
+  std::uint64_t load_ms = 0;
+  // RESYNC_READY sent -> SESSION_START received (host waiting for other clients and loading).
+  std::uint64_t wait_start_ms = 0;
+  // RESYNC_START received -> SESSION_START received.
+  std::uint64_t total_ms = 0;
+  std::uint64_t decompress_ms = 0;
+  std::uint64_t sha_ms = 0;
+  std::uint64_t write_ms = 0;
+  std::uint64_t chunks_received = 0;
+
+  friend bool operator==(const ClientResyncTimings&, const ClientResyncTimings&) noexcept {
+    return true;
+  }
+};
+
 struct ClientResyncStarted {
   std::uint64_t transfer_id = 0;
   mf3::core::WorldNonce new_world_session_nonce = 0;
@@ -712,6 +762,7 @@ struct ClientResyncCompleted {
   mf3::core::Tick new_start_tick = 0;
   mf3::core::Hash256 save_sha256{};
   std::uint64_t compressed_bytes = 0;
+  ClientResyncTimings timings{};
 
   friend bool operator==(const ClientResyncCompleted&, const ClientResyncCompleted&) = default;
 };
@@ -953,6 +1004,8 @@ class LockstepClient {
   std::uint64_t completed_resync_transfer_id_ = 0;
   std::uint64_t completed_resync_compressed_bytes_ = 0;
   TimeMs resync_started_ms_ = 0;
+  ClientResyncTimings completed_resync_timings_;
+  TimeMs completed_resync_ready_ms_ = 0;
   mf3::core::Tick completed_resync_start_tick_ = 0;
   std::unique_ptr<ActiveClientResync> resync_;
   // Reused decompression output buffer (allocated once, not zeroed per chunk).

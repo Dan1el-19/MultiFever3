@@ -421,16 +421,21 @@ function Invoke-Gh {
     if (-not (Get-Command -Name 'gh' -ErrorAction SilentlyContinue)) {
         throw 'Brak GitHub CLI (gh) w PATH. Zainstaluj gh i wykonaj "gh auth login", albo użyj -From <folder|zip>.'
     }
+    # stdout i stderr osobno: gh potrafi pisać podpowiedzi ("hint:") na stderr, a wynik jest JSON-em
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    $errorFile = [System.IO.Path]::GetTempFileName()
     try {
-        $output = & gh @Arguments 2>&1
+        $output = & gh @Arguments 2>$errorFile
         $code = $LASTEXITCODE
+        $errorText = ''
+        if (Test-Path -LiteralPath $errorFile) { $errorText = [System.IO.File]::ReadAllText($errorFile) }
     } finally {
         $ErrorActionPreference = $previous
+        Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
     }
     $text = ($output | Out-String)
-    if ($code -ne 0) { throw "gh $($Arguments -join ' ') zakończone kodem ${code}: $text" }
+    if ($code -ne 0) { throw "gh $($Arguments -join ' ') zakończone kodem ${code}: $text$errorText" }
     return $text
 }
 
@@ -552,16 +557,75 @@ function Install-BridgeFile {
     Write-Info "  ${Name}: zainstalowany (SHA-256 $sourceSha)"
 }
 
+# Manifest dodatkowych folderów moda (mf3_include.json w korzeniu folderu moda):
+#   { "include": [ { "from": "../mf3_codec", "to": "content/mf3_codec" } ] }
+# "from" liczy się względem folderu moda, "to" względem korzenia moda w grze. Dzięki temu
+# mod/mf3_bridge dostaje mod/mf3_codec przy każdej instalacji (ręcznej, -Pr i z mf3_auto).
+# Instalowana jest kopia robocza: manifest nie trafia do gry, źródło w repo zostaje bez zmian.
+function New-Mf3StagedMod {
+    param([string]$SourceDir, [string]$ManifestPath)
+    $name = Split-Path -Leaf $SourceDir
+    try {
+        $manifest = [System.IO.File]::ReadAllText($ManifestPath) | ConvertFrom-Json
+    } catch {
+        throw "Manifest '$ManifestPath' nie jest poprawnym JSON-em: $($_.Exception.Message)"
+    }
+    $items = @()
+    if ($null -ne $manifest -and $manifest.PSObject.Properties.Name -contains 'include') { $items = @($manifest.include) }
+    foreach ($item in $items) {
+        $from = ''
+        $to = ''
+        if ($item.PSObject.Properties.Name -contains 'from') { $from = [string]$item.from }
+        if ($item.PSObject.Properties.Name -contains 'to') { $to = [string]$item.to }
+        if (-not $from -or -not $to) { throw "Manifest '$ManifestPath': każdy wpis include wymaga pól from i to." }
+        if ([System.IO.Path]::IsPathRooted($to) -or (($to -replace '\\', '/') -split '/') -contains '..') {
+            throw "Manifest '$ManifestPath': 'to' musi być ścieżką względną bez '..' ('$to')."
+        }
+        $fromPath = Resolve-FullPath -Path (Join-Path $SourceDir $from)
+        if (-not (Test-Path -LiteralPath $fromPath -PathType Container)) {
+            throw "Mod '$name' wymaga folderu '$from' ($fromPath), którego nie ma. Uruchom skrypt z pełnego drzewa repo (mod/mf3_codec obok moda)."
+        }
+    }
+    $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('mf3_mod_' + [guid]::NewGuid().ToString('N'))
+    $staged = Join-Path $stageRoot $name
+    New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
+    Copy-Item -LiteralPath $SourceDir -Destination $staged -Recurse
+    Remove-Item -LiteralPath (Join-Path $staged 'mf3_include.json') -Force
+    foreach ($item in $items) {
+        $fromPath = Resolve-FullPath -Path (Join-Path $SourceDir ([string]$item.from))
+        $destination = Join-Path $staged (([string]$item.to) -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+        if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $fromPath -Destination $destination -Recurse
+    }
+    return @{ Dir = $staged; Root = $stageRoot }
+}
+
 function Install-ModFolder {
     param($Ctx, $State, [string]$SourceDir)
     $source = (Resolve-FullPath -Path $SourceDir).TrimEnd('\', '/')
     if (-not (Test-Path -LiteralPath (Join-Path $source 'mod.json') -PathType Leaf)) {
         throw "Folder moda '$source' nie ma mod.json w korzeniu."
     }
-    $name = Split-Path -Leaf $source
+    $manifest = Join-Path $source 'mf3_include.json'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        $staged = New-Mf3StagedMod -SourceDir $source -ManifestPath $manifest
+        try {
+            Install-ModTree -Ctx $Ctx -State $State -Source $staged.Dir
+        } finally {
+            Remove-Item -LiteralPath $staged.Root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
+    Install-ModTree -Ctx $Ctx -State $State -Source $source
+}
+
+function Install-ModTree {
+    param($Ctx, $State, [string]$Source)
+    $name = Split-Path -Leaf $Source
     $target = Join-Path $Ctx.Layout.ModsDir $name
     Assert-UnderRoot -Path $target -Root $Ctx.Layout.ModsDir
-    $sourceTree = Get-TreeSha256 -Dir $source
+    $sourceTree = Get-TreeSha256 -Dir $Source
     $entry = Find-Entry -List $State.mods -Name $name
     if ($null -eq $entry) {
         $existed = Test-Path -LiteralPath $target
@@ -652,7 +716,10 @@ function Invoke-InstallCommand {
 
 function Get-KnownConfigKey {
     return @('log_commands', 'log_scripts', 'reseed', 'sync', 'sync_address', 'sync_port', 'sync_intercept',
-        'sync_steps_per_tick', 'sync_input_delay')
+        'sync_steps_per_tick', 'sync_input_delay', 'lua_bridge', 'resync_provider', 'resync_debug',
+        'probe_alloc', 'probe_gametime', 'det_script_pool', 'det_sim_step', 'det_free_id_sort',
+        'det_getlocaltime', 'sync_verify', 'sync_save', 'sync_mods', 'stage_match', 'stage_ttl_ms', 'build_wire', 'build_costs',
+        'autosave', 'autosave_interval_min', 'autosave_tag', 'world_sums', 'auto_jobs')
 }
 
 function Get-PresetEntry {

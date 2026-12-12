@@ -1,0 +1,14 @@
+{
+    "name": "MultiFever3 Resync Driver",
+    "summary": "Handles host save capture and host/client save reload requests from mf3_bridge.dll.",
+    "description": "Connects app.saveGame and app.loadGame in the GUI Lua state to mf3_bridge ISaveProvider.",
+    "authors": [
+        {
+            "name": "MultiFever3",
+            "role": "CREATOR"
+        }
+    ],
+    "tags": [
+        "Script Mod"
+    ]
+}

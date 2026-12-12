@@ -102,9 +102,11 @@ def bridge_log(pid, tickmaps, *, extra=(), minute=0, reseeds=(), counts=None):
     for i, (s, e, o, d) in enumerate(tickmaps):
         lines.append(log_line(f"{minute:02d}:{10 + i:02d}.000", pid,
                               f"tickmap stepped_ticks={s} expected_updates={e} observed_updates={o} drift={d}"))
-    for i, (counter, seed) in enumerate(reseeds):
+    for i, entry in enumerate(reseeds):
+        counter, seed = entry[:2]
+        ref = entry[2] if len(entry) > 2 else "math | random"
         lines.append(log_line(f"{minute:02d}:30.{i:03d}", pid,
-                              f"reseed pending tid=5 counter={counter} seed=0x{seed:08x} ref=math | random"))
+                              f"reseed pending tid=5 counter={counter} seed=0x{seed:08x} ref={ref}"))
     if counts:
         lines.append(log_line(f"{minute:02d}:40.000", pid, "reseed callbacks=%d applied=%d refused=%d explicit=%d unnamed=0 stale=%d nocounter=0" % counts))
     last = tickmaps[-1] if tickmaps else (0, 0, 0, 0)
@@ -320,6 +322,61 @@ class RecordCompare(Tmp):
         self.assertEqual(code, ld.EXIT_OK)
         self.assertIn("sumy tylko po jednej stronie", out)
 
+    def test_unsampled_world_lane_is_skipped(self):
+        # world_sums=1 (D-112): a lane read only while paused carries kSumUnsampled on the side
+        # that could not read it; DesyncDetector skips it, so the tool must not report a desync.
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({1: 123, 8: 457, 9: 450}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({1: u, 8: 457, 9: u}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("pominięte nieodczytane sumy: 2", out)
+        self.assertIn("pominięto 2 par", out)
+
+    def test_unsampled_on_both_sides_is_skipped(self):
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: u}))
+        code, out, _ = self.compare(a, a)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("pominięte nieodczytane sumy: 1", out)
+
+    def test_sampled_world_lane_difference_is_desync_with_name(self):
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: 457, 9: 450}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({8: 458, 9: 450}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_DESYNC, out)
+        self.assertIn("lane 8 road_edges", out)
+        self.assertNotIn("lane 9", out)
+
+    def test_lane_present_on_one_side_still_differs(self):
+        # Matches core first_mismatch(): a lane missing on one side is a mismatch.
+        a = mutate(session(), 40, lambda t: t["sums"].update({9: 450}))
+        code, out, _ = self.compare(a, session())
+        self.assertEqual(code, ld.EXIT_DESYNC, out)
+        self.assertIn("lane 9 road_nodes", out)
+
+    def test_only_unsampled_sums_warns(self):
+        u = ld.SUM_UNSAMPLED
+        a = [dict(t, sums={8: u} if t["sums"] else {}) for t in session()]
+        b = [dict(t, sums={8: 457} if t["sums"] else {}) for t in session()]
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("wszystkie wspólne sumy nieodczytane", out)
+
+    def test_json_counts_unsampled(self):
+        u = ld.SUM_UNSAMPLED
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: u}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({8: 457}))
+        pa, pb = self.write("a.mf3l", mf3l_bytes(a)), self.write("b.mf3l", mf3l_bytes(b))
+        code, out, _ = self.run_cli(pa, pb, "--json")
+        j = json.loads(out)
+        self.assertEqual(code, ld.EXIT_OK)
+        self.assertEqual(j["records"]["sums_unsampled"], 1)
+
+    def test_world_lane_names_match_sync_ports(self):
+        self.assertEqual(ld.lane_name(8), "road_edges")
+        self.assertEqual(ld.lane_name(9), "road_nodes")
+
     def test_no_sums_at_all_warns(self):
         a = session(sum_every=1000)
         a = mutate(a, 0, lambda t: t["sums"].clear())
@@ -367,6 +424,51 @@ class LogCompare(Tmp):
         self.assertIn("pierwsza różnica przy stepped_ticks=51 (Δ=+1)", out)
         self.assertIn("tylko logi", out)
 
+    def world(self, *rows):
+        """rows: (tick, accounts, edges, nodes) albo (tick, None) dla linii unsampled."""
+        out = []
+        for r in rows:
+            if r[1] is None:
+                out.append(f"sync: world sums tick={r[0]} unsampled (game not paused and settled)")
+            else:
+                out.append("sync: world sums tick=%d accounts=%d edges=%d nodes=%d" % r)
+        return out
+
+    def test_world_sums_equal_are_reported(self):
+        wa = self.world((100, None), (140, 1, 457, 450), (200, 1, 459, 452))
+        wb = self.world((140, 1, 457, 450), (200, 1, 459, 452), (260, None))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("sumy świata: 2 wspólnych odczytów", out)
+        self.assertIn("A: ostatni tick 200: konta=1 krawędzie=459 węzły=452", out)
+        self.assertIn("zgodne na 2 wspólnych tickach", out)
+
+    def test_world_sums_difference_is_desync(self):
+        # B3 on PR 66 340c2d4: the road was not built on the join; the counts show which side lacks it.
+        wa = self.world((140, 1, 457, 450), (200, 1, 459, 452))
+        wb = self.world((140, 1, 457, 450), (200, 1, 457, 450))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text), "--json")
+        j = json.loads(out)
+        self.assertEqual(code, ld.EXIT_DESYNC)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["tick"], 200)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["a"]["edges"], 459)
+        self.assertEqual(j["logs"]["world_sums"]["first_diff"]["b"]["edges"], 457)
+        code, out, _ = self.run_cli(self.write("bridge2.log", text))
+        self.assertIn("sumy świata różne od ticku 200: A konta/krawędzie/węzły=1/459/452, B=1/457/450", out)
+
+    def test_world_sums_on_different_ticks_are_not_compared(self):
+        wa = self.world((140, 1, 457, 450))
+        wb = self.world((141, 1, 458, 450))
+        text = (bridge_log(111, self.maps([0, 0]), minute=1, extra=wa)
+                + bridge_log(222, self.maps([0, 0]), minute=2, extra=wb))
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("brak ticku odczytanego po obu stronach", out)
+
     def test_max_drift_makes_desync(self):
         text = bridge_log(111, self.maps([0, 3, 9]), minute=1) + bridge_log(222, self.maps([0, 0, 0]), minute=2)
         p = self.write("bridge.log", text)
@@ -410,6 +512,31 @@ class LogCompare(Tmp):
         code, out, _ = self.run_cli(self.write("bridge.log", text))
         self.assertEqual(code, ld.EXIT_OK)
         self.assertIn("sekwencje zgodne (2 zdarzeń)", out)
+
+    def test_reseed_gui_callbacks_are_not_compared(self):
+        ra = [(10, 1), (21, 0x77, "gs_guiUpdate | x"), (30, 2)]
+        rb = [(10, 1), (22, 0x88, "gs_guiUpdate | x"), (30, 2)]
+        text = bridge_log(111, self.maps([0]), minute=1, reseeds=ra) + bridge_log(222, self.maps([0]), minute=2, reseeds=rb)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_OK)
+        self.assertIn("sekwencje zgodne (2 zdarzeń)", out)
+        self.assertIn("pominięto zdarzenia gs_guiUpdate (A=1, B=1)", out)
+
+    def test_reseed_non_gui_difference_still_detected_next_to_gui(self):
+        ra = [(10, 1), (21, 0x77, "gs_guiUpdate | x"), (30, 2)]
+        rb = [(10, 1), (22, 0x88, "gs_guiUpdate | x"), (30, 9)]
+        text = bridge_log(111, self.maps([0]), minute=1, reseeds=ra) + bridge_log(222, self.maps([0]), minute=2, reseeds=rb)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertEqual(code, ld.EXIT_DESYNC)
+        self.assertIn("reseed: sekwencja różni się od zdarzenia #2", out)
+
+    def test_rejected_reasons_are_counted(self):
+        extra = ["sync: command rejected token=4 by host host_reason=out_of_order_seq, tool told",
+                 "sync: command rejected token=5 by host host_reason=out_of_order_seq",
+                 "sync: command rejected token=6 locally error=too large, tool told"]
+        text = bridge_log(111, self.maps([0]), minute=1, extra=extra)
+        code, out, _ = self.run_cli(self.write("bridge.log", text))
+        self.assertIn("powody odrzucenia: out_of_order_seq=2 too large=1", out)
 
     def test_stats_rejected_events_and_reseed_counters(self):
         extra = ["sync: command rejected token=4 by host", "sync: command suppressed and not sent: encode type=9",
