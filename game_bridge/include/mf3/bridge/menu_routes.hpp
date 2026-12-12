@@ -4,12 +4,14 @@
 // (docs/research/menu_lobby_lua.md §3-§4, docs/MOD_SYNC.md §8). One request body in, one reply body
 // out, never blocking: hashing runs on the index worker, the lobby on its own thread.
 //
-// Implemented here: `lobby.hashes` (complete), `lobby.host` (validation, the host manifest with its
-// blockers, retried on every call while a hash is pending), `lobby.mod_status` (typed, kept as the
-// local player's last status), `lobby.snapshot`. The routes that need the network layer (`join`,
-// `leave`, `ready`, `start`, `loaded`, `fetch_save`, `kick`, `change_save`) and the player list go
-// through `IMenuLobbyNet`, whose implementation belongs to the `net/` work: without one they
-// answer `err:NET_UNAVAILABLE`.
+// Implemented here: `lobby.hashes` (complete), `lobby.refresh_index` (forget the scan and every
+// hash so that packages installed since, such as Mod Hub downloads, are found; answers `pending`
+// until the rescan is done), `lobby.host` (validation, the host manifest with its blockers, retried
+// on every call while a hash is pending), `lobby.mod_status` (typed, kept as the local player's
+// last status), `lobby.snapshot`. The routes that need the network layer (`join`, `leave`, `ready`,
+// `start`, `loaded`, `fetch_save`, `kick`, `change_save`) and the player list go through
+// `IMenuLobbyNet`, whose implementation belongs to the `net/` work: without one they answer
+// `err:NET_UNAVAILABLE`.
 //
 // Portable, no game headers. Nothing here has run in the game.
 
@@ -131,7 +133,7 @@ struct ManifestParse {
 class MenuRoutes {
  public:
   // `sha`, `index` and `net` must outlive the router; `net` may be null (see the header comment).
-  MenuRoutes(const mf3::core::ISha256& sha, const HashingPackageIndex& index,
+  MenuRoutes(const mf3::core::ISha256& sha, HashingPackageIndex& index,
              IMenuLobbyNet* net = nullptr);
 
   // The reply body for one request body. Thread safe, never throws, always answers.
@@ -159,7 +161,7 @@ class MenuRoutes {
   [[nodiscard]] ipc::Value snapshot() const;
 
   const mf3::core::ISha256& sha_;
-  const HashingPackageIndex& index_;
+  HashingPackageIndex& index_;
   IMenuLobbyNet* net_;
 
   mutable std::mutex mutex_;
