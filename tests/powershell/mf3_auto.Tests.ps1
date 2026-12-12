@@ -1482,6 +1482,14 @@ Describe 'Protect-AutoPlayerSave and Restore-AutoPlayerSave' {
 }
 
 Describe 'M5 through the UI probe, M7 and M8 in the script state, and the slot env (D-145)' {
+    It 'M_saves installs the mods of the save and enables the Lua bridge' {
+        $scenario = Get-Scenario -Id 'M_saves'
+        foreach ($mod in 'mod/mf3_bridge', 'mod/mf3_resync') {
+            @(Get-AutoModSpec -Scenario $scenario | Where-Object { $_.Path -eq $mod }).Count | Should -Be 1
+        }
+        @($scenario.slots[0].config) | Should -Contain 'lua_bridge=1'
+    }
+
     It 'ships M_ui_probe and M_saves as one-instance scenarios' {
         foreach ($id in 'M_ui_probe', 'M_saves') { @((Get-Scenario -Id $id).slots).Count | Should -Be 1 }
         @(Get-AutoModSpec -Scenario (Get-Scenario -Id 'M_ui_probe') | Where-Object { $_.Path -eq 'mod/mf3_ui_probe' }).Count | Should -Be 1

@@ -26,7 +26,15 @@ local M = {}
 M.__index = M
 
 local pcall, type, tostring, tonumber, pairs, ipairs = pcall, type, tostring, tonumber, pairs, ipairs
-local rawget, rawset = rawget, rawset
+-- [GRA] 2026-12-12 (PR 117 run of M_ui_probe): the menu state has no `rawget` and no `rawset`. They are read
+-- under pcall (a strict global table would raise), and the probe loader falls back to plain indexing.
+local rawget_fn, rawset_fn
+do
+  local ok, v = pcall(function() return rawget end)
+  if ok and type(v) == "function" then rawget_fn = v end
+  ok, v = pcall(function() return rawset end)
+  if ok and type(v) == "function" then rawset_fn = v end
+end
 local fmt = string.format
 
 M.POLL_S = 0.2
@@ -742,19 +750,32 @@ end
 
 -- require of a module of another mod from the menu state; restores the game's require stack on failure,
 -- as the bridge's menu prefix does for mf3_menu_1.
+local function raw_get(t, k)
+  if rawget_fn ~= nil then
+    local ok, v = pcall(rawget_fn, t, k)
+    if ok then return v end
+  end
+  return safe(t, k)
+end
+
+local function raw_set(t, k, v)
+  if rawset_fn ~= nil and pcall(rawset_fn, t, k, v) then return end
+  pcall(function() t[k] = v end)
+end
+
 local function safe_loader(mod_id, G)
   return function(name)
     local rq = safe(G, "require")
     if type(rq) ~= "function" then error("no_require") end
-    local st = rawget(G, "_ug_filePathRequireStack")
+    local st = raw_get(G, "_ug_filePathRequireStack")
     local n = type(st) == "table" and #st or 0
-    local om = rawget(G, "_currentModIdTr")
+    local om = raw_get(G, "_currentModIdTr")
     local ok, res = pcall(rq, mod_id .. "::/" .. name .. ".lua")
     if not ok then
       if type(st) == "table" then
         while #st > n do st[#st] = nil end
       end
-      rawset(G, "_currentModIdTr", om)
+      raw_set(G, "_currentModIdTr", om)
       error(res, 0)
     end
     return res

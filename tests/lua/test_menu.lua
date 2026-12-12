@@ -1677,6 +1677,33 @@ return function(t)
     t.truthy(has_line(lines, "MF3MENUAUTO m5 install ok=true reason=- lines=" .. (auto_mod.UIP_SECTION_LINES + 2) .. " dropped=inventory=5"))
   end)
 
+  t.test("auto: probe_m5 loads the probe host in a state without rawget and rawset", function()
+    local fake_g = {}
+    local requested, installed = {}, {}
+    fake_g.require = function(path)
+      requested[#requested + 1] = path
+      return { install = function(e) installed[#installed + 1] = e.mod_id return { ok = true, reason = nil, lines = 0 } end }
+    end
+    local menv = setmetatable({}, {
+      __index = function(_, k)
+        if k == "rawget" or k == "rawset" then error("strict: undefined global " .. k) end
+        return _G[k]
+      end,
+    })
+    local mod = assert(loadfile(DIR .. "mf3_menu_auto.lua", "t", menv))()
+    local lines = {}
+    local ok = mod.probe_m5({ log = function(l) lines[#lines + 1] = l end, api = {}, app = {} }, function() return nil end, fake_g)
+    t.eq(ok, true)
+    t.eq(requested[1], "mf3_ui_probe_1::/mf3_ui_probe_menu.lua")
+    t.eq(installed[1], "mf3_ui_probe_1")
+    -- a failing require restores the game's globals without rawset
+    fake_g._currentModIdTr = "orig"
+    fake_g.require = function() fake_g._currentModIdTr = "other" error("boom") end
+    t.eq(mod.probe_m5({ log = function(l) lines[#lines + 1] = l end }, function() return nil end, fake_g), false)
+    t.eq(fake_g._currentModIdTr, "orig")
+    t.truthy(lines[#lines]:find("FAIL load mf3_ui_probe_menu", 1, true))
+  end)
+
   t.test("auto: probe_m5 reports a probe that cannot load and restores the require stack", function()
     local lines = {}
     local G = fake_g(nil, true)
