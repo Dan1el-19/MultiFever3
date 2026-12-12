@@ -62,7 +62,10 @@ M.CARD_LOOK = {
   frame = { 0.93, 0.76, 0.25, 1 },
   frame_width = 3,
   gap_fill = { 0.05, 0.08, 0.13, 1 },     -- the strip between the halves, near the menu's background
-  padding = { 20, 24, 20, 24 },
+  bar = { 0.10, 0.16, 0.25, 1 },           -- the label bar at the bottom, like the game's cards
+  bar_height = 64,
+  bar_padding = { 14, 18, 8, 18 },
+  body_padding = { 96, 24, 0, 24 },
 }
 
 -- Pictures of the fallback card (no style sheets): the game's own menu pictures, loaded from the game's
@@ -274,26 +277,38 @@ function M.make(g)
     local w, h = a.size and tonumber(a.size[1]), a.size and tonumber(a.size[2])
     if has_style then
       local ok, card = pcall(function()
-        local title_color = M.TONE_COLOR.gold
+        local gap = tonumber(a.gap) or 0
+        local fw, fh = (w and h) and (w - gap) or 391, h or 314
+        local bw = look.frame_width
+        local inner_w = fw - 2 * bw
+        local bar_h = look.bar_height
+        -- like the game's cards: a body above and a label bar at the bottom; the sizes are explicit because
+        -- a box does not stretch its children ([GRA] 2026-12-12)
+        local body = b.Component({
+          meta = { styleSheet = style({ size = { inner_w, fh - 2 * bw - bar_h }, padding = look.body_padding }) },
+          layout = b.BoxLayout({ orientation = g.V, children = {
+            b.TextView({ meta = { class = "font-scale-title-1", styleSheet = style({ color = M.TONE_COLOR.gold }) }, text = tostring(a.title) }),
+          } }),
+        })
+        local bar = b.Component({
+          meta = { styleSheet = style({ size = { inner_w, bar_h }, padding = look.bar_padding, background = look.bar }) },
+          layout = b.BoxLayout({ orientation = g.V, children = { text_view(a.subtitle or "", "font-scale-body") } }),
+        })
         local face = b.Button({
           meta = { class = "secondary", tooltip = a.subtitle, styleSheet = style({
-            size = (w and h) and { w - (tonumber(a.gap) or 0), h } or { 391, 314 },
-            padding = look.padding, background = look.background,
-            border_color = look.frame, border_width = { look.frame_width, look.frame_width, look.frame_width, look.frame_width },
+            size = { fw, fh }, padding = { 0, 0, 0, 0 }, background = look.background,
+            border_color = look.frame, border_width = { bw, bw, bw, bw },
           }) },
-          content = box(g.V, {
-            b.TextView({ meta = { class = "font-scale-title-2", styleSheet = style({ color = title_color }) }, text = tostring(a.title) }),
-            text_view(a.subtitle or "", "font-scale-body", "muted"),
-          }),
+          content = box(g.V, { body, bar }),
           onClick = a.onClick,
         })
-        -- a gap strip on the left (between the halves of the game's card) is filled, so that the game's card
-        -- does not show through it
-        local gap = tonumber(a.gap) or 0
+        -- a filler strip on the left (the gap between the halves of the game's card) hides the game's card
+        -- there; a separate child, not padding, so that no padding order has to be guessed
         if gap > 0 and w and h then
+          local strip = b.Component({ meta = { styleSheet = style({ size = { gap, h }, background = look.gap_fill }) } })
           return b.Component({
-            meta = { styleSheet = style({ size = { w, h }, padding = { 0, 0, 0, gap }, background = look.gap_fill }) },
-            layout = b.BoxLayout({ orientation = g.H, children = { face } }),
+            meta = { styleSheet = style({ size = { w, h } }) },
+            layout = b.BoxLayout({ orientation = g.H, children = { strip, face } }),
           })
         end
         return face

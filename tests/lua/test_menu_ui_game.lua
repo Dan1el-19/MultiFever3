@@ -273,13 +273,16 @@ return function(t)
     t.eq(find(card, function(n) return n.kind == "CardButton" end), nil)
     card.p.onClick()
     t.eq(clicked, 1)
-    -- with a size and a gap the face sits in a box that also fills the gap strip on its left
+    -- the face has a body above and a label bar at the bottom, with explicit sizes
+    t.truthy(find(card, function(n) return n.kind == "Component" and n.p.meta.styleSheet and n.p.meta.styleSheet.size and n.p.meta.styleSheet.size[2] == UG.CARD_LOOK.bar_height and n.p.meta.styleSheet.size[1] == 385 end))
+    -- with a size and a gap a strip child fills the gap and the face follows it, no padding is involved
     local boxed = ui.card_button({ title = "Multiplayer", subtitle = "x", size = { 403, 314 }, gap = 12, onClick = function() end })
     t.eq(boxed.kind, "Component")
     t.deep_eq(boxed.p.meta.styleSheet.size, { 403, 314 })
-    t.deep_eq(boxed.p.meta.styleSheet.padding, { 0, 0, 0, 12 })
-    t.deep_eq(boxed.p.meta.styleSheet.backgroundColor, UG.CARD_LOOK.gap_fill)
-    local face = boxed.p.layout.p.children[1]
+    t.eq(boxed.p.meta.styleSheet.padding, nil)
+    local strip, face = boxed.p.layout.p.children[1], boxed.p.layout.p.children[2]
+    t.deep_eq(strip.p.meta.styleSheet.size, { 12, 314 })
+    t.deep_eq(strip.p.meta.styleSheet.backgroundColor, UG.CARD_LOOK.gap_fill)
     t.eq(face.kind, "Button")
     t.deep_eq(face.p.meta.styleSheet.size, { 391, 314 })
     -- without a gap the face is returned as it is
