@@ -161,4 +161,65 @@ function M.saves(app, api, await_info)
   return s
 end
 
+-- await_info adapter for the object that app.getSavegameInfo returns. MPFever's save tile polls
+-- `isCompleted()` and reads `get()` once per step [THEIR CODE]; whether build 40444 has the same methods
+-- and what `get()` returns is [TO VERIFY] M7, so every step of the adapter is logged through `on_event`
+-- (kind, text) and a failure reaches the callback as a reason instead of being guessed away. The result
+-- is `get().info` when that field exists, else `get()` itself. poll() must be called on every step of
+-- the lobby controller (mf3_menu installs it); entries older than `timeout` seconds fail with "timeout".
+function M.info_awaiter(clock, on_event)
+  local a = { pending = {}, timeout = 30 }
+  local note = on_event or function() end
+  local function method(obj, name)
+    local ok, f = pcall(function() return obj[name] end)
+    if not ok or f == nil then return false, "no_" .. name end
+    return pcall(f, obj)
+  end
+  local function field(obj, name)
+    local ok, v = pcall(function() return obj[name] end)
+    if ok then return v end
+    return nil
+  end
+  function a.await(async, cb)
+    if async == nil then cb(nil, "no_async") return end
+    if field(async, "isCompleted") == nil then
+      -- not an asynchronous object: the value itself, as a synchronous API would return it
+      note("info", "value without isCompleted, type=" .. type(async))
+      cb(field(async, "info") or async)
+      return
+    end
+    a.pending[#a.pending + 1] = { async = async, cb = cb, t0 = clock() }
+  end
+  function a.poll()
+    local i = 1
+    while i <= #a.pending do
+      local e = a.pending[i]
+      local done, finished, res = false, nil, nil
+      local ok, completed = method(e.async, "isCompleted")
+      if not ok then
+        done, finished, res = true, nil, "isCompleted: " .. tostring(completed)
+      elseif completed == true then
+        local gok, got = method(e.async, "get")
+        done = true
+        if gok then
+          finished = field(got, "info") or got
+          note("info", "completed after " .. string.format("%.2f", clock() - e.t0) .. " s, get() type=" .. type(got))
+        else
+          res = "get: " .. tostring(got)
+        end
+      elseif clock() - e.t0 > a.timeout then
+        done, res = true, "timeout"
+      end
+      if done then
+        table.remove(a.pending, i)
+        local cok, cerr = pcall(e.cb, finished, res)
+        if not cok then note("info", "callback failed: " .. tostring(cerr)) end
+      else
+        i = i + 1
+      end
+    end
+  end
+  return a
+end
+
 return M

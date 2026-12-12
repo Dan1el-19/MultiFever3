@@ -40,7 +40,7 @@ local function install_replacement(env, run, report)
     local react, b = modules["::/gui/main/react.lua"], modules["::/gui/main/builtin.lua"]
     local base = g.base_ctx()
     main_probe = react.RegisterRecipe("MF3UIProbeMainPage", function(p)
-      local show = react.useState(false)
+      local show = react.useState(report.settings.open == true)
       if show:old() then
         return b.FloatingLayout({ children = {
           b.FloatingLayoutChild({ h = -1, v = -1, item = b.Component({ layout = b.BoxLayout({ children = {

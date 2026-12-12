@@ -1186,4 +1186,65 @@ return function(t)
     t.eq(rep.stage, "load_lobby")
     t.truthy(rep.reason:find("syntax", 1, true))
   end)
+
+  -- test runner automation (mf3_menu_auto, D-144) ---------------------------------------------------
+  local function with_vars(vars, over)
+    local lines = {}
+    local env = entry_env(over)
+    env.getenv = function(name) return vars[name] end
+    env.log = function(m) lines[#lines + 1] = m end
+    return env, lines
+  end
+  local function has(lines, text)
+    for _, l in ipairs(lines) do if l:find(text, 1, true) then return true end end
+    return false
+  end
+
+  t.test("entry: a player's game (no automation variables) loads no automation", function()
+    local env, lines = with_vars({})
+    local loaded = {}
+    local base = env.load
+    env.load = function(n) loaded[#loaded + 1] = n return base(n) end
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.eq(rep.auto, nil)
+    t.eq(rep.autoplay, nil)
+    for _, n in ipairs(loaded) do t.truthy(n ~= "mf3_menu_auto", "mf3_menu_auto is not loaded") end
+    t.eq(#lines, 0)
+  end)
+
+  t.test("entry: MF3_AUTO_MENU_PROBES=diag logs the probe lines and still installs the tile", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "diag" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=diag"))
+    t.truthy(has(lines, "MF3MENUAUTO ui resolve="))
+  end)
+
+  t.test("entry: an M5 run replaces the tile (both replace MainPage) and says why", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "m5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "auto_m5")
+    t.truthy(has(lines, "MF3MENUAUTO start probes=m5"))
+    t.eq(next(env.react.recipeReplace), nil, "no MainPage replacement installed")
+  end)
+
+  t.test("entry: a lobby role attaches the autoplay to the controller's step", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "Alpha", MF3_AUTO_MENU_TIMEOUT = "5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(rep.autoplay)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=- lobby=host"))
+    rep.controller:step()
+    t.truthy(has(lines, "MF3MENUAUTO lobby stage="), "the first step starts the script")
+  end)
+
+  t.test("entry: without an await_info of the environment the controller's step polls the save info", function()
+    local env = entry_env()
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    -- a step of the controller still works with the awaiter wrapper around it
+    t.truthy(pcall(function() rep.controller:step() end))
+  end)
 end

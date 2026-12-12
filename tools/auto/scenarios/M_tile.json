@@ -1,0 +1,159 @@
+{
+  "id": "M_tile",
+  "group": "M",
+  "instances": 1,
+  "title": "Main-menu tile: hook, installation of the tile and every check of the ui adapter, read-only Mod Hub and ModRep calls (M6)",
+  "description": "One instance, main menu only, no world is loaded. The menu prefix of the bridge runs mf3_menu.install; the process variable MF3_AUTO_MENU_PROBES makes it log every check of the ui adapter (mf3_menu_ui_game.diagnose, not only the first failure) and the read-only calls of probe M6 as `MF3MENUAUTO` lines in bridge.log. The install line carries ui_reason and kit_reason. Verdicts: the hook injected the prefix, the tile installed, the adapter resolved, M6 ran. Documentation: docs/testing/MENU_AUTOMATION.md.",
+  "needs": [
+    "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain of PR 107, and the prefix change of D-144): -Pr <N>",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu"
+  ],
+  "timeoutSec": 480,
+  "stallSec": 240,
+  "slots": [
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_PROBES": "diag,m6"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "MENU_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "T.hook",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile lua_load: hit=#\\d+ .*action=injected chunk=::/gui/menu/main_menu\\.tl",
+      "title": "the lua_load hook injected the prefix into gui/menu/main_menu.tl"
+    },
+    {
+      "id": "T.stub",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "action=skipped_stub",
+      "level": "warn",
+      "title": "the Loader require stub was passed through unchanged (M9)"
+    },
+    {
+      "id": "T.reported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=",
+      "title": "the prefix ran mf3_menu.install and reported the result"
+    },
+    {
+      "id": "T.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "title": "the tile installed (ui adapter and page recipes)",
+      "note": "FAIL = read ui_reason= / kit_reason= of the install line and the MF3MENUAUTO ui lines for every missing piece"
+    },
+    {
+      "id": "T.once",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=",
+      "max": 1,
+      "level": "warn",
+      "title": "one install per menu creation (M9)"
+    },
+    {
+      "id": "T.ui_resolved",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO ui resolve=ok",
+      "title": "the ui adapter resolves in the menu state (react.lua, builtin.lua and their constructors)"
+    },
+    {
+      "id": "T.ui_missing",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO ui (?!resolve=)\\S+=(?!ok\\b)",
+      "max": 0,
+      "level": "warn",
+      "title": "no piece of the ui adapter is missing (optional ones: menu.CardButton, style sheets)"
+    },
+    {
+      "id": "M6.modhub",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m6 api\\.modhub (table|userdata)",
+      "level": "warn",
+      "title": "M6: api.modhub exists in the menu state"
+    },
+    {
+      "id": "M6.backend",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m6 modhub\\.getBackendIdForSource\\(mod\\.io\\) ok",
+      "level": "warn",
+      "title": "M6: the mod.io backend id can be read"
+    },
+    {
+      "id": "M6.rep",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m6 app\\.getUserProfile\\(\\):getModRep\\(\\) ok",
+      "level": "warn",
+      "title": "M6: ModRep is reachable from the menu state"
+    },
+    {
+      "id": "M6.installed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m6 installed mods count=\\d+",
+      "level": "warn",
+      "title": "M6: the installed mods list can be read"
+    },
+    {
+      "id": "M6.errors",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m6 \\S+.* error ",
+      "max": 0,
+      "level": "warn",
+      "title": "M6: no read-only call raised"
+    },
+    {
+      "id": "T.no_lua_error",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO \\S+ .*(error|FAIL)",
+      "max": 0,
+      "level": "warn",
+      "title": "the automation itself did not fail"
+    }
+  ],
+  "manual": [
+    "The look of the card and the pages needs a screenshot; the checks only prove that the tile installed and that the lobby controller steps."
+  ]
+}
