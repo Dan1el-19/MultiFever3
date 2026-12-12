@@ -1031,29 +1031,20 @@ return function(t)
     t.eq(ok, false)
     t.truthy(tostring(err):find("attempt to call", 1, true))
     t.eq(rawequal(env.detail.makeRecipeId, broken), true, "the game's value is back")
-    t.truthy(logs[1] and logs[1]:find("wrapper removed", 1, true))
+    t.truthy(logs[#logs] and logs[#logs]:find("wrapper removed", 1, true))
   end)
 
-  t.test("page: a makeRecipeId that cannot be called is reported, nothing is installed", function()
+  t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
     local ctl = make_ctl()
     local env = page_env()
-    env.detail.makeRecipeId = {}
+    env.detail.makeRecipeId = 42
     local rep = M.page.install(env, ctl)
     t.eq(rep.ok, false)
     t.eq(rep.reason, "makeRecipeId_not_callable")
-    t.eq(rep.info, "table mt=none")
-    -- a protected metatable hides __call: accepted, the call decides (D-145)
-    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, n) return "id:" .. n end })
-    rep = M.page.install(env, ctl)
-    t.eq(rep.ok, true)
-    t.eq(env.detail.makeRecipeId("MainPage"), "id:MainPage")
-    rep.uninstall()
-    -- a table with a metatable without __call is still refused, and says what it is
-    env.detail.makeRecipeId = setmetatable({}, { __index = {} })
-    rep = M.page.install(env, ctl)
-    t.eq(rep.reason, "makeRecipeId_not_callable")
-    t.eq(rep.info, "table mt={__index}")
+    t.eq(rep.info, "number")
     t.eq(M.page.describe(setmetatable({}, { __metatable = "locked" })), "table mt=protected:string")
+    t.eq(M.page.describe(setmetatable({}, { __index = {} })), "table mt={__index}")
+    t.eq(M.page.describe({}), "table mt=none")
     t.eq(M.page.describe(7), "number")
     env.detail.makeRecipeId = nil
     t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
@@ -1099,6 +1090,32 @@ return function(t)
     M.page.install(env2, make_ctl())
     local id2 = env2.detail.makeRecipeId("MainPage")
     t.deep_eq(env2.react.recipeReplace[id2]().a[2].anchor, { 0.5, 0.95 })
+  end)
+
+  t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
+    -- the game calls makeRecipeId itself (main_page.tl), so the wrapper accepts it whatever getmetatable shows
+    local ctl = make_ctl()
+    local env = page_env()
+    local orig = env.detail.makeRecipeId
+    local logged = {}
+    env.log = function(line) logged[#logged + 1] = line end
+    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, name) return orig(name) end })
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    t.eq(rep.make_shape, "hidden")
+    local found = false
+    for _, line in ipairs(logged) do if line == "page makeRecipeId shape=hidden" then found = true end end
+    t.eq(found, true)
+    local id = env.detail.makeRecipeId("MainPage")
+    t.eq(type(env.react.recipeReplace[id]), "function")
+    rep.uninstall()
+    t.eq(M.page.call_shape(print), "function")
+    t.eq(M.page.call_shape(setmetatable({}, { __call = function() end })), "__call")
+    t.eq(M.page.call_shape(setmetatable({}, {})), "no_call")
+    t.eq(M.page.call_shape({}), "no_metatable")
+    t.eq(M.page.call_shape(42), "not_callable")
+    t.eq(M.page.game_callable({}), true)
+    t.eq(M.page.game_callable("x"), false)
   end)
 
   t.test("page: the card floats over the original page, a click opens the lobby page", function()
