@@ -418,6 +418,73 @@ return function(t)
     eq(env.cleared, 1, "etap wstawiony przed proba zostaje usuniety")
   end)
 
+  test("auto: job queues the line through the mailbox, polls the result and logs it in parts", function()
+    local env = make_env()
+    local puts, takes = {}, 0
+    env.os.getenv = function(raw)
+      local body = raw:match("^__MF3_IPC_v1__:%d+:(.*)$")
+      if body and body:find("^cmd%.auto_put_job:") then
+        puts[#puts + 1] = body:sub(#"cmd.auto_put_job:" + 1)
+        return "OK"
+      elseif body == "cmd.auto_take_res" then
+        takes = takes + 1
+        if takes < 3 then return "EMPTY" end
+        return "RES:id=j1_1 op=probe status=ok balance=1000000 edges=457 label=P1 loan=0 nodes=450 uc=42"
+      end
+      return "OK"
+    end
+    local drv = module.build(env, { slot = 1, hb_sec = 1000, steps = {
+      { op = "job", job = "probe   label=P1" }, { op = "mark", label = "after" } } })
+    pump(env, drv, 8)
+    eq(puts[1], "j1_1 probe label=P1", "id prepended, blanks collapsed")
+    truthy(find(env, "ev=JOB id=j1_1"))
+    local res = find(env, "ev=JOBRES part=1")
+    truthy(res and res:find("edges=457") and res:find("uc=42"), res)
+    truthy(find(env, "label=after"), "the next step runs after the result")
+    truthy(find(env, "STEP_DONE.-status=done"))
+  end)
+
+  test("auto: job maps failed and unsupported results to step statuses with a reason", function()
+    local function run_with(result)
+      local env = make_env()
+      env.os.getenv = function(raw)
+        local body = raw:match("^__MF3_IPC_v1__:%d+:(.*)$")
+        if body == "cmd.auto_take_res" then return "RES:" .. result end
+        return "OK"
+      end
+      local drv = module.build(env, { slot = 2, hb_sec = 1000, steps = { { op = "job", job = "build site=R1" } } })
+      pump(env, drv, 4)
+      return env
+    end
+    truthy(find(run_with("id=j2_1 op=build status=fail verdict=success=false"), "STEP_DONE.-status=fail.-success=false"))
+    truthy(find(run_with("id=j2_1 op=build status=fail why=no_node_at_start"), "STEP_DONE.-status=fail.-no_node_at_start"))
+    truthy(find(run_with("id=j2_1 op=station status=unsupported why=station_not_scripted"),
+      "STEP_DONE.-status=unsupported.-station_not_scripted"))
+  end)
+
+  test("auto: job is unsupported when the mailbox is off or the bridge is absent, and times out without an answer", function()
+    local env = make_env()
+    env.os.getenv = function() return "ERR:off_or_full" end
+    local drv = module.build(env, { hb_sec = 1000, steps = { { op = "job", job = "caps" } } })
+    pump(env, drv, 3)
+    truthy(find(env, "STEP_DONE.-status=unsupported.-mailbox_ERR:off_or_full"))
+
+    local env2 = make_env()
+    env2.os.getenv = function() return nil end
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "job", job = "caps" } } })
+    pump(env2, drv2, 3)
+    truthy(find(env2, "STEP_DONE.-status=unsupported.-bridge_absent_or_ipc_off"))
+
+    local env3 = make_env()
+    env3.os.getenv = function(raw)
+      if raw:find("cmd.auto_take_res", 1, true) then return "EMPTY" end
+      return "OK"
+    end
+    local drv3 = module.build(env3, { hb_sec = 1000, steps = { { op = "job", job = "caps", timeout = 5 } } })
+    pump(env3, drv3, 30, 0.5)
+    truthy(find(env3, "STEP_DONE.-status=fail.-timeout_waiting_for_job_result"))
+  end)
+
   test("auto: szablon bez scenariusza nie definiuje data()", function()
     eq(type(module.build), "function")
     eq(rawequal(_G.data, nil), true)
