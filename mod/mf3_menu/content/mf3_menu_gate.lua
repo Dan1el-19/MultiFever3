@@ -37,9 +37,10 @@ function M:install()
     self.app.startReadyGame = function(...)
       if gate.is_open then return orig(...) end
       gate.log("blocked early startReadyGame")
-      -- [GRA] 2026-12-12: once the world waits for the start, the page's step timers no longer run, but
-      -- a click still runs Lua. The click is therefore the one moment the lobby can act: its handler
-      -- reports "loaded" and waits for the start (gate.on_click, set by the lobby controller).
+      -- [GRA] 2026-12-12: once the world waits for the start, the page's step timer no longer runs, but
+      -- a click still runs Lua. The page's frame hook is meant to release the world without a click
+      -- (D-151); the click stays as the fallback: its handler reports "loaded" and, when the pump is dead,
+      -- waits for the start (gate.on_click, set by the lobby controller).
       local handler = gate.on_click
       if type(handler) == "function" then
         local hok, herr = pcall(handler)

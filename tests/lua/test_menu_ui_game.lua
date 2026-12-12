@@ -53,6 +53,10 @@ local function fake_game(opts)
     local inst = current
     inst.timer = { fn = fn, interval = interval }
   end
+  function react.onStep(fn)
+    local inst = current
+    inst.frame = fn
+  end
   for _, n in ipairs((opts.drop or {}).react or {}) do react[n] = nil end
 
   -- draws an element of a recipe (as the game would): hooks run inside
@@ -398,6 +402,59 @@ return function(t)
     -- while the page is open the timer asks for a draw on every step
     inst.timer.fn()
     t.eq(inst.dirty, true)
+  end)
+
+  t.test("tile on the fake game: the controller is stepped by the timer and by the frame, one pump (D-151)", function()
+    local g = fake_game()
+    local env = tile_env(g)
+    local clock = 100
+    env.clock = function() return clock end
+    local rep = entry.install(env)
+    t.eq(rep.ok, true, tostring(rep.reason))
+    local id = env.detail.makeRecipeId("MainPage")
+    local el = env.react.recipeReplace[id]({})
+    g.draw(el)
+    local inst = g.recipes.MF3MenuMainPage
+    t.truthy(inst.timer and inst.frame)
+    local ctl = rep.controller
+    local steps, sources = 0, {}
+    local base = ctl.step
+    ctl.step = function(self, source) steps = steps + 1; sources[#sources + 1] = source; return base(self, source) end
+    -- the timer always runs
+    inst.timer.fn()
+    t.eq(steps, 1)
+    t.eq(sources[1], "timer")
+    -- frames inside the interval do not step; one after REFRESH_S does
+    inst.frame(); clock = 100.1; inst.frame()
+    t.eq(steps, 1)
+    clock = 100.3; inst.frame()
+    t.eq(steps, 2)
+    t.eq(sources[2], "frame")
+    -- the frame path alone keeps stepping when the timer has stopped (the world waits for the start)
+    for i = 1, 8 do clock = clock + 0.26; inst.frame() end
+    t.eq(steps, 10)
+    -- a clock that does not advance does not starve the frame path
+    local before = steps
+    for _ = 1, 70 do inst.frame() end
+    t.truthy(steps > before)
+    t.eq(env.logs[#env.logs] ~= nil, true)
+  end)
+
+  t.test("tile on the fake game: the pump without react.onStep keeps the timer only, and a failing step is logged", function()
+    local g = fake_game({ drop = { react = { "onStep" } } })
+    local env = tile_env(g)
+    local rep = entry.install(env)
+    t.eq(rep.ok, true, tostring(rep.reason))
+    local id = env.detail.makeRecipeId("MainPage")
+    g.draw(env.react.recipeReplace[id]({}))
+    local inst = g.recipes.MF3MenuMainPage
+    t.truthy(inst.timer)
+    t.eq(inst.frame, nil)
+    rep.controller.step = function() error("boom") end
+    inst.timer.fn() -- must not raise into the game
+    local found
+    for _, m in ipairs(env.logs) do if m:find("step failed", 1, true) then found = true end end
+    t.truthy(found)
   end)
 
   t.test("tile on the fake game: ProgressPage outside a session draws the game's page inside a layout (a recipe root must be one)", function()

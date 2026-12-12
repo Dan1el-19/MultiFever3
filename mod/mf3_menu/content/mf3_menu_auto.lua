@@ -10,7 +10,7 @@
 --   MF3_AUTO_MENU_NAME / _ADDR / _PORT   player name, host address and port of the form
 --   MF3_AUTO_MENU_TIMEOUT  seconds one lobby stage may take (default 120)
 --   MF3_AUTO_MENU_DOWNLOAD 1 = the join presses "Download N missing mods" itself (the player's consent; a
---                          player's game never subscribes to a mod without that click, D-151)
+--                          player's game never subscribes to a mod without that click, D-152)
 --   MF3_AUTO_MENU_DROP     join only: `smallest` or a mod id of the host's manifest (kind modhub). Once the
 --                          join sees that all mods match, it makes that mod missing on this machine, so that
 --                          the download path runs on a PC that has every mod (two instances share the mods)
@@ -512,7 +512,7 @@ function M.lobby_player(ctl, settings, env)
     if waiting_too_long() then fail("cannot_ready") end
   end
 
-  -- mod download (D-151) -----------------------------------------------------------------------------
+  -- mod download (D-152) -----------------------------------------------------------------------------
   -- The Mod Hub mod the script makes missing: the named one, or the smallest of the host's manifest that is
   -- installed here (`size` is the package size the host measured).
   local function pick_drop()

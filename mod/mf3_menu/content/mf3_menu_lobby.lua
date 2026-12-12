@@ -362,6 +362,12 @@ function M:_poll()
   return true
 end
 
+-- One snapshot at once, whatever the poll interval.
+function M:_poll_now()
+  self.last_poll = nil
+  return self:_poll()
+end
+
 function M:_run_diff()
   local snap = self.snapshot
   self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
@@ -493,12 +499,35 @@ end
 -- CLICK_WAIT_S; a click after that waits again) and opens the gate when SESSION_START has arrived.
 M.CLICK_WAIT_S = 60
 M.CLICK_MAX_SPINS = 20000
+-- A step that ran within this many seconds says the page's pump is alive (D-151).
+M.PUMP_ALIVE_S = 2
+function M:pump_alive()
+  local at = self.last_step_at
+  if at == nil then return false end
+  local now = self.deps.clock()
+  return now >= at and now - at <= M.PUMP_ALIVE_S
+end
+
 function M:_on_start_click()
   if not self.in_session or (self.load_state ~= "begun" and self.load_state ~= "loaded") then return end
   if self.load_state == "begun" then
     self.load_state = "loaded"
     local rok, rerr = self.deps.bridge:report_loaded()
     self:_log("start clicked: world loaded, reported to the bridge: " .. tostring(rok ~= nil) .. (rerr and (" " .. tostring(rerr)) or ""))
+  end
+  -- D-151: while the page's pump runs (it is stepped per frame), the pump releases the world on SESSION_START
+  -- and a click must not block the window; the blocking wait below is the fallback for a stalled pump
+  if self:pump_alive() then
+    self:_poll_now()
+    local snap = self.snapshot
+    if snap and snap.session_start then
+      self.deps.gate:set_open(true)
+      self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("start clicked: session start seen, releasing the world")
+    else
+      self:_log("start clicked: the pump is running, no wait in the click")
+    end
+    return
   end
   local t0, spins = self.deps.clock(), 0
   repeat
@@ -520,7 +549,14 @@ function M:_on_start_click()
   self:_log("start clicked: still waiting for the other players")
 end
 
-function M:step()
+-- source: "frame" (react.onStep, main thread) or "timer" (react.onStepTimer, worker thread) when the page's
+-- pump says so (mf3_menu_ui_game, D-151); nil in tests and without the adapter.
+function M:step(source)
+  self.last_step_at = self.deps.clock()
+  if source ~= nil then
+    self.step_sources = self.step_sources or {}
+    self.step_sources[source] = (self.step_sources[source] or 0) + 1
+  end
   local polled = self:_poll()
   local snap = self.snapshot
   if not snap then return end
@@ -528,8 +564,10 @@ function M:step()
   if self.load_state ~= "idle" and self.load_state ~= "released" then
     self.beat = (self.beat or 0) + 1
     if self.beat % 20 == 1 then
-      self:_log(("step alive: n=%d load_state=%s phase=%s session_start=%s"):format(
-        self.beat, tostring(self.load_state), tostring(snap.phase), tostring(snap.session_start)))
+      local src = self.step_sources or {}
+      self:_log(("step alive: n=%d load_state=%s phase=%s session_start=%s src=frame:%d,timer:%d"):format(
+        self.beat, tostring(self.load_state), tostring(snap.phase), tostring(snap.session_start),
+        src.frame or 0, src.timer or 0))
     end
   end
 
@@ -583,6 +621,7 @@ function M:step()
     local ok, err = self.deps.gate:release()
     if ok then
       self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("session start seen, world released by the step" .. (source and (" source=" .. source) or ""))
     else
       self:_log("startReadyGame failed: " .. tostring(err))
       self.message = "Could not start the world: " .. tostring(err)

@@ -460,7 +460,7 @@ return function(t)
     t.truthy(has(l2, "FAIL stage=host reason=error"))
   end)
 
-  -- mod download through the real lobby controller (D-151) ------------------------------------------
+  -- mod download through the real lobby controller (D-152) ------------------------------------------
   local modcheck = load_module("mf3_menu_modcheck")
   local lobby = load_module("mf3_menu_lobby")
 
@@ -667,7 +667,7 @@ return function(t)
     t.eq(select(2, idle:recheck()), "no_manifest")
   end)
 
-  -- the Mod Hub port over api.modhub (D-151) -------------------------------------------------------
+  -- the Mod Hub port over api.modhub (D-152) -------------------------------------------------------
   local function hub_api(opts)
     opts = opts or {}
     local seen = { requests = {} }

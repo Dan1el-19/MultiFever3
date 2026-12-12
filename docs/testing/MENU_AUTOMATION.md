@@ -63,16 +63,25 @@ Checks at `warn` level report a deviation that does not fail the run (for exampl
 - M6 does not ask `ModRep:exists` for an unknown id (it may assert, `ModRep.cpp:338`) and never subscribes to a mod: no Mod Hub changes without the owner's consent.
 - The lobby run uses `127.0.0.1` and the default port 27150; two instances on one PC share the save folder, so no other game may run.
 
-## Start barrier and injected clicks (D-150)
+## Start barrier and injected clicks (D-150; the fallback since D-151)
 
 [GRA] 2026-12-12: once the world UI of a load is built the menu state's step timer stops and the world waits for the start; neither the tile's page nor the `--script` driver is stepped, but a click on the game's Start button still runs Lua. The barrier is therefore driven by that click:
 
 - Lua: the wrapped `app.startReadyGame` calls `gate.on_click`. The lobby controller's handler reports `lobby.loaded` once (`start clicked: world loaded, reported to the bridge: true`), then spins on `lobby.snapshot` until `session_start` (at most 60 s per click) and releases the world (`start clicked: session start seen, releasing the world`). The probe M8 of `M_saves` logs `barrier ... via=click` and `start ... via=click` from the same kind of wrapper.
 - Runner: a slot of a scenario may carry `clicks`, a list of entries `{ after, until, delay_s, every_s, max, x, y }`. `after` is a regex on the lines of that instance in `bridge.log` (the lines are attributed by `pid=`); the countdown of `delay_s` starts when it first matches; then every `every_s` seconds the runner brings the window of that process to the front and clicks at the fraction `x`, `y` of its client area, until a line matching `until` appears or `max` clicks were made. Each click is printed as `slot N: kliknięcie k/max: ok x=.. y=.. client=WxH`. `M_lobby` and `M_saves` use `x=0.932`, `y=0.907` (the Start button on a 1920x1080 client area, from the owner's screenshot).
 - Read after a run: in `bridge.log` the lines `blocked early startReadyGame`, `start clicked: ...`, `load poll: ...`, `step alive: ...` of both instances; in the console the click lines. If the console shows `no_window` or `client_too_small`, the process has no usable main window; if the clicks are `ok` but no `blocked early startReadyGame` follows, the click missed the button (exclusive full screen or another layout) and the fractions or the resolution need to be adjusted.
-- Limit: a real player who clicks Start before the host has started sees the window blocked for up to 60 s per click.
+- Limit: a real player who clicks Start before the host has started sees the window blocked for up to 60 s per click. Since D-151 this holds only while the page's pump is dead; the scenarios no longer inject clicks.
 
-## Mod download in the lobby (D-151, groups `MS`)
+## Start without a click: the page's pump (D-151)
+
+`M_lobby` and `M_saves` no longer inject a click. The page now steps the controller from two sources: `react.onStepTimer` (worker thread, the source that stops at the barrier, D-150) and `react.onStep` (every frame, main thread; [HYPOTHESIS] it keeps running at the barrier because the game's own page still draws the Start button there). The controller reports `loaded` when the world waits for the start (progress 1) and releases it itself on `SESSION_START`.
+
+- Command (no click, the runner does not touch the window): `.\tools\mf3_auto.ps1 run M_lobby -CiRun <id> -CommentPr <N> -Save MF3_TEST_B -Comment` (`-Pr` and `-CiRun` exclude each other); likewise `M_saves`.
+- Read in `bridge.log`: `ui_game: step pump source=frame|timer ...` (which sources ran, first run and every 200 runs), `step alive: ... src=frame:N,timer:M` (counts per source while the world loads), `load poll: waiting=true progress=1` (the barrier), `world loaded, reported to the bridge`, `session start seen, world released by the step source=frame|timer`. Checks: `L.pump_release` (fail) and `M8.no_click` (fail) need the pump to start the world; `L.no_click` and `L.blocked_start` (warn) show that nobody clicked.
+- If the run stalls at the barrier with `step alive` lines that stop (frame count frozen too), the frame hook is not stepped there either: the result is then the evidence for the next option (native start from the bridge, needs a Ghidra note; synthetic input is rejected, D-151). The click fallback stays: add the `clicks` entry of the section above to the slots to run the old path.
+- A click on the game's Start button while the pump runs is harmless: it reports `loaded` if needed and returns at once (`start clicked: the pump is running, no wait in the click`); the 60 s blocking wait of D-150 remains only for a stalled pump.
+
+## Mod download in the lobby (D-152, groups `MS`)
 
 Status: implemented and unit-tested (Lua, Pester); **not yet run in the game**. Two scenarios, both on two instances of one PC, both end at "ready" without starting the world:
 
@@ -91,7 +100,7 @@ Prerequisites: the save needs `mf3_bridge_1`, `mf3_resync_1` and at least one Mo
 | `MF3_AUTO_MENU_DROP_MODE=unsubscribe` (default) / `hide` | `unsubscribe`: `api.modhub.unsubscribeModAsync`, `app.refreshMods`, wait until `getInstalledMods` no longer lists it; `hide`: the mod stays installed and only the mod check treats it as missing until the subscribe call returns |
 | `MF3_AUTO_MENU_END=ready` (host and join) | the script ends when the lobby is ready; the world is not started |
 
-Stages of the join after `joined`: `diff ready=true` (everything matches) → `drop` (`drop mod=<id> hub_id=<n> size=<bytes> mode=<m>`, `drop unsubscribe ok=...`, `drop done: ... is no longer installed`) → `wait_missing` (`diff after drop ready=false ... downloadable=1`) → `download` (`download requested`, `download state=...`, `download done ready=true`) → `ready` (`ready sent`, `DONE lobby ready, world skipped`). The lobby's own lines (`downloads started: ...`, `download <id>: subscribing|downloading|installed|visible`, `downloads finished: ...`) and the Mod Hub port's lines (`modhub: modhub ModId from ... value reads back`, `modhub subscribeModAsync result ...`) come from the product code and are the evidence for the guesses of D-151. The host's script ends with `DONE lobby ready, start skipped` once the join's ready mark arrived.
+Stages of the join after `joined`: `diff ready=true` (everything matches) → `drop` (`drop mod=<id> hub_id=<n> size=<bytes> mode=<m>`, `drop unsubscribe ok=...`, `drop done: ... is no longer installed`) → `wait_missing` (`diff after drop ready=false ... downloadable=1`) → `download` (`download requested`, `download state=...`, `download done ready=true`) → `ready` (`ready sent`, `DONE lobby ready, world skipped`). The lobby's own lines (`downloads started: ...`, `download <id>: subscribing|downloading|installed|visible`, `downloads finished: ...`) and the Mod Hub port's lines (`modhub: modhub ModId from ... value reads back`, `modhub subscribeModAsync result ...`) come from the product code and are the evidence for the guesses of D-152. The host's script ends with `DONE lobby ready, start skipped` once the join's ready mark arrived.
 
 Reading a failure:
 
