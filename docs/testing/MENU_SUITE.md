@@ -1,16 +1,20 @@
-# Scripted menu and lobby suite (`M_menu`, `L_lobby*`)
+# Scripted menu and lobby suite (`M_menu`, `M_ui_probe`, `M_saves`, `L_lobby*`)
 
 Status: implemented and unit-tested (Lua, C++, Pester); **not yet run in the game**. The first run is also the test of the automation itself, so every job has a timeout and every result carries the lobby state (`why=`, `page=`, `phase=`, `players=`, `msg=`) instead of hanging.
 
-The suite runs the main-menu tile (task 11, D-102) and the lobby over the network (task 9, PRs 95, 100, 103-106, 108) without a click: probe M5 (the game binding of the UI adapter, `mf3_menu_ui_game`, D-132), probes M6-M8 (Mod Hub read-only, save info, load from the menu) and the lobby on two instances (host, join, ready, start, session takeover, removal of a player, change of the save). Decision: D-145.
+The suite runs the main-menu tile (task 11, D-102) and the lobby over the network (task 9, PRs 95, 100, 103-106, 108) without a click: probe M5 (the game binding of the UI adapter, `mf3_menu_ui_game`, D-132), probes M6-M8 (Mod Hub read-only, save info, load from the menu) and the lobby on two instances (host, join, ready, start, session takeover, removal of a player, change of the save). Decision: D-145 (the parallel PR 117 was merged into it: install-time diagnostics, the UI probe in the menu, the app-level M7/M8 ops and per-slot environment variables).
 
 ## 1. Run
 
 From a checkout of the branch under test on the Windows machine with the game. `-Pr` takes the DLL from CI of that pull request; the build must carry the menu prefix of PR 76, the lobby chain and the UI adapter, i.e. the lobby test build PR 107 or a branch on it.
 
 ```powershell
-# M5-M8 in one instance (about 10 minutes)
+# M5-M8 in one instance: M_menu, M_ui_probe, M_saves (about 20 minutes)
 .\tools\mf3_auto.ps1 run M -Pr <N> -Save MF3_TEST_B -Comment
+
+# one of them only
+.\tools\mf3_auto.ps1 run M_ui_probe -Pr <N> -Save MF3_TEST_B -Comment
+.\tools\mf3_auto.ps1 run M_saves -Pr <N> -Save MF3_TEST_B -Comment
 
 # lobby on two instances: start and takeover, then removal of a player
 .\tools\mf3_auto.ps1 run L_lobby L_lobby_kick -Pr <N> -Save MF3_TEST_B -Comment
@@ -23,7 +27,8 @@ From a checkout of the branch under test on the Windows machine with the game. `
 ```
 
 - `-Save` names a copy of a save with `mf3_bridge_1` and `mf3_resync_1` enabled (the lobby compares mods with the host's manifest; `MF3_TEST_B` is enough). `-Save2` is a second such copy; without it `L_lobby_save` is skipped with a SKIP line, not failed.
-- The mods `mf3_menu`, `mf3_bridge`, `mf3_resync` and `mf3_ui_1` are installed from the working tree, which must be on the same branch.
+- The mods `mf3_menu`, `mf3_bridge`, `mf3_resync` and `mf3_ui_1` (and `mf3_ui_probe` for `M_ui_probe`) are installed from the working tree, which must be on the same branch.
+- A slot of a scenario may set environment variables for its game (`"env": { "MF3_...": "..." }`, names `MF3_[A-Z0-9_]+`, `{SAVE}` replaced); `M_ui_probe` uses them to switch the tile into the UI probe.
 - The games are started in the main menu and stay there until a job loads a save; both exit without saving and `mf3_dev` restores the installation afterwards.
 
 ## 2. How it works
@@ -39,7 +44,7 @@ scenario step { op: "job", target: "menu", job: "host save={SAVE}" }   (driver, 
 ```
 
 - The agent drives the same controller the page's buttons call, so a lobby run exercises the routes `lobby.*`, the `net/` lobby phase and the takeover by `SyncRuntime` exactly as a player would; only the drawing of the page is not inspected.
-- The agent runs on the controller's step, so it runs only when the tile is installed and the replacement page steps (UI adapter, step timer). A `hello` that comes back proves probe M5's functional part: the tile installed and the page recipe runs. If the install stops (`menu_tile install ok=false stage=... reason=...`), the agent never arms and every job times out; the reason is in `bridge.log`.
+- The agent runs on the controller's step, so it runs only when the tile is installed and the replacement page steps (UI adapter, step timer). A `hello` that comes back proves probe M5's functional part: the tile installed and the page recipe runs. If the install stops (`menu_tile install ok=false stage=... reason=... ui_reason=... kit_reason=...`), the agent never arms and every job times out; the reason is in `bridge.log`. When the UI adapter does not resolve, the install also logs every piece it checks as `MF3MENUAUTO ui <what>=<ok|reason>` (`ug_require`, the react and builtin modules, `CardButton`, `StyleSheet.new`, `Vec2f`/`Vec4f`, the final `resolve=`), so one failed run names every missing piece, not only the first. The prefix routes the tile's log through the IPC (`auto.log:`), so these lines reach `bridge.log`.
 - The menu has no world, so the agent keeps the in-game build agent's queue untouched: the menu jobs have their own queue (`cmd.auto_put_mjob` / `cmd.auto_take_mjob`), the results share one queue. The game agent never sees a menu job and the other way round.
 - Job lines carry values without spaces or `=`; the orchestrator writes the save names from `-Save` / `-Save2` in percent encoding (`{SAVE}`, `{SAVE2}`), the agent decodes them.
 - A result line is `id=<id> op=<op> status=<ok|fail|unsupported> key=value ...` (sorted keys). A job that waits (`wait`, `join`, `ready`, `start`, `kick`) answers once, at the end: `ok`, or `fail why=timeout` with the last state summary.
@@ -70,11 +75,13 @@ State summary keys: `page`, `session`, `phase`, `role`, `players`, `names`, `rea
 | Scenario | Instances | Covers |
 | :--- | :--- | :--- |
 | `M_menu` (group `M`) | 1 | M5: install, `hello`, the pages open and close through the controller, the game's menu returns (`page=none`); M6: `probe_modhub`; M7: `probe_saves` with the default `await_info` adapter (closes the `SAVE_INFO_FAILED` gap of PR 111 if the shape is understood; `M7.shape` reports it); M8: `probe_load` of `-Save` from the menu up to the driver's `ready` |
+| `M_ui_probe` (group `M`) | 1 | M5 with the UI probe mod: `MF3_AUTO_MENU_PROBES=m5` makes `mf3_menu.install` load `mf3_ui_probe_1::/mf3_ui_probe_menu.lua` in the menu state instead of the tile (both replace `MainPage`); the probe's inventory and an automatic tour of the gallery's low-risk stages (4 s each) are logged as `MF3UIP|menu|...`, at most 150 lines per bulk section; verdicts: armed, page drawn, every stage built and drawn, tour ended |
+| `M_saves` (group `M`) | 1 | M7 and M8 in the driver's `--script` state (ops `script_saves`, `script_load`): save list, `getSavegameInfo` of `-Save` and the shape of its result, then `setWaitForStartReadyGame`, `loadGame`, progress, a still counter at the barrier, `startReadyGame` and a running world; answers even when the tile does not install |
 | `L_lobby` (group `L`) | 2 | host and join in the menu over TCP on 127.0.0.1:27150, mod and save check, ready, start, load on both instances, `lobby session taken over as host|join`, session running, no single player fallback, no `DESYNC` in the first minute |
 | `L_lobby_kick` | 2 | the host removes the join, the join returns to the menu with the reason and joins again, the host closes the lobby |
 | `L_lobby_save` | 2 | the host changes the save to `-Save2` in the open lobby: manifest revision 2 on the join, ready cleared, mods and save checked again, ready again, start loads `-Save2` on both instances |
 
-Probe M5 and the UI probe mod: the menu prefix of PR 76 requires only `mf3_menu_1::/mf3_menu.lua`, so `mod/mf3_ui_probe` never runs in the menu. M5 is therefore run through the tile itself: what it needs from the probe (react, builtin components, the recipe and its timer) is exactly what `mf3_menu_ui_game` uses, and the install report names the first missing piece (`no_ui_adapter:<reason>`). Running the UI probe in the menu would need the prefix to require a second module (for example `mf3_ui_probe_1::/...` behind a separate flag) or `mf3_menu` to load the probe when a flag is set; neither is done.
+Probe M5 and the UI probe mod: the menu prefix of PR 76 requires only `mf3_menu_1::/mf3_menu.lua`, so `mod/mf3_ui_probe` cannot run in the menu by itself. `M_menu` runs M5 through the tile (what the probe would check, react, builtin components, the recipe and its timer, is what `mf3_menu_ui_game` uses); `M_ui_probe` has the tile load the probe instead, behind `MF3_AUTO_MENU_PROBES=m5`, which a player's game never sets (the variable is read once at install). The tile's agent answers M7 and M8 in the menu state (`probe_saves`, `probe_load` in `M_menu`); `M_saves` asks the same app functions from the `--script` state, so the two shapes can be compared.
 
 ## 5. Limits
 

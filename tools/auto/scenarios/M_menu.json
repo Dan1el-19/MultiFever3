@@ -3,7 +3,7 @@
   "group": "M",
   "instances": 1,
   "title": "Menu tile probes in one instance: page and actions (M5), Mod Hub read-only (M6), save info (M7), load from the menu (M8)",
-  "description": "One instance with menu_tile=1 and auto_jobs=1. The driver queues jobs for the agent of the menu tile (mf3_menu_auto, D-145), which runs on the lobby controller's step inside the page recipe of the UI adapter (mf3_menu_ui_game, D-132). M5: the tile installs, the replacement page steps, and the controller's actions open, switch and close the pages; the visual part (layout, resolutions, the Back key, the release-notes window) stays manual. M6: read-only Mod Hub calls (no subscription; ModRep:exists for an unknown id only with unknown=1). M7: getSavegameInfo of the -Save save through the default await_info adapter, with the fields the host's manifest reads. M8: the save is loaded from the menu with the wait flag and started with startReadyGame. The UI probe mod (mf3_ui_probe) is not used: the menu prefix of PR 76 loads only mf3_menu_1 (docs/testing/MENU_SUITE.md section 4). Documentation: docs/testing/MENU_SUITE.md.",
+  "description": "One instance with menu_tile=1 and auto_jobs=1. The driver queues jobs for the agent of the menu tile (mf3_menu_auto, D-145), which runs on the lobby controller's step inside the page recipe of the UI adapter (mf3_menu_ui_game, D-132). M5: the tile installs, the replacement page steps, and the controller's actions open, switch and close the pages; the visual part (layout, resolutions, the Back key, the release-notes window) stays manual. M6: read-only Mod Hub calls (no subscription; ModRep:exists for an unknown id only with unknown=1). M7: getSavegameInfo of the -Save save through the default await_info adapter, with the fields the host's manifest reads. M8: the save is loaded from the menu with the wait flag and started with startReadyGame. The UI probe mod (mf3_ui_probe) runs in its own scenario M_ui_probe; when the adapter does not resolve, the install logs every check as MF3MENUAUTO ui lines. Documentation: docs/testing/MENU_SUITE.md.",
   "needs": [
     "build from CI of the lobby test build (PR 107, -Pr 107) or a branch on it: the menu prefix of PR 76, the lobby chain and the UI adapter of PR 111",
     "a copy of a save (-Save), any map",
@@ -180,6 +180,16 @@
       "slot": 1,
       "title": "menu tile installed (prefix of PR 76, mf3_menu, UI adapter of PR 111)",
       "note": "ok=false names the stage and the reason, e.g. no_ui_adapter:<adapter reason>"
+    },
+    {
+      "id": "T.ui_diag",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO ui resolve=",
+      "max": 0,
+      "level": "warn",
+      "slot": 1,
+      "title": "the UI adapter resolved (otherwise the MF3MENUAUTO ui lines list every missing member)"
     },
     {
       "id": "T.agent",

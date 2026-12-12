@@ -17,6 +17,8 @@
 --   env.await_info      adapter for the asynchronous app.getSavegameInfo ([TO VERIFY] M7); default: mf3_menu_async
 --                       (D-145), pumped from the lobby controller's step
 --   env.clock, env.log, env.config  (config.name, port, address defaults)
+--   env.getenv          optional: environment lookup for the test runner's install-time probe M5 (default
+--                       os.getenv; MF3_AUTO_MENU_PROBES=m5 loads mf3_ui_probe_1 in place of the tile, D-145)
 --   env.game_build      optional integer: the game build the compatibility list is matched against
 --   env.mp_version      optional string: version of the local MF3 mods; the host puts it in its manifest and a
 --                       joining player compares it with the host's (MP_MOD_MISMATCH, detail "version")
@@ -24,6 +26,13 @@
 local M = {}
 
 local pcall = pcall
+
+-- os.getenv of the menu state, or nil
+local function os_getenv()
+  local ok, g = pcall(function() return os.getenv end)
+  if ok and type(g) == "function" then return g end
+  return nil
+end
 
 M.MODULES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat", "async", "auto" }
 
@@ -40,6 +49,14 @@ function M.install(env)
     report.stage = "preconditions"
     if type(env.transport) ~= "function" then report.reason = "no_bridge" return end
     if type(env.app) ~= "table" or type(env.api) ~= "table" then report.reason = "no_app_api" return end
+    -- probe M5 of the test runner (MF3_AUTO_MENU_PROBES=m5, never set in a player's game): the UI framework
+    -- probe replaces MainPage in place of the tile (D-145)
+    local probes = mods.auto.env_probes(env.getenv or os_getenv())
+    if probes and probes.m5 then
+      report.m5 = mods.auto.probe_m5(env, env.getenv or os_getenv())
+      report.reason = "auto_m5"
+      return
+    end
     local ui = env.ui
     if ui == nil then
       local built, why = mods.ui_game.build(env)
@@ -47,6 +64,8 @@ function M.install(env)
       report.ui_reason = why
     end
     if type(ui) ~= "table" then
+      -- every check of the adapter, not only the first failure, as MF3MENUAUTO ui lines (D-145)
+      if env.ui == nil then mods.auto.log_ui_diag(mods.ui_game, env, env.log) end
       -- the adapter's reason goes into `reason` too: the menu prefix logs only one of the two fields
       report.reason = report.ui_reason and ("no_ui_adapter:" .. tostring(report.ui_reason)) or "no_ui_adapter"
       return

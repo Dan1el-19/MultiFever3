@@ -18,11 +18,15 @@
 --
 -- Ops: hello, state, act, wait, host, join, ready, start, kick, change_save, fetch_save, leave,
 --      probe_modhub (M6, read-only), probe_saves (M7), probe_load (M8).
+--
+-- Install-time probes (no page step needed; called by mf3_menu.install): log_ui_diag (every check of the
+-- UI adapter when it does not resolve) and probe_m5 (the UI framework probe, MF3_AUTO_MENU_PROBES=m5).
 
 local M = {}
 M.__index = M
 
 local pcall, type, tostring, tonumber, pairs, ipairs = pcall, type, tostring, tonumber, pairs, ipairs
+local rawget, rawset = rawget, rawset
 local fmt = string.format
 
 M.POLL_S = 0.2
@@ -708,6 +712,99 @@ function ops.probe_load(self, job, now)
     return "ok", f
   end
   return "wait", f
+end
+
+-- Install-time probes -----------------------------------------------------------------------------
+-- These run inside mf3_menu.install, before the tile replaces MainPage, so they work even when the
+-- page never steps (the agent above needs the page). They come from the former PR 117 and are D-145.
+
+-- Every check of the UI adapter (mf3_menu_ui_game.diagnose), one line each: `MF3MENUAUTO ui <what>=<ok|reason>`.
+-- mf3_menu.install calls it when the adapter does not resolve, so the log names every missing member.
+function M.log_ui_diag(ui_game, env, log)
+  if type(log) ~= "function" then return end
+  local diagnose = ui_game and ui_game.diagnose
+  if type(diagnose) ~= "function" then pcall(log, "MF3MENUAUTO ui diagnose=unavailable") return end
+  local ok, lines = pcall(diagnose, env)
+  if not ok then pcall(log, "MF3MENUAUTO ui diagnose_error=" .. clean(lines)) return end
+  for _, l in ipairs(lines) do pcall(log, "MF3MENUAUTO ui " .. tostring(l)) end
+end
+
+-- Probes requested through the process environment, which only the test runner sets (scenario field
+-- `env`): MF3_AUTO_MENU_PROBES is a comma list; `m5` is the only probe today. Returns a set or nil.
+function M.env_probes(getenv)
+  if type(getenv) ~= "function" then return nil end
+  local ok, v = pcall(getenv, "MF3_AUTO_MENU_PROBES")
+  if not ok or type(v) ~= "string" or v == "" then return nil end
+  local set, any = {}, false
+  for name in v:gmatch("[^,%s]+") do set[name], any = true, true end
+  return any and set or nil
+end
+
+-- require of a module of another mod from the menu state; restores the game's require stack on failure,
+-- as the bridge's menu prefix does for mf3_menu_1.
+local function safe_loader(mod_id, G)
+  return function(name)
+    local rq = safe(G, "require")
+    if type(rq) ~= "function" then error("no_require") end
+    local st = rawget(G, "_ug_filePathRequireStack")
+    local n = type(st) == "table" and #st or 0
+    local om = rawget(G, "_currentModIdTr")
+    local ok, res = pcall(rq, mod_id .. "::/" .. name .. ".lua")
+    if not ok then
+      if type(st) == "table" then
+        while #st > n do st[#st] = nil end
+      end
+      rawset(G, "_currentModIdTr", om)
+      error(res, 0)
+    end
+    return res
+  end
+end
+M.safe_loader = safe_loader
+
+-- M5 through the UI framework probe (mod mf3_ui_probe_1) in the menu state. The PR 76 prefix requires
+-- only mf3_menu_1, so the tile loads the probe itself when MF3_AUTO_MENU_PROBES has `m5`; the probe and
+-- the tile both replace MainPage, so the tile is not installed in that run. The probe's own lines
+-- (`MF3UIP|menu|<section>|...`) go to `log`, the bulk sections capped at UIP_SECTION_LINES each.
+M.UIP_SECTION_LINES = 150
+M.UIP_FULL_SECTIONS = { run = true, stage = true, menu = true, style = true, summary = true }
+function M.probe_m5(env, getenv, G)
+  G = G or _G
+  local log = type(env.log) == "function" and env.log or function() end
+  local function emit(text) pcall(log, "MF3MENUAUTO m5 " .. text) end
+  local loader = safe_loader("mf3_ui_probe_1", G)
+  local ok, menu_host = pcall(loader, "mf3_ui_probe_menu")
+  if not ok or type(menu_host) ~= "table" or type(menu_host.install) ~= "function" then
+    emit("FAIL load mf3_ui_probe_menu: " .. clean(menu_host))
+    return false
+  end
+  local per_section, dropped, sent = {}, {}, 0
+  local function sink_print(line)
+    line = tostring(line)
+    local section = line:match("^MF3UIP|[^|]*|([^|]*)|") or "?"
+    local n = (per_section[section] or 0) + 1
+    per_section[section] = n
+    if M.UIP_FULL_SECTIONS[section] or n <= M.UIP_SECTION_LINES then
+      sent = sent + 1
+      pcall(log, line)
+    else
+      dropped[section] = (dropped[section] or 0) + 1
+    end
+  end
+  local probe_env = {
+    load = loader, G = G, api = env.api, app = env.app, react_internal = env.react,
+    ug_require = safe(G, "ug_require"), require = safe(G, "require"), print = sink_print,
+    getenv = getenv, clock = env.clock, debug = safe(G, "debug"), io = safe(G, "io"),
+    os = safe(G, "os"), package = safe(G, "package"), detail = env.detail, mod_id = "mf3_ui_probe_1",
+  }
+  local iok, rep = pcall(menu_host.install, probe_env)
+  if not iok then emit("FAIL install error: " .. clean(rep)) return false end
+  local names = {}
+  for k, v in pairs(dropped) do names[#names + 1] = k .. "=" .. v end
+  table.sort(names)
+  emit(fmt("install ok=%s reason=%s lines=%d dropped=%s", tostring(type(rep) == "table" and rep.ok),
+    clean(type(rep) == "table" and rep.reason or "-"), sent, #names > 0 and table.concat(names, ",") or "0"))
+  return type(rep) == "table" and rep.ok == true
 end
 
 M.callable = callable

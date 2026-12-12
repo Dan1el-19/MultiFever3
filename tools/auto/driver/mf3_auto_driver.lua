@@ -280,6 +280,158 @@ local function build(env, sc)
     return "wait"
   end
 
+  -- Shape of a value of the game's API for the probe lines: the type and (bounded) the key names of the table or
+  -- of the __index table behind a proxy.
+  local function shape(v)
+    local t = type(v)
+    if t ~= "table" and t ~= "userdata" then return t .. ":" .. clean(v) end
+    local keys = {}
+    pcall(function()
+      local tbl = v
+      local mt = getmetatable(tbl)
+      if type(mt) == "table" and type(mt.__index) == "table" then tbl = mt.__index end
+      if type(tbl) == "table" then for k in pairs(tbl) do keys[#keys + 1] = tostring(k) end end
+    end)
+    table.sort(keys)
+    local head = {}
+    for i = 1, math.min(#keys, 14) do head[i] = keys[i] end
+    return t .. "{" .. table.concat(head, ",") .. (#keys > 14 and ("+" .. (#keys - 14)) or "") .. "}"
+  end
+
+  local function member(v, k)
+    local ok, r = pcall(function() return v[k] end)
+    if ok then return r end
+    return nil
+  end
+
+  --- script_saves (M7 in the --script state, docs/testing/MENU_SUITE.md): {name=<save>, timeout=60}. Lists the saves, asks
+  --- app.getSavegameInfo for one, polls isCompleted()/get() and logs the shape of the result (info.mods,
+  --- metadata.gameModDescs, modParams, path). Read-only. Runs in the --script state, which is not the
+  --- menu state of the tile: the result tells the shapes of the app functions, not the state's privileges.
+  function ops.script_saves(step, s)
+    if not s.called then
+      s.called, s.t0 = true, now()
+      local ok, err = pcall(function()
+        local app = env.app
+        local ns = app.SaveGameNamespace.getSavegame()
+        local t0 = now()
+        local list = app.findAllSavegames(ns)
+        local n, names = 0, {}
+        pcall(function()
+          for _, e in ipairs(list) do
+            n = n + 1
+            if n <= 6 then names[#names + 1] = tostring(e.saveName) end
+          end
+        end)
+        emit("M7_LIST", "count", n, "ms", string.format("%.0f", (now() - t0) * 1000), "first", table.concat(names, "|"))
+        local first = member(list, 1)
+        emit("M7_ENTRY", "shape", shape(first), "path", clean(member(first, "path")))
+        local udf = nil
+        pcall(function() udf = app.getUserDataFolder() end)
+        emit("M7_USERDATA", "folder", udf)
+        local id, ferr = find_save(step.name)
+        if not id then error(ferr) end
+        s.t_ask = now()
+        s.async = app.getSavegameInfo(id)
+        emit("M7_ASYNC", "shape", shape(s.async))
+      end)
+      if not ok then return "fail", "script_saves_" .. clean(err) end
+      return "wait"
+    end
+    local okc, done = pcall(function() return s.async:isCompleted() end)
+    if not okc then
+      emit("M7_POLL", "ok", false, "err", done)
+      return "fail", "isCompleted_failed"
+    end
+    if done ~= true then
+      if now() - s.t0 > (tonumber(step.timeout) or 60) then return "fail", "timeout_save_info" end
+      return "wait"
+    end
+    local okg, data = pcall(function() return s.async:get() end)
+    emit("M7_RESULT", "ok", okg, "ms", string.format("%.0f", (now() - s.t_ask) * 1000), "shape", shape(data))
+    if not okg then return "fail", "get_failed" end
+    local info = member(data, "info") or data
+    emit("M7_INFO", "shape", shape(info), "path", clean(member(info, "path")))
+    local mods = member(info, "mods")
+    local count = nil
+    pcall(function() count = #mods end)
+    emit("M7_MODS", "shape", shape(mods), "count", count or "n/a", "first", clean(member(mods, 1)))
+    local meta = member(info, "metadata")
+    local descs = member(meta, "gameModDescs")
+    local dcount = nil
+    pcall(function() dcount = #descs end)
+    emit("M7_DESCS", "meta", shape(meta), "count", dcount or "n/a", "first", shape(member(descs, 1)))
+    emit("M7_PARAMS", "shape", shape(member(info, "modParams")))
+    return "done"
+  end
+
+  --- script_load (M8): {name=<save>, timeout=300, hold=3}. app.setWaitForStartReadyGame(), then loadGame;
+  --- logs the progress and whether the load reaches the barrier, whether the world's counter stays still
+  --- during `hold` seconds there (the world is quiet), then app.startReadyGame() and whether the counter runs.
+  function ops.script_load(step, s)
+    local app = env.app
+    if not s.called then
+      s.called, s.t0 = true, now()
+      seen.ready = false
+      local ok, err = pcall(function()
+        local fn = member(app, "setWaitForStartReadyGame")
+        emit("M8_API", "setWait", type(fn), "isWait", type(member(app, "isWaitForStartReadyGame")),
+          "startReady", type(member(app, "startReadyGame")), "progressMonitor", type(member(app, "getProgressMonitor")))
+        fn()
+        local id, ferr = find_save(step.name)
+        if not id then error(ferr) end
+        app.loadGame(id, false)
+      end)
+      emit("M8_LOAD", "ok", ok, "err", ok and "-" or err)
+      if not ok then return "fail", "load_wait_failed_" .. clean(err) end
+      return "wait"
+    end
+    local function progress()
+      local ok, v = pcall(function() return app.getProgressMonitor():getProgress() end)
+      if ok then return v end
+      return nil
+    end
+    local function waiting()
+      local ok, v = pcall(function() return app.isWaitForStartReadyGame() end)
+      if ok then return v end
+      return nil
+    end
+    local p, w = progress(), waiting()
+    local key = tostring(p) .. "|" .. tostring(w) .. "|" .. tostring(seen.ready)
+    if key ~= s.last_key and (not s.last_log or now() - s.last_log >= 1) then
+      s.last_key, s.last_log = key, now()
+      emit("M8_PROGRESS", "progress", p, "waitStart", w, "readyEvent", seen.ready)
+    end
+    if not s.barrier then
+      if w == true and (p == nil or (tonumber(p) or 0) >= 1) then
+        s.barrier, s.t_barrier = true, now()
+        s.uc_barrier = game_counters()
+        emit("M8_BARRIER", "t_load", string.format("%.1f", now() - s.t0), "uc", s.uc_barrier or "n/a", "readyEvent", seen.ready)
+      elseif now() - s.t0 > (tonumber(step.timeout) or 300) then
+        return "fail", "timeout_waiting_for_barrier"
+      end
+      return "wait"
+    end
+    if not s.started then
+      if now() - s.t_barrier < (tonumber(step.hold) or 3) then return "wait" end
+      local uc = game_counters()
+      emit("M8_QUIET", "uc_at_barrier", s.uc_barrier or "n/a", "uc_now", uc or "n/a",
+        "quiet", (uc == nil or s.uc_barrier == nil or uc == s.uc_barrier), "readyEvent", seen.ready)
+      local ok, err = pcall(function() app.startReadyGame() end)
+      s.started, s.t_start, s.uc_start = true, now(), uc
+      emit("M8_START", "ok", ok, "err", ok and "-" or err)
+      if not ok then return "fail", "startReadyGame_failed_" .. clean(err) end
+      return "wait"
+    end
+    local uc = game_counters()
+    if seen.ready or (uc ~= nil and s.uc_start ~= nil and uc > s.uc_start) then
+      emit("M8_RUNNING", "after_start_sec", string.format("%.1f", now() - s.t_start), "uc", uc or "n/a", "readyEvent", seen.ready)
+      return "done"
+    end
+    if now() - s.t_start > 60 then return "fail", "world_not_running_after_start" end
+    return "wait"
+  end
+
   --- reload_save: ponowne wczytanie TEGO SAMEGO zapisu w dzialajacym procesie (zamiast wyjscia do menu,
   --- dopoki nie znamy funkcji wyjscia; `call` z jawna sciezka robi to wprost).
   ops.reload_save = ops.load_save

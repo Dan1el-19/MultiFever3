@@ -1,0 +1,135 @@
+{
+  "id": "M_saves",
+  "group": "M",
+  "instances": 1,
+  "title": "Probes M7 and M8: save info and a load that waits for the start (driver state)",
+  "description": "One instance. The driver (the --script state, which has the app functions) lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result (M7: info.mods, metadata.gameModDescs, modParams, path, user data folder), then sets app.setWaitForStartReadyGame(), loads the same save and logs the progress, whether the world's counter stays still at the barrier, app.startReadyGame() and whether the world then runs (M8). Read-only apart from the load. This is not the menu state of the tile: the shapes are those of the app functions, the menu state's own answers come from M_menu (jobs probe_saves and probe_load of the tile's agent); this scenario still answers when the tile does not install. Documentation: docs/testing/MENU_SUITE.md.",
+  "needs": [
+    "a copy of a save (-Save)"
+  ],
+  "timeoutSec": 900,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "script_saves",
+          "timeout": 90
+        },
+        {
+          "op": "script_load",
+          "timeout": 420,
+          "hold": 3
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "snapshot",
+          "label": "after_start"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "M7.list",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_LIST count=[1-9]",
+      "title": "M7: app.findAllSavegames lists the saves"
+    },
+    {
+      "id": "M7.async",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_ASYNC",
+      "title": "M7: app.getSavegameInfo returns an object (shape logged)"
+    },
+    {
+      "id": "M7.result",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_RESULT ok=true",
+      "title": "M7: isCompleted() turns true and get() returns the info"
+    },
+    {
+      "id": "M7.mods",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_MODS .*count=[1-9]",
+      "title": "M7: info.mods lists the save's mods (load order)"
+    },
+    {
+      "id": "M7.descs",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_DESCS .*count=[1-9]",
+      "level": "warn",
+      "title": "M7: info.metadata.gameModDescs lists the mod descriptions"
+    },
+    {
+      "id": "M7.params",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M7_PARAMS shape=(table|userdata)",
+      "level": "warn",
+      "title": "M7: info.modParams is readable"
+    },
+    {
+      "id": "M8.api",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_API setWait=(function|table|userdata) isWait=(function|table|userdata)",
+      "title": "M8: setWaitForStartReadyGame and isWaitForStartReadyGame exist"
+    },
+    {
+      "id": "M8.load",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_LOAD ok=true",
+      "title": "M8: loadGame after setWaitForStartReadyGame is accepted"
+    },
+    {
+      "id": "M8.barrier",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_BARRIER",
+      "title": "M8: the load stops at the start barrier (progress 1 and waiting for the start)"
+    },
+    {
+      "id": "M8.quiet",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_QUIET .*quiet=true",
+      "title": "M8: the world's counter stays still at the barrier"
+    },
+    {
+      "id": "M8.start",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_START ok=true",
+      "title": "M8: app.startReadyGame() works"
+    },
+    {
+      "id": "M8.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=M8_RUNNING",
+      "title": "M8: the world runs after the start"
+    }
+  ],
+  "manual": [
+    "The tile's own load is checked by M_menu (probe_load) and L_lobby (menu state, the gate over app.startReadyGame)."
+  ]
+}

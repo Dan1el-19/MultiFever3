@@ -1128,6 +1128,7 @@ return function(t)
     env.app = { findAllSavegames = function() return {} end, SaveGameNamespace = { getSavegame = function() return "NS" end } }
     env.api = {}
     env.clock = function() return 0 end
+    env.getenv = function() return nil end
     for k, v in pairs(over or {}) do env[k] = v end
     return env
   end
@@ -1515,4 +1516,125 @@ return function(t)
     t.eq(entry.install(entry_env()).agent, "off")
   end)
 
+  -- install-time probes (D-145, from the former PR 117) ------------------------------------------------
+  local auto_mod = load_module("mf3_menu_auto")
+  local ui_game_mod = load_module("mf3_menu_ui_game")
+  local function has_line(lines, text)
+    for _, l in ipairs(lines) do if tostring(l):find(text, 1, true) then return true end end
+    return false
+  end
+
+  t.test("ui_game.diagnose lists every missing piece and ends with the verdict of resolve", function()
+    local lines = ui_game_mod.diagnose({ api = {} })
+    local text = table.concat(lines, "\n")
+    t.truthy(text:find("ug_require=missing", 1, true))
+    t.truthy(text:find("api.gui.StyleSheet.new=missing", 1, true))
+    t.truthy(text:find("builtin.Button=no_module", 1, true))
+    t.eq(lines[#lines], "resolve=no_ug_require")
+    t.eq(ui_game_mod.diagnose(nil)[1], "env=no_env")
+  end)
+
+  t.test("ui_game.diagnose names the module that failed to load and the missing constructors", function()
+    local function ug(path)
+      if path == ui_game_mod.PATHS.react then error("react broke") end
+      return { type = { Orientation = { Vertical = 1, Horizontal = 2 } }, TextView = function() end }
+    end
+    local text = table.concat(ui_game_mod.diagnose({ ug_require = ug, api = {} }), "\n")
+    t.truthy(text:find("module_react=", 1, true) and text:find("react broke", 1, true))
+    t.truthy(text:find("module_builtin=ok", 1, true))
+    t.truthy(text:find("builtin.TextView=ok", 1, true))
+    t.truthy(text:find("builtin.Button=missing", 1, true))
+  end)
+
+  t.test("entry: an adapter that does not resolve logs every check as MF3MENUAUTO ui lines", function()
+    local lines = {}
+    local env = entry_env({ log = function(m) lines[#lines + 1] = m end })
+    env.ui = nil
+    local rep = entry.install(env)
+    t.eq(rep.reason, "no_ui_adapter:no_ug_require")
+    t.truthy(has_line(lines, "MF3MENUAUTO ui ug_require=missing"))
+    t.truthy(has_line(lines, "MF3MENUAUTO ui resolve=no_ug_require"))
+    -- an adapter of the environment that is not a table is not diagnosed
+    local lines2 = {}
+    entry.install(entry_env({ ui = false, log = function(m) lines2[#lines2 + 1] = m end }))
+    t.eq(has_line(lines2, "MF3MENUAUTO ui"), false)
+  end)
+
+  t.test("auto: env_probes reads MF3_AUTO_MENU_PROBES only", function()
+    t.eq(auto_mod.env_probes(nil), nil)
+    t.eq(auto_mod.env_probes(function() return nil end), nil)
+    t.eq(auto_mod.env_probes(function() return "" end), nil)
+    local set = auto_mod.env_probes(function(k) return k == "MF3_AUTO_MENU_PROBES" and "m5, other" or nil end)
+    t.truthy(set.m5 and set.other)
+    t.eq(auto_mod.env_probes(function() error("boom") end), nil)
+  end)
+
+  t.test("entry: a player's game (no MF3_AUTO_MENU_PROBES) installs the tile and asks the environment once", function()
+    local asked = {}
+    local rep = entry.install(entry_env({ getenv = function(k) asked[#asked + 1] = k return nil end }))
+    t.eq(rep.ok, true)
+    t.eq(rep.m5, nil)
+    t.deep_eq(asked, { "MF3_AUTO_MENU_PROBES" })
+  end)
+
+  -- a fake menu state for probe M5: require serves mf3_ui_probe_1::/mf3_ui_probe_menu.lua
+  local function fake_g(menu_host, fail)
+    local G = { _ug_filePathRequireStack = { "::/gui/menu/main_menu.tl" }, _currentModIdTr = "" }
+    G.require = function(path)
+      G._ug_filePathRequireStack[#G._ug_filePathRequireStack + 1] = path
+      G._currentModIdTr = "mf3_ui_probe_1"
+      if fail then error("no such module " .. path) end
+      table.remove(G._ug_filePathRequireStack)
+      return menu_host
+    end
+    return G
+  end
+
+  t.test("auto: probe_m5 loads the UI probe, forwards its lines with a cap per bulk section", function()
+    local lines, got_env = {}, nil
+    local host = { install = function(e)
+      got_env = e
+      e.print("MF3UIP|menu|run|start mode=gallery")
+      for i = 1, auto_mod.UIP_SECTION_LINES + 5 do e.print("MF3UIP|menu|inventory|line " .. i) end
+      e.print("MF3UIP|menu|menu|replacement armed")
+      return { ok = true }
+    end }
+    local G = fake_g(host)
+    local ok = auto_mod.probe_m5({ log = function(m) lines[#lines + 1] = m end, api = {}, app = {} }, function(k) return k end, G)
+    t.eq(ok, true)
+    t.eq(got_env.mod_id, "mf3_ui_probe_1")
+    t.eq(type(got_env.getenv), "function")
+    t.truthy(has_line(lines, "MF3UIP|menu|run|start mode=gallery"))
+    t.truthy(has_line(lines, "MF3UIP|menu|menu|replacement armed"))
+    t.eq(has_line(lines, "inventory|line " .. (auto_mod.UIP_SECTION_LINES + 1)), false)
+    t.truthy(has_line(lines, "MF3MENUAUTO m5 install ok=true reason=- lines=" .. (auto_mod.UIP_SECTION_LINES + 2) .. " dropped=inventory=5"))
+  end)
+
+  t.test("auto: probe_m5 reports a probe that cannot load and restores the require stack", function()
+    local lines = {}
+    local G = fake_g(nil, true)
+    local ok = auto_mod.probe_m5({ log = function(m) lines[#lines + 1] = m end }, function() return nil end, G)
+    t.eq(ok, false)
+    t.truthy(has_line(lines, "MF3MENUAUTO m5 FAIL load mf3_ui_probe_menu"))
+    t.eq(#G._ug_filePathRequireStack, 1)
+    t.eq(G._currentModIdTr, "")
+    local lines2 = {}
+    local G2 = fake_g({ install = function() error("probe broke") end })
+    t.eq(auto_mod.probe_m5({ log = function(m) lines2[#lines2 + 1] = m end }, function() return nil end, G2), false)
+    t.truthy(has_line(lines2, "MF3MENUAUTO m5 FAIL install error"))
+  end)
+
+  t.test("entry: MF3_AUTO_MENU_PROBES=m5 runs the probe in place of the tile and says why", function()
+    local lines = {}
+    local env = entry_env({
+      getenv = function(k) return k == "MF3_AUTO_MENU_PROBES" and "m5" or nil end,
+      log = function(m) lines[#lines + 1] = m end,
+    })
+    local rep = entry.install(env)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "auto_m5")
+    t.eq(rep.m5, false) -- outside the game there is no mf3_ui_probe_1 to require
+    t.truthy(has_line(lines, "MF3MENUAUTO m5 FAIL load mf3_ui_probe_menu"))
+    t.eq(next(env.react.recipeReplace), nil, "no MainPage replacement of the tile")
+  end)
 end

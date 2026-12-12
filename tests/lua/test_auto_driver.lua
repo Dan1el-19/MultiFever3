@@ -527,4 +527,98 @@ return function(t)
     eq(type(module.build), "function")
     eq(rawequal(_G.data, nil), true)
   end)
+  -- M7 and M8 (docs/testing/MENU_SUITE.md) ------------------------------------------------------------
+  local function fake_async(env, done_after, data)
+    local polls = 0
+    return {
+      isCompleted = function() polls = polls + 1 return polls > done_after end,
+      get = function() return data end,
+    }
+  end
+
+  test("script_saves: lists the saves, polls the async info and logs the shapes of the result", function()
+    local env = make_env()
+    local info = { mods = { "mod_a_1", "mod_b_1" }, metadata = { gameModDescs = { { name = "A" } } }, modParams = { [""] = {} }, path = "" }
+    env.app.getUserDataFolder = function() return "C:/ud" end
+    env.app.getSavegameInfo = function() return fake_async(env, 3, { info = info }) end
+    local drv = module.build(env, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_saves", name = "Alpha", timeout = 30 }, { op = "quit" } } })
+    pump(env, drv, 20)
+    truthy(find(env, "ev=M7_LIST count=2 ms=%d+ first=Alpha|Beta"))
+    truthy(find(env, "ev=M7_USERDATA folder=C:/ud"))
+    truthy(find(env, "ev=M7_ASYNC shape=table{get,isCompleted}"))
+    truthy(find(env, "ev=M7_RESULT ok=true"))
+    truthy(find(env, "ev=M7_MODS shape=table{1,2} count=2 first=mod_a_1"))
+    truthy(find(env, "ev=M7_DESCS meta=table{gameModDescs} count=1"))
+    truthy(find(env, "ev=M7_PARAMS shape=table{}"))
+    eq(env.quit, 1)
+  end)
+
+  test("script_saves: an unknown save, a missing getSavegameInfo and a timeout fail the step, not the run", function()
+    local env = make_env()
+    env.app.getSavegameInfo = function() return fake_async(env, 1000, {}) end
+    local drv = module.build(env, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_saves", name = "Nope" }, { op = "script_saves", name = "Alpha", timeout = 5 }, { op = "quit" } } })
+    pump(env, drv, 40)
+    truthy(find(env, "ev=STEP_DONE i=1 op=script_saves status=fail info=script_saves_.*save_not_found_Nope"))
+    truthy(find(env, "ev=STEP_DONE i=2 op=script_saves status=fail info=timeout_save_info"))
+    eq(env.quit, 1)
+    local env2 = make_env()
+    local drv2 = module.build(env2, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_saves", name = "Alpha" }, { op = "quit" } } })
+    pump(env2, drv2, 6)
+    truthy(find(env2, "ev=STEP_DONE i=1 op=script_saves status=fail"))
+  end)
+
+  test("script_load: waits for the barrier, logs that the world stays quiet, starts and sees it run", function()
+    local env = make_env()
+    local state = { waiting = true, progress = 0.2, started = 0, set = 0 }
+    env.app.setWaitForStartReadyGame = function() state.set = state.set + 1 end
+    env.app.isWaitForStartReadyGame = function() return state.waiting end
+    env.app.getProgressMonitor = function() return { getProgress = function() return state.progress end } end
+    env.app.startReadyGame = function() state.started = state.started + 1 env.uc = 100 end
+    env.app.loadGame = function(id, a) env.loads[#env.loads + 1] = { id = id, a = a } end
+    env.uc = 50
+    local drv = module.build(env, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_load", name = "Alpha", hold = 3, timeout = 60 }, { op = "quit" } } })
+    pump(env, drv, 6)
+    eq(state.set, 1)
+    eq(#env.loads, 1)
+    eq(state.started, 0, "not started before the barrier")
+    state.progress = 1
+    pump(env, drv, 4)
+    truthy(find(env, "ev=M8_BARRIER"))
+    eq(state.started, 0, "held at the barrier")
+    pump(env, drv, 10)
+    eq(state.started, 1)
+    truthy(find(env, "ev=M8_QUIET uc_at_barrier=50 uc_now=50 quiet=true"))
+    truthy(find(env, "ev=M8_START ok=true"))
+    drv.handleEvent("main", "ready", {})
+    pump(env, drv, 4)
+    truthy(find(env, "ev=M8_RUNNING"))
+    eq(env.quit, 1)
+  end)
+
+  test("script_load: a world that moves at the barrier is reported, a missing barrier times out", function()
+    local env = make_env()
+    local state = { progress = 1 }
+    env.app.setWaitForStartReadyGame = function() end
+    env.app.isWaitForStartReadyGame = function() return true end
+    env.app.getProgressMonitor = function() return { getProgress = function() return state.progress end } end
+    env.app.startReadyGame = function() env.uc = env.uc + 10 end
+    env.uc = 1
+    local drv = module.build(env, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_load", name = "Alpha", hold = 2 }, { op = "quit" } } })
+    pump(env, drv, 3)
+    env.uc = 30 -- the counter moved while waiting at the barrier
+    pump(env, drv, 12)
+    truthy(find(env, "ev=M8_QUIET uc_at_barrier=1 uc_now=30 quiet=false"))
+    local env2 = make_env()
+    env2.app.setWaitForStartReadyGame = function() end
+    env2.app.isWaitForStartReadyGame = function() return false end
+    env2.app.getProgressMonitor = function() return { getProgress = function() return 0.5 end } end
+    local drv2 = module.build(env2, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_load", name = "Alpha", timeout = 4 }, { op = "quit" } } })
+    pump(env2, drv2, 20)
+    truthy(find(env2, "ev=STEP_DONE i=1 op=script_load status=fail info=timeout_waiting_for_barrier"))
+    local env3 = make_env()
+    local drv3 = module.build(env3, { run_id = "r", slot = 1, hb_sec = 100, steps = { { op = "script_load", name = "Alpha" }, { op = "quit" } } })
+    pump(env3, drv3, 4)
+    truthy(find(env3, "ev=M8_API setWait=nil"))
+    truthy(find(env3, "ev=STEP_DONE i=1 op=script_load status=fail"))
+  end)
 end
