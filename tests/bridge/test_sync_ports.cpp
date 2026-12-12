@@ -218,6 +218,45 @@ TEST_CASE("WorldStartGate opens on a steady heartbeat, not on the calls of a loa
   CHECK_FALSE(gate.observe(20'000, 100));
 }
 
+TEST_CASE("WorldWaitLog writes the gate's inputs when they change, at most every period",
+          "[ports][load]") {
+  WorldWaitLog log(5000);
+  WorldWaitInputs in;
+  in.reason = WorldWaitReason::NoCounter;
+  in.has_gui = true;
+  const auto first = log.observe(0, in);
+  REQUIRE(first.has_value());
+  CHECK(*first ==
+        "sync: waiting for the world reason=no_counter counter=- update_calls=- gui_hb=0");
+  CHECK_FALSE(log.observe(6000, in).has_value());  // nothing changed: the main menu, once
+
+  // A world loaded paused: the counter is there, the script update is silent, the GUI polls.
+  in.reason = WorldWaitReason::NoUpdateStreak;
+  in.counter = 1200;
+  in.has_update_calls = true;
+  in.update_calls = 1;
+  in.gui_heartbeats = 40;
+  REQUIRE(log.observe(6500, in).has_value());
+  in.gui_heartbeats = 90;
+  CHECK_FALSE(log.observe(7000, in).has_value());  // within the period of the line above
+  in.gui_heartbeats = 140;
+  const auto later = log.observe(11'600, in);
+  REQUIRE(later.has_value());
+  CHECK(*later ==
+        "sync: waiting for the world reason=no_update_streak counter=1200 update_calls=1 (+0) "
+        "gui_hb=140 (+100) since_ms=5100");
+
+  log.reset();
+  in.has_gui = false;
+  in.has_update_calls = false;
+  in.reason = WorldWaitReason::HandshakeHashes;
+  const auto fresh = log.observe(11'700, in);
+  REQUIRE(fresh.has_value());
+  CHECK(*fresh ==
+        "sync: waiting for the world reason=handshake_hashes counter=1200 update_calls=- gui_hb=-");
+  CHECK(std::string(world_wait_reason_name(WorldWaitReason::LifecycleIdle)) == "lifecycle_idle");
+}
+
 TEST_CASE("WorldLifecycleMonitor detects explicit exit, rewinds, and world entity change",
           "[ports][lifecycle]") {
   WorldLifecycleMonitor mon;
