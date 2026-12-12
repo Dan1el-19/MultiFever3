@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "layout", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -1018,6 +1018,22 @@ return function(t)
     t.eq(type(env.detail.makeRecipeId), "table")
   end)
 
+  t.test("page: a protected makeRecipeId that fails when called is restored and its error stands", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    local logs = {}
+    env.log = function(m) logs[#logs + 1] = m end
+    local broken = setmetatable({}, { __metatable = "locked" })
+    env.detail.makeRecipeId = broken
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    local ok, err = pcall(env.detail.makeRecipeId, "MainPage")
+    t.eq(ok, false)
+    t.truthy(tostring(err):find("attempt to call", 1, true))
+    t.eq(rawequal(env.detail.makeRecipeId, broken), true, "the game's value is back")
+    t.truthy(logs[#logs] and logs[#logs]:find("wrapper removed", 1, true))
+  end)
+
   t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
     local ctl = make_ctl()
     local env = page_env()
@@ -1025,10 +1041,55 @@ return function(t)
     local rep = M.page.install(env, ctl)
     t.eq(rep.ok, false)
     t.eq(rep.reason, "makeRecipeId_not_callable")
+    t.eq(rep.info, "number")
+    t.eq(M.page.describe(setmetatable({}, { __metatable = "locked" })), "table mt=protected:string")
+    t.eq(M.page.describe(setmetatable({}, { __index = {} })), "table mt={__index}")
+    t.eq(M.page.describe({}), "table mt=none")
+    t.eq(M.page.describe(7), "number")
     env.detail.makeRecipeId = nil
     t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
     t.eq(M.page.callable(print), true)
     t.eq(M.page.callable(42), false)
+  end)
+
+  t.test("layout: the right half of the New game card from the game's sizes, and its alignment", function()
+    local L = M.layout
+    local p = L.right_half_of_new_game()
+    t.eq(p.w, 397)
+    t.eq(p.h, 314)
+    -- the grid is 1205 wide and centred: its left edge is 357.5, the card's margin 5, then the left half
+    t.eq(p.x, 357.5 + 5 + 397)
+    local h, v = L.alignment(p)
+    t.truthy(h > 0.4 and h < 0.6, "the right half of the card lies near the middle of the screen")
+    t.truthy(v > 0 and v < 0.5)
+    -- the logo height only moves the card vertically
+    local q = L.right_half_of_new_game({ logo_h = 220 })
+    t.eq(q.x, p.x)
+    t.eq(q.y - p.y, 50)
+    -- bad numbers fall back to the defaults, an oversized child is clamped
+    t.eq(L.right_half_of_new_game({ logo_h = "x", card_w = 0 / 0 }).w, 397)
+    t.deep_eq({ L.alignment({ x = 5000, y = -5, w = 100, h = 100 }) }, { 1, 0 })
+    t.truthy(L.describe(p):find("x=759 y=", 1, true))
+  end)
+
+  t.test("page: with the layout module the card covers the right half of the New game card", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.layout = M.layout
+    M.page.install(env, ctl)
+    local id = env.detail.makeRecipeId("MainPage")
+    local tree = env.react.recipeReplace[id]()
+    local part, card = tree.a[2], tree.a[2].node
+    t.deep_eq(card.a.size, { 397, 314 })
+    local h, v = M.layout.alignment(M.layout.right_half_of_new_game())
+    t.eq(part.anchor[1], h)
+    t.eq(part.anchor[2], v)
+    -- a broken layout module leaves the card at the bottom centre
+    local env2 = page_env()
+    env2.layout = { right_half_of_new_game = function() error("broken") end, alignment = function() end }
+    M.page.install(env2, make_ctl())
+    local id2 = env2.detail.makeRecipeId("MainPage")
+    t.deep_eq(env2.react.recipeReplace[id2]().a[2].anchor, { 0.5, 0.95 })
   end)
 
   t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
@@ -1209,5 +1270,67 @@ return function(t)
     t.eq(rep.ok, false)
     t.eq(rep.stage, "load_lobby")
     t.truthy(rep.reason:find("syntax", 1, true))
+  end)
+
+  -- test runner automation (mf3_menu_auto, D-144) ---------------------------------------------------
+  local function with_vars(vars, over)
+    local lines = {}
+    local env = entry_env(over)
+    env.getenv = function(name) return vars[name] end
+    env.log = function(m) lines[#lines + 1] = m end
+    return env, lines
+  end
+  local function has(lines, text)
+    for _, l in ipairs(lines) do if l:find(text, 1, true) then return true end end
+    return false
+  end
+
+  t.test("entry: a player's game (no automation variables) loads no automation", function()
+    local env, lines = with_vars({})
+    local loaded = {}
+    local base = env.load
+    env.load = function(n) loaded[#loaded + 1] = n return base(n) end
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.eq(rep.auto, nil)
+    t.eq(rep.autoplay, nil)
+    for _, n in ipairs(loaded) do t.truthy(n ~= "mf3_menu_auto", "mf3_menu_auto is not loaded") end
+    t.eq(has(lines, "MF3MENUAUTO"), false)
+    t.truthy(has(lines, "tile layout: right half of the New game card"), "the layout numbers are logged")
+  end)
+
+  t.test("entry: MF3_AUTO_MENU_PROBES=diag logs the probe lines and still installs the tile", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "diag" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=diag"))
+    t.truthy(has(lines, "MF3MENUAUTO ui resolve="))
+  end)
+
+  t.test("entry: an M5 run replaces the tile (both replace MainPage) and says why", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "m5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "auto_m5")
+    t.truthy(has(lines, "MF3MENUAUTO start probes=m5"))
+    t.eq(next(env.react.recipeReplace), nil, "no MainPage replacement installed")
+  end)
+
+  t.test("entry: a lobby role attaches the autoplay to the controller's step", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "Alpha", MF3_AUTO_MENU_TIMEOUT = "5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(rep.autoplay)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=- lobby=host"))
+    rep.controller:step()
+    t.truthy(has(lines, "MF3MENUAUTO lobby stage="), "the first step starts the script")
+  end)
+
+  t.test("entry: without an await_info of the environment the controller's step polls the save info", function()
+    local env = entry_env()
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    -- a step of the controller still works with the awaiter wrapper around it
+    t.truthy(pcall(function() rep.controller:step() end))
   end)
 end

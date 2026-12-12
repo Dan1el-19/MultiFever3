@@ -25,16 +25,36 @@ M.WANTED = { MainPage = true, ProgressPage = true }
 
 -- [GAME] probe M4 (docs/testing/menu_tile_probes.md, 2026-12-09): `type(api.gui.react.detail.makeRecipeId)`
 -- is "table" in the menu state, so the game's functions may be callable tables, as the engine functions
--- of the game state are (D-118). A table or userdata counts as callable when its metatable has __call;
--- one whose metatable is hidden is not accepted (fail closed) and is reported as such.
+-- of the game state are (D-118). A table or userdata counts as callable when its metatable has __call, or
+-- when its metatable cannot be read at all (protected, D-145: the PR 107 build refused makeRecipeId for that
+-- reason); the call itself, under pcall, then decides. A table without a metatable is not callable.
 local function callable(x)
   local t = type(x)
   if t == "function" then return true end
   if t ~= "table" and t ~= "userdata" then return false end
+  -- a metatable the script cannot read (protected, or no getmetatable in this state) says nothing about
+  -- __call: such a value is accepted and the call itself, under pcall, decides
   local ok, mt = pcall(getmetatable, x)
-  return ok and type(mt) == "table" and mt.__call ~= nil
+  if not ok then return true end
+  if mt == nil then return false end
+  if type(mt) ~= "table" then return true end
+  return mt.__call ~= nil
 end
 M.callable = callable
+
+-- One-line description of a value for the log: its type and what its metatable shows.
+function M.describe(x)
+  local t = type(x)
+  if t ~= "table" and t ~= "userdata" then return t end
+  local ok, mt = pcall(getmetatable, x)
+  if not ok then return t .. " getmetatable_error" end
+  if mt == nil then return t .. " mt=none" end
+  if type(mt) ~= "table" then return t .. " mt=protected:" .. type(mt) end
+  local keys = {}
+  for k in pairs(mt) do keys[#keys + 1] = tostring(k) end
+  table.sort(keys)
+  return t .. " mt={" .. table.concat(keys, ",") .. "}"
+end
 
 -- How a value would be called, for the log: "function", "__call", "no_call" (a visible metatable
 -- without __call), "hidden" (getmetatable fails or the metatable is protected), "no_metatable" or
@@ -109,8 +129,18 @@ function M.render(name, env, ctl, orig_tree, after_act)
   local vm = env.view.build(ctl, kit and env.kit_data or nil)
   if name == "MainPage" then
     if vm.page == "none" then
-      local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, onClick = function() act("open") end })
-      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = { 0.5, 0.95 } } })
+      -- D-146: the card covers the right half of the game's "New game" card; without the layout module
+      -- (or when its arithmetic fails) it sits at the bottom centre as before
+      local anchor, size = { 0.5, 0.95 }, nil
+      if env.layout then
+        local lok, place = pcall(env.layout.right_half_of_new_game, env.layout_opts)
+        if lok and type(place) == "table" then
+          local h, v = env.layout.alignment(place)
+          anchor, size = { h, v }, { place.w, place.h }
+        end
+      end
+      local card = ui.card_button({ title = vm.card.title, subtitle = vm.card.subtitle, size = size, onClick = function() act("open") end })
+      return ui.floating({ { node = orig_tree, anchor = { 0.5, 0.5 }, fill = true }, { node = card, anchor = anchor } })
     end
     return ui.floating({ { node = render_panel(ui, vm, act, kit), anchor = { 0.5, 0.5 } } })
   end
@@ -158,7 +188,7 @@ local function recipe_body(name, id, env, ctl)
       if refresh and (ctl.in_session or (ctl.page ~= nil and ctl.page ~= "none")) then refresh() end
     end)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
-    if not callable(orig) then return nil end
+    if not game_callable(orig) then return nil end
     local tree = orig(...)
     local ok, out = pcall(M.render, name, env, ctl, tree, refresh)
     if ok and out ~= nil then return out end
@@ -181,7 +211,7 @@ local function make_replacement(name, id, env, ctl)
   local recipe = nil
   local function original(...)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
-    if callable(orig) then return orig(...) end
+    if game_callable(orig) then return orig(...) end
     return nil
   end
   return function(...)
@@ -210,7 +240,10 @@ function M.install(env, ctl)
   local report = { installed = {}, ok = false }
   local detail, react, ui = env.detail, env.react, env.ui
   if type(detail) ~= "table" or detail.makeRecipeId == nil then report.reason = "no_makeRecipeId"; return report end
-  if not game_callable(detail.makeRecipeId) then report.reason = "makeRecipeId_not_callable"; return report end
+  if not game_callable(detail.makeRecipeId) then
+    report.reason, report.info = "makeRecipeId_not_callable", M.describe(detail.makeRecipeId)
+    return report
+  end
   report.make_shape = call_shape(detail.makeRecipeId)
   if env.log then pcall(env.log, "page makeRecipeId shape=" .. report.make_shape) end
   if type(react) ~= "table" or type(react.recipeReplace) ~= "table" then report.reason = "no_recipeReplace"; return report end
@@ -218,7 +251,13 @@ function M.install(env, ctl)
   local orig = detail.makeRecipeId
   local wrote = pcall(function()
     detail.makeRecipeId = function(name, ...)
-      local id = orig(name, ...)
+      local cok, id = pcall(orig, name, ...)
+      if not cok then
+        -- the game's function could not be called as assumed: step aside and let the game's error stand
+        pcall(function() detail.makeRecipeId = orig end)
+        if env.log then env.log("page: makeRecipeId call failed, wrapper removed: " .. tostring(id)) end
+        error(id, 0)
+      end
       if M.WANTED[name] and id ~= nil and react.recipeReplace[id] == nil then
         react.recipeReplace[id] = make_replacement(name, id, env, ctl)
         report.installed[#report.installed + 1] = name

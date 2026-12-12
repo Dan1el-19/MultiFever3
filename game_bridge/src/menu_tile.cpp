@@ -108,11 +108,14 @@ std::string_view menu_tile_prefix() noexcept {
       "local _io,_rp=_p(_m.install,{"
       "load=function(name) return _sr(\"mf3_menu_1::/\"..name..\".lua\") end,"
       "app=app,api=api,detail=_dok and _det or nil,react=_react,"
-      "transport=_tx,clock=_cok and _clk or nil,log=print});"
+      "transport=_tx,clock=_cok and _clk or nil,log=_log});"
       "local _okf=_io and type(_rp)==\"table\" and _rp.ok;"
       "local _stg=type(_rp)==\"table\" and tostring(_rp.stage) or \"-\";"
       "local _rsn=not _io and tostring(_rp) or (type(_rp)==\"table\" and tostring(_rp.reason or "
       "_rp.ui_reason or \"ok\") or \"-\");"
+      "if _io and type(_rp)==\"table\" then "
+      "if _rp.ui_reason~=nil then _rsn=_rsn..\" ui_reason=\"..tostring(_rp.ui_reason) end;"
+      "if _rp.kit_reason~=nil then _rsn=_rsn..\" kit_reason=\"..tostring(_rp.kit_reason) end end;"
       "_log(\"menu_tile install ok=\"..tostring(_okf)..\" stage=\".._stg..\" reason=\".._rsn) "
       "end end) end end; ";
   return kPrefix;

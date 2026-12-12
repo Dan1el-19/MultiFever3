@@ -22,6 +22,8 @@ Both `menu_tile` and `probe_menu` default to `0` in `mf3\config.txt` (`D-109`). 
 
 ---
 
+> Probes M5-M8 and the install check of the tile are scripted (group `M` of `tools/mf3_auto.ps1`, D-144): `docs/testing/MENU_AUTOMATION.md`.
+
 ## 2. In-Game Probes (`M3`, `M4`, `M9`, `M10`)
 
 Status: **executed 2026-12-09** (one game instance, CI build of commit `e932253`, run `48187006178`; results in section 3). The procedures below are the plan as written before the run.

@@ -1,0 +1,298 @@
+{
+  "id": "M_lobby",
+  "group": "M",
+  "instances": 2,
+  "title": "Multiplayer tile on two instances: host, join, ready, start, load in the menu state and the hand-over of the session",
+  "description": "Two instances on one PC. Both reach the main menu; the tile's lobby controller is driven without clicks by mf3_menu_auto (MF3_AUTO_MENU_LOBBY): the host opens the host page, selects the save of -Save (app.getSavegameInfo through the info awaiter, M7), checks its mods and opens the lobby; the join connects to 127.0.0.1 (retrying while the host's lobby opens), checks the host's manifest, and marks ready; the host starts; both load the save from the menu state with the start barrier (M8) and release it on SESSION_START; the session is taken over in the world. Every stage is logged as `MF3MENUAUTO lobby ...` with its time, a stage that does not finish within 150 s ends the run with `lobby FAIL` and the reason. Needs a build in which the tile installs (M_tile); otherwise the first check names the reason. The save needs mf3_bridge_1 and mf3_resync_1 enabled (MF3_TEST_B). Documentation: docs/testing/MENU_AUTOMATION.md.",
+  "needs": [
+    "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain of PR 107, and the prefix change of D-144): -Pr <N>",
+    "the repository tree on the same branch (the mods are installed from it)",
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), the same save for both instances",
+    "no other game running (two instances share the game's save folder)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 420,
+  "slots": [
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "host",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Host"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "HOST_MENU"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "snapshot",
+          "label": "session_running"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "join",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Join",
+        "MF3_AUTO_MENU_ADDR": "127.0.0.1"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_MENU"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "snapshot",
+          "label": "session_running"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "L.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "the tile installed on both instances",
+      "note": "FAIL = run M_tile first: ui_reason= of the install line names the missing piece"
+    },
+    {
+      "id": "L.autoplay",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby autoplay role=",
+      "slot": "all",
+      "title": "the lobby script started on both instances (process variables reach the menu state)"
+    },
+    {
+      "id": "L.saves",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby saves listed=[1-9]",
+      "slot": 1,
+      "title": "host: the save list is read in the menu state (M7)"
+    },
+    {
+      "id": "L.host_check",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby host check ok",
+      "slot": 1,
+      "title": "host: app.getSavegameInfo completed and the manifest was built from it (M7)",
+      "note": "FAIL = see `MF3MENUAUTO lobby FAIL ... host_check code=` and the `save info:` lines"
+    },
+    {
+      "id": "L.hosting",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby stage=wait_players",
+      "slot": 1,
+      "title": "host: the lobby is open"
+    },
+    {
+      "id": "L.joined",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby joined after",
+      "slot": 2,
+      "title": "join: connected to the host's lobby"
+    },
+    {
+      "id": "L.diff",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby diff ready=true",
+      "slot": 2,
+      "title": "join: the host's mods and save match (no download needed)"
+    },
+    {
+      "id": "L.players",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby snapshot phase=lobby role=host players=[^,]+,[^,]+",
+      "slot": 1,
+      "title": "host: both players are in the lobby"
+    },
+    {
+      "id": "L.ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby snapshot phase=lobby role=host players=\\S*\\+",
+      "slot": 1,
+      "level": "warn",
+      "title": "host: the join's ready mark arrived"
+    },
+    {
+      "id": "L.start",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby stage=loading",
+      "slot": "all",
+      "title": "both: the start was requested and the load began in the menu state"
+    },
+    {
+      "id": "L.barrier",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby world loaded, waiting for the start barrier",
+      "slot": "all",
+      "level": "warn",
+      "title": "both: the world reached the start barrier (M8)"
+    },
+    {
+      "id": "L.done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby DONE world started",
+      "slot": "all",
+      "title": "both: the barrier was released on SESSION_START and the world started"
+    },
+    {
+      "id": "L.fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby FAIL",
+      "slot": "any",
+      "max": 0,
+      "title": "no lobby stage failed or timed out",
+      "note": "the line names the stage and the reason"
+    },
+    {
+      "id": "L.blocked_start",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "blocked early startReadyGame",
+      "slot": "any",
+      "max": 0,
+      "level": "warn",
+      "title": "nothing pressed the game's Start button before the host's SESSION_START"
+    },
+    {
+      "id": "L.takeover_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: world found, lobby session taken over as host",
+      "slot": 1,
+      "title": "host: the session was handed over to the world's sync runtime"
+    },
+    {
+      "id": "L.takeover_join",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: world found, lobby session taken over as join",
+      "slot": 2,
+      "title": "join: the session was handed over to the world's sync runtime"
+    },
+    {
+      "id": "L.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "the session ticks on both instances"
+    },
+    {
+      "id": "L.single_player",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "single player",
+      "slot": "any",
+      "max": 0,
+      "title": "no world ran without its lobby session"
+    },
+    {
+      "id": "L.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "max": 0,
+      "title": "no DESYNC after the start"
+    }
+  ],
+  "manual": [
+    "The look of the lobby pages needs screenshots; the script drives the controller, not the buttons.",
+    "Kick, change of the save and the save download need a second save or a differing copy (not covered)."
+  ]
+}

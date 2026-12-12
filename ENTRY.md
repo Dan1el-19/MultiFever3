@@ -114,7 +114,7 @@ Nie ma jeszcze: dziennika komend i zrzutu diffu w `core/`. Maszyna stanów sesji
 | Framework UI gry: sonda i galeria komponentów (D-108) | `docs/research/ui_framework_probe.md`, `docs/testing/prompts/ui_probe_m5.md` | `mod/mf3_ui_probe/`, `tools/ui_inventory_static.py`, testy `tests/lua/test_ui_probe.lua` | `lua5.2 tests/lua/run.lua`, `python3 -I -m unittest discover -s tests/tools`; w grze wg promptu |
 | Mody z własnym UI: menu główne a gra, techniki i pułapki (research) | `docs/research/menu_ui_mods.md` | brak kodu | sondy U1-U6 w dokumencie |
 | Test w grze (sesja z lokalnym agentem; B3 ręcznie: `docs/testing/manual_B3_road.md`) | `docs/testing/README.md`, `docs/MF3_DEV.md` | `tools/mf3_dev.ps1`, `docs/testing/` | wg `docs/testing/session_prompt.md` |
-| Automatyczny test w grze (scenariusz, sterownik, punkty PASS/FAIL; automat budowy `D_build_suite`: `docs/testing/BUILD_SUITE.md`) | `docs/testing/AUTOMATION.md` | `tools/mf3_auto.ps1`, `tools/auto/` | `lua5.2 tests/lua/run.lua` (sterownik), `Invoke-Pester tests/powershell` (`mf3_auto`) |
+| Automatyczny test w grze (scenariusz, sterownik, punkty PASS/FAIL; automat budowy `D_build_suite`: `docs/testing/BUILD_SUITE.md`; kafel menu, sondy M5-M8 i lobby, grupa `M`: `docs/testing/MENU_AUTOMATION.md`) | `docs/testing/AUTOMATION.md` | `tools/mf3_auto.ps1`, `tools/auto/` | `lua5.2 tests/lua/run.lua` (sterownik), `Invoke-Pester tests/powershell` (`mf3_auto`) |
 | Dokumenty, scalanie PR do `main` | `PROGRESS.md`, `docs/STATUS.md`, `docs/DECISIONS.md` | `docs/`, `ENTRY.md`, `tools/check_docs_allow.txt` | `python3 -I tools/check_docs.py` |
 | Build, CI, zależności | `AGENTS.md` §4 | `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `.github/` | CI |
 
