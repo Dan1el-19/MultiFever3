@@ -11,7 +11,7 @@ From a checkout of the branch under test on the Windows machine with the game (t
 ```powershell
 .\tools\mf3_auto.ps1 run M_tile     -Pr <N> -Comment                       # tile install check, ui adapter diagnosis, M6
 .\tools\mf3_auto.ps1 run M_ui_probe -Pr <N> -Comment                       # M5: UI framework probe in the menu state
-.\tools\mf3_auto.ps1 run M_saves    -Pr <N> -Save MF3_TEST_B -Comment      # M7 and M8 (driver state)
+.\tools\mf3_auto.ps1 run M_saves    -Pr <N> -Save MF3_TEST_B -Comment      # M7 (driver state), M8 (menu state of the tile)
 .\tools\mf3_auto.ps1 run M_lobby    -Pr <N> -Save MF3_TEST_B -Comment      # host and join through the tile, over TCP, then the world
 .\tools\mf3_auto.ps1 run M          -Pr <N> -Save MF3_TEST_B -Comment      # all four, one after the other
 ```
@@ -28,7 +28,7 @@ The tile (`mod/mf3_menu`) runs in the game's **menu Lua state**, which the bridg
 | :--- | :--- | :--- |
 | `mf3_menu_auto.lua` | menu | probes `diag`, `m6`, `m5` and the lobby autoplay; output is `MF3MENUAUTO <section> <text>` lines through the tile's `log` |
 | env variables per slot (`env` in the scenario) | process | `MF3_AUTO_MENU_PROBES`, `MF3_AUTO_MENU_LOBBY`, `_SAVE`, `_NAME`, `_ADDR`, `_PORT`, `_TIMEOUT`; `{SAVE}` in a value is replaced by `-Save`; the runner passes them to the game process (`Start-AutoInstance -ExtraEnv`) |
-| driver ops `probe_saves`, `load_wait_start` | `--script` | M7 and M8: the menu state has no periodic callback of its own without the page's UI timer, the driver has `update` |
+| driver ops `probe_saves`, `load_wait_start` | `--script` | M7 (`probe_saves`). `load_wait_start` is the old M8 in the driver: it stalls at the start barrier because the driver is not stepped while a world loads [GRA] 2026-12-12 (last line at progress 0.79); M8 is driven by `MF3_AUTO_MENU_PROBES=m8` in the menu state now |
 
 `mf3_menu_auto` is not part of `mf3_menu.MODULES`. `mf3_menu.install` reads the two variables first and loads the module only when one is set; a player's game never has them, so nothing of this runs there (unit test: "a player's game loads no automation").
 
@@ -42,7 +42,7 @@ Log path: the menu prefix passes `log = _log`, which sends the line over the bri
 | :--- | :--- | :--- | :--- |
 | `M_tile` | 1 | hook (`T.hook`), the Loader stub pass-through, the report line, **`T.install` (`menu_tile install ok=true`)**, one prefix run per menu creation, `ui resolve=ok` and, if it fails, the full `diag` list; M6 read-only Mod Hub and ModRep calls | CI build, no save needed to read the menu |
 | `M_ui_probe` | 1 | M5: the probe mod `mf3_ui_probe_1` in the menu state (`MF3_UI_PROBE_MODE=gallery`, `OPEN=1`, `AUTO=4` so no click is needed): install, settings read through plain `os.getenv` names, MainPage caught and restored, react members, at least 10 stages drawn, tour finished | CI build |
-| `M_saves` | 1 | M7: `app.findAllSavegames`, the async object of `app.getSavegameInfo`, `info.mods`, `gameModDescs`, `modParams`, user data folder; M8: `setWaitForStartReadyGame`, `loadGame`, progress, the world's counter stays still at the barrier, `startReadyGame`, the world runs | a save copy |
+| `M_saves` | 1 | M7: `app.findAllSavegames`, the async object of `app.getSavegameInfo`, `info.mods`, `gameModDescs`, `modParams`, user data folder; M8 in the menu state of the tile (`m8_player`, stepped by the page's timer also on the ProgressPage): `setWaitForStartReadyGame`, `loadGame`, progress, the barrier (`isWaitForStartReadyGame` and progress 1), a 3 s hold, `startReadyGame`, the world runs | a save copy |
 | `M_lobby` | 2 | host and join drive the tile's controller without clicks: install, saves listed, host check, hosting, join (the bridge connects asynchronously, so a connection that ends before the lobby phase is retried every 4 s; `joined` is logged only when the lobby phase is reached), diff, player list, ready marks, start, barrier, takeover by `SyncRuntime` on both sides (`lobby session taken over as host|join`), `sync: session running`, no `single player`, no `DESYNC`; `L.fail` (no `lobby FAIL` line) | CI build, `MF3_TEST_B`, no other game |
 
 Checks at `warn` level report a deviation that does not fail the run (for example the pass-through stub, or M6 members the game does not have).
@@ -51,12 +51,12 @@ Checks at `warn` level report a deviation that does not fail the run (for exampl
 
 - `T.install` FAIL: read the `menu_tile install ... reason=... ui_reason=... kit_reason=...` line (D-144 adds the two reasons), then the `MF3MENUAUTO ui <what>=<ok|reason>` lines of `M_tile` (`diag`): one line per member the ui adapter needs (`ug_require`, `module_react`, `builtin`, the react members, `Orientation`, `menu.CardButton`, `StyleSheet`, `Vec2f`, `Vec4f`) and a final `resolve=`. The first missing member is the next code change.
 - `M_lobby` stops at the first stage that does not finish within `MF3_AUTO_MENU_TIMEOUT` (150 s; loading 3 times that): the line `MF3MENUAUTO lobby FAIL stage=<s> reason=<r>` names it. Stages: host `open, go_host, check, host, wait_players, start, loading`; join `open, go_join, join, wait_diff, (wait_save), ready, loading`.
-- `M_saves`: the `M7_*` and `M8_*` driver events (`driver.txt`) carry the shapes of the results.
+- `M_saves`: the `M7_*` driver events (`driver.txt`) carry the shapes of the results; M8 is in `bridge.log` as `MF3MENUAUTO m8 ...` lines (`api`, `load`, `progress`, `barrier`, `start`, `FAIL`), and the driver then waits for the world's counter (`M8_WORLD_RUNNING` mark).
 
 ## 5. Limits and unverified items
 
 - Every shape the automation reads from the game's menu state is `[HYPOTHESIS]` until the first run: `os.getenv` of a plain name passes through the bridge's hook to the real environment (check `P.settings`), `api.modhub` and `ModRep` members (M6), the async object of `app.getSavegameInfo` (`isCompleted()`, `get()`, result `info` or the object itself, from MPFever; M7), and the order of `loadGame` and the barrier calls (M8).
-- M7 and M8 run in the `--script` state, not in the menu state of the tile. They tell the shapes and the behaviour of the app functions; the menu state's privileges are what `M_tile` (M6) and `M_lobby` (the tile's own load) show.
+- M7 runs in the `--script` state, not in the menu state of the tile: it tells the shapes of the app functions; the menu state's privileges are what `M_tile` (M6) and `M_lobby` (the tile's own load) show.
 - Hosting a save needs `await_info` for `app.getSavegameInfo`. `mf3_menu_ports.info_awaiter` (D-144) polls the async object from the controller's step; it is a best-effort adapter built on the MPFever shape, unverified. If it is wrong `M_lobby` stops at `host check` with `SAVE_INFO_FAILED` or a timeout and M7 shows the real shape.
 - `M_ui_probe` leaves the tile uninstalled in that run (`reason=auto_m5`): the probe and the tile both replace MainPage.
 - M6 does not ask `ModRep:exists` for an unknown id (it may assert, `ModRep.cpp:338`) and never subscribes to a mod: no Mod Hub changes without the owner's consent.

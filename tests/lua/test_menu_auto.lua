@@ -69,6 +69,50 @@ return function(t)
     assert(pcall(assert(loadfile(DIR .. "mf3_menu_auto.lua", "t", env))))
   end)
 
+  t.test("auto: the m8 player loads with the wait flag, waits for the barrier, holds and starts", function()
+    local calls, progress, waiting = {}, 0.1, false
+    local app = {
+      setWaitForStartReadyGame = function() calls[#calls + 1] = "wait_flag" end,
+      loadGame = function(ref, flag) calls[#calls + 1] = "load:" .. tostring(ref) .. ":" .. tostring(flag) end,
+      isWaitForStartReadyGame = function() return waiting end,
+      getProgressMonitor = function() return { getProgress = function() return progress end } end,
+      startReadyGame = function() calls[#calls + 1] = "start" end,
+    }
+    local lines, log = recorder()
+    local s = auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "m8", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_TIMEOUT = "30" }))
+    t.eq(s.probes.m8, true)
+    local p = auto.m8_player(s, { log = log, clock = function() return 0 end, app = app,
+      saves = { find = function(name) return name == "MF3_TEST_B" and "REF" or nil end } })
+    for _ = 1, 7 do p.tick() end
+    t.eq(#calls, 0) -- the menu settles first
+    p.tick()
+    t.eq(calls[1], "wait_flag")
+    t.eq(calls[2], "load:REF:false")
+    t.truthy(has(lines, "MF3MENUAUTO m8 load ok=true"))
+    progress, waiting = 0.79, true
+    for _ = 1, 10 do p.tick() end
+    t.eq(#calls, 2) -- below 1: no barrier yet
+    progress = 1
+    p.tick()
+    t.truthy(has(lines, "MF3MENUAUTO m8 barrier"))
+    for _ = 1, 4 do p.tick() end -- under 3 s at 0.25 s per tick
+    t.eq(#calls, 2)
+    for _ = 1, 12 do p.tick() end
+    t.eq(calls[3], "start")
+    t.truthy(has(lines, "MF3MENUAUTO m8 start ok=true"))
+    t.eq(p.done and not p.failed, true)
+    -- no barrier within the timeout, and an unknown save, end with a reason
+    local lines2, log2 = recorder()
+    local p2 = auto.m8_player(s, { log = log2, clock = function() return 0 end, app = app, saves = { find = function() return "REF" end } })
+    progress, waiting = 0.3, false
+    for _ = 1, 200 do p2.tick() end
+    t.truthy(has(lines2, "MF3MENUAUTO m8 FAIL stage=load reason=timeout_waiting_for_barrier"))
+    local lines3, log3 = recorder()
+    local p3 = auto.m8_player(s, { log = log3, clock = function() return 0 end, app = app, saves = { find = function() return nil end } })
+    for _ = 1, 10 do p3.tick() end
+    t.truthy(has(lines3, "MF3MENUAUTO m8 FAIL stage=wait reason=save_not_found MF3_TEST_B"))
+  end)
+
   t.test("auto: probe_m5 loads the probe host in a state without rawget and rawset", function()
     local fake_g = { require = nil, pcall = pcall }
     local requested, installed = {}, {}
@@ -146,7 +190,7 @@ return function(t)
   end)
 
   -- M6 -------------------------------------------------------------------------------------------
-  t.test("auto: M6 logs the read-only calls, the count and never asks about an unknown mod id", function()
+  t.test("auto: M6 logs the read-only calls, the count and asks only with an id of the installed list", function()
     local lines, log = recorder()
     local asked = {}
     local rep = {
@@ -170,7 +214,7 @@ return function(t)
     t.truthy(has(lines, "MF3MENUAUTO m6 modhub.getUserInfo(backend) ok"))
     t.truthy(has(lines, "MF3MENUAUTO m6 installed mods count=2"))
     t.truthy(has(lines, "MF3MENUAUTO m6 app.refreshMods function"))
-    t.deep_eq(asked, { "mf3_menu_1" })
+    t.deep_eq(asked, { "a_1" })
   end)
 
   t.test("auto: M6 reports a call that raises and goes on", function()

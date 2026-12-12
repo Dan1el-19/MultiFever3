@@ -1429,7 +1429,7 @@ Describe 'M scenarios and the slot env (menu automation, D-144)' {
             (Get-AutoOpName) | Should -Contain $op
         }
         foreach ($id in 'M_saves') {
-            @((Get-Scenario -Id $id).slots[0].steps | Where-Object { $_.op -in @('probe_saves', 'load_wait_start') }).Count | Should -Be 2
+            @((Get-Scenario -Id $id).slots[0].steps | Where-Object { $_.op -in @('probe_saves', 'load_wait_start') }).Count | Should -Be 1
         }
     }
 
@@ -1466,7 +1466,7 @@ Describe 'M scenarios and the slot env (menu automation, D-144)' {
         $scenario = Get-Scenario -Id 'M_saves'
         $table = New-AutoSlotScenario -Scenario $scenario -SlotNumber 1 -RunId 'T' -Save 'MF3_TEST_B' -TimeoutScale 1.0
         $named = @($table['steps'] | Where-Object { $_['op'] -in @('probe_saves', 'load_wait_start') })
-        $named.Count | Should -Be 2
+        $named.Count | Should -Be 1
         foreach ($step in $named) { $step['name'] | Should -Be 'MF3_TEST_B' }
     }
 
@@ -1476,6 +1476,9 @@ Describe 'M scenarios and the slot env (menu automation, D-144)' {
             @(Get-AutoModSpec -Scenario $scenario | Where-Object { $_.Path -eq $mod }).Count | Should -Be 1
         }
         @($scenario.slots[0].config) | Should -Contain 'lua_bridge=1'
+        @($scenario.slots[0].config) | Should -Contain 'menu_tile=1'
+        @(Get-AutoModSpec -Scenario $scenario | Where-Object { $_.Path -eq 'mod/mf3_menu' }).Count | Should -Be 1
+        $scenario.slots[0].env.MF3_AUTO_MENU_PROBES | Should -Be 'm8'
     }
 
     It 'M_lobby and M_tile ship the mods of the tile and the menu config' {

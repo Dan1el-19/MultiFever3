@@ -3,7 +3,7 @@
   "group": "M",
   "instances": 1,
   "title": "Probes M7 and M8: save info and a load that waits for the start (driver state)",
-  "description": "One instance. The driver (the --script state, which has the app functions) lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result (M7: info.mods, metadata.gameModDescs, modParams, path, user data folder), then sets app.setWaitForStartReadyGame(), loads the same save and logs the progress, whether the world's counter stays still at the barrier, app.startReadyGame() and whether the world then runs (M8). Read-only apart from the load. This is not the menu state of the tile: the shapes are those of the app functions, the privileges of the state are probed by M_tile (M6) and by M_lobby (the tile's own load). Documentation: docs/testing/MENU_AUTOMATION.md.",
+  "description": "One instance. M7 in the driver (the --script state): lists the saves, asks app.getSavegameInfo for the save of -Save and logs the shape of the result. M8 in the menu state of the tile (MF3_AUTO_MENU_PROBES=m8; the driver is not stepped while a world loads [GRA] 2026-12-12): app.setWaitForStartReadyGame(), loadGame, the progress up to the start barrier, a hold and app.startReadyGame(); the driver then sees the world run (counter advances). Read-only apart from the load. Documentation: docs/testing/MENU_AUTOMATION.md.",
   "needs": [
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B): the game refuses to load a save whose required mods are not installed",
     "build from CI of the pull request that carries these scenarios: -Pr <N>"
@@ -13,6 +13,7 @@
   "slots": [
     {
       "config": [
+        "menu_tile=1",
         "lua_bridge=1"
       ],
       "steps": [
@@ -26,13 +27,17 @@
           "timeout": 90
         },
         {
-          "op": "load_wait_start",
-          "timeout": 420,
-          "hold": 3
+          "op": "wait_game_updates",
+          "n": 300,
+          "timeout": 420
+        },
+        {
+          "op": "mark",
+          "label": "M8_WORLD_RUNNING"
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 10
         },
         {
           "op": "snapshot",
@@ -41,7 +46,12 @@
         {
           "op": "quit"
         }
-      ]
+      ],
+      "env": {
+        "MF3_AUTO_MENU_PROBES": "m8",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_TIMEOUT": "300"
+      }
     }
   ],
   "checks": [
@@ -93,49 +103,51 @@
       "id": "M8.api",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=M8_API setWait=(function|table|userdata) isWait=(function|table|userdata)",
+      "pattern": "MF3MENUAUTO m8 api setWait=(function|table|userdata) isWait=(function|table|userdata)",
       "title": "M8: setWaitForStartReadyGame and isWaitForStartReadyGame exist"
     },
     {
       "id": "M8.load",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=M8_LOAD ok=true",
+      "pattern": "MF3MENUAUTO m8 load ok=true",
       "title": "M8: loadGame after setWaitForStartReadyGame is accepted"
     },
     {
       "id": "M8.barrier",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=M8_BARRIER",
+      "pattern": "MF3MENUAUTO m8 barrier",
       "title": "M8: the load stops at the start barrier (progress 1 and waiting for the start)"
-    },
-    {
-      "id": "M8.quiet",
-      "type": "log",
-      "file": "bridge.log",
-      "pattern": "ev=M8_QUIET .*quiet=true",
-      "title": "M8: the world's counter stays still at the barrier"
     },
     {
       "id": "M8.start",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=M8_START ok=true",
+      "pattern": "MF3MENUAUTO m8 start ok=true",
       "title": "M8: app.startReadyGame() works"
     },
     {
       "id": "M8.running",
       "type": "log",
       "file": "bridge.log",
-      "pattern": "ev=M8_RUNNING",
+      "pattern": "ev=MARK label=M8_WORLD_RUNNING",
       "title": "M8: the world runs after the start"
+    },
+    {
+      "id": "M8.fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m8 FAIL",
+      "max": 0,
+      "title": "M8: the menu-state player did not fail (the line names the stage and the reason)"
     }
   ],
   "manual": [
     "The tile's own load is checked by M_lobby (menu state, the gate over app.startReadyGame)."
   ],
   "mods": [
+    "mod/mf3_menu",
     {
       "path": "mod/mf3_bridge",
       "include": [

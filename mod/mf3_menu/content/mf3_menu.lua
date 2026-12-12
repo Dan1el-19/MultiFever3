@@ -118,16 +118,20 @@ function M.install(env)
 
     -- extra work on every step of the controller: the save info poll and the test runner's lobby script
     local player = auto and auto_settings and auto_settings.role and auto.lobby_player(ctl, auto_settings, { log = env.log, clock = clock }) or nil
-    if awaiter or player then
+    -- probe M8: the load and the start barrier driven from the menu state (the driver is not stepped there)
+    local m8 = auto and auto_settings and auto_settings.probes.m8 and auto_settings.save
+      and auto.m8_player(auto_settings, { log = env.log, clock = clock, app = env.app, saves = saves }) or nil
+    if awaiter or player or m8 then
       local base_step = ctl.step
       ctl.step = function(self, ...)
         if awaiter then pcall(awaiter.poll) end
         local result = base_step(self, ...)
         if player then pcall(player.tick) end
+        if m8 then pcall(m8.tick) end
         return result
       end
     end
-    report.autoplay = player
+    report.autoplay = player or m8
 
     report.stage = "page"
     local page_env = {

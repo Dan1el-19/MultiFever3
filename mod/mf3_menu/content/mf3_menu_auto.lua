@@ -23,7 +23,7 @@ local pcall, type, tostring, tonumber, ipairs, pairs = pcall, type, tostring, to
 local getmetatable, rawget, rawset = getmetatable, rawget, rawset
 local sfmt = string.format
 
-M.PROBE_NAMES = { diag = true, m5 = true, m6 = true }
+M.PROBE_NAMES = { diag = true, m5 = true, m6 = true, m8 = true }
 
 -- Settings --------------------------------------------------------------------------------------------
 
@@ -155,8 +155,40 @@ function M.probe_m6(env, emit)
       local first = field(list, 1)
       emit("m6", "installed mods first=" .. describe(first))
     end
-    timed("rep:exists(mf3_menu_1)", function() return rep:exists("mf3_menu_1") end)
-    timed("rep:getModSource(mf3_menu_1)", function() return rep:getModSource("mf3_menu_1") end)
+    -- [GRA] 2026-12-12: exists() wants a ModId, not a string ("const ModId expected, got string"); the ids of
+    -- the installed list (userdata) are the ones to hand back
+    local any_id = list ~= nil and field(list, 1) or nil
+    if any_id ~= nil then
+      timed("rep:exists(first installed id)", function() return rep:exists(any_id) end)
+      timed("rep:getModSource(first installed id)", function() return rep:getModSource(any_id) end)
+      -- what a ModId is and how a string becomes one (the lobby's mod check asks by name): shape of the
+      -- installed id, its readable fields, and the constructor candidates under api.type
+      emit("m6", "modid shape " .. describe(any_id) .. " str=" .. tostring(any_id))
+      for _, k in ipairs({ "name", "value", "id", "modId", "source" }) do
+        local v = field(any_id, k)
+        if v ~= nil then emit("m6", "modid." .. k .. "=" .. describe(v) .. " " .. tostring(v)) end
+      end
+    else
+      emit("m6", "rep:exists skipped: no installed id to hand back")
+    end
+    local at = field(api, "type")
+    for _, k in ipairs({ "ModId", "Mod", "ModInfo" }) do
+      local ctor = field(at, k)
+      emit("m6", "api.type." .. k .. " " .. describe(ctor))
+    end
+    local made = field(field(at, "ModId"), "new")
+    if made ~= nil then
+      local built = timed("api.type.ModId.new('mf3_menu_1')", function() return made("mf3_menu_1") end)
+      if built ~= nil then
+        timed("rep:exists(ModId.new('mf3_menu_1'))", function() return rep:exists(built) end)
+      else
+        local blank = timed("api.type.ModId.new()", function() return made() end)
+        if blank ~= nil then
+          timed("ModId.new().name = 'mf3_menu_1'", function() blank.name = "mf3_menu_1" return blank.name end)
+          timed("rep:exists(ModId.new() with name)", function() return rep:exists(blank) end)
+        end
+      end
+    end
   end
   local refresh = field(app, "refreshMods")
   emit("m6", "app.refreshMods " .. type(refresh))
@@ -469,6 +501,81 @@ function M.lobby_player(ctl, settings, env)
   end
 
   emit("lobby", sfmt("autoplay role=%s save=%s timeout=%d", settings.role, tostring(settings.save), settings.timeout))
+  return p
+end
+
+
+-- M8 in the menu state ------------------------------------------------------------------------------------
+-- [GRA] 2026-12-12: the --script driver is not stepped while a world loads, so it cannot see the start
+-- barrier or press Start (the run stalled at progress 0.79). The menu's own page steps the controller on a
+-- timer through the ProgressPage as well, so the barrier is driven from here: setWaitForStartReadyGame,
+-- loadGame, wait for `isWaitForStartReadyGame() and progress >= 1`, hold, startReadyGame. The driver
+-- afterwards sees the world run (it is stepped again once the simulation runs).
+-- deps: { app, saves (find(name) -> ref), log, clock }
+function M.m8_player(settings, deps)
+  local emit = emitter(deps)
+  local clock = deps.clock or function() return 0 end
+  local app = deps.app
+  local p = { stage = "wait", ticks = 0, done = false, failed = false }
+  local c0 = clock()
+  local function elapsed() return math.max(clock() - c0, p.ticks * STEP_S) end
+  local function fail(reason)
+    if p.done then return end
+    p.failed, p.done = true, true
+    emit("m8", "FAIL stage=" .. p.stage .. " reason=" .. clean(reason))
+  end
+  local function member(name)
+    return field(app, name)
+  end
+  local function read(fn)
+    local ok, v = pcall(fn)
+    if ok then return v end
+    return nil
+  end
+
+  local function begin_load()
+    emit("m8", sfmt("api setWait=%s isWait=%s startReady=%s progressMonitor=%s", type(member("setWaitForStartReadyGame")),
+      type(member("isWaitForStartReadyGame")), type(member("startReadyGame")), type(member("getProgressMonitor"))))
+    local ref = deps.saves and deps.saves.find and deps.saves.find(settings.save)
+    if ref == nil then return fail("save_not_found " .. tostring(settings.save)) end
+    local ok, err = pcall(function()
+      app.setWaitForStartReadyGame()
+      app.loadGame(ref, false)
+    end)
+    emit("m8", sfmt("load ok=%s err=%s", tostring(ok), ok and "-" or tostring(err)))
+    if not ok then return fail("load_failed") end
+    p.stage, p.t0 = "load", elapsed()
+  end
+
+  function p.tick()
+    if p.done then return end
+    p.ticks = p.ticks + 1
+    if p.stage == "wait" then
+      if p.ticks >= 8 then begin_load() end -- let the menu settle first
+      return
+    end
+    local progress = read(function() return app.getProgressMonitor():getProgress() end)
+    local waiting = read(function() return app.isWaitForStartReadyGame() end)
+    local key = tostring(progress) .. "|" .. tostring(waiting)
+    if key ~= p.last_key and (not p.last_log or elapsed() - p.last_log >= 1) then
+      p.last_key, p.last_log = key, elapsed()
+      emit("m8", sfmt("progress progress=%s waitStart=%s", tostring(progress), tostring(waiting)))
+    end
+    if p.stage == "load" then
+      if waiting == true and (tonumber(progress) or 0) >= 1 then
+        p.stage, p.t_barrier = "hold", elapsed()
+        emit("m8", sfmt("barrier t_load=%.1f", p.t_barrier - p.t0))
+      elseif elapsed() - p.t0 > settings.timeout then
+        fail("timeout_waiting_for_barrier")
+      end
+      return
+    end
+    if p.stage == "hold" and elapsed() - p.t_barrier >= 3 then
+      local ok, err = pcall(function() app.startReadyGame() end)
+      emit("m8", sfmt("start ok=%s err=%s", tostring(ok), ok and "-" or tostring(err)))
+      p.done, p.failed = true, not ok
+    end
+  end
   return p
 end
 
