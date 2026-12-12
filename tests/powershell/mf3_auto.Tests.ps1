@@ -1606,8 +1606,8 @@ Describe 'Injected window clicks (D-150)' {
     }
 
     It 'ships no clicks in M_lobby and M_saves: the page pump starts the world (D-151)' {
-        foreach ($slot in @((Get-Scenario -Id 'M_lobby').slots)) { @($slot.clicks).Count | Should -Be 0 }
-        @((Get-Scenario -Id 'M_saves').slots[0].clicks).Count | Should -Be 0
+        foreach ($slot in @((Get-Scenario -Id 'M_lobby').slots)) { $slot.PSObject.Properties['clicks'] | Should -BeNullOrEmpty }
+        (Get-Scenario -Id 'M_saves').slots[0].PSObject.Properties['clicks'] | Should -BeNullOrEmpty
     }
 
     It 'checks that the pump, not a click, released the world' {
