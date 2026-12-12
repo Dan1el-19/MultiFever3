@@ -1508,9 +1508,9 @@ Describe 'M5 through the UI probe, M7 and M8 in the script state, and the slot e
 
     It 'rejects a slot env with a bad name or a newline in a value' {
         $bad = '{"id":"X","slots":[{"env":{"PATH":"x"},"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
-        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*env*'
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*MF3_ i wielkie*'
         $nl = ('{"id":"X","slots":[{"env":{"MF3_X":"a\nb"},"steps":[{"op":"mark"}]}]}') | ConvertFrom-Json
-        { Assert-AutoScenario -Scenario $nl -Source 't' } | Should -Throw '*env*'
+        { Assert-AutoScenario -Scenario $nl -Source 't' } | Should -Throw '*nowej linii*'
         $ok = '{"id":"X","slots":[{"env":{"MF3_X":"a"},"steps":[{"op":"mark"}]}],"checks":[{"id":"a","type":"log","pattern":"p"}]}' | ConvertFrom-Json
         { Assert-AutoScenario -Scenario $ok -Source 't' } | Should -Not -Throw
     }
