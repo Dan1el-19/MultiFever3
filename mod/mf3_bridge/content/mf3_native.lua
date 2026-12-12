@@ -361,6 +361,36 @@ local function make_client(transport)
     return false, reply
   end
 
+  -- cmd.auto_set:<slot>:<text>: a named text slot of the bridge that survives a reload of this Lua state
+  -- (the agent's plan, D-133). An empty text clears the slot. Returns true or false, err.
+  function client.auto_set_state(slot, text)
+    local line = tostring(text == nil and "" or text):gsub("[%c]", " ")
+    local reply, err = send("cmd.auto_set:" .. tostring(slot) .. ":" .. line)
+    if not reply then
+      return false, err
+    end
+    if reply == "OK" then
+      return true, nil
+    end
+    return false, reply
+  end
+
+  -- cmd.auto_get:<slot> -> the text of the slot, "" when it is empty, or (nil, err).
+  function client.auto_get_state(slot)
+    local reply, err = send("cmd.auto_get:" .. tostring(slot))
+    if not reply then
+      return nil, err
+    end
+    if reply == "EMPTY" then
+      return "", nil
+    end
+    local text = reply:match("^STATE:(.*)$")
+    if not text then
+      return nil, reply
+    end
+    return text, nil
+  end
+
   -- Diagnostic line into the bridge log of this process (route "auto.log:", shared with the test
   -- driver). Fire and forget: returns true when the bridge accepted it, never throws.
   function client.log_line(text)
