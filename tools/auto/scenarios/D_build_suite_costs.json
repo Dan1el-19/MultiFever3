@@ -644,6 +644,16 @@
       "min": 4
     },
     {
+      "id": "M.not_free",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE prop result .*book=free_build",
+      "slot": "any",
+      "title": "no replay taken for a free build on a save with costs (D-126)",
+      "max": 0,
+      "note": "book=free_build here means that the balance read in the command's callback did not yet include the charge (hypothesis of D-126 wrong)"
+    },
+    {
       "id": "M.book_failed",
       "type": "log",
       "file": "bridge.log",

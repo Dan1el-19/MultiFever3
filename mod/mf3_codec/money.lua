@@ -7,7 +7,11 @@
 -- local player), while a replay pays the full removal; a road through town buildings can be priced
 -- differently too. Round 7 of the tree-mode work (D-121) measured the divergence. Prior art (MPFever)
 -- ships the builder's cost with the build and books the difference on every replaying game; this is
--- an own implementation of that idea, no MPFever code is copied.
+-- an own implementation of that idea. D-126 aligns the journal entry with MPFever's booking
+-- (`REFUND.book`) and adapts its build classification: `kind_of`/`file_kind` are adapted from
+-- `G.costKind`, mod/mpfever_1/content/mpfever_bridge.script.lua (lines 23884-23908), MPFever by
+-- arthur (dkdknight) and contributors, https://github.com/dkdknight/MPFever, commit 035b8c2,
+-- GPL-3.0-or-later; changed to the decoded values of the MF3 codec (THIRD_PARTY_LICENSES.txt, D-57).
 --
 -- Sender:   the cost of the builder's proposal data (`ProposalData.costs`, the number the builder's
 --           engine charges) is put next to the proposal as `mf3money = { costs = <number>, src = <s> }`
@@ -15,12 +19,16 @@
 -- Receiver: after the engine confirmed the replayed build (command callback, success), the local
 --           cost (`resultProposalData.costs`, else the balance difference) is set against the
 --           builder's; when they differ by at least MIN_CORRECTION the difference is booked on the
---           local player's account. Booking is off unless the bridge reports `build_costs=1`.
+--           local player's account. Booking is off unless the bridge reports `build_costs=1`. Nothing
+--           is booked when the replay did not move the balance although the engine priced it (building
+--           is free on that game, e.g. `urbangames_no_costs`; D-126).
 --
 -- Sign convention [HYPOTHESIS, to be confirmed by the in-game log]: `costs` > 0 is an expense; the
 -- balance drops by `costs` when the build is executed. A journal booking takes a signed amount that is
 -- added to the balance, so the booked amount is `local_costs - host_costs`.
 --
+-- MPFever books the same sign (`got - cost`, its replay's cost minus the builder's, added to the balance)
+-- and rounds to a whole unit [MPFever code, 035b8c2; not run by MF3 on build 40444].
 -- Booking API [unverified on build 40444]: `api.cmd.makeJournalBookAssetCmd(player, journalEntry,
 -- position)` (command type 21, fields known from the command registry, docs/re_notes/
 -- command_layer_40444.md) with `api.type.JournalEntry.new()` and its `amount`. Every step is under
@@ -84,13 +92,67 @@ function M.local_costs(result_costs, before, after)
   return nil, nil
 end
 
---- The difference to book (signed amount added to the local balance), or nil when there is nothing
---- to book: no builder's cost, no local cost, or a difference below MIN_CORRECTION.
+--- The difference to book (signed amount added to the local balance, rounded to a whole currency unit as
+--- the journal keeps it), or nil when there is nothing to book: no builder's cost, no local cost, or a
+--- rounded difference below MIN_CORRECTION.
 function M.correction(host_costs, local_costs)
   if not finite(host_costs) or not finite(local_costs) then return nil end
-  local amount = local_costs - host_costs
+  local amount = math.floor(local_costs - host_costs + 0.5)
   if math.abs(amount) < M.MIN_CORRECTION then return nil end
   return amount
+end
+
+--- Whether a replay ran on a game where building is free (a mod such as `urbangames_no_costs`): the
+--- engine still prices the proposal (`costs` ~= 0) but the balance did not move. Booking a difference
+--- there would move money that the builder's game never moved (D-126). Needs both balance readings.
+function M.free_build(local_costs, source, before, after)
+  if source ~= "engine" or not finite(local_costs) or local_costs == 0 then return false end
+  if not finite(before) or not finite(after) then return false end
+  return before == after
+end
+
+-- Journal construction categories by what a build adds (the names of `api.type.JournalEntry.Construction`
+-- as MPFever books them; unverified on build 40444, a missing name falls back to OTHER).
+local function file_kind(file)
+  local f = tostring(file or ""):lower()
+  if f == "" then return nil end
+  -- town buildings and industries that a street moves are not the build's own
+  if f:find("building", 1, true) or f:find("/town", 1, true) or f:find("industry", 1, true) then return nil end
+  if f:find("depot", 1, true) then return "DEPOT" end
+  if f:find("warehouse", 1, true) then return "WAREHOUSE" end
+  for _, k in ipairs({ "station", "airport", "airfield", "harbor", "port", "stop" }) do
+    if f:find(k, 1, true) then return "STATION" end
+  end
+  return "OTHER"
+end
+
+--- The kind of a build for the journal entry (DEPOT, WAREHOUSE, STATION, OTHER, SIGNAL, TRACK, STREET,
+--- BULLDOZER), from the decoded values of a type-52 command (`proposal.constructionsToAdd`,
+--- `proposal.streetProposal`), or nil when nothing names it.
+function M.kind_of(values)
+  local m = type(values) == "table" and type(values.proposal) == "table" and values.proposal or {}
+  local st = type(m.streetProposal) == "table" and m.streetProposal or {}
+  for _, ce in ipairs(type(m.constructionsToAdd) == "table" and m.constructionsToAdd or {}) do
+    local k = file_kind(type(ce) == "table" and ce.fileName or nil)
+    if k then return k end
+  end
+  local objs = type(st.edgeObjectsToAdd) == "table" and st.edgeObjectsToAdd or {}
+  if #objs > 0 then
+    for _, o in ipairs(objs) do
+      if type(o) == "table" and file_kind(o.model) == "STATION" then return "STATION" end
+    end
+    return "SIGNAL"
+  end
+  local edges = type(st.edgesToAdd) == "table" and st.edgesToAdd or {}
+  if #edges > 0 then
+    for _, e in ipairs(edges) do if type(e) == "table" and e.type == 1 then return "TRACK" end end
+    return "STREET"
+  end
+  local function count(t) return type(t) == "table" and #t or 0 end
+  if count(m.constructionsToRemove) + count(st.edgesToRemove) + count(st.nodesToRemove) > 0 then
+    return "BULLDOZER"
+  end
+  return nil
 end
 
 local function resolve(root, path)
@@ -110,9 +172,32 @@ local function local_player(api)
   return nil
 end
 
--- The journal entry of the booking. Category: construction, when the enum is offered (optional; the
--- copy semantics of engine properties need read, change, write back).
-local function journal_entry(api, amount)
+-- Sets the category of a journal entry. MPFever's form (D-126): `category.type = JournalEntry.Type.CONSTRUCTION`
+-- and `category.construction = JournalEntry.Construction[kind]`, else `JournalEntry.Type.OTHER`; the older guess
+-- `api.type.enum.JournalEntryType.CONSTRUCTION` is the last resort. A property may come back as a copy, so the
+-- category is also written back. Returns a label for the log ("construction:STREET", "other", "enum", "-").
+local function set_category(api, e, kind)
+  local je = resolve(api, "type.JournalEntry")
+  local function apply(typ, sub)
+    return pcall(function()
+      local cat = e.category
+      cat.type = typ
+      if sub ~= nil then cat.construction = sub end
+      e.category = cat
+    end)
+  end
+  local t_con = resolve(je, "Type.CONSTRUCTION")
+  local sub = kind and resolve(je, "Construction." .. kind) or nil
+  if t_con ~= nil and sub ~= nil and apply(t_con, sub) then return "construction:" .. kind end
+  local t_other = resolve(je, "Type.OTHER")
+  if t_other ~= nil and apply(t_other, nil) then return "other" end
+  local legacy = resolve(api, "type.enum.JournalEntryType.CONSTRUCTION")
+  if legacy ~= nil and apply(legacy, nil) then return "enum" end
+  return "-"
+end
+
+-- The journal entry of the booking: amount, time -1 (now, as MPFever books it), category.
+local function journal_entry(api, amount, kind)
   local ctor = resolve(api, "type.JournalEntry")
   local new = ctor and safe_get(ctor, "new")
   if new == nil then return nil, "no_JournalEntry" end
@@ -120,40 +205,34 @@ local function journal_entry(api, amount)
   if not ok or e == nil then return nil, "JournalEntry_new_" .. short(e) end
   local oka, aerr = pcall(function() e.amount = amount end)
   if not oka then return nil, "JournalEntry_amount_" .. short(aerr) end
-  local cat_kind = resolve(api, "type.enum.JournalEntryType.CONSTRUCTION")
-  if cat_kind ~= nil then
-    pcall(function()
-      local cat = e.category
-      cat.type = cat_kind
-      e.category = cat
-    end)
-  end
-  return e
+  pcall(function() e.time = -1 end)
+  return e, set_category(api, e, kind)
 end
 
 --- Ways to book, in order. Each returns a command object or nil, reason.
 M.METHODS = {
   {
     name = "journal_book_asset",
-    make = function(api, amount, player, pos)
+    make = function(api, amount, player, pos, kind)
       local maker = resolve(api, "cmd.makeJournalBookAssetCmd")
       if maker == nil then return nil, "no_makeJournalBookAssetCmd" end
-      local entry, eerr = journal_entry(api, amount)
-      if entry == nil then return nil, eerr end
+      local entry, cat = journal_entry(api, amount, kind)
+      if entry == nil then return nil, cat end
       local vec = resolve(api, "type.Vec3f.new")
       local okv, v = false, nil
       if vec ~= nil then okv, v = pcall(vec, pos.x or 0, pos.y or 0, pos.z or 0) end
       if not okv then return nil, "no_Vec3f" end
       local okm, cmd = pcall(maker, player, entry, v)
       if not okm or cmd == nil then return nil, "factory_" .. short(cmd) end
-      return cmd
+      return cmd, cat
     end,
   },
 }
 
 --- Books `amount` (signed, added to the balance) on the local player's account.
---- opts: position {x,y,z} (where the game shows the booking), on_done(ok, line) called from the
---- command's callback with the balance before and after. Returns true, method name or nil, reason.
+--- opts: position {x,y,z} (where the game shows the booking), kind (journal construction category, see
+--- kind_of), on_done(ok, line) called from the command's callback with the balance before and after.
+--- Returns true, method name, category label or nil, reason.
 --- The caller is responsible for the replay scope.
 function M.book(api, amount, opts)
   opts = opts or {}
@@ -165,7 +244,7 @@ function M.book(api, amount, opts)
   local pos = type(opts.position) == "table" and opts.position or { x = 0, y = 0, z = 0 }
   local reasons = {}
   for _, m in ipairs(M.METHODS) do
-    local cmd, why = m.make(api, amount, player, pos)
+    local cmd, why = m.make(api, amount, player, pos, opts.kind)
     if cmd == nil then
       reasons[#reasons + 1] = m.name .. ":" .. tostring(why)
     else
@@ -181,7 +260,7 @@ function M.book(api, amount, opts)
       if not oks and tostring(serr):lower():find("callback", 1, true) then
         oks, serr = pcall(send, cmd)
       end
-      if oks then return true, m.name end
+      if oks then return true, m.name, why end
       reasons[#reasons + 1] = m.name .. ":send_" .. short(serr)
     end
   end

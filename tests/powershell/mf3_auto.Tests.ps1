@@ -340,6 +340,18 @@ Describe 'D_build_suite scenario' {
         }
         @($scenario.checks | Where-Object { $_.id -like 'M.*' }).Count | Should -BeGreaterOrEqual 3
     }
+
+    It 'expects no booking on its save, where building is free (D-126)' {
+        $scenario = Get-Scenario -Id 'D_build_suite'
+        $check = @($scenario.checks | Where-Object { $_.id -eq 'M.free_no_book' })
+        $check.Count | Should -Be 1
+        $check[0].max | Should -Be 0
+        $costs = Get-Scenario -Id 'D_build_suite_costs'
+        @($costs.checks | Where-Object { $_.id -eq 'M.free_no_book' }).Count | Should -Be 0
+        $notFree = @($costs.checks | Where-Object { $_.id -eq 'M.not_free' })
+        $notFree.Count | Should -Be 1
+        (Get-AutoProp -Object $notFree[0] -Name 'level' -Default 'fail') | Should -Be 'fail'
+    }
 }
 
 Describe 'D_build_suite_costs scenario' {
