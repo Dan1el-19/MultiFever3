@@ -215,7 +215,7 @@ function M.station_transf(theta, p)
   return { c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, p.x, p.y, p.z or 0, 1 }
 end
 
---- The scripted station's price from two dry runs of `makeProposalData` on `SimpleProposal`s (D-144): the
+--- The scripted station's price from two dry runs of `makeProposalData` on `SimpleProposal`s (D-153): the
 --- construction alone at its placement (`con`) and the stretch of track from the track's end node to the
 --- station's free end (`str`); each is the table of `engine_check` or nil. The build itself is a native
 --- `Proposal`, which `makeProposalData` refuses ([GRA] 2026-12-12, D-143), so its price is the sum of its two
@@ -663,7 +663,7 @@ function M.new(deps)
     if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
       return nil, "dry_run_message", chk
     end
-    -- opts.data: proposal data priced elsewhere (the station's script parts, D-144); the capture reads its `costs`
+    -- opts.data: proposal data priced elsewhere (the station's script parts, D-153); the capture reads its `costs`
     local pd = chk and chk.data or (opts and opts.data) or nil
     local st = { before = before_bal, check = chk, done = false, t = mark() }
     local prep_ok, prep_why = capture.handle_event(TOOL, "builder.proposalPrepareForApply", { sp, pd })
@@ -1758,7 +1758,7 @@ function M.new(deps)
   -- existing end node of the track to the station's free end first in the street part, and that free end
   -- frozen in the construction. The stretch is a segment rebuilt like a scripted track (the template and
   -- lanes of an existing track edge). Returns the build args and a summary, or nil, why.
-  -- The station's price before the send (D-144): `makeProposalData` takes only a `SimpleProposal` (D-143), so the
+  -- The station's price before the send (D-153): `makeProposalData` takes only a `SimpleProposal` (D-143), so the
   -- two script parts of the build are priced separately, each with the context flags of the build: the
   -- construction alone at the placement (the script form whose dry run ran without an error on `fbc9f0c`, D-140)
   -- and the stretch from the track's end node to the station's free end (the stretch's own track site form).
@@ -1950,7 +1950,7 @@ function M.new(deps)
       if not args then return "fail", { why = aerr, file = file } end
       log("station build " .. aerr .. " file=" .. file)
       -- `makeProposalData` takes only a SimpleProposal ([GRA] 2026-12-12, D-143): the price is the sum of the
-      -- construction's and the stretch's dry runs and travels with the build as its proposal data (D-144)
+      -- construction's and the stretch's dry runs and travels with the build as its proposal data (D-153)
       local price, pwhy, pcon, pstr = price_station(api, site, place, end_node, file)
       local function part(chk) return chk and chk.costs and fmt("%d", floor(chk.costs)) or "-" end
       if price ~= nil then
@@ -1978,7 +1978,7 @@ function M.new(deps)
       (sub.after and fmt("%d", floor(sub.after)) or "-")
     f.verdict = short(sub.verdict or (sub.no_callback and "no_callback" or "timeout"))
     -- the engine's own figure for the executed build next to the carried one: the residue a replaying game keeps
-    -- after its booking when the sum of the script parts is not the engine's price (D-144)
+    -- after its booking when the sum of the script parts is not the engine's price (D-153)
     f.actual = sub.result_costs and fmt("%d", floor(sub.result_costs)) or "-"
     if sub.done and f.priced ~= "-" and sub.result_costs ~= nil then
       log(fmt("station cost check priced=%s actual=%s diff=%d", f.priced, f.actual,
