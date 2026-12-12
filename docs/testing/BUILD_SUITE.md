@@ -64,7 +64,7 @@ Join: plans the same sites and the station's stretch (`station ... plan=1`), wai
 | `B.host_builds`, `B.host_demolish`, `B.join_build`, `B.join_demolish` | the engine did not accept a scripted build or demolition |
 | `B.job_failed` (and warning `B.job_unsupported`, `B.capture`) | any job failed (reason in `why=` or `verdict=`) |
 | `R.host_to_join`, `R.join_to_host`, `R.refused` | the engine of the other instance refused a replayed command (`prop result success=false`) |
-| `E.asserts` | the engine asserted (`map_util.h:22`, `GetComponentDataIndex`, `ProposalData error`) |
+| `E.asserts` | the engine asserted (`map_util.h:22`, `GetComponentDataIndex`, `ProposalData error`; the rail scenario leaves the last one out because the refused dry runs of the station's conversion print it by design, D-142) |
 | `D.desync`, `D.blind`, `D.sums_seen` | a `DESYNC` was raised, or the world sums were blind or never read real data |
 | `P.balance`, `P.edges`, `P.nodes` | the last `final` probe of the two instances differs (balance, number of road edges, nodes) |
 | `M.carried`, `M.compared`, `M.book_failed` | (warnings here, failures in `D_build_suite_costs`) the builder's cost did not travel with a scripted build, a replay did not compare it, or a difference could not be booked (D-123) |
