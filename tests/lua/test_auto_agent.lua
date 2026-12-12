@@ -819,7 +819,17 @@ return function(t)
         w.dry_scope = w.scopes.begun - w.scopes.ended
         if opts.raise then error("Assertion failed") end
         if opts.no_callback_dry then return end
-        if opts.no_conversion then cb({}, false) else cb({ proposal = convert(cons[1]) }, false) end
+        if opts.no_conversion then
+          cb({}, false)
+        else
+          local conv = convert(cons[1])
+          cb({ proposal = conv }, false)
+          if opts.collected then
+            -- the native conversion's parts die with their parent after the callback (a collected userdata
+            -- reads as nil): only what the callback kept stays readable (PR 112, `4473cc8`)
+            conv.proposal, conv.toAdd = nil, nil
+          end
+        end
         return
       end
       return plain_send(cmd, cb)
@@ -967,6 +977,16 @@ return function(t)
       truthy(sg.comp.node1 > -4 and sg.comp.node0 > -4, "no segment ends at a dropped node")
     end
     truthy(table.concat(w.diag_lines, "\n"):find("dup=3/2", 1, true), table.concat(w.diag_lines, "\n"))
+  end)
+
+  test("auto_agent: the station's conversion is kept from the callback, not read again later", function()
+    local w = station_world({ collected = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    truthy(w.sent[1] ~= nil, "the build was sent: " .. table.concat(w.diag_lines, "\n"))
+    local conv = w.sent[1].sp
+    eq(#conv.proposal.addedSegments, 3, "the stretch and the station's two segments")
+    eq(#conv.toAdd, 1)
   end)
 
   test("auto_agent: the station's tool form keeps frozen nodes and counts the stretch once", function()

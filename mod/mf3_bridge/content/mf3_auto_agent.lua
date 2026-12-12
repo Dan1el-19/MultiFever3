@@ -241,9 +241,9 @@ end
 --- `Proposal`): its added nodes (id, position, 0-based index) and segments (id, end nodes). Field names
 --- are those of the native proposals the codec already builds (`proposal.addedNodes/addedSegments`,
 --- `toAdd`); unverified as a result of `makeProposalData` on build 40444. Returns the table or nil, why.
-function M.read_conversion(conv)
+function M.read_conversion(conv, kept_sp, kept_ta)
   if conv == nil then return nil, "no_conversion" end
-  local sp = safe_get(conv, "proposal")
+  local sp = kept_sp or safe_get(conv, "proposal")
   if sp == nil then return nil, "no_street_part" end
   local raw_nodes = safe_get(sp, "addedNodes") or safe_get(sp, "nodesToAdd")
   local raw_segs = safe_get(sp, "addedSegments") or safe_get(sp, "edgesToAdd")
@@ -251,7 +251,7 @@ function M.read_conversion(conv)
   -- with the construction twice (D-140) carries its street part twice, and the engine refuses a proposal with
   -- two base nodes at one position ([GRA] 2026-12-12, `03c2da2`). Those nodes and the segments at them are left
   -- out, so the first copy stays; `idx0` counts the kept nodes, which is the first copy's own order.
-  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(safe_get(conv, "toAdd")), dropped = {},
+  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(kept_ta or safe_get(conv, "toAdd")), dropped = {},
     dup_nodes = 0, dup_segs = 0 }
   local seen_pos = {}
   for i = 1, list_len(raw_nodes) do
@@ -1509,7 +1509,13 @@ function M.new(deps)
     local oks, serr = call(sendf, cmd, function(res, success)
       pd.done = true
       pd.success = success
+      -- The conversion is a native object: its parts are taken here, with the result that owns them kept, because
+      -- reading `proposal` and `toAdd` again many pumps later came back nil on `4473cc8` (the parent had been
+      -- collected, [HYPOTHESIS]) although the same read worked at the placement.
+      pd.res = res
       pd.conv = safe_get(res, "proposal")
+      pd.sp = safe_get(pd.conv, "proposal")
+      pd.ta = safe_get(pd.conv, "toAdd")
     end)
     if scoped then
       local okc, oke = pcall(native.end_replay_scope)
@@ -1527,9 +1533,9 @@ function M.new(deps)
 
   local function read_converted(pd)
     if pd.conv == nil then return nil, "no_conversion" end
-    local rd, rerr = M.read_conversion(pd.conv)
+    local rd, rerr = M.read_conversion(pd.conv, pd.sp, pd.ta)
     if rd == nil then return nil, rerr end
-    return { conv = pd.conv, rd = rd, ctx = pd.ctx, success = pd.success }
+    return { conv = pd.conv, sp = pd.sp, ta = pd.ta, res = pd.res, rd = rd, ctx = pd.ctx, success = pd.success }
   end
 
   -- Placement of the station beyond the end `b` of the track site, its track in line with the site's
@@ -1630,9 +1636,11 @@ function M.new(deps)
     for _, n in ipairs(rd.nodes) do if n.id < min_id then min_id = n.id end end
     for _, sg in ipairs(rd.segs) do if sg.id < min_id then min_id = sg.id end end
     local sid = min_id - 1
-    local sp = safe_get(conv, "proposal")
-    local con = list_at(safe_get(conv, "toAdd"), 1)
-    if sp == nil or con == nil then return nil, "conversion_without_construction" end
+    local sp = place.chk.sp or safe_get(conv, "proposal")
+    local con = list_at(place.chk.ta or safe_get(conv, "toAdd"), 1)
+    if sp == nil or con == nil then
+      return nil, fmt("conversion_without_construction_%s%s", sp == nil and "sp" or "", con == nil and "con" or "")
+    end
     local sb0 = tonumber(safe_get(con, "segmentsBefore")) or 0
     local fz0 = {}
     local raw_fz = safe_get(con, "frozenNodes")
