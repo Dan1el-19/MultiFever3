@@ -335,6 +335,23 @@ local function extract_construction(ce)
   if name == nil then name = "" else name = tostring(name) end
   local hq = safe_get(ce, "setAsHeadquarterHack")
   if hq == nil then hq = safe_get(ce, "hq") end
+  -- The nodes the construction is attached to (0-based indices into the proposal's added nodes, the
+  -- free end of its own entrance that the tool stretched to the street) and the number of segments
+  -- before it: without them the engine rejected a station attached to a track (`Budowa niemozliwa`,
+  -- 2026-12-09). Prior art carries both per construction (MPFever C.frozenNodesOf).
+  local frozen = {}
+  local raw_fz = safe_get(ce, "frozenNodes")
+  if raw_fz ~= nil then
+    local okn, nfz = pcall(list_len, raw_fz, ctx)
+    if okn and type(nfz) == "number" and nfz <= M.LIMITS.max_nodes then
+      for i = 1, nfz do
+        local okv, fv = pcall(list_at, raw_fz, i, ctx)
+        if okv and is_int(fv) then frozen[#frozen + 1] = fv end
+      end
+    end
+  end
+  local sb = safe_get(ce, "segmentsBefore")
+  if not is_int(sb) then sb = 0 end
   return {
     fileName = tostring(file),
     params = params,
@@ -342,6 +359,8 @@ local function extract_construction(ce)
     playerEntity = pe,
     name = name,
     setAsHeadquarterHack = hq == true,
+    frozenNodes = frozen,
+    segmentsBefore = sb,
   }
 end
 
@@ -1296,6 +1315,14 @@ local function is_construction_segment(sg)
     or tpl:find("/rail_depot[%w_]*%.street_template") ~= nil
 end
 
+-- Keeping the construction segment that starts at an existing node (D-120) made a snapped station
+-- vanish: in round 6 (fd4ae89, conf=23/1/24) the factory accepted the proposal and the join had no
+-- station at all, while without it (round 5) the station was built, unconnected. The kept node
+-- duplicates the entrance node that MakeProposalAdd regenerates. Off until the connection is made
+-- the way MPFever does it (the engine's own conversion of the construction, then the tool's
+-- complete street part).
+M.KEEP_STRETCH = false
+
 local function filter_construction_street(m)
   local st = m.streetProposal
   if st == nil or #(m.constructionsToAdd or {}) == 0 then
@@ -1321,14 +1348,26 @@ local function filter_construction_street(m)
     -- omit streetProposal so MakeProposalAdd generates its internal street/track parts once.
     return nil, false
   end
-  local keep_edges, dropped = {}, 0
+  local keep_edges, dropped, kept_touch = {}, 0, 0
   for _, sg in ipairs(st.edgesToAdd or {}) do
     if is_construction_segment(sg) then
-      dropped = dropped + 1
+      -- (D-120) A construction segment that starts at an existing node is the stretch that joins the
+      -- construction to the network (0f0dd73: a station snapped to a track end was built, but not
+      -- connected, once these were dropped with the rest). MakeProposalAdd cannot regenerate it, as it
+      -- does not know the node, so it is kept; the construction's other segments are still regenerated.
+      local c = sg.comp or {}
+      if M.KEEP_STRETCH
+         and ((type(c.node0) == "number" and c.node0 >= 0) or (type(c.node1) == "number" and c.node1 >= 0)) then
+        kept_touch = kept_touch + 1
+        keep_edges[#keep_edges + 1] = sg
+      else
+        dropped = dropped + 1
+      end
     else
       keep_edges[#keep_edges + 1] = sg
     end
   end
+  M.last_con_filter = { dropped = dropped, kept_touch = kept_touch, total = #(st.edgesToAdd or {}) }
   if dropped == 0 then
     return st, true
   end
@@ -1351,6 +1390,79 @@ local function filter_construction_street(m)
   -- Lane connections computed around the construction entrance are left to the engine.
   filtered.nodeConfigsToAdd = {}
   return filtered, true
+end
+
+-- True for a build whose construction is attached to the existing network (a station whose street part touches
+-- the world): the case that the script forms could not connect (rounds 5 and 6).
+function M.station_plan(values)
+  local m = values and values.proposal
+  if m == nil or #(m.constructionsToAdd or {}) == 0 or m.streetProposal == nil then return false end
+  if #(m.streetProposal.edgeObjectsToAdd or {}) > 0 then return false end
+  local saved = M.last_con_filter
+  filter_construction_street(m)
+  local f = M.last_con_filter
+  M.last_con_filter = saved
+  return f ~= nil and f.dropped > 0
+end
+
+-- Replay variants of the street part (D-120). In the game the native-id numbering (nodes -1..-N,
+-- edges -(N+1)..) and the node configurations of NEW nodes were never verified against the
+-- engine's script conversion: on 0f0dd73 every street with new-node configurations failed in
+-- the factory with one `map_util.h:22` assertion per configuration (5, 6, 8, 5 for nc=5, 6, 8, 5),
+-- while a track without configurations passed. MPFever sends no configuration for a new node
+-- in its script forms (the engine derives it) and keeps native ids in its raw forms. The
+-- factory throws without side effects, so the receiver tries the variants in order and logs
+-- which one the engine accepted.
+--   nc  = "drop_new": configurations of new nodes are not sent; "full": every configuration;
+--         "none": no configuration at all
+--   ids = "renum": edges -1..-M then nodes -(M+1).. ; "native": ids as the host's tool made them
+-- Marker returned instead of an error by a variant that does not apply to the proposal (the replay
+-- skips it without counting it as a failed attempt).
+M.NA = "variant not applicable"
+
+--   kind = "removal": the engine's own removal proposal (pure removals only)
+--   native = true: a native `Proposal` (the type the building tools produce) instead of a
+--            `SimpleProposal`; nomaps = true: without the replacement maps
+M.REPLAY_VARIANTS = {
+  -- MPFever replays a pure removal (bulldozer) with the engine's own removal proposal, never with the tool's:
+  -- every game's engine makes the same merge of the remaining segments (round 6: the tool's removal built as a
+  -- script proposal failed on the join with `map_util.h:22`).
+  { name = "engine_removal", kind = "removal" },
+  { name = "dropnew_renum", nc = "drop_new", ids = "renum" },
+  { name = "full_native", nc = "full", ids = "native" },
+  { name = "dropnew_native", nc = "drop_new", ids = "native" },
+  -- MPFever's main form for streets (replayNativeStreet): a native Proposal with the tool's ids, node
+  -- configurations and replacement maps, the removed segments from the engine's own removal proposal
+  -- ("a SimpleProposal replacing existing segments is refused"). Round 6: a road from a node of another road
+  -- failed in every script variant.
+  { name = "native_full", nc = "full", ids = "native", native = true },
+  { name = "native_noconf", nc = "none", ids = "native", native = true },
+  { name = "native_nomaps", nc = "none", ids = "native", native = true, nomaps = true },
+  -- Last resort, MPFever's default script form: no configuration is sent at all and the engine derives a
+  -- plain one for every node whose configuration is removed.
+  { name = "nonc_renum", nc = "none", ids = "renum" },
+}
+
+M.DEFAULT_VARIANT = M.REPLAY_VARIANTS[2]
+
+-- Station route (D-121), not part of the plain list: the dry run that lets the engine convert the
+-- construction, and the native proposal built from that conversion.
+M.STATION_DRY = { name = "station_dry", kind = "dry" }
+M.STATION_NATIVE = { name = "station_native", nc = "full", ids = "native", native = true, station = true }
+
+-- Configurations that are sent for the given variant. Returns the list and the number dropped.
+local function select_node_configs(list, variant, gone_nodes)
+  if variant ~= nil and variant.nc == "none" then return {}, #(list or {}) end
+  if variant == nil or variant.nc ~= "drop_new" then return list or {}, 0 end
+  local kept, dropped = {}, 0
+  for _, m in ipairs(list or {}) do
+    if type(m.entity) == "number" and m.entity < 0 then
+      dropped = dropped + 1
+    elseif not (gone_nodes and gone_nodes[m.entity]) then
+      kept[#kept + 1] = m
+    end
+  end
+  return kept, dropped
 end
 
 local function rebuild_node_configs(api, list, node_map, edge_map)
@@ -1522,10 +1634,238 @@ local function make_proposal_summary(m, opts)
   }
 end
 
+
+-- ------------------------------------------------------------------ engine removal and native form
+-- (D-121) Ported from MPFever (mpfever_bridge.script.lua `removalPlan` / `engineReplay` / `replayNativeStreet`,
+-- mpfever_common.lua `C.rebuildNativeWithConstruction`), re-written for this codec's normalized values.
+
+local function id_list(list)
+  local out = {}
+  for _, e in ipairs(list or {}) do
+    if is_int(e) then out[#out + 1] = e end
+  end
+  return out
+end
+
+local function make_removal_proposal(api, ids)
+  local mk = resolve_path(api, "engine.util.proposal.makeSegmentsRemoveProposal")
+  if type(mk) ~= "function" and type(mk) ~= "table" then return nil, "no makeSegmentsRemoveProposal" end
+  local ok, rm = pcall(mk, ids)
+  if not ok or rm == nil then return nil, "removal proposal: " .. tostring(rm) end
+  return rm
+end
+
+-- A bulldozer build: nothing added, only segments removed. Replayed with the engine's own removal proposal.
+local function build_removal_args(api, values, opts, summary, variant)
+  local m = values.proposal
+  local st = m and m.streetProposal
+  if st == nil or #(st.nodesToAdd or {}) > 0 or #(st.edgesToAdd or {}) > 0
+     or #(m.constructionsToAdd or {}) > 0 or #(st.edgeObjectsToAdd or {}) > 0
+     or #(st.edgesToRemove or {}) == 0 then
+    return nil, M.NA, summary
+  end
+  local ids = id_list(st.edgesToRemove)
+  for _, e in ipairs(ids) do
+    if e < 0 then return nil, M.NA, summary end
+  end
+  summary.variant = variant.name
+  local rm, rerr = make_removal_proposal(api, ids)
+  if rm == nil then return nil, rerr, summary end
+  -- Constructions the tool removed with the segments (town buildings, a station) are removed too.
+  local cons = id_list(m.constructionsToRemove)
+  if #cons > 0 then
+    local ok_c, err_c = pcall(function()
+      local have, list = {}, {}
+      local cur = safe_get(rm, "toRemove")
+      for i = 1, list_len(cur) do
+        local e = cur[i]
+        list[#list + 1] = e
+        have[e] = true
+      end
+      for _, e in ipairs(cons) do
+        if not have[e] then list[#list + 1] = e end
+      end
+      rm.toRemove = list
+    end)
+    if not ok_c then return nil, "toRemove: " .. tostring(err_c), summary end
+  end
+  local ctx = M.rebuild_context(api, values.context, opts)
+  if ctx == nil then return nil, "no Context constructor", summary end
+  if values.context == nil then
+    -- the bulldozer's defaults when no context travelled
+    ctx.checkTerrainAlignment = false
+    ctx.cleanupStreetGraph = true
+    ctx.gatherBuildings = false
+  end
+  return { n = 4, rm, ctx, false, true }, nil, summary
+end
+
+-- The street part of `sp` (a rebuilt SimpleProposal) as a native Proposal, MPFever's form for streets.
+local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
+  local pctor = resolve_path(api.type, "Proposal")
+  if pctor == nil or safe_get(pctor, "new") == nil then return nil, "no api.type.Proposal" end
+  local P = pctor.new()
+  local ssp = safe_get(sp, "streetProposal")
+  local nsp = safe_get(P, "proposal")
+  if ssp == nil or nsp == nil then return nil, "no street part" end
+  nsp.addedNodes = safe_get(ssp, "nodesToAdd") or {}
+  nsp.addedSegments = safe_get(ssp, "edgesToAdd") or {}
+
+  -- Removed segments and nodes come from the engine's own removal proposal (this game's components), not from
+  -- the host's capture.
+  local rm_ids = id_list(src_st.edgesToRemove)
+  if #rm_ids > 0 then
+    local rm, rerr = make_removal_proposal(api, rm_ids)
+    if rm == nil then return nil, rerr end
+    local rsp = safe_get(rm, "proposal")
+    if rsp == nil then return nil, "removal proposal without street part" end
+    local rsegs, rnodes = safe_get(rsp, "removedSegments") or {}, safe_get(rsp, "removedNodes") or {}
+    local n_seg, n_nodes = list_len(rsegs), list_len(rnodes)
+    local want, only = {}, false
+    for _, e in ipairs(rm_ids) do want[e] = true end
+    if n_seg > #rm_ids then
+      -- the engine removes more than the tool did: only if it contains every segment of the tool
+      local has = {}
+      for i = 1, n_seg do has[rsegs[i].entity] = true end
+      for _, e in ipairs(rm_ids) do
+        if not has[e] then return nil, "the engine's removal lacks segment " .. e end
+      end
+      only = true
+      local keep = {}
+      for i = 1, n_seg do
+        if want[rsegs[i].entity] then keep[#keep + 1] = rsegs[i] end
+      end
+      rsegs = keep
+    elseif n_seg ~= #rm_ids then
+      return nil, "the engine's removal (" .. n_seg .. " segments) differs from the tool's (" .. #rm_ids .. ")"
+    end
+    local cap_nodes = id_list(src_st.nodesToRemove)
+    if only or n_nodes ~= #cap_nodes then
+      -- the tool's own removed nodes, with this game's current components
+      local get_comp = resolve_path(api, "engine.getComponent")
+      local bn = resolve_path(api, "type.ComponentType.BASE_NODE")
+      local list = {}
+      for i, e in ipairs(cap_nodes) do
+        local ne = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
+        ne.entity = e
+        if type(get_comp) == "function" and bn ~= nil then
+          local okc, comp = pcall(get_comp, e, bn)
+          if okc and comp ~= nil then pcall(function() ne.comp = comp end) end
+        end
+        list[i] = ne
+      end
+      rnodes = list
+    end
+    nsp.removedSegments = rsegs
+    nsp.removedNodes = rnodes
+    summary.rm_seg = #rm_ids
+  end
+
+  if variant.nc ~= "none" then
+    local ncr = safe_get(ssp, "nodeConfigsToRemove")
+    if ncr ~= nil and list_len(ncr) > 0 then pcall(function() nsp.nodeConfigsToRemove = ncr end) end
+    local nca = safe_get(ssp, "nodeConfigsToAdd")
+    if nca ~= nil and list_len(nca) > 0 then pcall(function() nsp.nodeConfigsToAdd = nca end) end
+  end
+  local frozen = safe_get(ssp, "frozenNodes")
+  if frozen ~= nil and list_len(frozen) > 0 then pcall(function() nsp.frozenNodes = frozen end) end
+  if not variant.nomaps then
+    for _, k in ipairs({ "new2oldSegments", "old2newSegments", "new2oldNodes", "old2newNodes" }) do
+      local mp = safe_get(ssp, k)
+      if mp ~= nil then pcall(function() nsp[k] = mp end) end
+    end
+  end
+  P.proposal = nsp
+
+  local rm_cons = id_list(m.constructionsToRemove)
+  if #rm_cons > 0 then pcall(function() P.toRemove = rm_cons end) end
+
+  if conv ~= nil then
+    -- The constructions as the engine converted them, with the nodes the tool froze (MPFever
+    -- `C.rebuildNativeWithConstruction`: the conversion numbers the construction's nodes in its own proposal).
+    local list = {}
+    local ta = safe_get(conv, "toAdd")
+    -- only the tool's own constructions: the conversion also holds the first one again (the collision of the dry
+    -- run), which would put its tracks into the build twice (round 7: duplicate base nodes -1 and -50)
+    local n_conv = math.min(list_len(ta), #(m.constructionsToAdd or {}))
+    for i = 1, n_conv do
+      local ce = safe_get(ta, i)
+      local src = m.constructionsToAdd and m.constructionsToAdd[i]
+      if ce ~= nil and src ~= nil and type(src.frozenNodes) == "table"
+         and (#src.frozenNodes > 0 or (src.segmentsBefore or 0) > 0) then
+        pcall(function()
+          local l = {}
+          for k, v in ipairs(src.frozenNodes) do l[k] = v end
+          ce.frozenNodes = l
+          ce.segmentsBefore = src.segmentsBefore or 0
+        end)
+      end
+      list[i] = ce
+    end
+    if #list == 0 then return nil, "the conversion holds no construction" end
+    local okl, el = pcall(function() P.toAdd = list end)
+    if not okl then return nil, "toAdd: " .. tostring(el) end
+    if #rm_cons > 0 and type(m.old2newByRank) == "table" and #m.old2newByRank > 0 then
+      pcall(function()
+        local map = {}
+        for _, pair in ipairs(m.old2newByRank) do
+          local old_ent = rm_cons[pair.key]
+          if old_ent ~= nil then map[old_ent] = pair.value end
+        end
+        P.old2new = map
+      end)
+    end
+    summary.conv = #list
+  end
+  return P
+end
+
+-- The dry run that lets the engine convert the constructions of a build (MPFever replayNativeConstruction):
+-- every construction of the build in the tool's order, then the first one again, a guaranteed collision, so that
+-- nothing is built; the conversion comes back in the command's callback.
+local function build_station_dry(api, values, opts)
+  local m = values.proposal
+  local m2 = {}
+  for k, v in pairs(m) do m2[k] = v end
+  m2.streetProposal = nil
+  local v2 = {}
+  for k, v in pairs(values) do v2[k] = v end
+  v2.proposal = m2
+  local o2 = setmetatable({ variant = M.DEFAULT_VARIANT, conv = false }, { __index = opts })
+  local a1, e1, s1 = M.rebuild_args_staged(api, v2, o2)
+  if a1 == nil then return nil, e1, s1 end
+  local a2, e2 = M.rebuild_args_staged(api, v2, o2)
+  if a2 == nil then return nil, e2, s1 end
+  local sp1, sp2 = a1[1], a2[1]
+  local ok, err = pcall(function()
+    local one, two = sp1.constructionsToAdd, sp2.constructionsToAdd
+    local list = {}
+    for i = 1, list_len(one) do list[i] = safe_get(one, i) end
+    list[#list + 1] = safe_get(two, 1)
+    sp1.constructionsToAdd = list
+  end)
+  if not ok then return nil, "dry list: " .. tostring(err), s1 end
+  local ctx = M.rebuild_context(api, nil, opts)
+  if ctx == nil then return nil, "no Context constructor", s1 end
+  ctx.checkTerrainAlignment = false
+  ctx.cleanupStreetGraph = false
+  ctx.gatherBuildings = true
+  ctx.gatherFields = true
+  s1.variant = M.STATION_DRY.name
+  return { n = 4, sp1, ctx, false, true }, nil, s1
+end
+
 function M.rebuild_args_staged(api, values, opts)
   opts = opts or {}
+  local variant = opts.variant or M.DEFAULT_VARIANT
   local m = values.proposal
+  M.last_con_filter = nil
+  if variant.kind == "dry" then return build_station_dry(api, values, opts) end
   local effective_st, combine_ignore_errors = filter_construction_street(m)
+  if variant.station then
+    -- the tool's complete street part (D-121): nothing is filtered, the construction comes from the conversion
+    effective_st, combine_ignore_errors = m.streetProposal, false
+  end
   local summary = make_proposal_summary({
     constructionsToAdd = m.constructionsToAdd,
     constructionsToRemove = m.constructionsToRemove,
@@ -1533,6 +1873,20 @@ function M.rebuild_args_staged(api, values, opts)
   }, opts)
   local tick = opts.tick or 0
   local sp = nil
+  summary.con_filter = M.last_con_filter
+    and (M.last_con_filter.dropped .. "/" .. M.last_con_filter.kept_touch .. "/" .. M.last_con_filter.total) or "-"
+  if variant.kind == "removal" then
+    return build_removal_args(api, values, opts, summary, variant)
+  end
+  if variant.native and variant.station then
+    if opts.conv == nil or effective_st == nil or #(m.constructionsToAdd or {}) == 0
+        or #(effective_st.edgeObjectsToAdd or {}) > 0 then
+      return nil, M.NA, summary
+    end
+  elseif variant.native and (effective_st == nil or #(m.constructionsToAdd or {}) > 0
+      or #(effective_st.edgeObjectsToAdd or {}) > 0) then
+    return nil, M.NA, summary
+  end
 
   local ok_c, err_c = pcall(function()
     sp = new_struct(api, { "SimpleProposal" })
@@ -1569,6 +1923,14 @@ function M.rebuild_args_staged(api, values, opts)
       ce.playerEntity = src.playerEntity
       ce.name = src.name ~= "" and src.name or basename_no_ext(src.fileName)
       pcall(function() ce.setAsHeadquarterHack = src.setAsHeadquarterHack == true end)
+      if type(src.frozenNodes) == "table" and (#src.frozenNodes > 0 or (src.segmentsBefore or 0) > 0) then
+        pcall(function()
+          local l = {}
+          for k, v in ipairs(src.frozenNodes) do l[k] = v end
+          ce.frozenNodes = l
+          ce.segmentsBefore = src.segmentsBefore or 0
+        end)
+      end
       cons[i] = ce
     end
     sp.constructionsToAdd = cons
@@ -1599,6 +1961,8 @@ function M.rebuild_args_staged(api, values, opts)
   if effective_st ~= nil then
     local src_st = effective_st
     local node_map, edge_map = renumber_street(src_st)
+    if variant.ids == "native" then node_map, edge_map = {}, {} end
+    summary.variant = variant.name
     local ssp = nil
     local edges = {}
     local gone_nodes = {}
@@ -1824,9 +2188,12 @@ function M.rebuild_args_staged(api, values, opts)
     if not ok_eo then return nil, "edgeObjects: " .. tostring(err_eo), summary end
 
     local ok_nc, err_nc = pcall(function()
-      local built_nc = rebuild_node_configs(api, src_st.nodeConfigsToAdd, node_map, edge_map)
+      local sent_nc, dropped_nc = select_node_configs(src_st.nodeConfigsToAdd, variant, gone_nodes)
+      summary.nc_sent = #sent_nc
+      summary.nc_dropped = dropped_nc
+      local built_nc = rebuild_node_configs(api, sent_nc, node_map, edge_map)
       local guarded_rm = apply_node_config_guard(
-        api, src_st.nodeConfigsToAdd, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
+        api, sent_nc, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
       pcall(function() ssp.nodeConfigsToAdd = built_nc end)
       pcall(function() ssp.nodeConfigsToRemove = guarded_rm end)
     end)
@@ -1881,6 +2248,15 @@ function M.rebuild_args_staged(api, values, opts)
   local player_initiated = values.playerInitiated == true
   if combine_ignore_errors then
     player_initiated = false
+  end
+
+  if variant.native then
+    local nat, nerr = native_from_simple(api, sp, variant, effective_st, m, summary, opts.conv)
+    if nat == nil then return nil, "native: " .. tostring(nerr), summary end
+    -- MPFever builds the native street proposal with the cleanup of the street graph switched off.
+    if bctx ~= nil then pcall(function() bctx.cleanupStreetGraph = false end) end
+    summary.native = true
+    return { n = 4, nat, bctx, ignore_errors, player_initiated }, nil, summary
   end
 
   return {

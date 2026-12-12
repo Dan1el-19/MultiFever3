@@ -237,6 +237,44 @@ function M.new(deps)
   local prepares_by_tool = {}
   local slow_until_by_tool = {}
   local refuse_cache = nil  -- { enabled = bool, session = string, until_s = number }
+  local wire_cache = nil    -- { session = build_wire session or false, until_s = number }
+  local WIRE_ABSENT_RETRY_S = 5.0
+  local MAX_WIRE_LOG = 50
+  local wire_logged = 0
+  local wire_classes_logged = 0
+
+  -- Tree mode (D-113, config `build_wire=1`): returns the build_wire session or nil. The switch is
+  -- asked of the bridge lazily (the IPC is not ready when the script loads) and re-asked at most
+  -- every WIRE_ABSENT_RETRY_S while the answer is unavailable; a definite "off" is final.
+  local function wire_session()
+    if type(deps.build_wire_session) ~= "function" then return nil end
+    local now = clock()
+    if wire_cache ~= nil and now < wire_cache.until_s then
+      return wire_cache.session or nil
+    end
+    local enabled = false
+    local definite = false
+    if type(native.build_wire_enabled) == "function" then
+      local ok, en, err = pcall(native.build_wire_enabled)
+      if ok and type(en) == "boolean" then
+        enabled, definite = en, true
+      elseif ok and en == nil and err == nil then
+        definite = false
+      end
+    end
+    if enabled then
+      local ok_s, sess = pcall(deps.build_wire_session)
+      wire_cache = { session = ok_s and sess or false, until_s = math.huge }
+      if ok_s and sess then
+        pcall(diag_fn, "MF3BRIDGE build wire: tree mode on (D-113)")
+      end
+    elseif definite then
+      wire_cache = { session = false, until_s = math.huge }
+    else
+      wire_cache = { session = false, until_s = now + WIRE_ABSENT_RETRY_S }
+    end
+    return wire_cache.session or nil
+  end
 
   local self = {
     stats = {
@@ -285,11 +323,26 @@ function M.new(deps)
       playerInitiated = true,
     }
     local enc_ctx = type(deps.get_api) == "function" and { api = deps.get_api() } or nil
+    local wsess = wire_session()
+    if wsess ~= nil then
+      enc_ctx = enc_ctx or {}
+      enc_ctx.build_wire = wsess
+    end
     local ok_enc, bytes, enc_err = pcall(codec.encode, CMD_WORLD_BUILD_PROPOSAL, payload_in, enc_ctx)
+    local wire_info = nil
+    if ok_enc and bytes and wsess ~= nil and type(enc_err) == "table" then wire_info = enc_err end
     if not ok_enc or not bytes then
       self.stats.encode_errors = self.stats.encode_errors + 1
       local why = not ok_enc and tostring(bytes) or tostring(enc_err or "encode_failed")
       log_fn("MF3BRIDGE build capture encode error (" .. source_tag .. "): " .. why)
+      if wsess ~= nil then
+        local okc, classes = pcall(function() return wsess.reflector.describe(16) end)
+        if okc and type(classes) == "table" then
+          for i = 1, #classes do pcall(diag_fn, "MF3BRIDGE build wire class (after failure) " .. i .. "/" .. #classes .. ": " .. classes[i]) end
+        end
+        local oks, sum = pcall(function() return wsess:summary() end)
+        if oks then pcall(diag_fn, "MF3BRIDGE build wire failure summary: " .. tostring(sum)) end
+      end
       return false, why, "encode"
     end
     local stage_fn = native.stage_cmd
@@ -314,6 +367,8 @@ function M.new(deps)
       tool = tool_id,
       at = source_tag,
       bytes = bytes,
+      wire = wsess,
+      wire_info = wire_info,
     }
     return true, nil
   end
@@ -350,6 +405,7 @@ function M.new(deps)
     self.stats.events = self.stats.events + 1
     local is_builder = name:find("^builder%.") ~= nil
     if is_builder then
+      wire_session() -- asks the bridge switch at the first builder event, so the log shows the mode
       self.stats.builder_events = self.stats.builder_events + 1
       diag_once("ev:" .. tostring(id) .. "/" .. name,
         "first event id=" .. tostring(id) .. " name=" .. name .. " " .. describe_param(param))
@@ -441,13 +497,73 @@ function M.new(deps)
         self.stats.skipped_replay = self.stats.skipped_replay + 1
         return true, "in_replay_scope"
       end
+      -- The command the game just executed was the one staged last: its dictionary strings are now
+      -- known to the receiver (tree mode), and its size and timing are logged.
+      local ls = self.last_staged
+      if ls ~= nil and ls.wire ~= nil and ls.wire_info ~= nil then
+        local committed = ls.wire:commit(ls.wire_info)
+        if wire_logged < MAX_WIRE_LOG then
+          wire_logged = wire_logged + 1
+          local i = ls.wire_info
+          pcall(diag_fn, string.format(
+            "MF3BRIDGE build wire apply: via=%s bytes=%d nodes=%d defs=%d strings=%d committed=%d " ..
+            "reflect_ms=%.2f validate_ms=%.2f encode_ms=%.2f | %s",
+            tostring(ls.at), i.size or 0, i.nodes or 0, i.defs or 0, i.strings or 0, committed,
+            (i.reflect_s or 0) * 1000, (i.validate_s or 0) * 1000, (i.encode_s or 0) * 1000,
+            ls.wire:summary()))
+          local okrf, rfm = pcall(require, "mf3_codec.refs")
+          if not okrf then okrf, rfm = pcall(require, "mf3_bridge_1::/mf3_codec/refs.lua") end
+          if okrf and type(rfm) == "table" then
+            if i.refs_line then
+              for _, l in ipairs(rfm.chunks("MF3BRIDGE refs describe", i.refs_line)) do pcall(diag_fn, l) end
+            end
+            if i.ids_line then
+              for _, l in ipairs(rfm.chunks("MF3BRIDGE refs ids host", i.ids_line)) do pcall(diag_fn, l) end
+            end
+            if i.extras_line then
+              for _, l in ipairs(rfm.chunks("MF3BRIDGE refs extras", i.extras_line)) do pcall(diag_fn, l) end
+            end
+          else
+            if i.refs_line then pcall(diag_fn, "MF3BRIDGE " .. i.refs_line) end
+            if i.ids_line then pcall(diag_fn, "MF3BRIDGE refs ids host: " .. i.ids_line) end
+          end
+          -- the classes the reflection learned so far (what `__members` reports in this game build),
+          -- logged again whenever a new class appears; opaque paths show what could not be read
+          local rf = ls.wire.reflector
+          if rf.stats.classes_learned ~= wire_classes_logged then
+            wire_classes_logged = rf.stats.classes_learned
+            local lines = rf.describe(40)
+            for li = 1, #lines do
+              pcall(diag_fn, "MF3BRIDGE build wire class " .. li .. "/" .. #lines .. ": " .. lines[li])
+            end
+            if #rf.opaque_paths > 0 then
+              pcall(diag_fn, "MF3BRIDGE build wire opaque: " .. table.concat(rf.opaque_paths, " "))
+            end
+          end
+        end
+      end
       if clear_pending_stage() then
         self.stats.cleared_apply = self.stats.cleared_apply + 1
       end
       self.stats.applied = self.stats.applied + 1
       if self.stats.applied <= 50 then
+        -- What the builder's game paid (the proposal data's costs) and how many constructions the build
+        -- removes: the two sides of the money comparison (round 7: the balances of the two instances
+        -- differed after demolitions and a road through buildings).
+        local okc, money = pcall(function()
+          local data = extract_param_data(param)
+          local prop = extract_param_proposal(param)
+          local costs = data ~= nil and tonumber(safe_get(data, "costs")) or nil
+          local rm = prop ~= nil and safe_get(prop, "toRemove") or nil
+          local n_rm = 0
+          if rm ~= nil then
+            local okn, len = pcall(function() return #rm end)
+            if okn and type(len) == "number" then n_rm = len end
+          end
+          return " costs=" .. tostring(costs) .. " to_remove=" .. n_rm
+        end)
         pcall(diag_fn, "MF3BRIDGE build apply id=" .. tool_id ..
-          " n=" .. tostring(self.stats.applied))
+          " n=" .. tostring(self.stats.applied) .. (okc and money or ""))
       end
       return true, "applied"
     end

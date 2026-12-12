@@ -288,6 +288,20 @@ local function make_client(transport)
     return { enabled = en == "1", session = session }, nil
   end
 
+  -- cmd.build_wire -> OK:<0|1>. Returns true/false (config `build_wire=1`, tree mode of type 52,
+  -- D-113) or (nil, err) when the bridge does not answer or does not know the route.
+  function client.build_wire_enabled()
+    local reply, err = send("cmd.build_wire")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
   -- Diagnostic line into the bridge log of this process (route "auto.log:", shared with the test
   -- driver). Fire and forget: returns true when the bridge accepted it, never throws.
   function client.log_line(text)

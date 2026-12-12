@@ -51,6 +51,8 @@ struct LuaBridgeConfig {
   std::size_t max_timed_out_ids = 256;
   // `build_preview_refuse` of config.txt: reported to the Lua side by `cmd.refuse`.
   bool build_preview_refuse = false;
+  // `build_wire` of config.txt: reported to the Lua side by `cmd.build_wire` (D-113).
+  bool build_wire = false;
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
@@ -66,6 +68,7 @@ struct LuaBridgeConfig {
   out.stage_match = config.stage_match;
   out.stage_ttl_ms = config.stage_ttl_ms;
   out.build_preview_refuse = config.build_preview_refuse;
+  out.build_wire = config.build_wire;
   out.world_sums = config.world_sums;
   return out;
 }

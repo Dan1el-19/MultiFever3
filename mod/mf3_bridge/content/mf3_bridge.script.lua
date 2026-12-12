@@ -34,6 +34,11 @@ local function load_deps()
   local replay_mod, e6 = try_require("mf3_replay", "mf3_bridge_1::/mf3_replay.lua")
   if not replay_mod then return nil, "replay:" .. tostring(e6) end
   local build_capture_mod = try_require("mf3_build_capture", "mf3_bridge_1::/mf3_build_capture.lua")
+  local build_wire_mod = try_require("mf3_codec.build_wire", "mf3_bridge_1::/mf3_codec/build_wire.lua")
+  local deps_diag = function(msg)
+    pcall(print, msg)
+    if type(native.log_line) == "function" then pcall(native.log_line, msg) end
+  end
   local world_sums_mod = try_require("mf3_world_sums", "mf3_bridge_1::/mf3_world_sums.lua")
   return {
     wire = wire,
@@ -44,6 +49,9 @@ local function load_deps()
     replay_mod = replay_mod,
     build_capture_mod = build_capture_mod,
     get_api = function() return api end,
+    -- tree mode of type 52 (D-113): the capture asks native.build_wire_enabled() lazily and, when on,
+    -- takes the VM-wide session from here
+    build_wire_session = build_wire_mod and function() return build_wire_mod.shared({ on_event = deps_diag }) end or nil,
     world_sums_mod = world_sums_mod,
     log = function(msg) pcall(print, msg) end,
     -- diagnostics: stdout and the bridge log of this process (bridge.log is per process, stdout is

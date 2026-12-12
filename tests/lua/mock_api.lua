@@ -262,6 +262,29 @@ function M.new(opts)
     end,
   }
 
+  -- Native Proposal and the engine's removal proposal (MPFever's native form, D-121).
+  api.removal_calls = {}
+  if opts.native_api then
+    api.type.Proposal = {
+      new = function() return { __struct = "Proposal", proposal = {}, toRemove = {}, toAdd = {} } end,
+    }
+    api.engine.util.proposal = {
+      makeSegmentsRemoveProposal = function(ids)
+        api.removal_calls[#api.removal_calls + 1] = ids
+        local segs, nodes = {}, {}
+        for i, e in ipairs(ids) do segs[i] = { entity = e } end
+        for _, e in ipairs(opts.engine_extra_segments or {}) do segs[#segs + 1] = { entity = e } end
+        for i, e in ipairs(opts.engine_removed_nodes or {}) do nodes[i] = { entity = e } end
+        return {
+          __struct = "Proposal",
+          proposal = { removedSegments = segs, removedNodes = nodes },
+          toRemove = {},
+          toAdd = {},
+        }
+      end,
+    }
+  end
+
   local default_lanes = {
     { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { [0] = true }, offset = -6 },
     { speed = 50, width = 4, height = 0.3, forward = false, transportModes = { [1] = true, [2] = true, [3] = true, [4] = true }, offset = -2 },
@@ -378,9 +401,13 @@ function M.new(opts)
       end
     end
   end
-  api.cmd.sendCommand = function(cmd)
+  api.cmd.sendCommand = function(cmd, callback)
     if opts.send_error then error(opts.send_error) end
     api.sent[#api.sent + 1] = cmd
+    if callback ~= nil then
+      api.callbacks = api.callbacks or {}
+      api.callbacks[#api.callbacks + 1] = callback
+    end
   end
   return api
 end

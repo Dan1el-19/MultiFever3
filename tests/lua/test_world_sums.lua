@@ -3,8 +3,12 @@
 
 local sums = require("mf3_bridge.content.mf3_world_sums")
 
--- A fake game: `world.accounts[id] = {balance}`, `world.edges[id] = {...}`, `world.nodes[id] = {...}`.
--- `order` reverses the iteration order, which the digest must not depend on.
+-- A fake game in the shape of build 40444 as far as it is known: the engine enumeration refuses
+-- BASE_EDGE and BASE_NODE ("Cannot loop over this component type"), the street graph comes from
+-- `system.streetSystem.getNode2SegmentMap()`, the account from the player entity.
+-- `world.player` is the player entity, `world.accounts[id] = {balance, loan}`,
+-- `world.edges[id] = {...}`, `world.nodes[id] = {...}`. `reverse` reverses the iteration order,
+-- which the digests must not depend on.
 local COMP = { ACCOUNT = 1, BASE_EDGE = 5, BASE_NODE = 8 }
 
 local function make_api(world, opts)
@@ -20,20 +24,44 @@ local function make_api(world, opts)
   end
   local store = { [COMP.ACCOUNT] = world.accounts, [COMP.BASE_EDGE] = world.edges,
                   [COMP.BASE_NODE] = world.nodes }
-  local api = {
-    type = { ComponentType = { ACCOUNT = COMP.ACCOUNT, BASE_EDGE = COMP.BASE_EDGE,
-                               BASE_NODE = COMP.BASE_NODE } },
-    engine = {
-      forEachEntityWithComponent = function(fn, ctype)
-        for _, id in ipairs(ids(store[ctype] or {})) do fn(id) end
-      end,
-      getComponent = function(id, ctype)
-        local t = store[ctype]
-        return t and t[id] or nil
-      end,
-    },
+  -- On build 40444 the engine functions are callable tables, not functions (`type()` says
+  -- "table"): the fake does the same unless `opts.plain` asks for plain functions.
+  local function callable(fn)
+    if opts.plain then return fn end
+    return setmetatable({}, { __call = function(_, ...) return fn(...) end })
+  end
+  local api = { calls = { enum = {} } }
+  api.type = { ComponentType = { ACCOUNT = COMP.ACCOUNT, BASE_EDGE = COMP.BASE_EDGE,
+                                 BASE_NODE = COMP.BASE_NODE, GAME_TIME = 3 } }
+  api.engine = {
+    forEachEntityWithComponent = callable(function(fn, ctype)
+      api.calls.enum[#api.calls.enum + 1] = ctype
+      if ctype == COMP.BASE_EDGE or ctype == COMP.BASE_NODE then
+        error("Cannot loop over this component type")
+      end
+      for _, id in ipairs(ids(store[ctype] or {})) do fn(id) end
+    end),
+    getComponent = callable(function(id, ctype)
+      local t = store[ctype]
+      return t and t[id] or nil
+    end),
+    util = { getPlayer = callable(function() return world.player end) },
+    system = { streetSystem = { getNode2SegmentMap = callable(function()
+      local map = {}
+      for _, id in ipairs(ids(world.nodes)) do map[id] = {} end
+      for _, id in ipairs(ids(world.edges)) do
+        local e = world.edges[id]
+        for _, n in ipairs({ e.node0, e.node1 }) do
+          map[n] = map[n] or {}
+          map[n][#map[n] + 1] = id
+        end
+      end
+      return map
+    end) } },
   }
   if opts.drop then api.engine[opts.drop] = nil end
+  if opts.drop_util then api.engine.util[opts.drop_util] = nil end
+  if opts.no_street then api.engine.system = nil end
   if opts.no_edge_type then api.type.ComponentType.BASE_EDGE = nil end
   return api
 end
@@ -42,7 +70,8 @@ local function vec(x, y, z) return { x = x, y = y, z = z } end
 
 local function make_world()
   return {
-    accounts = { [10] = { balance = 1500000 }, [11] = { balance = -250 } },
+    player = 10,
+    accounts = { [10] = { balance = 1500000, loan = 200000 }, [11] = { balance = -250, loan = 0 } },
     edges = {
       [100] = { node0 = 50, node1 = 51, type = 1, typeIndex = 2,
                 tangent0 = vec(10.5, 0, 0), tangent1 = vec(10.5, 0, 0) },
@@ -73,7 +102,7 @@ return function(t)
   test("world sums: the lanes are 16 hex digits and the counts are right", function()
     local r = sums.collect(make_api(make_world()))
     eq(#r.notes, 0, "no notes")
-    eq(r.accounts, 2); eq(r.edge_count, 2); eq(r.node_count, 3)
+    eq(r.accounts, 1); eq(r.edge_count, 2); eq(r.node_count, 3)
     for _, lane in ipairs({ r.money, r.edges, r.nodes }) do
       eq(#lane, 16, "digest length")
       eq(lane:match("^%x+$") ~= nil, true, "hex")
@@ -160,12 +189,124 @@ return function(t)
     eq(r2.edges, "0000000000000000")
   end)
 
-  test("world sums: an error inside the engine iteration is caught", function()
+  test("world sums: an error inside the street system is caught, money is still read", function()
     local api = make_api(make_world())
-    api.engine.forEachEntityWithComponent = function() error("boom") end
+    api.engine.system.streetSystem.getNode2SegmentMap = function() error("boom") end
     local r = sums.collect(api)
-    eq(r.money, "0000000000000000")
-    eq(r.notes[1]:match("^money:error:") ~= nil, true)
+    eq(r.edges, "0000000000000000"); eq(r.nodes, "0000000000000000")
+    eq(r.money ~= "0000000000000000", true)
+    eq(r.notes[1]:match("^edges:error:") ~= nil, true)
+  end)
+
+  test("world sums: the street lanes never use the engine enumeration of BASE_EDGE/BASE_NODE", function()
+    local api = make_api(make_world())
+    local r = sums.collect(api)
+    eq(#r.notes, 0)
+    eq(#api.calls.enum, 0, "the player's account needs no enumeration")
+    local api2 = make_api(make_world(), { drop_util = "getPlayer" })
+    local r2 = sums.collect(api2)
+    eq(r2.money ~= "0000000000000000", true, "falls back to the enumeration of ACCOUNT")
+    eq(r2.accounts, 2)
+    for _, ct in ipairs(api2.calls.enum) do eq(ct, COMP.ACCOUNT) end
+  end)
+
+  test("world sums: a missing street system leaves the street lanes unread with notes", function()
+    local r = sums.collect(make_api(make_world(), { no_street = true }))
+    eq(r.edges, "0000000000000000"); eq(r.nodes, "0000000000000000")
+    eq(r.notes[1], "edges:no_getNode2SegmentMap"); eq(r.notes[2], "nodes:no_getNode2SegmentMap")
+    eq(r.money ~= "0000000000000000", true)
+  end)
+
+  test("world sums: engine functions that are callable tables work, plain functions too", function()
+    local game = make_api(make_world())
+    eq(type(game.engine.getComponent), "table", "the fake behaves like the game")
+    local a = sums.collect(game)
+    local b = sums.collect(make_api(make_world(), { plain = true }))
+    eq(#a.notes, 0, "no notes with callable tables")
+    eq(a.money, b.money); eq(a.edges, b.edges); eq(a.nodes, b.nodes)
+    eq(a.accounts, 1); eq(a.edge_count, 2); eq(a.node_count, 3)
+    local lines = sums.inventory(game)
+    local text = table.concat(lines, "\n")
+    eq(text:match("probe street_graph nodes=3 edges=2") ~= nil, true)
+    eq(text:match("probe enumeration ACCOUNT ok=true entities=2") ~= nil, true)
+  end)
+
+  test("world sums: loan is part of the money lane", function()
+    local w2 = make_world()
+    w2.accounts[10].loan = 300000
+    eq(sums.collect(make_api(make_world())).money ~= sums.collect(make_api(w2)).money, true)
+  end)
+
+  test("world sums: a field that is never there is dropped after a few misses and reported", function()
+    local w = make_world()
+    for i = 1, 8 do
+      w.nodes[300 + i] = { position = vec(i, 0, 0) }
+      w.edges[400 + i] = { node0 = 300 + i, node1 = 50, tangent0 = vec(1, 0, 0),
+                           tangent1 = vec(1, 0, 0) } -- no `type`, no `typeIndex`
+    end
+    for _, e in pairs(w.edges) do e.type, e.typeIndex = nil, nil end
+    local reads = {}
+    for _, e in pairs(w.edges) do
+      setmetatable(e, { __index = function(_, k) reads[k] = (reads[k] or 0) + 1 end })
+    end
+    local r = sums.collect(make_api(w))
+    eq(reads.type <= 3 and reads.typeIndex <= 3, true, "stops reading a missing field")
+    eq(r.notes[#r.notes]:match("^unreadable_fields:") ~= nil, true)
+    eq(r.edges ~= "0000000000000000", true)
+  end)
+
+  test("world sums: an entity without a component is a difference, not a crash", function()
+    local w2 = make_world()
+    w2.nodes[52] = nil -- node 52 is still the end of edge 101: in the graph, without component
+    local api2 = make_api(w2)
+    local r2 = sums.collect(api2)
+    eq(r2.node_count, 3)
+    eq(r2.nodes ~= sums.collect(make_api(make_world())).nodes, true)
+  end)
+
+  -- inventory ----------------------------------------------------------------------------------
+  test("world sums inventory: lists component types, engine names and the probes", function()
+    local lines = sums.inventory(make_api(make_world()))
+    local text = table.concat(lines, "\n")
+    eq(text:match("ComponentType%(4,pairs%)") ~= nil, true, "key count and method")
+    eq(text:match("ACCOUNT,BASE_EDGE,BASE_NODE,GAME_TIME") ~= nil, true, "sorted names")
+    eq(text:match("component types ACCOUNT=yes BASE_EDGE=yes BASE_NODE=yes") ~= nil, true)
+    eq(text:match("getNode2SegmentMap=table") ~= nil, true, "a callable table, as in the game")
+    eq(text:match("probe street_graph nodes=3 edges=2") ~= nil, true)
+    eq(text:match("probe enumeration BASE_EDGE ok=false") ~= nil, true)
+    eq(text:match("Cannot loop over this component type") ~= nil, true)
+    eq(text:match("probe enumeration ACCOUNT ok=true entities=2") ~= nil, true)
+    for _, l in ipairs(lines) do eq(#l <= 200, true, "fits one log line") end
+  end)
+
+  test("world sums inventory: long key lists are split into log-sized lines", function()
+    local api = make_api(make_world())
+    for i = 1, 120 do api.type.ComponentType["SOME_LONG_COMPONENT_NAME_" .. i] = i end
+    local lines = sums.inventory(api)
+    local n = 0
+    for _, l in ipairs(lines) do
+      eq(#l <= 200, true)
+      if l:match("^ComponentType") then n = n + 1 end
+    end
+    eq(n >= 2, true)
+  end)
+
+  test("world sums inventory: members of a native-like object are found through __members", function()
+    local obj = setmetatable({}, { __index = function(_, k)
+      if k == "__members" then return { "ACCOUNT", "BASE_EDGE" } end
+    end, __pairs = nil })
+    local api = make_api(make_world())
+    api.type.ComponentType = obj
+    local text = table.concat(sums.inventory(api), "\n")
+    eq(text:match("ComponentType%(2,__members%)") ~= nil, true)
+  end)
+
+  test("world sums inventory: nothing to inspect never throws", function()
+    eq(type(sums.inventory(nil)), "table")
+    eq(type(sums.inventory({})), "table")
+    local api = make_api(make_world())
+    api.engine = setmetatable({}, { __index = function() error("native read failed") end })
+    eq(type(sums.inventory(api)), "table")
   end)
 
   -- the driver ----------------------------------------------------------------------------
@@ -196,6 +337,19 @@ return function(t)
     eq(native.reports[1].report.edge_count, 2)
   end)
 
+  test("world sums driver: the inventory is logged once, on the first read, even without notes", function()
+    local native = make_native({ { "want", 1 }, { "want", 2 } })
+    local lines = {}
+    local d = sums.new({ native = native, diag = function(l) lines[#lines + 1] = l end })
+    local api = make_api(make_world())
+    eq(d.pump(api), true)
+    local first = #lines
+    eq(first > 3, true)
+    eq(lines[1]:match("^MF3BRIDGE world_sums_inventory ") ~= nil, true)
+    eq(d.pump(api), true)
+    eq(#lines, first, "not repeated")
+  end)
+
   test("world sums driver: 'off' switches it off for good", function()
     local native = make_native({ { "off" }, { "want", 1 } })
     local d = sums.new({ native = native })
@@ -213,7 +367,7 @@ return function(t)
     local d = sums.new({ native = native, diag = function(l) lines[#lines + 1] = l end })
     eq(d.pump(make_api(make_world())), false)
     eq(d.rejected, 1)
-    eq(lines[1]:match("reported=false") ~= nil, true)
+    eq(lines[#lines]:match("reported=false") ~= nil, true)
   end)
 
   test("world sums driver: a bridge without the route is tolerated", function()

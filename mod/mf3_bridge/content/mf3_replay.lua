@@ -174,13 +174,39 @@ function M.new(deps)
       end
 
       if detail == nil then
-        local call_ok, res_or_err, replay_err = pcall(codec.replay, api, job.data, {
+        local replay_ctx = {
           api = api,
           tick = job.tick,
           acting_company_id = job.company_id,
           job_id = job.job_id,
           diag = deps.diag,
-        })
+        }
+        if role == "gui" then
+          -- A construction attached to the network is built in two steps (D-121): the engine converts it in a dry
+          -- run and the build is sent from that command's callback, which arrives after this scope has ended.
+          -- The build must not look like the player's own command, so the callback re-enters a scope.
+          replay_ctx.with_scope = function(fn)
+            local call_b, ok_b, err_b = pcall(native.begin_replay_scope)
+            if not call_b or not ok_b then
+              log_fn("MF3BRIDGE replay deferred scope refused job=" .. tostring(job.job_id)
+                .. " err=" .. tostring(not call_b and ok_b or err_b))
+              return false
+            end
+            local call_f, err_f = pcall(fn)
+            if not call_f then
+              log_fn("MF3BRIDGE replay deferred step failed job=" .. tostring(job.job_id) .. " err=" .. tostring(err_f))
+            end
+            local call_e, ok_e, err_e = pcall(native.end_replay_scope)
+            if not call_e or not ok_e then
+              if type(native.reset_replay_scope) == "function" then pcall(native.reset_replay_scope) end
+              self.disabled_reason = "end_replay_scope:deferred:" .. tostring(not call_e and ok_e or err_e)
+              log_fn("MF3BRIDGE FAIL-CLOSED " .. self.disabled_reason .. " job=" .. tostring(job.job_id))
+              return false
+            end
+            return call_f
+          end
+        end
+        local call_ok, res_or_err, replay_err = pcall(codec.replay, api, job.data, replay_ctx)
         if job.type_id == 52 and role == "gui" and type(deps.diag) == "function" then
           local ok_tag = (call_ok and res_or_err == true) and "1" or "0"
           pcall(deps.diag, "MF3BRIDGE replay_gui job=" .. tostring(job.job_id)

@@ -93,6 +93,12 @@ struct BridgeConfig {
   // tool shows the reason before the click. Needs lua_bridge=1; it switches nothing on by itself.
   // Whether the game heeds that answer is a [HIPOTEZA] (MPFever does the same).
   bool build_preview_refuse = false;
+  // build_wire=1: EXPERIMENTAL (docs/DECISIONS.md D-113). Type 52 is captured by a complete
+  // reflective dump (cached member lists) and sent as a binary value tree with a session string
+  // dictionary instead of the hand-written schema. The Lua side asks for it through
+  // `cmd.build_wire`; the receiving side decodes both formats without the switch. Needs
+  // lua_bridge=1; it switches nothing on by itself.
+  bool build_wire = false;
   // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
