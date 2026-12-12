@@ -570,6 +570,9 @@ function M.m8_player(settings, deps)
       p.last_key, p.last_log = key, elapsed()
       emit("m8", sfmt("progress progress=%s waitStart=%s", tostring(progress), tostring(waiting)))
     end
+    if p.ticks % 20 == 0 then
+      emit("m8", sfmt("alive tick=%d stage=%s progress=%s waitStart=%s", p.ticks, p.stage, tostring(progress), tostring(waiting)))
+    end
     if p.stage == "load" then
       if waiting == true and (tonumber(progress) or 0) >= 1 then
         p.stage, p.t_barrier = "hold", elapsed()

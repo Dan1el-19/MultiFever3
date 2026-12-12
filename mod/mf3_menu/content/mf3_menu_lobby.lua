@@ -462,6 +462,14 @@ function M:step()
   local polled = self:_poll()
   local snap = self.snapshot
   if not snap then return end
+  -- heartbeat while a world loads: tells a stalled load from a step timer that no longer runs
+  if self.load_state ~= "idle" and self.load_state ~= "released" then
+    self.beat = (self.beat or 0) + 1
+    if self.beat % 20 == 1 then
+      self:_log(("step alive: n=%d load_state=%s phase=%s session_start=%s"):format(
+        self.beat, tostring(self.load_state), tostring(snap.phase), tostring(snap.session_start)))
+    end
+  end
 
   -- the menu state was rebuilt (language change, return from a world) while the bridge kept its session
   if not self.in_session and ACTIVE[snap.phase] then self.in_session = true end
