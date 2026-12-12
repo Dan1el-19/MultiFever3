@@ -68,7 +68,7 @@ class LocalOnlyExecutor final : public ICommandExecutor {
 };
 
 Bytes golden_entity_set_name() {
-  const auto bytes = hex_decode("020a000500000002000000616201");
+  const auto bytes = hex_decode("040a000500000002000000616201");
   REQUIRE(bytes.has_value());
   return *bytes;
 }

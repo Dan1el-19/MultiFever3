@@ -581,6 +581,18 @@ struct ResyncPair {
       }
     }
   }
+  // Steps until `done` holds or `max_steps` have run. The save provider reads, hashes and
+  // compresses on a worker thread, so a slow or briefly stalled CI runner can need more steps
+  // than a fixed count; the step budget (20 ms of simulated time each, below the 30 s transfer
+  // stall timeout) still bounds the test.
+  template <class Pred>
+  bool run_until(Pred done, int max_steps) {
+    for (int s = 0; s < max_steps; ++s) {
+      if (done()) return true;
+      run(1);
+    }
+    return done();
+  }
 };
 
 }  // namespace
@@ -601,7 +613,12 @@ TEST_CASE("two instances: manual resync.trigger completes full-save reload acros
   // Duplicate manual trigger while queued is rejected cleanly.
   CHECK(pair.host_ch.handle_ipc("resync.trigger:dup") == "ERR:already_queued");
 
-  pair.run(120);
+  const auto both_completed = [&] {
+    return pair.host->env.logged("host resync COMPLETED") &&
+           pair.join->env.logged("client resync COMPLETED");
+  };
+  CHECK(pair.run_until(both_completed, 1000));
+  pair.run(20);
   CHECK(pair.host->runtime->status().state == RuntimeState::Running);
   CHECK(pair.join->runtime->status().state == RuntimeState::Running);
   CHECK_FALSE(pair.host->env.logged("world changed"));
@@ -764,7 +781,13 @@ TEST_CASE("two instances: resync.force_desync triggers automatic resync and resu
   REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
 
   CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
-  pair.run(120);
+  CHECK(pair.run_until(
+      [&] {
+        return pair.host->env.logged("host resync COMPLETED") &&
+               pair.join->env.logged("client resync COMPLETED");
+      },
+      1000));
+  pair.run(20);
 
   CHECK(pair.host->env.logged("DESYNC"));
   CHECK(pair.host->env.logged("host resync COMPLETED"));
@@ -898,6 +921,86 @@ TEST_CASE("two instances: sync_intercept=1 routes pause and speed to Lua on iden
   CHECK(host_speed[0].tick == join_speed[0].tick);
   CHECK(host_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
   CHECK(join_speed[0].cmd_data == mf3::core::encode_game_set_speed_cmd(4));
+}
+
+TEST_CASE("two instances: a world that is paused and has no counter yet can be set running again",
+          "[runtime][pair][sim_control]") {
+  mf3::net::InMemoryNetwork net;
+  auto [cs, hs] = net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
+
+  LuaBridge host_bridge;
+  LuaBridge join_bridge;
+
+  SyncOptions h;
+  h.mode = mf3::bridge::SyncMode::Host;
+  h.intercept = true;
+  h.sum_interval_ticks = 5;
+  h.world_gone_timeout_ms = 0;  // after a resync the monitor holds no counter to lose
+  h.lua_bridge = &host_bridge;
+  h.prepared_stream = std::move(hs);
+
+  SyncOptions j;
+  j.mode = mf3::bridge::SyncMode::Join;
+  j.intercept = true;
+  j.sum_interval_ticks = 5;
+  j.world_gone_timeout_ms = 0;
+  j.lua_bridge = &join_bridge;
+  j.prepared_stream = std::move(cs);
+
+  Instance host(std::move(h));
+  Instance join(std::move(j));
+
+  const auto pump_both = [&](int steps) {
+    for (int s = 0; s < steps; ++s) {
+      net.advance_by(50);
+      const auto now = net.now_ms();
+      if (host.env.counter) ++*host.env.counter;
+      if (join.env.counter) ++*join.env.counter;
+      host.runtime->pump(now);
+      join.runtime->pump(now);
+    }
+  };
+  const auto drain_gui_jobs = [](LuaBridge& b) {
+    std::vector<mf3::sync::ReplayJob> out;
+    while (auto job = b.poll_replay("gui")) {
+      out.push_back(*job);
+      CHECK(b.ack_replay(job->job_id, true));
+    }
+    return out;
+  };
+
+  pump_both(40);
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  REQUIRE(join.runtime->status().state == RuntimeState::Running);
+  static_cast<void>(drain_gui_jobs(host_bridge));
+  static_cast<void>(drain_gui_jobs(join_bridge));
+
+  FakeCall& pause = host.add(kGameSetSpeedType, 0);
+  const std::int32_t zero = 0;
+  std::memcpy(pause.data.data(), &zero, sizeof zero);
+  CHECK(host.runtime->on_add(pause.call()) == Verdict::Suppress);
+  pump_both(40);
+  REQUIRE(host.runtime->clock().paused());
+  REQUIRE(join.runtime->clock().paused());
+  static_cast<void>(drain_gui_jobs(host_bridge));
+  static_cast<void>(drain_gui_jobs(join_bridge));
+
+  // A resync reloaded the paused save: the counter of the new world is unknown and stays so,
+  // because a paused world runs no script update.
+  host.env.counter.reset();
+  join.env.counter.reset();
+  pump_both(10);
+
+  FakeCall& run = host.add(kGameSetSpeedType, 0);
+  const std::int32_t one = 1;
+  std::memcpy(run.data.data(), &one, sizeof one);
+  CHECK(host.runtime->on_add(run.call()) == Verdict::Suppress);
+  pump_both(60);
+
+  CHECK_FALSE(host.runtime->clock().paused());
+  CHECK_FALSE(join.runtime->clock().paused());
+  CHECK(drain_gui_jobs(host_bridge).size() == 1);
+  CHECK(drain_gui_jobs(join_bridge).size() == 1);
 }
 
 TEST_CASE("shadow mode (sync_intercept=0) does not enqueue GameSetSpeed to LuaBridge",

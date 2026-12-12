@@ -166,6 +166,18 @@ function M.install(api, deps)
     local in_replay = native.in_replay_scope and native.in_replay_scope() or false
     if cmd_obj ~= nil and not in_replay then
       local tag = tagged[cmd_obj]
+      -- A build that the capture prepared (Prepare event, tree mode) is already staged in the richer form that
+      -- carries the references and the cost; staging the schema form over it would replace that one (D-134)
+      local cap = deps.capture
+      if tag ~= nil and tag.id == WORLD_BUILD_PROPOSAL_ID and type(cap) == "table"
+          and type(cap.has_prepared_stage) == "function" then
+        local okp, prepared = pcall(cap.has_prepared_stage)
+        if okp and prepared then
+          tagged[cmd_obj] = nil
+          stats.kept_prepared = (stats.kept_prepared or 0) + 1
+          tag = nil
+        end
+      end
       if tag ~= nil then
         tagged[cmd_obj] = nil
         local bytes, err = codec.encode(tag.id, tag.values, { api = api })

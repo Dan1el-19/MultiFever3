@@ -68,13 +68,27 @@ local function gen(t, rng, spec, depth)
       end
       out.nodeConfigsToAdd = {}
       for i = 1, rng.int(0, 2) do
-        out.nodeConfigsToAdd[i] = { node = rng.int(1, 50) }
+        out.nodeConfigsToAdd[i] = gen(t, rng, { "struct", "ProposalNodeConfig" }, depth + 1)
+      end
+    elseif arg == "BaseNodeConfig" then
+      out.trafficLightPreference = rng.int(-1, 2)
+      if not out.userModifiedTrafficLightStates then
+        out.trafficLightConfig = nil
       end
     elseif arg == "ProposalEdgeComp" then
+      out.type = rng.int(0, 2)
+      out.roadType = rng.int(-1, 1)
       out.objects = {}
       for i = 1, rng.int(0, 2) do
         out.objects[i] = { entity = rng.int(-400000005, 500), side = rng.int(0, 2) }
       end
+      if #out.laneConfigs == 0 then
+        out.laneConfigs[1] = gen(t, rng, { "struct", "LaneConfig" }, depth + 1)
+      end
+    elseif arg == "ProposalSegment" then
+      out.type = rng.int(-1, 1)
+      out.precedenceNode0 = rng.int(-1, 2)
+      out.precedenceNode1 = rng.int(-1, 2)
     end
     return out
   elseif kind == "enum" then
