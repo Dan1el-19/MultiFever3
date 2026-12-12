@@ -6,6 +6,8 @@ Stan na **2026-12-05**. **Aktualny stan, mapa gałęzi i PR oraz kolejka zadań 
 
 **Sondy kafla w menu w grze (PR 76, 2026-12-09, D-109):** M3, M4 i M10 (czysta instalacja) przeszły; M9 nie: loader gry ładuje pod nazwą `::/gui/menu/main_menu.tl` także 79-bajtowy chunk `require`, więc prefiks i `mf3_menu.install` wykonują się dwa razy na jedno utworzenie menu. Po powrocie ze świata prefiks nie wykonał się ponownie (ścieżka z cache bajtkodu niepotwierdzona). Szczegóły: `docs/testing/menu_tile_probes.md` §3.
 
+**Automat testów kafla w menu i lobby (PR 116, 2026-12-12, D-145, nieuruchomiony w grze):** agent `mf3_menu_auto` w stanie menu działa przez kontroler lobby, domyślny adapter `await_info` (`mf3_menu_async`), scenariusze `M_menu` (sondy M5-M8) i `L_lobby*` (start i przejęcie sesji, usunięcie gracza, zmiana zapisu); pobieranie zapisu wymaga dwóch komputerów. Szczegóły: `docs/testing/MENU_SUITE.md`.
+
 Szybka ścieżka: `PROGRESS.md`, potem sekcje 4 (co robić), 6 (zasady pracy).
 
 ## 1. Cel i postęp
