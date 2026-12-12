@@ -1018,20 +1018,43 @@ return function(t)
     t.eq(type(env.detail.makeRecipeId), "table")
   end)
 
-  t.test("page: a makeRecipeId that cannot be called is reported, nothing is installed", function()
+  t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
     local ctl = make_ctl()
     local env = page_env()
-    env.detail.makeRecipeId = {}
+    env.detail.makeRecipeId = 42
     local rep = M.page.install(env, ctl)
     t.eq(rep.ok, false)
-    t.eq(rep.reason, "makeRecipeId_not_callable")
-    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function() return 1 end })
-    rep = M.page.install(env, ctl)
     t.eq(rep.reason, "makeRecipeId_not_callable")
     env.detail.makeRecipeId = nil
     t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
     t.eq(M.page.callable(print), true)
     t.eq(M.page.callable(42), false)
+  end)
+
+  t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
+    -- the game calls makeRecipeId itself (main_page.tl), so the wrapper accepts it whatever getmetatable shows
+    local ctl = make_ctl()
+    local env = page_env()
+    local orig = env.detail.makeRecipeId
+    local logged = {}
+    env.log = function(line) logged[#logged + 1] = line end
+    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, name) return orig(name) end })
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    t.eq(rep.make_shape, "hidden")
+    local found = false
+    for _, line in ipairs(logged) do if line == "page makeRecipeId shape=hidden" then found = true end end
+    t.eq(found, true)
+    local id = env.detail.makeRecipeId("MainPage")
+    t.eq(type(env.react.recipeReplace[id]), "function")
+    rep.uninstall()
+    t.eq(M.page.call_shape(print), "function")
+    t.eq(M.page.call_shape(setmetatable({}, { __call = function() end })), "__call")
+    t.eq(M.page.call_shape(setmetatable({}, {})), "no_call")
+    t.eq(M.page.call_shape({}), "no_metatable")
+    t.eq(M.page.call_shape(42), "not_callable")
+    t.eq(M.page.game_callable({}), true)
+    t.eq(M.page.game_callable("x"), false)
   end)
 
   t.test("page: the card floats over the original page, a click opens the lobby page", function()
