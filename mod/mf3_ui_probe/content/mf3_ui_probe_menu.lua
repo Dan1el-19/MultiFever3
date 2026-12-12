@@ -24,11 +24,20 @@ local function callable(x)
 end
 M.callable = callable
 
+-- main_page.tl calls detail.makeRecipeId(name) itself [STAT, probe M1], so a wrapper that calls it the same
+-- way adds no failure the game would not hit; any function, table or userdata is accepted, whatever
+-- getmetatable shows ([GAME] 2026-12-12: the stricter check refused it in the menu state).
+local function game_callable(x)
+  local t = type(x)
+  return t == "function" or t == "table" or t == "userdata"
+end
+M.game_callable = game_callable
+
 local function install_replacement(env, run, report)
   local sink = report.sink
   local detail, internal = env.detail, env.react_internal
   if type(detail) ~= "table" or detail.makeRecipeId == nil then return false, "no_makeRecipeId" end
-  if not callable(detail.makeRecipeId) then return false, "makeRecipeId_not_callable" end
+  if not game_callable(detail.makeRecipeId) then return false, "makeRecipeId_not_callable" end
   if type(internal) ~= "table" or type(internal.recipeReplace) ~= "table" then return false, "no_recipeReplace" end
 
   local gallery, main_probe
@@ -50,7 +59,7 @@ local function install_replacement(env, run, report)
       end
       local orig = internal.originalRecipeFn and internal.originalRecipeFn[id]
       local children = {}
-      if callable(orig) then
+      if game_callable(orig) then
         children[#children + 1] = b.FloatingLayoutChild({ h = -1, v = -1,
           item = b.Component({ mouseTransparent = true, layout = b.BoxLayout({ children = { orig(p) } }) }) })
       end
