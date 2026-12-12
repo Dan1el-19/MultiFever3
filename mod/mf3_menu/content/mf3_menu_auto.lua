@@ -110,6 +110,13 @@ function M.probe_diag(env, mods, emit)
   local ok, lines = pcall(diagnose, env)
   if not ok then emit("ui", "diagnose error: " .. tostring(lines)) return end
   for _, l in ipairs(lines) do emit("ui", l) end
+  -- the page hooks detail.makeRecipeId and the originals of the recipes: how the game shows them
+  local page = mods and mods.page
+  if page and type(page.describe) == "function" then
+    local detail = env.detail
+    emit("ui", "detail.makeRecipeId=" .. (detail ~= nil and tostring(page.describe(detail.makeRecipeId)) or "no_detail")
+      .. " callable=" .. tostring(detail ~= nil and page.callable(detail.makeRecipeId) or false))
+  end
 end
 
 -- M6, read-only: Mod Hub backend and sign-in state, ModRep. `exists` is asked for ids of this mod only: an

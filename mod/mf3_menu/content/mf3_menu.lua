@@ -82,7 +82,11 @@ function M.install(env)
       ui = built
       report.ui_reason = why
     end
-    if type(ui) ~= "table" then report.reason = "no_ui_adapter" return end
+    if type(ui) ~= "table" then
+      -- the adapter's reason goes into `reason` too: the menu prefix logs only one of the two fields
+      report.reason = report.ui_reason and ("no_ui_adapter:" .. tostring(report.ui_reason)) or "no_ui_adapter"
+      return
+    end
 
     report.stage = "wire"
     local log = env.log or function() end
@@ -138,7 +142,11 @@ function M.install(env)
     end
     local page = mods.page.install(page_env, ctl)
     report.page = page
-    if not page.ok then report.reason = page.reason return end
+    if not page.ok then
+      report.reason = page.reason
+      log("page install failed: " .. tostring(page.reason) .. (page.info and (" makeRecipeId=" .. page.info) or ""))
+      return
+    end
     report.controller, report.ok, report.stage = ctl, true, "done"
   end)
   if not ok then report.ok, report.reason = false, "error: " .. tostring(err) end

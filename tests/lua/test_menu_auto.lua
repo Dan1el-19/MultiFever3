@@ -103,6 +103,19 @@ return function(t)
     t.truthy(has(lines, "MF3MENUAUTO ui resolve=no_ug_require"))
   end)
 
+  t.test("auto: probe_diag also describes detail.makeRecipeId (type, metatable) and whether the page accepts it", function()
+    local page = assert(loadfile(DIR .. "mf3_menu_page.lua"))()
+    local lines, log = recorder()
+    local locked = setmetatable({}, { __metatable = "locked" })
+    auto.run_probes({ log = log, api = {}, app = {}, detail = { makeRecipeId = locked } },
+      auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "diag" })), { ui_game = ui_game, page = page })
+    t.truthy(has(lines, "MF3MENUAUTO ui detail.makeRecipeId=table mt=protected:string callable=true"))
+    lines, log = recorder()
+    auto.run_probes({ log = log, api = {}, app = {}, detail = { makeRecipeId = {} } },
+      auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "diag" })), { ui_game = ui_game, page = page })
+    t.truthy(has(lines, "detail.makeRecipeId=table mt=none callable=false"))
+  end)
+
   -- M6 -------------------------------------------------------------------------------------------
   t.test("auto: M6 logs the read-only calls, the count and never asks about an unknown mod id", function()
     local lines, log = recorder()
