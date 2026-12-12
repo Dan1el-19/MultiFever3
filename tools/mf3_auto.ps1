@@ -1428,7 +1428,7 @@ function Invoke-AutoScenario {
         return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
     }
 
-    $missingValue = @(Get-AutoMissingJobValue -Scenario $Scenario -Save ([string]$Opt.Save) -Save2 ([string]$Opt.Save2))
+    $missingValue = @(Get-AutoMissingJobValue -Scenario $Scenario -Save ([string]$Opt.Save) -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default '')))
     if ($missingValue.Count -gt 0) {
         $hint = "brak: $($missingValue -join ', ') (nazwa zapisu w zadaniach scenariusza)"
         Write-Warn "  POMINIĘTY: $hint"
@@ -1437,7 +1437,7 @@ function Invoke-AutoScenario {
 
     $staging = Join-Path $RunDir "_staging_$id"
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale -Save2 ([string]$Opt.Save2)
+    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default ''))
     $mods = @($modDir)
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         $mods += New-AutoExtraMod -Spec $spec -Root (Join-Path $staging 'extra')

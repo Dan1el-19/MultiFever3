@@ -10,10 +10,10 @@
 // The process outlives the world: a resync or a world change reloads the GUI Lua state and with it
 // the build agent. The agent therefore keeps its plan (the planned sites, the job in flight) in a
 // few named text slots here and reads them back when it starts again (D-133). A second job queue
-// serves the automation agent of the main-menu tile (mod/mf3_menu, D-145): the menu Lua state and the
-// GUI state of a world can both be alive (a load started from the menu), so each agent takes only
-// its own queue and never a job meant for the other; both answer into the one result queue. Portable
-// (no game or Windows types), bounded, thread-safe. Off unless `auto_jobs=1`.
+// serves the automation agent of the main-menu tile (mod/mf3_menu, D-145): the menu Lua state and
+// the GUI state of a world can both be alive (a load started from the menu), so each agent takes
+// only its own queue and never a job meant for the other; both answer into the one result queue.
+// Portable (no game or Windows types), bounded, thread-safe. Off unless `auto_jobs=1`.
 
 #include <cstddef>
 #include <deque>
