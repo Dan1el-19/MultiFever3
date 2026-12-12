@@ -643,6 +643,27 @@
       "min": 1
     },
     {
+      "id": "T.station_priced",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT station cost priced=-?\\d+",
+      "slot": 1,
+      "title": "host: the station is priced from the dry runs of its construction and its stretch, and the price travels with the build (D-144)",
+      "min": 1,
+      "level": "warn"
+    },
+    {
+      "id": "T.station_price_exact",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3AGENT station cost check priced=-?\\d+ actual=-?\\d+ diff=0\\b",
+      "slot": 1,
+      "title": "host: the engine charged the station what was carried (the sum of the script parts is the engine's price, D-144)",
+      "min": 1,
+      "level": "warn",
+      "note": "a non-zero diff is what the join keeps after its booking on a save with costs; read the 'station cost check' line"
+    },
+    {
       "id": "T.stretch_join",
       "type": "log",
       "file": "bridge.log",
