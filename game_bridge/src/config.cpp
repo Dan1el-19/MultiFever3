@@ -37,6 +37,7 @@ SyncMode parse_sync_mode(std::string_view value) noexcept {
   if (value == "loopback") return SyncMode::Loopback;
   if (value == "host") return SyncMode::Host;
   if (value == "join") return SyncMode::Join;
+  if (value == "menu") return SyncMode::Menu;
   return SyncMode::Off;
 }
 

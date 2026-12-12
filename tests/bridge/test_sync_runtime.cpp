@@ -18,9 +18,11 @@
 #include "../support/sha256_portable.hpp"
 #include "../support/temp_token.hpp"
 #include "fake_add.hpp"
+#include "mem_lobby_transport.hpp"
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_bridge.hpp"
+#include "mf3/bridge/menu_lobby_net.hpp"
 #include "mf3/bridge/save_provider.hpp"
 #include "mf3/bridge/sync_runtime.hpp"
 #include "mf3/core/cmd/api_cmd.hpp"
@@ -1723,4 +1725,206 @@ TEST_CASE("resync summaries list every stage as key=value", "[bridge][sync_runti
   instant.compressed_bytes = 10;
   CHECK(format_host_resync_summary(instant, 10).find("send_Bps=0 polls_per_s=0") !=
         std::string::npos);
+}
+
+// sync=menu (D-127): the session started in the main-menu lobby is taken over once the world
+// runs.
+
+namespace {
+
+mf3::core::Hash256 menu_hash(std::uint8_t tag) {
+  mf3::core::Hash256 h{};
+  for (std::size_t i = 0; i < h.size(); ++i) h[i] = static_cast<std::uint8_t>(tag + i);
+  return h;
+}
+
+// A session source the test fills by hand.
+struct FakeMenuSource final : IMenuSessionSource {
+  MenuSession next;
+  bool pending = false;
+  int takes = 0;
+  MenuSession take_started_session() override {
+    ++takes;
+    return std::move(next);
+  }
+  [[nodiscard]] bool session_pending() const override { return pending; }
+};
+
+SyncOptions menu_options(IMenuSessionSource* source) {
+  SyncOptions o;
+  o.mode = mf3::bridge::SyncMode::Menu;
+  o.sum_interval_ticks = 5;
+  o.menu_sessions = source;
+  return o;
+}
+
+// Two lobbies (host Ann, join Bob) on the in-memory network, driven to the given point.
+struct MenuLobbyRig {
+  mf3::bridge::test::MemNet mem;
+  std::unique_ptr<NetMenuLobby> host;
+  std::unique_ptr<NetMenuLobby> join;
+
+  MenuLobbyRig() {
+    host = make();
+    join = make();
+  }
+
+  std::unique_ptr<NetMenuLobby> make() {
+    NetMenuLobby::Options o;
+    SyncOptions base;
+    base.sum_interval_ticks = 5;
+    o.host_config = session_host_config(base, HandshakeHashes{});
+    o.client_config = session_client_config(base, HandshakeHashes{});
+    o.save_sha256 = [](const std::string&) -> std::optional<mf3::core::Hash256> {
+      return menu_hash(0x31);
+    };
+    o.clock = [this] { return mem.net.now_ms(); };
+    o.run_thread = false;
+    return std::make_unique<NetMenuLobby>(std::make_unique<mf3::bridge::test::MemTransport>(mem),
+                                          std::move(o));
+  }
+
+  void pump(int steps = 1) {
+    for (int s = 0; s < steps; ++s) {
+      mem.net.advance_by(10);
+      host->pump_once(mem.net.now_ms());
+      join->pump_once(mem.net.now_ms());
+    }
+  }
+  template <class Pred>
+  bool pump_until(Pred pred) {
+    for (int i = 0; i < 400 && !pred(); ++i) pump();
+    return pred();
+  }
+
+  // Lobby open, Bob ready with his mods, the start given: both "loading".
+  void start() {
+    mf3::core::ModSyncManifest manifest;
+    manifest.mp_version = "0.1.0";
+    manifest.mp_digest = menu_hash(0x5A);
+    IMenuLobbyNet::HostParams p;
+    p.name = "Ann";
+    p.port = 27150;
+    p.save_name = "Lakeside";
+    REQUIRE_FALSE(host->host(p, manifest).has_value());
+    REQUIRE(pump_until([&] { return host->state().phase == "lobby"; }));
+    REQUIRE_FALSE(join->join("Bob", "host", 27150).has_value());
+    REQUIRE(pump_until([&] { return join->state().phase == "lobby"; }));
+    mf3::core::ModSyncStatus ready;
+    ready.state = mf3::core::SyncState::Ready;
+    join->report_mod_status(ready);
+    join->set_ready(true);
+    pump(30);
+    REQUIRE_FALSE(host->start().has_value());
+    REQUIRE(pump_until([&] { return join->state().start_requested; }));
+  }
+
+  // Both worlds loaded: the session starts on both sides.
+  void load() {
+    join->loaded();
+    REQUIRE(pump_until([&] { return join->state().session_start; }));
+    host->loaded();
+    REQUIRE(host->state().session_start);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("sync=menu: a world without a lobby session stays single player until the next world",
+          "[runtime][menu]") {
+  FakeMenuSource source;
+  Instance game(menu_options(&source));
+  mf3::sync::TimeMs now = 0;
+  load_world(game, now, 711);
+  world(game, now, 60, true);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.count("single player") == 1);
+  FakeCall build(52);
+  CHECK(game.runtime->on_add(build.call()) == Verdict::PassToGame);
+
+  // A lobby session started while this world runs is not taken by it.
+  source.next.host = std::make_unique<mf3::net::LockstepHost>(
+      session_host_config(menu_options(&source), HandshakeHashes{}));
+  world(game, now, 100, true);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(source.takes == 1);
+
+  world(game, now, 80, false);  // back to the main menu
+  world(game, now, 400, false);
+  load_world(game, now, 712);
+  world(game, now, 60, true);
+  CHECK(game.runtime->status().state == RuntimeState::Running);
+  CHECK(game.env.logged("lobby session taken over as host"));
+  CHECK(game.runtime->resync_status().find("role=host") != std::string::npos);
+
+  // After that session the runtime waits for a lobby again: the next world alone is single player.
+  world(game, now, 80, false);
+  REQUIRE(game.runtime->status().state == RuntimeState::Stopped);
+  world(game, now, 400, false);
+  load_world(game, now, 713);
+  world(game, now, 60, true);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.count("single player") == 2);
+  CHECK_FALSE(game.env.logged("host listening"));
+}
+
+TEST_CASE("sync=menu: a world found while the players load waits for the lobby session",
+          "[runtime][menu]") {
+  FakeMenuSource source;
+  source.pending = true;
+  Instance game(menu_options(&source));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 20);
+  CHECK(game.runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK(game.env.count("waiting for the lobby session") == 1);
+
+  source.pending = false;
+  source.next.host = std::make_unique<mf3::net::LockstepHost>(
+      session_host_config(menu_options(&source), HandshakeHashes{}));
+  run(game, now, 2);
+  CHECK(game.runtime->status().state == RuntimeState::Running);
+}
+
+TEST_CASE("sync=menu without a lobby stops at the first world", "[runtime][menu]") {
+  Instance game(menu_options(nullptr));
+  mf3::sync::TimeMs now = 0;
+  run(game, now, 2);
+  CHECK(game.runtime->status().state == RuntimeState::Stopped);
+  CHECK(game.env.logged("sync=menu without a lobby"));
+}
+
+TEST_CASE("sync=menu: the session of a menu lobby is driven by both runtimes",
+          "[runtime][menu][pair]") {
+  MenuLobbyRig rig;
+  rig.start();
+  // The joining game finds its world while the host still loads: it waits for the session.
+  Instance join(menu_options(rig.join.get()));
+  join.env.counter = 5000;
+  join.runtime->pump(rig.mem.net.now_ms());
+  CHECK(join.runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK(join.env.logged("waiting for the lobby session"));
+
+  rig.load();
+  Instance host(menu_options(rig.host.get()));
+  for (int s = 0; s < 400; ++s) {
+    rig.pump(5);  // 50 ms; the lobbies only poll until the hand-over
+    const auto now = rig.mem.net.now_ms();
+    ++*host.env.counter;
+    ++*join.env.counter;
+    host.runtime->pump(now);
+    join.runtime->pump(now);
+  }
+  REQUIRE(host.runtime->status().state == RuntimeState::Running);
+  REQUIRE(join.runtime->status().state == RuntimeState::Running);
+  CHECK(host.env.logged("lobby session taken over as host"));
+  CHECK(join.env.logged("lobby session taken over as join"));
+  const auto host_tick = host.runtime->status().last_tick;
+  const auto join_tick = join.runtime->status().last_tick;
+  REQUIRE((host_tick && join_tick));
+  CHECK(*host_tick > 30);
+  CHECK(*join_tick + 10 >= *host_tick);
+  CHECK_FALSE(host.env.logged("DESYNC"));
+  CHECK_FALSE(join.env.logged("DESYNC"));
+  CHECK_FALSE(rig.host->session_pending());
+  CHECK(rig.host->host_port() == 0);  // the listener closed with the hand-over
 }

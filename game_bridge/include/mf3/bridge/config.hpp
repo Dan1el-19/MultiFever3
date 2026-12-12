@@ -32,6 +32,11 @@ enum class SyncMode : std::uint8_t {
   // A session over TCP. The game is NOT stepped by the session yet; see SyncOptions.
   Host = 2,
   Join = 3,
+  // The session comes from the main-menu lobby (D-127): the lobby (NetMenuLobby, `lobby.*` routes)
+  // runs the handshake, the mod check and the start barrier in the menu, and the runtime takes the
+  // started session over once the world runs (as host or join). A world loaded without a started
+  // lobby session stays single player.
+  Menu = 4,
 };
 
 // How an outbound staged ApiCmd (mod/mf3_bridge, `cmd.stage`) is matched with the
@@ -52,7 +57,7 @@ struct BridgeConfig {
   bool log_scripts = false;   // log_scripts=1: hook the script update, log threads and scripts
   bool reseed = false;        // reseed=1: EXPERIMENTAL, writes the Lua random generators
 
-  // sync=loopback|host|join: EXPERIMENTAL. Replaces the Add logger (log_commands is not
+  // sync=loopback|host|join|menu: EXPERIMENTAL. Replaces the Add logger (log_commands is not
   // installed then) with the sync detour, and needs the GameTime counter (so it also
   // switches the reseeding hooks on, which find the counter).
   SyncMode sync = SyncMode::Off;
