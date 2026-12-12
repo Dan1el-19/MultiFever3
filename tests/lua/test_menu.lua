@@ -1172,7 +1172,8 @@ return function(t)
     local env4 = entry_env()
     env4.ui = nil
     local rep4 = entry.install(env4)
-    t.eq(rep4.reason, "no_ui_adapter")
+    -- the adapter's reason is folded into `reason`, which is the field the menu prefix logs
+    t.eq(rep4.reason, "no_ui_adapter:no_ug_require")
     t.eq(rep4.ui_reason, "no_ug_require")
     local env3 = entry_env({ app = false })
     t.eq(entry.install(env3).reason, "no_app_api")

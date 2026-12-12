@@ -17,7 +17,8 @@
 -- (the card helper, the progress bar, style sheets) degrade to plainer drawing instead.
 --
 -- env.ug_require   the game's module loader; when absent, the global `ug_require` of the menu state is
---                  used (probe M4: ug_req=function [GAME])
+--                  used (probe M4: ug_req=function [GAME]), read with rawget and then through the
+--                  metatable of _G
 -- env.api          the menu state's api table (StyleSheet, Vec2f, Vec4f)
 -- env.log          optional logger
 --
@@ -80,6 +81,11 @@ end
 local function find_loader(env)
   if callable(env.ug_require) then return env.ug_require end
   local ok, g = pcall(function() return rawget(_G, "ug_require") end)
+  if ok and callable(g) then return g end
+  -- a strict menu state may serve declared globals through the metatable of _G, which rawget does
+  -- not see [HYPOTHESIS]; an ordinary read under pcall covers that and fails closed when strict mode
+  -- raises an error for an undeclared name
+  ok, g = pcall(function() return _G.ug_require end)
   if ok and callable(g) then return g end
   return nil
 end

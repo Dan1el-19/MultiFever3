@@ -45,7 +45,11 @@ function M.install(env)
       ui = built
       report.ui_reason = why
     end
-    if type(ui) ~= "table" then report.reason = "no_ui_adapter" return end
+    if type(ui) ~= "table" then
+      -- the adapter's reason goes into `reason` too: the menu prefix logs only one of the two fields
+      report.reason = report.ui_reason and ("no_ui_adapter:" .. tostring(report.ui_reason)) or "no_ui_adapter"
+      return
+    end
 
     report.stage = "wire"
     local log = env.log or function() end

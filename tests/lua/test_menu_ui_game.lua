@@ -146,6 +146,33 @@ return function(t)
     t.eq(why, "no_ug_require")
   end)
 
+  t.test("ui_game: ug_require served through the metatable of a strict _G is found", function()
+    local g = fake_game()
+    local declared = { ug_require = g.ug_require }
+    local strict_g = setmetatable({}, {
+      __index = function(_, k)
+        if declared[k] ~= nil then return declared[k] end
+        error("variable '" .. tostring(k) .. "' is not declared")
+      end,
+      __newindex = function(_, k) error("assign to undeclared variable '" .. tostring(k) .. "'") end,
+    })
+    local allowed = { ipairs = true, pairs = true, pcall = true, tostring = true, tonumber = true, type = true,
+      getmetatable = true, setmetatable = true, rawget = true, error = true, select = true, next = true,
+      table = true, math = true, string = true, os = true }
+    local env = setmetatable({}, {
+      __index = function(_, k)
+        if k == "_G" then return strict_g end
+        if allowed[k] then return _G[k] end
+        error("read of global " .. tostring(k))
+      end,
+      __newindex = function(_, k) error("write of global " .. tostring(k)) end,
+    })
+    local mod = assert(loadfile(DIR .. "mf3_menu_ui_game.lua", "t", env))()
+    local ui, why = mod.build({ api = g.api })
+    t.eq(why, nil)
+    t.eq(type(ui), "table")
+  end)
+
   t.test("ui_game: build loads react, builtin and the card helper through ug_require", function()
     local g = fake_game()
     local ui, why = UG.build({ ug_require = g.ug_require, api = g.api })
