@@ -109,11 +109,11 @@ return function(t)
     local locked = setmetatable({}, { __metatable = "locked" })
     auto.run_probes({ log = log, api = {}, app = {}, detail = { makeRecipeId = locked } },
       auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "diag" })), { ui_game = ui_game, page = page })
-    t.truthy(has(lines, "MF3MENUAUTO ui detail.makeRecipeId=table mt=protected:string callable=true"))
+    t.truthy(has(lines, "MF3MENUAUTO ui makeRecipeId is table mt=protected:string callable=true"))
     lines, log = recorder()
     auto.run_probes({ log = log, api = {}, app = {}, detail = { makeRecipeId = {} } },
       auto.settings(env_of({ MF3_AUTO_MENU_PROBES = "diag" })), { ui_game = ui_game, page = page })
-    t.truthy(has(lines, "detail.makeRecipeId=table mt=none callable=false"))
+    t.truthy(has(lines, "makeRecipeId is table mt=none callable=false"))
   end)
 
   -- M6 -------------------------------------------------------------------------------------------

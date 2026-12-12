@@ -114,7 +114,7 @@ function M.probe_diag(env, mods, emit)
   local page = mods and mods.page
   if page and type(page.describe) == "function" then
     local detail = env.detail
-    emit("ui", "detail.makeRecipeId=" .. (detail ~= nil and tostring(page.describe(detail.makeRecipeId)) or "no_detail")
+    emit("ui", "makeRecipeId is " .. (detail ~= nil and tostring(page.describe(detail.makeRecipeId)) or "no_detail")
       .. " callable=" .. tostring(detail ~= nil and page.callable(detail.makeRecipeId) or false))
   end
 end
@@ -136,7 +136,7 @@ function M.probe_m6(env, emit)
   emit("m6", "api.modhub " .. describe(mh))
   if mh ~= nil then
     local backend = timed("modhub.getBackendIdForSource(mod.io)", function() return mh.getBackendIdForSource("mod.io") end)
-    timed("modhub.isInitialized()", function() return mh.isInitialized() end)
+    -- isInitialized takes the backend id ([GRA] 2026-12-12: the call without it raises "The lua object can't be cast")
     if backend ~= nil then
       timed("modhub.isInitialized(backend)", function() return mh.isInitialized(backend) end)
       timed("modhub.getUserInfo(backend)", function() return mh.getUserInfo(backend) end)
