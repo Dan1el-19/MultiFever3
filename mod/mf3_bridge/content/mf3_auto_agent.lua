@@ -252,7 +252,7 @@ function M.read_conversion(conv, kept_sp, kept_ta)
   -- two base nodes at one position ([GRA] 2026-12-12, `03c2da2`). Those nodes and the segments at them are left
   -- out, so the first copy stays; `idx0` counts the kept nodes, which is the first copy's own order.
   local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(kept_ta or safe_get(conv, "toAdd")), dropped = {},
-    dup_nodes = 0, dup_segs = 0 }
+    dup_nodes = 0, dup_segs = 0, dropped_segs = {}, seg_kept = {} }
   local seen_pos = {}
   for i = 1, list_len(raw_nodes) do
     local n = list_at(raw_nodes, i)
@@ -276,8 +276,11 @@ function M.read_conversion(conv, kept_sp, kept_ta)
     local comp = safe_get(sg, "comp") or sg
     local id = tonumber(safe_get(sg, "entity"))
     local n0, n1 = tonumber(safe_get(comp, "node0")), tonumber(safe_get(comp, "node1"))
+    -- position i of the raw list, kept or not: per-segment lists of the conversion (the tags) follow that order
+    out.seg_kept[i] = not (n0 ~= nil and n1 ~= nil and (out.dropped[n0] or out.dropped[n1])) and true or false
     if id ~= nil and n0 ~= nil and n1 ~= nil and (out.dropped[n0] or out.dropped[n1]) then
       out.dup_segs = out.dup_segs + 1
+      out.dropped_segs[id] = true
     elseif id ~= nil and n0 ~= nil and n1 ~= nil then
       out.segs[#out.segs + 1] = { id = id, n0 = n0, n1 = n1 }
       if out.by_id[n0] then out.by_id[n0].degree = out.by_id[n0].degree + 1 end
@@ -1620,6 +1623,104 @@ function M.new(deps)
     end
   end
 
+  -- Names of the data members of a native object (`obj.__members`, as the reflection of tree mode reads it), or {}.
+  local function member_names(obj)
+    local names, seen = {}, {}
+    local ok, mem = pcall(function() return obj.__members end)
+    if not ok or type(mem) ~= "table" then return names end
+    for k, v in pairs(mem) do
+      local name = type(k) == "string" and k or (type(v) == "string" and v or nil)
+      if name ~= nil and not seen[name] and type(v) ~= "function" then
+        seen[name] = true
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names)
+    return names
+  end
+
+  -- `name#size` of every member that is a list or a map (the diagnostic of the station's conversion).
+  local function members_brief(obj)
+    local out = {}
+    for _, name in ipairs(member_names(obj)) do
+      local v = safe_get(obj, name)
+      if type(v) == "table" or type(v) == "userdata" then
+        local n = list_len(v)
+        out[#out + 1] = name .. (n > 0 and ("#" .. n) or "")
+      end
+      if #out >= 40 then break end
+    end
+    return table.concat(out, ",")
+  end
+
+  -- Removes from the member `name` of `obj` every entry that belongs to a dropped node or segment (the second
+  -- copy of the construction in the conversion, D-140): the entries of a list that carry an `entity`, `segment`,
+  -- `edge` or `node` field naming a dropped id, and the entries of a map keyed by a dropped id. Returns the
+  -- size before and after, or nil when nothing was removed.
+  local function prune_member(obj, name, rd)
+    local v = safe_get(obj, name)
+    if v == nil or type(v) == "number" or type(v) == "string" or type(v) == "boolean" then return nil end
+    local n0 = list_len(v)
+    if name == "segmentTags" and n0 > 0 and n0 == #rd.seg_kept then
+      -- one tag per segment in the order of the segments (36 tags for the 36 segments of the two copies on
+      -- `4473cc8`): keep the first copy's, with an empty tag first for the stretch that is put in front
+      local first = list_at(v, 1)
+      local blank = type(first) == "string" and "" or {}
+      local kept = { blank }
+      for i = 1, n0 do
+        if rd.seg_kept[i] then kept[#kept + 1] = list_at(v, i) end
+      end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n0, #kept
+    end
+    if name == "frozenNodes" and n0 > 0 and type(list_at(v, 1)) == "number" then
+      -- 0-based indices into the added nodes: the second copy's lie beyond the kept nodes
+      local kept, removed = {}, 0
+      for i = 1, n0 do
+        local x = list_at(v, i)
+        if type(x) == "number" and x >= #rd.nodes then removed = removed + 1 else kept[#kept + 1] = x end
+      end
+      if removed == 0 then return nil end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n0, #kept
+    end
+    local function gone(id)
+      id = tonumber(id)
+      return id ~= nil and (rd.dropped[id] == true or rd.dropped_segs[id] == true)
+    end
+    local n = list_len(v)
+    local first = n > 0 and list_at(v, 1) or nil
+    local kept, removed = {}, 0
+    if first ~= nil and (type(first) == "table" or type(first) == "userdata") then
+      for i = 1, n do
+        local e = list_at(v, i)
+        local drop = false
+        for _, f in ipairs({ "entity", "segment", "edge", "node", "edgeEntity" }) do
+          if gone(safe_get(e, f)) then drop = true end
+        end
+        if drop then removed = removed + 1 else kept[#kept + 1] = e end
+      end
+      if removed == 0 then return nil end
+      local ok = pcall(function() obj[name] = kept end)
+      if not ok then return nil, "assign" end
+      return n, #kept
+    end
+    -- a map keyed by entity ids (iterated, never read by key)
+    local entries, total = {}, 0
+    local okp = pcall(function()
+      for k, val in pairs(v) do
+        total = total + 1
+        if gone(k) then removed = removed + 1 else entries[k] = val end
+      end
+    end)
+    if not okp or removed == 0 then return nil end
+    local ok = pcall(function() obj[name] = entries end)
+    if not ok then return nil, "assign" end
+    return total, total - removed
+  end
+
   -- The tool's form of a station snapped onto a track end (the shape captured from the game's tool,
   -- tests/lua/test_proposal.lua): the engine's conversion of the construction, with the stretch from the
   -- existing end node of the track to the station's free end first in the street part, and that free end
@@ -1645,6 +1746,7 @@ function M.new(deps)
     local fz0 = {}
     local raw_fz = safe_get(con, "frozenNodes")
     for i = 1, list_len(raw_fz) do fz0[#fz0 + 1] = tonumber(list_at(raw_fz, i)) end
+    local trim_note = ""
     local ok, err = pcall(function()
       edge.entity = sid
       local comp = edge.comp
@@ -1669,6 +1771,19 @@ function M.new(deps)
       end
       sp.addedSegments = segs
       conv.proposal = sp
+      if rd.dup_nodes > 0 then
+        -- the rest of the conversion that is keyed by node or segment (tags, node configurations, edge objects ...)
+        local notes = {}
+        for _, holder in ipairs({ { "conv", conv }, { "sp", sp } }) do
+          for _, name in ipairs(member_names(holder[2])) do
+            if name ~= "addedNodes" and name ~= "addedSegments" and name ~= "toAdd" and name ~= "proposal" then
+              local before, after = prune_member(holder[2], name, rd)
+              if before ~= nil then notes[#notes + 1] = fmt("%s.%s %d>%s", holder[1], name, before, tostring(after)) end
+            end
+          end
+        end
+        trim_note = table.concat(notes, ",")
+      end
       local fz = {}
       for i, v in ipairs(fz0) do fz[i] = v end
       local seen = false
@@ -1679,6 +1794,7 @@ function M.new(deps)
       conv.toAdd = { con }
     end)
     if not ok then return nil, "assemble_" .. short(err) end
+    log("station members conv[" .. members_brief(conv) .. "] sp[" .. members_brief(sp) .. "] pruned[" .. trim_note .. "]")
     local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s dup=%d/%d", sid, tostring(end_node), fit.node.id, sb0,
       sb0 + 1, table.concat(fz0, "+"), fit.node.idx0, rd.dup_nodes, rd.dup_segs)
     return { n = 4, conv, place.chk.ctx, false, true }, summary

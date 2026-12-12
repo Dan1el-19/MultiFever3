@@ -798,6 +798,20 @@ return function(t)
             { entity = -5, comp = { node0 = -2, node1 = -3 } } },
         },
       }
+      if opts.dup_street and opts.tags then
+        -- entries keyed by segment and by node that follow the street part (tags, node configurations)
+        conv.segmentTags = {}
+        -- one tag per segment in segment order (the first copy's two segments, then the second's)
+        conv.segmentTags = { "__module_a", "__module_b", "__module_c", "__module_d" }
+        conv.proposal.frozenNodes = { 0, 2, 3, 5 }
+        conv.proposal.nodeConfigsToAdd = {}
+        for _, id in ipairs({ -1, -2, -3, -6, -7, -8 }) do
+          conv.proposal.nodeConfigsToAdd[#conv.proposal.nodeConfigsToAdd + 1] = { entity = id, comp = {} }
+        end
+        conv.proposal.new2oldSegments = { [-4] = 1, [-9] = 1 }
+        conv.__members = { "toAdd", "proposal", "segmentTags" }
+        conv.proposal.__members = { "addedNodes", "addedSegments", "nodeConfigsToAdd", "new2oldSegments", "frozenNodes" }
+      end
       if opts.dup_street then
         -- the dry run's second copy of the construction: the same street part at the same places, ids offset
         local nodes, segs = conv.proposal.addedNodes, conv.proposal.addedSegments
@@ -977,6 +991,26 @@ return function(t)
       truthy(sg.comp.node1 > -4 and sg.comp.node0 > -4, "no segment ends at a dropped node")
     end
     truthy(table.concat(w.diag_lines, "\n"):find("dup=3/2", 1, true), table.concat(w.diag_lines, "\n"))
+  end)
+
+  test("auto_agent: lists keyed by the dropped nodes and segments are pruned with them", function()
+    local w = station_world({ dup_street = true, tags = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local conv = w.sent[1].sp
+    eq(#conv.segmentTags, 3, "the stretch's empty tag, then the first copy's tags")
+    eq(conv.segmentTags[1], "")
+    eq(conv.segmentTags[2], "__module_a")
+    eq(conv.segmentTags[3], "__module_b")
+    eq(#conv.proposal.frozenNodes, 2, "no frozen index beyond the three kept nodes")
+    eq(#conv.proposal.nodeConfigsToAdd, 3)
+    local n = 0
+    for k in pairs(conv.proposal.new2oldSegments) do n = n + 1; truthy(k > -9) end
+    eq(n, 1)
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("conv.segmentTags 4>3", 1, true), logs)
+    truthy(logs:find("sp.nodeConfigsToAdd 6>3", 1, true), logs)
+    truthy(logs:find("station members conv[", 1, true), logs)
   end)
 
   test("auto_agent: the station's conversion is kept from the callback, not read again later", function()
