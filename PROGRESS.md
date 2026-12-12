@@ -1,6 +1,6 @@
 # PROGRESS
 
-Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-12**, after the in-game tests of 2026-12-05, the integration of PRs 47-59 into the PR 37 branch, the merge of the reverse-engineering notes (PRs 60-63) into `main` and the merge of PRs 67, 68 and 70-74 (mod synchronization core, menu tile Lua layer, UI kit, UI framework probe, UI research) into `main`.
+Single entry point for project status: what works, what does not, where the current code lives, and what is next. Status as of **2026-12-12**, after the in-game tests of 2026-12-05, the integration of PRs 47-59 into the PR 37 branch, the merge of the reverse-engineering notes (PRs 60-63) into `main`, the merge of PRs 67, 68 and 70-74 (mod synchronization core, menu tile Lua layer, UI kit, UI framework probe, UI research) into `main` and the merge of the PR 37 integration branch into `main` (2026-12-12).
 
 Update this file in the same pull request that changes the state (merge, in-game test result, change of the task queue). Technical details live in `docs/STATUS.md`, decisions in `docs/DECISIONS.md`, the module map in `ENTRY.md`, working rules in `AGENTS.md`.
 
@@ -8,7 +8,7 @@ Update this file in the same pull request that changes the state (merge, in-game
 
 Goal of v1: a playable two-player session (shared company, LAN/VPN) for *Transport Fever 3* (build **40444**, GOG, Windows x64) using lockstep over TCP, without Steamworks or a launcher.
 
-Networking, protocol, resync, the C++/Lua command bridge and the in-game test automation are implemented, and parts of them have been verified in the game. **No player action such as building has yet been replicated between two game instances end to end**, and the game is not stepped per network tick, so world state can still diverge. `main` has not changed since PR 34 apart from documentation and reverse-engineering notes; all current code work is on the branch of **PR 37**. The v1 scope and acceptance criteria are in section 5; the determinism hook plan is in section 6.
+Networking, protocol, resync, the C++/Lua command bridge and the in-game test automation are implemented, and parts of them have been verified in the game. **No player action such as building has yet been replicated between two game instances end to end**, and the game is not stepped per network tick, so world state can still diverge. The PR 37 integration branch was merged into `main` on 2026-12-12 (merge commit `642b924`), so `main` now holds all integrated code; code merged this way has not all been run in the game (section 2, section 4.1). The v1 scope and acceptance criteria are in section 5; the determinism hook plan is in section 6.
 
 ## 2. Verified in the game
 
@@ -41,11 +41,11 @@ The table reflects tests run **before** the fixes were ported to the PR 37 branc
 
 ## 3. Branches and pull requests
 
-`main` holds documentation and the portable, unit-tested code that does not need an in-game run (reverse-engineering notes from PRs 60-63, mod synchronization core, `net/` lobby phase, menu channel codec and router, menu tile Lua layer, UI kit and probes). The working base is the **PR 37** branch `claude/auto-mods-resync-debug-17964103552979` (base `main`, contains the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54).
+`main` is the working base. Since 2026-12-12 it contains the PR 37 integration branch `claude/auto-mods-resync-debug-17964103552979` (the former PRs 19, 24, 25, 28-33, 38-48, 51, 53, 54 and everything listed in its row below) in addition to the documentation and portable code merged directly. The PR 37 branch is kept while open PRs (76, 100, 102) still target it; new work branches from `main`.
 
 | PR | Branch | State | Next |
 | :--- | :--- | :--- | :--- |
-| **37** | `claude/auto-mods-resync-debug-17964103552979` | open, base `main`; integration branch (contains PRs 65, 69, 82, 84, 91, 101, 109, the build chain 66, 83, 93, 94, 96, 97, 99 and 112, and `main`); CI green | merge to `main` after the in-game results listed in section 4.1; the owner allowed merging on 2026-12-12 |
+| **37** | `claude/auto-mods-resync-debug-17964103552979` | merged to `main` 2026-12-12 on the owner's instruction (head `d275d96`, CI 9/9 green; merge commit `642b924`); integration branch containing PRs 65, 69, 82, 84, 91, 101, 109, 113 and the build chain 66, 83, 93, 94, 96, 97, 99 and 112 | in-game runs of section 4.1 now apply to `main`; branch kept until PRs 76, 100 and 102 are retargeted or merged |
 | 109 | `claude/project-thread-vp5kz7-resync-test-steps` | merged into the PR 37 branch 2026-12-12 (test only: the two-instance resync tests wait for both peers to complete instead of a fixed step count) | none |
 | 91 | `claude/project-thread-95h2t8` | merged into the PR 37 branch 2026-12-10 (task 14: world sums read paths, D-118, `world_sums_inventory` diagnostics; in-game Part 1 and Part 2 PASS, `docs/testing/world_sums_retest.md`) | none |
 | 101 | `claude/project-thread-f7prku-logdiff` | merged into the PR 37 branch 2026-12-12 (`tools/mf3_logdiff` knows the world-sum lanes 8 and 9 and skips lanes read on one side only, D-112; unit tests only) | none |
@@ -103,7 +103,7 @@ Kept: `main`, the PR 37 branch `claude/auto-mods-resync-debug-17964103552979`, a
 
 ## 4. Task queue
 
-Each development task is a separate thread and a separate branch from the current PR 37 head. Changes to `net/` are delivered only as a prompt for the external agent. In-game testing is batched into one local session (task 6).
+Each development task is a separate thread and a separate branch from the current `main` head (from the PR 37 head before 2026-12-12). Changes to `net/` are delivered only as a prompt for the external agent. In-game testing is batched into one local session (task 6).
 
 | # | Task | Depends on | Status |
 | :--- | :--- | :--- | :--- |
