@@ -453,6 +453,19 @@ return function(t)
     t.eq(calls, 3)
   end)
 
+  t.test("gate: a callable-table startReadyGame is wrapped and released once", function()
+    local calls = 0
+    local app = { startReadyGame = setmetatable({}, { __call = function() calls = calls + 1 end }) }
+    local g = M.gate.new(app)
+    t.eq(g:install(), true)
+    app.startReadyGame()
+    t.eq(calls, 0)
+    t.eq(g:release(), true)
+    t.eq(calls, 1)
+    g:uninstall()
+    t.eq(type(app.startReadyGame), "table")
+  end)
+
   t.test("gate: read-only app and missing function are reported", function()
     local ro = setmetatable({}, { __index = { startReadyGame = function() end }, __newindex = function() error("ro") end })
     t.eq(select(2, M.gate.new(ro):install()), "app_readonly")
@@ -816,6 +829,70 @@ return function(t)
     t.truthy(env.react.recipeReplace[prog])
     t.deep_eq(rep.installed, { "MainPage", "ProgressPage" })
     rep.uninstall()
+  end)
+
+  -- [GAME] probe M4: makeRecipeId is a table in the menu state; game functions may be callable tables
+  local function callable_table(fn)
+    return setmetatable({}, { __call = function(_, ...) return fn(...) end })
+  end
+
+  t.test("page: makeRecipeId and the original recipes may be callable tables", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    local plain = env.detail.makeRecipeId
+    env.detail.makeRecipeId = callable_table(function(name)
+      local id = plain(name)
+      env.react.originalRecipeFn[id] = callable_table(function() return { orig = name } end)
+      return id
+    end)
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    local main = env.detail.makeRecipeId("MainPage")
+    t.truthy(env.react.recipeReplace[main])
+    local tree = env.react.recipeReplace[main]()
+    t.eq(tree.kind, "floating")
+    t.deep_eq(tree.a[1].node, { orig = "MainPage" })
+    rep.uninstall()
+    t.eq(type(env.detail.makeRecipeId), "table")
+  end)
+
+  t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.detail.makeRecipeId = 42
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "makeRecipeId_not_callable")
+    env.detail.makeRecipeId = nil
+    t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
+    t.eq(M.page.callable(print), true)
+    t.eq(M.page.callable(42), false)
+  end)
+
+  t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
+    -- the game calls makeRecipeId itself (main_page.tl), so the wrapper accepts it whatever getmetatable shows
+    local ctl = make_ctl()
+    local env = page_env()
+    local orig = env.detail.makeRecipeId
+    local logged = {}
+    env.log = function(line) logged[#logged + 1] = line end
+    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, name) return orig(name) end })
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    t.eq(rep.make_shape, "hidden")
+    local found = false
+    for _, line in ipairs(logged) do if line == "page makeRecipeId shape=hidden" then found = true end end
+    t.eq(found, true)
+    local id = env.detail.makeRecipeId("MainPage")
+    t.eq(type(env.react.recipeReplace[id]), "function")
+    rep.uninstall()
+    t.eq(M.page.call_shape(print), "function")
+    t.eq(M.page.call_shape(setmetatable({}, { __call = function() end })), "__call")
+    t.eq(M.page.call_shape(setmetatable({}, {})), "no_call")
+    t.eq(M.page.call_shape({}), "no_metatable")
+    t.eq(M.page.call_shape(42), "not_callable")
+    t.eq(M.page.game_callable({}), true)
+    t.eq(M.page.game_callable("x"), false)
   end)
 
   t.test("page: the card floats over the original page, a click opens the lobby page", function()

@@ -474,6 +474,25 @@ return function(t)
     t.eq(#find(repl({}), function(n) return n.kind == "OriginalMainPage" end), 1)
   end)
 
+  -- [GAME] probe M4: makeRecipeId is a table in the menu state; game functions may be callable tables
+  t.test("menu: gallery mode works when makeRecipeId and the original recipe are callable tables", function()
+    local env = menu_env("gallery")
+    local plain = env.detail.makeRecipeId
+    env.detail.makeRecipeId = setmetatable({}, { __call = function(_, ...) return plain(...) end })
+    local orig = env.react_internal.originalRecipeFn["id:MainPage"]
+    env.react_internal.originalRecipeFn["id:MainPage"] = setmetatable({}, { __call = function(_, p) return orig(p) end })
+    local rep = menu.install(env)
+    t.eq(rep.replacement, true)
+    t.eq(env.detail.makeRecipeId("MainPage"), "id:MainPage")
+    local tree = env.react_internal.recipeReplace["id:MainPage"]({ commonParams = {} })
+    t.eq(#find(tree, function(n) return n.kind == "OriginalMainPage" end), 1)
+    local env2 = menu_env("gallery")
+    env2.detail.makeRecipeId = 42
+    local rep2 = menu.install(env2)
+    t.eq(rep2.replacement, false)
+    t.eq(has_line(rep2.sink, "not armed: makeRecipeId_not_callable"), true)
+  end)
+
   t.test("menu: if the gallery cannot be built the game's own page is returned", function()
     local env = menu_env("gallery")
     env.load = function(name)

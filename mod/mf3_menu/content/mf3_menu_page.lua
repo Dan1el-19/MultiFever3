@@ -21,6 +21,45 @@ local M = {}
 
 M.WANTED = { MainPage = true, ProgressPage = true }
 
+-- [GAME] probe M4 (docs/testing/menu_tile_probes.md, 2026-12-09): `type(api.gui.react.detail.makeRecipeId)`
+-- is "table" in the menu state, so the game's functions may be callable tables, as the engine functions
+-- of the game state are (D-118). A table or userdata counts as callable when its metatable has __call;
+-- one whose metatable is hidden is not accepted (fail closed) and is reported as such.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  local ok, mt = pcall(getmetatable, x)
+  return ok and type(mt) == "table" and mt.__call ~= nil
+end
+M.callable = callable
+
+-- How a value would be called, for the log: "function", "__call", "no_call" (a visible metatable
+-- without __call), "hidden" (getmetatable fails or the metatable is protected), "no_metatable" or
+-- "not_callable" (any other type).
+local function call_shape(x)
+  local t = type(x)
+  if t == "function" then return "function" end
+  if t ~= "table" and t ~= "userdata" then return "not_callable" end
+  local ok, mt = pcall(getmetatable, x)
+  if not ok then return "hidden" end
+  if mt == nil then return "no_metatable" end
+  if type(mt) ~= "table" then return "hidden" end
+  return mt.__call ~= nil and "__call" or "no_call"
+end
+M.call_shape = call_shape
+
+-- The game's own code calls these values: main_page.tl calls api.gui.react.detail.makeRecipeId(name)
+-- [STAT, probe M1] and react calls _react.originalRecipeFn[id] when no replacement is set. A wrapper that
+-- calls them the same way adds no failure the game would not hit itself, so any function, table or
+-- userdata is accepted, whatever getmetatable shows. [GAME] 2026-12-12 (PR 107 at 7de04a3): the
+-- stricter check refused makeRecipeId in the menu state (`makeRecipeId_not_callable`).
+local function game_callable(x)
+  local t = type(x)
+  return t == "function" or t == "table" or t == "userdata"
+end
+M.game_callable = game_callable
+
 local function render_panel(ui, vm, act, kit)
   local kids = {}
   local function add(n) kids[#kids + 1] = n end
@@ -87,7 +126,7 @@ end
 local function make_replacement(name, id, env, ctl)
   return function(...)
     local orig = env.react.originalRecipeFn and env.react.originalRecipeFn[id]
-    if type(orig) ~= "function" then return nil end
+    if not game_callable(orig) then return nil end
     local tree = orig(...)
     local ok, out = pcall(function()
       if env.use_step then env.use_step(function() ctl:step() end) else ctl:step() end
@@ -104,7 +143,10 @@ end
 function M.install(env, ctl)
   local report = { installed = {}, ok = false }
   local detail, react, ui = env.detail, env.react, env.ui
-  if type(detail) ~= "table" or type(detail.makeRecipeId) ~= "function" then report.reason = "no_makeRecipeId"; return report end
+  if type(detail) ~= "table" or detail.makeRecipeId == nil then report.reason = "no_makeRecipeId"; return report end
+  if not game_callable(detail.makeRecipeId) then report.reason = "makeRecipeId_not_callable"; return report end
+  report.make_shape = call_shape(detail.makeRecipeId)
+  if env.log then pcall(env.log, "page makeRecipeId shape=" .. report.make_shape) end
   if type(react) ~= "table" or type(react.recipeReplace) ~= "table" then report.reason = "no_recipeReplace"; return report end
   if type(ui) ~= "table" then report.reason = "no_ui_adapter"; return report end
   local orig = detail.makeRecipeId
