@@ -92,7 +92,7 @@ function M.install(env)
     local log = env.log or function() end
     local clock = env.clock or function() return os.clock() end
     local bridge = mods.bridge.new(env.transport, mods.ipc)
-    local hub = mods.ports.hub(env.api, env.app)
+    local hub = mods.ports.hub(env.api, env.app, function(text) log("modhub: " .. text) end)
     local mp_ids = {}
     for id in pairs(mods.manifest.DEFAULT_MP_SELF) do mp_ids[#mp_ids + 1] = id end
     table.sort(mp_ids)

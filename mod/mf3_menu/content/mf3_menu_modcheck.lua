@@ -160,13 +160,17 @@ local Downloader = {}
 Downloader.__index = Downloader
 M.Downloader = Downloader
 
--- opts: max_parallel (3), visible_timeout_s (15), poll_s (0.5)
+-- opts: max_parallel (3), visible_timeout_s (15), none_timeout_s (60: a subscribed mod whose install state stays
+-- `None`), download_timeout_s (1800), poll_s (0.5), log(text) (optional: one line per change of
+-- an item's state, so that a download that stalls shows where)
 function Downloader.new(hub, lp, clock, opts)
   opts = opts or {}
   return setmetatable({
-    hub = hub, lp = lp, clock = clock,
+    hub = hub, lp = lp, clock = clock, log = opts.log or function() end,
     max_parallel = opts.max_parallel or 3,
     visible_timeout_s = opts.visible_timeout_s or 15,
+    none_timeout_s = opts.none_timeout_s or 60,
+    download_timeout_s = opts.download_timeout_s or 1800,
     poll_s = opts.poll_s or 0.5,
     items = {}, order = {}, state = "idle",
   }, Downloader)
@@ -190,6 +194,12 @@ function Downloader:start(entries)
   return true
 end
 
+local function set_item(self, it, state, detail)
+  if it.state == state then return end
+  it.state = state
+  self.log(("download %s: %s%s"):format(it.mod_id, state, detail and (" (" .. tostring(detail) .. ")") or ""))
+end
+
 local function count_active(self)
   local n = 0
   for _, id in ipairs(self.order) do
@@ -208,21 +218,46 @@ function Downloader:step()
   for _, id in ipairs(self.order) do
     local it = self.items[id]
     if it.state == "queued" and count_active(self) < self.max_parallel then
-      it.state = "subscribing"
-      local ok = pcall(self.hub.subscribe, it.hub_id, function(success)
+      set_item(self, it, "subscribing", "hub id " .. tostring(it.hub_id))
+      local ok = pcall(self.hub.subscribe, it.hub_id, function(success, reason)
         if it.state == "subscribing" then
-          if success then it.state = "downloading" else it.state, it.error = "failed", "MODHUB_UNAVAILABLE" end
+          if success then
+            it.t_downloading = self.clock()
+            set_item(self, it, "downloading")
+          else
+            it.error, it.detail = "MODHUB_UNAVAILABLE", reason
+            set_item(self, it, "failed", reason)
+          end
         end
       end)
-      if not ok then it.state, it.error = "failed", "MODHUB_UNAVAILABLE" end
+      if not ok then
+        it.error, it.detail = "MODHUB_UNAVAILABLE", "subscribe_raised"
+        set_item(self, it, "failed", "subscribe_raised")
+      end
     elseif it.state == "downloading" then
       local st = self.hub.install_state(it.hub_id)
+      if it.last_install_state ~= st then
+        it.last_install_state = st
+        self.log(("download %s: install state %s"):format(id, tostring(st)))
+      end
       if st == "Installed" then
-        it.state, it.installed_at = "installed", now
+        it.installed_at = now
+        set_item(self, it, "installed")
       elseif st == "MiscError" then
-        it.state, it.error = "failed", "MODHUB_UNAVAILABLE"
+        it.error, it.detail = "MODHUB_UNAVAILABLE", "MiscError"
+        set_item(self, it, "failed", "MiscError")
       elseif st == "InsufficientSpace" then
-        it.state, it.error = "failed", "INSUFFICIENT_SPACE"
+        it.error = "INSUFFICIENT_SPACE"
+        set_item(self, it, "failed", "InsufficientSpace")
+      else
+        local waited = now - (it.t_downloading or now)
+        if st == "None" and waited >= self.none_timeout_s then
+          it.error, it.detail = "MODHUB_UNAVAILABLE", "install_state_none"
+          set_item(self, it, "failed", "install state stayed None for " .. tostring(math.floor(waited)) .. " s")
+        elseif waited >= self.download_timeout_s then
+          it.error, it.detail = "MODHUB_UNAVAILABLE", "download_timeout"
+          set_item(self, it, "failed", "no result after " .. tostring(math.floor(waited)) .. " s")
+        end
       end
     end
   end
@@ -242,9 +277,10 @@ function Downloader:step()
     local it = self.items[id]
     if it.state == "installed" then
       if self.lp.exists(id) then
-        it.state = "visible"
+        set_item(self, it, "visible")
       elseif now - it.installed_at >= self.visible_timeout_s then
-        it.state, it.error = "invisible", "RESTART_REQUIRED"
+        it.error = "RESTART_REQUIRED"
+        set_item(self, it, "invisible", "not listed by ModRep within " .. tostring(self.visible_timeout_s) .. " s")
       end
     end
   end
@@ -271,7 +307,7 @@ function Downloader:summary()
     local it = self.items[id]
     if it.state == "visible" then done = done + 1 end
     if (it.state == "downloading" or it.state == "subscribing") and not active then active = id end
-    if it.error then errors[#errors + 1] = { code = it.error, mod_id = id } end
+    if it.error then errors[#errors + 1] = { code = it.error, mod_id = id, detail = it.detail } end
   end
   if self.error then errors[#errors + 1] = { code = self.error.code } end
   return { state = self.state, done = done, total = total, active = active, errors = errors, items = self.items }

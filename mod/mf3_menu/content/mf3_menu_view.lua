@@ -153,6 +153,10 @@ local function lobby_page(c, vm, kit)
     if missing > 0 and not c.allow_downloads then
       vm.buttons[#vm.buttons + 1] = btn("download", "Download " .. missing .. " missing mods")
     end
+    local running = c.download_summary and c.download_summary.state == "running"
+    if c.diff and not c.diff.ready and not c.diff.pending and not running then
+      vm.buttons[#vm.buttons + 1] = btn("recheck", "Check mods again")
+    end
     if c:self_ready() then
       vm.buttons[#vm.buttons + 1] = btn("unready", "Not ready")
     else

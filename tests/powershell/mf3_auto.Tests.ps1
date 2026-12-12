@@ -1491,6 +1491,58 @@ Describe 'M scenarios and the slot env (menu automation, D-144)' {
     }
 }
 
+Describe 'M_modsync scenarios (Mod Hub download in the lobby, D-151)' {
+    It 'ships the two scenarios in group MS, apart from group M' {
+        $ms = @(Get-AutoScenarioList | Where-Object { $_.group -eq 'MS' } | ForEach-Object { $_.id } | Sort-Object)
+        ($ms -join ',') | Should -Be 'M_modsync,M_modsync_hide'
+        foreach ($id in 'M_modsync', 'M_modsync_hide') { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+    }
+
+    It 'gives the join the consent flag, the drop and the stop at ready, and the host only the stop' {
+        foreach ($id in 'M_modsync', 'M_modsync_hide') {
+            $scenario = Get-Scenario -Id $id
+            $host1 = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 1 -Save 'MF3_TEST_B'
+            $join2 = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 2 -Save 'MF3_TEST_B'
+            $host1['MF3_AUTO_MENU_LOBBY'] | Should -Be 'host'
+            $host1['MF3_AUTO_MENU_END'] | Should -Be 'ready'
+            $host1['MF3_AUTO_MENU_SAVE'] | Should -Be 'MF3_TEST_B'
+            $host1.ContainsKey('MF3_AUTO_MENU_DOWNLOAD') | Should -BeFalse
+            $join2['MF3_AUTO_MENU_LOBBY'] | Should -Be 'join'
+            $join2['MF3_AUTO_MENU_END'] | Should -Be 'ready'
+            $join2['MF3_AUTO_MENU_DOWNLOAD'] | Should -Be '1'
+            $join2['MF3_AUTO_MENU_DROP'] | Should -Be 'smallest'
+        }
+        (Get-AutoSlotEnv -Scenario (Get-Scenario -Id 'M_modsync') -SlotNumber 2 -Save 'x')['MF3_AUTO_MENU_DROP_MODE'] | Should -Be 'unsubscribe'
+        (Get-AutoSlotEnv -Scenario (Get-Scenario -Id 'M_modsync_hide') -SlotNumber 2 -Save 'x')['MF3_AUTO_MENU_DROP_MODE'] | Should -Be 'hide'
+    }
+
+    It 'checks the download path and keeps the unsubscribe checks out of the hide variant' {
+        $real = @((Get-Scenario -Id 'M_modsync').checks | ForEach-Object { $_.id })
+        $hide = @((Get-Scenario -Id 'M_modsync_hide').checks | ForEach-Object { $_.id })
+        foreach ($id in 'L.host_check', 'D.drop', 'D.missing', 'D.started', 'D.subscribe', 'D.installed', 'D.visible', 'D.done', 'D.join_ready', 'D.host_ready', 'L.fail') {
+            $real | Should -Contain $id
+            $hide | Should -Contain $id
+        }
+        $real | Should -Contain 'D.unsub'
+        $real | Should -Contain 'D.removed'
+        $hide | Should -Not -Contain 'D.unsub'
+        $hide | Should -Contain 'D.hidden'
+    }
+
+    It 'ships the mods of the tile and the bridge, and the menu config, in both slots' {
+        foreach ($id in 'M_modsync', 'M_modsync_hide') {
+            $scenario = Get-Scenario -Id $id
+            foreach ($mod in 'mod/mf3_menu', 'mod/mf3_bridge', 'mod/mf3_resync') {
+                @(Get-AutoModSpec -Scenario $scenario | Where-Object { $_.Path -eq $mod }).Count | Should -Be 1
+            }
+            foreach ($slot in @($scenario.slots)) {
+                @($slot.config) | Should -Contain 'menu_tile=1'
+                @($slot.config) | Should -Contain 'lua_bridge=1'
+            }
+        }
+    }
+}
+
 Describe 'Invoke-AutoScenario: the env of a slot reaches the game process (D-144)' {
     BeforeEach {
         $script:Fx = New-AutoFixture

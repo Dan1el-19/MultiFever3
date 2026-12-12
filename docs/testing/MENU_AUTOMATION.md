@@ -71,3 +71,34 @@ Checks at `warn` level report a deviation that does not fail the run (for exampl
 - Runner: a slot of a scenario may carry `clicks`, a list of entries `{ after, until, delay_s, every_s, max, x, y }`. `after` is a regex on the lines of that instance in `bridge.log` (the lines are attributed by `pid=`); the countdown of `delay_s` starts when it first matches; then every `every_s` seconds the runner brings the window of that process to the front and clicks at the fraction `x`, `y` of its client area, until a line matching `until` appears or `max` clicks were made. Each click is printed as `slot N: kliknięcie k/max: ok x=.. y=.. client=WxH`. `M_lobby` and `M_saves` use `x=0.932`, `y=0.907` (the Start button on a 1920x1080 client area, from the owner's screenshot).
 - Read after a run: in `bridge.log` the lines `blocked early startReadyGame`, `start clicked: ...`, `load poll: ...`, `step alive: ...` of both instances; in the console the click lines. If the console shows `no_window` or `client_too_small`, the process has no usable main window; if the clicks are `ok` but no `blocked early startReadyGame` follows, the click missed the button (exclusive full screen or another layout) and the fractions or the resolution need to be adjusted.
 - Limit: a real player who clicks Start before the host has started sees the window blocked for up to 60 s per click.
+
+## Mod download in the lobby (D-151, groups `MS`)
+
+Status: implemented and unit-tested (Lua, Pester); **not yet run in the game**. Two scenarios, both on two instances of one PC, both end at "ready" without starting the world:
+
+```powershell
+.\tools\mf3_auto.ps1 run M_modsync_hide -CiRun <id> -CommentPr <N> -Save <save with a Mod Hub mod> -Comment   # first: touches nothing
+.\tools\mf3_auto.ps1 run M_modsync      -CiRun <id> -CommentPr <N> -Save <save with a Mod Hub mod> -Comment   # removes one small Mod Hub mod and fetches it again
+# or, for a pull request that carries the scenarios: -Pr <N> instead of -CiRun and -CommentPr
+```
+
+Prerequisites: the save needs `mf3_bridge_1`, `mf3_resync_1` and at least one Mod Hub (`mod.io`) mod (`L.host_check` requires `modhub=1` or more in the host's manifest line); Mod Hub is signed in on this PC (`D.started` requires `logged_in=true`); no other game running. `M_tile` must pass first (the tile must install).
+
+| Variable (join slot) | Meaning |
+| :--- | :--- |
+| `MF3_AUTO_MENU_DOWNLOAD=1` | the script presses "Download N missing mods" itself (the consent a player gives by clicking) |
+| `MF3_AUTO_MENU_DROP=smallest` | after the first diff matched, make the smallest Mod Hub mod of the host's manifest missing here (a mod id names a specific one) |
+| `MF3_AUTO_MENU_DROP_MODE=unsubscribe` (default) / `hide` | `unsubscribe`: `api.modhub.unsubscribeModAsync`, `app.refreshMods`, wait until `getInstalledMods` no longer lists it; `hide`: the mod stays installed and only the mod check treats it as missing until the subscribe call returns |
+| `MF3_AUTO_MENU_END=ready` (host and join) | the script ends when the lobby is ready; the world is not started |
+
+Stages of the join after `joined`: `diff ready=true` (everything matches) → `drop` (`drop mod=<id> hub_id=<n> size=<bytes> mode=<m>`, `drop unsubscribe ok=...`, `drop done: ... is no longer installed`) → `wait_missing` (`diff after drop ready=false ... downloadable=1`) → `download` (`download requested`, `download state=...`, `download done ready=true`) → `ready` (`ready sent`, `DONE lobby ready, world skipped`). The lobby's own lines (`downloads started: ...`, `download <id>: subscribing|downloading|installed|visible`, `downloads finished: ...`) and the Mod Hub port's lines (`modhub: modhub ModId from ... value reads back`, `modhub subscribeModAsync result ...`) come from the product code and are the evidence for the guesses of D-151. The host's script ends with `DONE lobby ready, start skipped` once the join's ready mark arrived.
+
+Reading a failure:
+
+- `FAIL stage=drop reason=drop_unsubscribe_failed`: the constructor of the request or the call is wrong; read the `modhub: ...` lines (variants tried, `raised:` text). Use `M_modsync_hide` to test the rest meanwhile.
+- `FAIL stage=drop reason=drop_still_installed`: the engine keeps listing an unsubscribed mod; whether a game restart is needed is then the open question of `mod_sync.md` §7.3.
+- `FAIL stage=download reason=download_failed MODHUB_UNAVAILABLE:<detail>`: the detail is the callback's error, `install_state_none` (subscribed but the install state never left `None`, so the ModId passed to `getModInstallState` or the backend is wrong) or `download_timeout`.
+- `FAIL stage=download reason=download_restart_required`: the mod was installed on disk but `ModRep` did not list it within 15 s after `app.refreshMods`; a restart (and a persisted join) would be needed.
+- `restore:` lines: the run failed after the removal and the script subscribed to the mod again; check in the game's Mod Hub page that the mod is back.
+
+Limits: the removal changes the owner's Mod Hub subscriptions for the time of the run (one small mod). Both instances share `C:\Users\Public\mod.io\10640`, so the host process sees the mod disappear and return; the host never loads the world in this scenario. Which Mod Hub calls work for a non-owner or an unsigned PC is not covered.

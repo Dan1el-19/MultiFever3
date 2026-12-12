@@ -1,6 +1,6 @@
 # Mod synchronization: manifest, diff and wire format (core)
 
-Status: implemented in `core/`, in `net/` (§9: messages and the lobby phase) and, for the bridge side, in `game_bridge/` (§8), tested with mocks, temporary directories and the in-memory transport only. Nothing here has run in the game, and nothing is wired to the IPC channel or the game yet. Decisions: `D-107`, `D-111`, `D-114`, `D-115`, `D-124`, `D-128`, `D-129`, `D-130` and `D-131` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
+Status: implemented in `core/`, in `net/` (§9: messages and the lobby phase) and, for the bridge side, in `game_bridge/` (§8), tested with mocks, temporary directories and the in-memory transport only. Nothing here has run in the game, and nothing is wired to the IPC channel or the game yet. Decisions: `D-107`, `D-111`, `D-114`, `D-115`, `D-124`, `D-128`, `D-129`, `D-130`, `D-131` and `D-151` (`docs/DECISIONS.md`). Task: `PROGRESS.md` §4, task 9. Specification and build 40444 verification: `docs/research/mod_sync.md`. Menu side (Lua): `docs/research/menu_lobby_lua.md`.
 
 Tags as elsewhere: **[STAT]** read in files or code, **[HYPOTHESIS]** inference, **[TO VERIFY]** needs the game.
 
@@ -84,7 +84,7 @@ The state and issue names are the same strings (`to_string`). Known differences 
 3a. The MF3 digest covers the host's `MpSelf` entries. The Lua diff therefore asks the bridge for the digest of exactly the ids of the manifest's `mp_self` entries (`lp.mp_hash(ids)`, request field `mp_mods`), not of every MF3 mod installed locally; a join with one MF3 mod more than the host's save lists would otherwise never match. A manifest that carries a digest but no `mp_self` entry is blocked (`MP_MOD_MISMATCH`, detail `no_mp_mods`), never left pending.
 3b. `mp_version`: closed (D-115). The Lua diff compares `manifest.mp_self.version` with its own MF3 version first (`MP_MOD_MISMATCH`, detail `version`) when both are known.
 4. Lua `order` is the position in `mods`; Lua `modhub_mod_id` is the decimal string of the `u64`.
-5. The Lua downloader (`Downloader`) is the only download logic: `api.modhub` is privileged and reachable only from the menu state (`mod_sync.md` §7.1). This module has no downloader; its `DownloadRequest` list and `status_for` are the contract with it.
+5. The Lua downloader (`Downloader`, scripted in the lobby by `M_modsync`, D-151) is the only download logic: `api.modhub` is privileged and reachable only from the menu state (`mod_sync.md` §7.1). This module has no downloader; its `DownloadRequest` list and `status_for` are the contract with it.
 
 ## 5. Wire format
 
