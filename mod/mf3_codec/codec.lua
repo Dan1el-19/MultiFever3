@@ -884,6 +884,14 @@ function M.replay(api, bytes, ctx)
     -- tree mode (D-113): size and decode cost of every received build, next to the replay stages
     local bw = ctx.build_wire or build_wire.shared()
     emit_prop_diag(ctx, "MF3BRIDGE build wire replay: bytes=" .. #bytes .. " | " .. bw:summary())
+    -- what the decoder found next to the proposal: the builder's cost (D-123) and the keys of the root of the tree,
+    -- so that a replay that reports `no_cost_carried` shows whether the payload carried the cost at all (PR 99 run 3)
+    local keys = {}
+    for k in pairs(d.tree) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys)
+    emit_prop_diag(ctx, "MF3BRIDGE build wire money: " ..
+      (d.money and ("host_costs=" .. tostring(d.money.costs) .. " src=" .. tostring(d.money.src)) or "none") ..
+      " root=" .. table.concat(keys, ","))
   end
   local c = schema.by_id[d.id]
   local args, e2, prop_summary

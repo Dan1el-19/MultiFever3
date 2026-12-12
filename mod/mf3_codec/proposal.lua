@@ -1399,10 +1399,20 @@ function M.station_plan(values)
   if m == nil or #(m.constructionsToAdd or {}) == 0 or m.streetProposal == nil then return false end
   if #(m.streetProposal.edgeObjectsToAdd or {}) > 0 then return false end
   local saved = M.last_con_filter
+  M.last_con_filter = nil -- the filter leaves it untouched when the build does not reach the world
   filter_construction_street(m)
   local f = M.last_con_filter
   M.last_con_filter = saved
-  return f ~= nil and f.dropped > 0
+  if f == nil then return false end
+  if f.dropped > 0 then return true end
+  -- The tool's own form (a construction with frozen nodes: its street part is already in the proposal, with the
+  -- stretch from the world) keeps the construction's tracks on a plain track template that the filter does not
+  -- recognise ([GRA] 2026-12-12, `03c2da2`: nothing dropped, so the script variants sent the construction twice
+  -- and the engine refused: duplicate base nodes). It takes the native route as well.
+  for _, ce in ipairs(m.constructionsToAdd) do
+    if #(ce.frozenNodes or {}) > 0 then return true end
+  end
+  return false
 end
 
 -- Replay variants of the street part (D-120). In the game the native-id numbering (nodes -1..-N,

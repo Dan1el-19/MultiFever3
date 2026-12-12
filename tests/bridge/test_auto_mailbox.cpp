@@ -43,3 +43,28 @@ TEST_CASE("a full queue refuses further lines", "[auto_mailbox]") {
   REQUIRE(box.take_job().has_value());
   CHECK(box.put_job("now it fits"));
 }
+
+TEST_CASE("named state slots survive between reads and are bounded", "[auto_mailbox]") {
+  AutoMailbox off(false);
+  CHECK_FALSE(off.set_state("plan", "x"));
+  CHECK_FALSE(off.get_state("plan").has_value());
+
+  AutoMailbox box(true);
+  CHECK_FALSE(box.get_state("plan").has_value());
+  REQUIRE(box.set_state("plan", "R1|road|1,2,3|4,5,6"));
+  CHECK(box.get_state("plan").value() == "R1|road|1,2,3|4,5,6");
+  REQUIRE(box.set_state("plan", "R2"));  // replaced, not appended
+  CHECK(box.get_state("plan").value() == "R2");
+  CHECK(box.get_state("plan").value() == "R2");  // reading does not consume it
+  REQUIRE(box.set_state("plan", ""));            // an empty text clears the slot
+  CHECK_FALSE(box.get_state("plan").has_value());
+
+  CHECK_FALSE(box.set_state("", "x"));
+  CHECK_FALSE(box.set_state("Bad-Name", "x"));
+  CHECK_FALSE(box.set_state("a_name_that_is_far_too_long", "x"));
+  for (std::size_t i = 0; i < AutoMailbox::kMaxStateSlots; ++i) {
+    REQUIRE(box.set_state("slot" + std::to_string(i), "v"));
+  }
+  CHECK_FALSE(box.set_state("one_more", "v"));
+  CHECK(box.set_state("slot0", "changed"));  // an existing slot can still be written
+}
