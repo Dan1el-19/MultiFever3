@@ -476,7 +476,8 @@ local function build(env, sc)
   --- mod/mf3_bridge (GUI state, D-122). The line goes through the bridge mailbox (cmd.auto_put_job,
   --- config auto_jobs=1); the agent answers with one result line (cmd.auto_take_res) that is logged as
   --- JOBRES (long results continue in lines with part=N). status=ok -> done, unsupported ->
-  --- unsupported, anything else -> fail; the scenario goes on after a failure.
+  --- unsupported, anything else -> fail; the scenario goes on after a failure. With target="menu" the line
+  --- goes to the agent of the main-menu tile instead (cmd.auto_put_mjob, mf3_menu_auto, D-145).
   local job_seq = 0
   local job_results = {}
 
@@ -514,8 +515,10 @@ local function build(env, sc)
       job_seq = job_seq + 1
       s.id = "j" .. slot .. "_" .. job_seq
       local text = s.id .. " " .. tostring(step.job or ""):gsub("%s+", " ")
-      local reply, err = ipc_call("cmd.auto_put_job:" .. text)
-      emit("JOB", "id", s.id, "job", tostring(step.job or ""), "reply", reply or err)
+      -- target "menu": the agent of the main-menu tile (mf3_menu_auto, D-145) takes it from its own queue
+      local queue = step.target == "menu" and "cmd.auto_put_mjob:" or "cmd.auto_put_job:"
+      local reply, err = ipc_call(queue .. text)
+      emit("JOB", "id", s.id, "job", tostring(step.job or ""), "target", step.target or "game", "reply", reply or err)
       if reply == nil then return "unsupported", clean(err) end
       if reply ~= "OK" then return "unsupported", "mailbox_" .. clean(reply) end
       return "wait"

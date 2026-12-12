@@ -1,0 +1,360 @@
+{
+  "id": "L_lobby_save",
+  "group": "L",
+  "instances": 2,
+  "title": "Lobby on two instances: the host selects another save in the open lobby (-Save2); the joins check it again and the start loads it",
+  "description": "Two instances with sync=menu in the main menu. The host opens the lobby with -Save, waits for the join to be ready, then selects -Save2 with lobby.change_save (D-131): the join's ready mark clears, it checks its mods and save against the new manifest (revision 2), asks for the host's save (refused while its own copy matches, D-129) and marks ready again; the host starts and both instances load -Save2 and take the session over. On one computer the two instances share the save folder, so the download of the host's save itself is a two-computer item. Documentation: docs/testing/MENU_SUITE.md.",
+  "needs": [
+    "build from CI of the lobby test build (PR 107, -Pr 107) or a branch on it: the menu prefix of PR 76, the lobby chain and the UI adapter of PR 111",
+    "two copies of saves with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save and -Save2)",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    "mod/mf3_bridge",
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1800,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "host save={SAVE} player=Host",
+          "timeout": 180,
+          "label": "host the first save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait players=>=2 timeout=300",
+          "timeout": 320,
+          "label": "the join is in the lobby"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait ready=>=1 timeout=300",
+          "timeout": 320,
+          "label": "the join is ready for the first save"
+        },
+        {
+          "op": "mark",
+          "label": "L_change_save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "change_save save={SAVE2} timeout=120",
+          "timeout": 140,
+          "label": "select the second save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "state",
+          "timeout": 120,
+          "label": "lobby after the change"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "start timeout=400",
+          "timeout": 420,
+          "label": "start when the join is ready again"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 600
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "snapshot",
+          "label": "lobby_world"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "join address=127.0.0.1 port=27150 player=Join retry_s=3 timeout=300",
+          "timeout": 320,
+          "label": "join the host"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait phase=lobby save_match=match diff=ready timeout=300",
+          "timeout": 320,
+          "label": "mods and the first save checked"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "ready timeout=120",
+          "timeout": 140,
+          "label": "ready for the first save"
+        },
+        {
+          "op": "mark",
+          "label": "L_wait_change"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait manifest_rev=>=2 timeout=400",
+          "timeout": 420,
+          "label": "the host selected another save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "state",
+          "timeout": 120,
+          "label": "state after the change (ready cleared)"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "fetch_save",
+          "timeout": 120,
+          "label": "ask for the host's save (refused while the save matches)"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait save_match=match diff=ready timeout=300",
+          "timeout": 320,
+          "label": "mods and the second save checked"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "ready timeout=120",
+          "timeout": 140,
+          "label": "ready for the second save"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 900
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "snapshot",
+          "label": "lobby_world"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "T.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "menu tile installed (prefix of PR 76, mf3_menu, UI adapter of PR 111)",
+      "note": "ok=false names the stage and the reason, e.g. no_ui_adapter:<adapter reason>"
+    },
+    {
+      "id": "T.agent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto armed",
+      "slot": "all",
+      "title": "automation agent of the menu tile armed (auto_jobs=1)"
+    },
+    {
+      "id": "T.hello",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=hello status=ok",
+      "slot": "all",
+      "title": "the agent answered: the page recipe steps the controller (probe M5: the replacement page is drawn and its timer runs)"
+    },
+    {
+      "id": "L.menu_mode",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync ACTIVE: mode=menu",
+      "slot": "all",
+      "title": "bridge in sync=menu on both instances"
+    },
+    {
+      "id": "S.change",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=change_save status=ok",
+      "slot": 1,
+      "title": "host selected the second save in the open lobby"
+    },
+    {
+      "id": "S.rev",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*manifest_rev=[2-9]",
+      "slot": 2,
+      "title": "the join received the new manifest (revision 2 or later)"
+    },
+    {
+      "id": "S.cleared",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=state status=ok .*self_ready=0",
+      "slot": 2,
+      "title": "the join's ready mark was cleared by the change",
+      "level": "warn"
+    },
+    {
+      "id": "S.ready_twice",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=ready status=ok",
+      "slot": 2,
+      "title": "the join marked ready for both saves",
+      "min": 2
+    },
+    {
+      "id": "S.fetch",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=fetch_save status=ok",
+      "slot": 2,
+      "title": "fetch_save answered (the bridge refuses the download while the saves match: msg=...save_matches)",
+      "level": "warn"
+    },
+    {
+      "id": "L.start",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=start status=ok",
+      "slot": 1,
+      "title": "host started the session"
+    },
+    {
+      "id": "L.takeover_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lobby session taken over as host",
+      "slot": 1,
+      "title": "the session was taken over on the host"
+    },
+    {
+      "id": "L.takeover_join",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lobby session taken over as join",
+      "slot": 2,
+      "title": "the session was taken over on the join"
+    },
+    {
+      "id": "L.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "session running on both instances"
+    },
+    {
+      "id": "J.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=fail",
+      "slot": "any",
+      "title": "no menu job failed",
+      "max": 0,
+      "note": "a failed job names the reason in why= and carries the lobby state (driver.txt, bridge.log)"
+    },
+    {
+      "id": "J.unsupported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=unsupported",
+      "slot": "any",
+      "title": "menu jobs the menu state could not run (missing API)",
+      "level": "warn",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "Two computers (or two user folders): a join whose save is missing or differs downloads the host's save (progress line, stored copy '<name> (mf3).sav', the game's load list shows it).",
+    "Visual: which save the host's lobby shows after the change."
+  ]
+}

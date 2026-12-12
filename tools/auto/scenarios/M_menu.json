@@ -1,0 +1,284 @@
+{
+  "id": "M_menu",
+  "group": "M",
+  "instances": 1,
+  "title": "Menu tile probes in one instance: page and actions (M5), Mod Hub read-only (M6), save info (M7), load from the menu (M8)",
+  "description": "One instance with menu_tile=1 and auto_jobs=1. The driver queues jobs for the agent of the menu tile (mf3_menu_auto, D-145), which runs on the lobby controller's step inside the page recipe of the UI adapter (mf3_menu_ui_game, D-132). M5: the tile installs, the replacement page steps, and the controller's actions open, switch and close the pages; the visual part (layout, resolutions, the Back key, the release-notes window) stays manual. M6: read-only Mod Hub calls (no subscription; ModRep:exists for an unknown id only with unknown=1). M7: getSavegameInfo of the -Save save through the default await_info adapter, with the fields the host's manifest reads. M8: the save is loaded from the menu with the wait flag and started with startReadyGame. The UI probe mod (mf3_ui_probe) is not used: the menu prefix of PR 76 loads only mf3_menu_1 (docs/testing/MENU_SUITE.md section 4). Documentation: docs/testing/MENU_SUITE.md.",
+  "needs": [
+    "build from CI of the lobby test build (PR 107, -Pr 107) or a branch on it: the menu prefix of PR 76, the lobby chain and the UI adapter of PR 111",
+    "a copy of a save (-Save), any map",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    "mod/mf3_bridge",
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1200,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "lua_bridge=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "mark",
+          "label": "M5_page"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=open",
+          "timeout": 120,
+          "label": "open the tile"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=go_host",
+          "timeout": 120,
+          "label": "host page (save list)"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "state",
+          "timeout": 120,
+          "label": "state on the host page"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=back",
+          "timeout": 120,
+          "label": "back to the tile home"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=go_join",
+          "timeout": 120,
+          "label": "join page"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=back",
+          "timeout": 120,
+          "label": "back to the tile home"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=go_options",
+          "timeout": 120,
+          "label": "options page"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=back",
+          "timeout": 120,
+          "label": "back to the tile home"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "act id=back",
+          "timeout": 120,
+          "label": "close the tile"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait page=none timeout=20",
+          "timeout": 40,
+          "label": "tile closed"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 5
+        },
+        {
+          "op": "mark",
+          "label": "M6_modhub"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "probe_modhub",
+          "timeout": 120,
+          "label": "Mod Hub read-only"
+        },
+        {
+          "op": "mark",
+          "label": "M7_saves"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "probe_saves save={SAVE}",
+          "timeout": 120,
+          "label": "save list and save info"
+        },
+        {
+          "op": "mark",
+          "label": "M8_load"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "probe_load save={SAVE} start=1 timeout=400",
+          "timeout": 420,
+          "label": "load from the menu"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 300
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "snapshot",
+          "label": "after_menu_load"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "T.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": 1,
+      "title": "menu tile installed (prefix of PR 76, mf3_menu, UI adapter of PR 111)",
+      "note": "ok=false names the stage and the reason, e.g. no_ui_adapter:<adapter reason>"
+    },
+    {
+      "id": "T.agent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto armed",
+      "slot": 1,
+      "title": "automation agent of the menu tile armed (auto_jobs=1)"
+    },
+    {
+      "id": "T.hello",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=hello status=ok",
+      "slot": 1,
+      "title": "the agent answered: the page recipe steps the controller (probe M5: the replacement page is drawn and its timer runs)"
+    },
+    {
+      "id": "M5.pages",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=act status=ok",
+      "slot": 1,
+      "title": "tile pages: open, host, join, options, back and close through the controller's actions",
+      "min": 8
+    },
+    {
+      "id": "M5.closed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*page=none",
+      "slot": 1,
+      "title": "the tile closes again (page=none) and the game's menu stays usable"
+    },
+    {
+      "id": "M6.modhub",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=probe_modhub status=ok",
+      "slot": 1,
+      "title": "probe M6: Mod Hub backend, user info, installed mods and ModRep:exists read without an assertion"
+    },
+    {
+      "id": "M7.saves",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=probe_saves status=ok",
+      "slot": 1,
+      "title": "probe M7: findAllSavegames and getSavegameInfo through the default await_info adapter (shape, mods, gameModDescs, modParams, path)"
+    },
+    {
+      "id": "M7.shape",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu async shape=",
+      "slot": 1,
+      "title": "shape of the asynchronous save info logged by the adapter",
+      "level": "warn",
+      "note": "the adapter's log goes to stdout (env.log = print); the agent's probe_saves result carries async_shape= too"
+    },
+    {
+      "id": "M8.load",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=probe_load status=ok",
+      "slot": 1,
+      "title": "probe M8: setWaitForStartReadyGame, loadGame from the menu, progress to 1, startReadyGame"
+    },
+    {
+      "id": "M8.ready",
+      "type": "driver",
+      "ev": "EVENT",
+      "match": "name=ready",
+      "slot": 1,
+      "title": "the world loaded from the menu reaches the driver's ready event"
+    },
+    {
+      "id": "J.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=fail",
+      "slot": 1,
+      "title": "no menu job failed",
+      "max": 0,
+      "note": "a failed job names the reason in why= and carries the lobby state (driver.txt, bridge.log)"
+    },
+    {
+      "id": "J.unsupported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=unsupported",
+      "slot": 1,
+      "title": "menu jobs the menu state could not run (missing API)",
+      "level": "warn",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "M5 visual: the Multiplayer tile and its pages at 1920x1080 and one other resolution, the Back key and Esc, the release-notes window; a screenshot of each page is enough.",
+    "M6 subscription (modhub.subscribe) is never scripted; it needs the owner's consent and a test mod."
+  ]
+}

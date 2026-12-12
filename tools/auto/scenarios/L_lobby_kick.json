@@ -1,0 +1,301 @@
+{
+  "id": "L_lobby_kick",
+  "group": "L",
+  "instances": 2,
+  "title": "Lobby on two instances: the host removes the join, the join returns to the menu with the reason and joins again",
+  "description": "Two instances with sync=menu in the main menu. The host opens the lobby, removes the join with lobby.kick (D-130), and waits until the join is back; the join sees its session end with the host's reason, connects again, and sees the lobby close when the host leaves. No world is loaded. Documentation: docs/testing/MENU_SUITE.md.",
+  "needs": [
+    "build from CI of the lobby test build (PR 107, -Pr 107) or a branch on it: the menu prefix of PR 76, the lobby chain and the UI adapter of PR 111",
+    "a copy of a save (-Save)",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    "mod/mf3_bridge",
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1200,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "host save={SAVE} player=Host",
+          "timeout": 180,
+          "label": "host the save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait players=>=2 timeout=300",
+          "timeout": 320,
+          "label": "the join is in the lobby"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 5
+        },
+        {
+          "op": "mark",
+          "label": "L_kick"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "kick player=Join timeout=60",
+          "timeout": 80,
+          "label": "remove the join"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait players=1 timeout=60",
+          "timeout": 80,
+          "label": "the join is gone"
+        },
+        {
+          "op": "mark",
+          "label": "L_rejoin"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait players=>=2 timeout=240",
+          "timeout": 260,
+          "label": "the join is back"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "leave",
+          "timeout": 120,
+          "label": "close the lobby"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "join address=127.0.0.1 port=27150 player=Join retry_s=3 timeout=300",
+          "timeout": 320,
+          "label": "join the host"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait phase=lobby timeout=120",
+          "timeout": 140,
+          "label": "in the lobby"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait session=0 timeout=240",
+          "timeout": 260,
+          "label": "removed by the host"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "state",
+          "timeout": 120,
+          "label": "state after the removal"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 5
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "join address=127.0.0.1 port=27150 player=Join retry_s=3 timeout=120",
+          "timeout": 140,
+          "label": "join again"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait phase=lobby timeout=120",
+          "timeout": 140,
+          "label": "in the lobby again"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait session=0 timeout=120",
+          "timeout": 140,
+          "label": "the host closed the lobby"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "T.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "menu tile installed (prefix of PR 76, mf3_menu, UI adapter of PR 111)",
+      "note": "ok=false names the stage and the reason, e.g. no_ui_adapter:<adapter reason>"
+    },
+    {
+      "id": "T.agent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto armed",
+      "slot": "all",
+      "title": "automation agent of the menu tile armed (auto_jobs=1)"
+    },
+    {
+      "id": "T.hello",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=hello status=ok",
+      "slot": "all",
+      "title": "the agent answered: the page recipe steps the controller (probe M5: the replacement page is drawn and its timer runs)"
+    },
+    {
+      "id": "L.menu_mode",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync ACTIVE: mode=menu",
+      "slot": "all",
+      "title": "bridge in sync=menu on both instances"
+    },
+    {
+      "id": "K.kick",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=kick status=ok",
+      "slot": 1,
+      "title": "host removed the join (lobby.kick)"
+    },
+    {
+      "id": "K.gone",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*players=1",
+      "slot": 1,
+      "title": "the host's lobby lists only the host after the removal"
+    },
+    {
+      "id": "K.reason",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*msg=The_host_removed_you",
+      "slot": 2,
+      "title": "the join returned to the menu with the host's reason"
+    },
+    {
+      "id": "K.rejoin",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=join status=ok",
+      "slot": 2,
+      "title": "the join connected twice (before and after the removal)",
+      "min": 2
+    },
+    {
+      "id": "K.closed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*session=0",
+      "slot": 2,
+      "title": "the join saw the session end after the removal and after the host closed the lobby",
+      "min": 2
+    },
+    {
+      "id": "J.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=fail",
+      "slot": "any",
+      "title": "no menu job failed",
+      "max": 0,
+      "note": "a failed job names the reason in why= and carries the lobby state (driver.txt, bridge.log)"
+    },
+    {
+      "id": "J.unsupported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=unsupported",
+      "slot": "any",
+      "title": "menu jobs the menu state could not run (missing API)",
+      "level": "warn",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "The \"Remove <name>\" button on the lobby page (visual)."
+  ]
+}

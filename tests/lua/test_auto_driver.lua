@@ -466,6 +466,22 @@ return function(t)
     truthy(find(env, "STEP_DONE.-status=done"))
   end)
 
+  test("auto: job with target menu goes to the menu agent's queue (D-145)", function()
+    local env = make_env()
+    local bodies = {}
+    env.os.getenv = function(raw)
+      local body = raw:match("^__MF3_IPC_v1__:%d+:(.*)$")
+      if body and body:sub(1, 9) ~= "auto.log:" then bodies[#bodies + 1] = body end
+      if body == "cmd.auto_take_res" then return "RES:id=j1_1 op=host status=ok role=host" end
+      return "OK"
+    end
+    local drv = module.build(env, { slot = 1, hb_sec = 1000, steps = { { op = "job", target = "menu", job = "host save=My%20Save" } } })
+    pump(env, drv, 4)
+    eq(bodies[1], "cmd.auto_put_mjob:j1_1 host save=My%20Save")
+    truthy(find(env, "ev=JOB id=j1_1 job=host_save=My%%20Save target=menu"))
+    truthy(find(env, "STEP_DONE.-status=done"))
+  end)
+
   test("auto: job maps failed and unsupported results to step statuses with a reason", function()
     local function run_with(result)
       local env = make_env()

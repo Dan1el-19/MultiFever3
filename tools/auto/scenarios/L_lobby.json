@@ -1,0 +1,329 @@
+{
+  "id": "L_lobby",
+  "group": "L",
+  "instances": 2,
+  "title": "Lobby over the network on two instances: host, join, mod and save check, ready, start, session takeover",
+  "description": "Two instances with sync=menu, menu_tile=1 and auto_jobs=1, both in the main menu. The host's menu agent hosts the -Save save in the lobby (port 27150), the join's agent connects to 127.0.0.1, waits for the mod diff and the save check, and marks ready; the host starts; the menu loader loads the save on both instances and the start barrier releases the world; the runtime takes the started lobby session over (D-127). Both instances share one save folder, so the join's save always matches; the download of the host's save needs two computers (docs/testing/MENU_SUITE.md). Documentation: docs/testing/MENU_SUITE.md.",
+  "needs": [
+    "build from CI of the lobby test build (PR 107, -Pr 107) or a branch on it: the menu prefix of PR 76, the lobby chain and the UI adapter of PR 111",
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B)",
+    "the repository tree on the same branch (the mods are installed from it)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    "mod/mf3_bridge",
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 300,
+  "slots": [
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "mark",
+          "label": "L_host"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "host save={SAVE} player=Host",
+          "timeout": 180,
+          "label": "host the save"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait players=>=2 timeout=300",
+          "timeout": 320,
+          "label": "the join is in the lobby"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "state",
+          "timeout": 120,
+          "label": "lobby state with the join"
+        },
+        {
+          "op": "mark",
+          "label": "L_start"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "start timeout=400",
+          "timeout": 420,
+          "label": "start when the join is ready"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 600
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "snapshot",
+          "label": "lobby_world"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "menu_tile=1",
+        "auto_jobs=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "hello",
+          "timeout": 180,
+          "label": "agent hello"
+        },
+        {
+          "op": "mark",
+          "label": "L_join"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "join address=127.0.0.1 port=27150 player=Join retry_s=3 timeout=300",
+          "timeout": 320,
+          "label": "join the host"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait phase=lobby timeout=120",
+          "timeout": 140,
+          "label": "in the lobby"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "wait save_match=match diff=ready timeout=300",
+          "timeout": 320,
+          "label": "mods and save checked"
+        },
+        {
+          "op": "job",
+          "target": "menu",
+          "job": "ready timeout=120",
+          "timeout": 140,
+          "label": "ready"
+        },
+        {
+          "op": "wait_event",
+          "name": "ready",
+          "timeout": 900
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "snapshot",
+          "label": "lobby_world"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "T.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "menu tile installed (prefix of PR 76, mf3_menu, UI adapter of PR 111)",
+      "note": "ok=false names the stage and the reason, e.g. no_ui_adapter:<adapter reason>"
+    },
+    {
+      "id": "T.agent",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto armed",
+      "slot": "all",
+      "title": "automation agent of the menu tile armed (auto_jobs=1)"
+    },
+    {
+      "id": "T.hello",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*op=hello status=ok",
+      "slot": "all",
+      "title": "the agent answered: the page recipe steps the controller (probe M5: the replacement page is drawn and its timer runs)"
+    },
+    {
+      "id": "L.menu_mode",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync ACTIVE: mode=menu",
+      "slot": "all",
+      "title": "bridge in sync=menu on both instances (lobby routes on the IPC channel)"
+    },
+    {
+      "id": "L.host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=host status=ok",
+      "slot": 1,
+      "title": "host opened the lobby with the save (default await_info adapter answered the save info)"
+    },
+    {
+      "id": "L.join",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=join status=ok",
+      "slot": 2,
+      "title": "join connected to the host's lobby"
+    },
+    {
+      "id": "L.checked",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=wait status=ok .*diff=ready",
+      "slot": 2,
+      "title": "join: mods checked against the host's manifest, save matching"
+    },
+    {
+      "id": "L.ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=ready status=ok",
+      "slot": 2,
+      "title": "join marked ready"
+    },
+    {
+      "id": "L.start",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_auto res id=\\S+ op=start status=ok",
+      "slot": 1,
+      "title": "host started the session"
+    },
+    {
+      "id": "L.takeover_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lobby session taken over as host",
+      "slot": 1,
+      "title": "the started lobby session was taken over by the runtime on the host (D-127)"
+    },
+    {
+      "id": "L.takeover_join",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "lobby session taken over as join",
+      "slot": 2,
+      "title": "the started lobby session was taken over by the runtime on the join (D-127)"
+    },
+    {
+      "id": "L.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "session running on both instances"
+    },
+    {
+      "id": "L.single",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "world running without a started lobby session",
+      "slot": "any",
+      "title": "no instance fell back to single player",
+      "max": 0
+    },
+    {
+      "id": "L.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "DESYNC",
+      "slot": "any",
+      "title": "no DESYNC in the first minute of the lobby-started world",
+      "max": 0,
+      "level": "warn"
+    },
+    {
+      "id": "J.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=fail",
+      "slot": "any",
+      "title": "no menu job failed",
+      "max": 0,
+      "note": "a failed job names the reason in why= and carries the lobby state (driver.txt, bridge.log)"
+    },
+    {
+      "id": "J.unsupported",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "ev=JOBRES .*status=unsupported",
+      "slot": "any",
+      "title": "menu jobs the menu state could not run (missing API)",
+      "level": "warn",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "Lobby page visual: player list, ping, mod status and ready marks (probe M5 covers the drawing itself)."
+  ]
+}

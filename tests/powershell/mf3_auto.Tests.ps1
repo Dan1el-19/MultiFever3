@@ -736,6 +736,71 @@ Describe 'scenarios' {
     }
 }
 
+Describe 'menu and lobby scenarios (D-145)' {
+    It 'ships the menu probes in group M and the lobby runs in group L' {
+        $all = @(Get-AutoScenarioList)
+        (@($all | Where-Object { $_.group -eq 'M' } | ForEach-Object { $_.id } | Sort-Object) -join ',') | Should -Be 'M_menu'
+        (@($all | Where-Object { $_.group -eq 'L' } | ForEach-Object { $_.id } | Sort-Object) -join ',') | Should -Be 'L_lobby,L_lobby_kick,L_lobby_save'
+        @((Get-Scenario -Id 'M_menu').slots).Count | Should -Be 1
+        foreach ($id in 'L_lobby', 'L_lobby_kick', 'L_lobby_save') { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+    }
+
+    It 'enables the menu tile and the job mailbox, and the lobby runs use sync=menu on both instances' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            foreach ($slot in @((Get-Scenario -Id $id).slots)) {
+                @($slot.config) | Should -Contain 'menu_tile=1'
+                @($slot.config) | Should -Contain 'auto_jobs=1'
+                @($slot.config) | Should -Contain 'lua_bridge=1'
+                if ($id -like 'L_*') { @($slot.config) | Should -Contain 'sync=menu' }
+            }
+        }
+    }
+
+    It 'sends every job to the menu agent and starts each slot with an agent hello' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            foreach ($slot in @((Get-Scenario -Id $id).slots)) {
+                $jobs = @($slot.steps | Where-Object { $_.op -eq 'job' })
+                $jobs.Count | Should -BeGreaterThan 1
+                foreach ($job in $jobs) { $job.target | Should -Be 'menu' }
+                $jobs[0].job | Should -Be 'hello'
+                @($slot.steps)[0].op | Should -Be 'wait_event'
+                @($slot.steps)[0].name | Should -Be 'mainMenuReady'
+            }
+        }
+    }
+
+    It 'checks the tile install, the agent and failed jobs on every instance' {
+        foreach ($id in 'M_menu', 'L_lobby', 'L_lobby_kick', 'L_lobby_save') {
+            $ids = @((Get-Scenario -Id $id).checks | ForEach-Object { $_.id })
+            foreach ($want in 'T.install', 'T.agent', 'T.hello', 'J.failed') { $ids | Should -Contain $want }
+        }
+        $lobby = @((Get-Scenario -Id 'L_lobby').checks | ForEach-Object { $_.id })
+        foreach ($want in 'L.takeover_host', 'L.takeover_join', 'L.single') { $lobby | Should -Contain $want }
+    }
+
+    It 'encodes save names for job lines and replaces {SAVE} and {SAVE2}' {
+        ConvertTo-AutoJobValue -Text 'My Save=1 50%' | Should -Be 'My%20Save%3D1%2050%25'
+        Resolve-AutoJobText -Text 'host save={SAVE} player=Host' -Save 'Kopia A' | Should -Be 'host save=Kopia%20A player=Host'
+        Resolve-AutoJobText -Text 'change_save save={SAVE2}' -Save 'A' -Save2 'B 2' | Should -Be 'change_save save=B%202'
+        Resolve-AutoJobText -Text 'state' -Save 'A' | Should -Be 'state'
+    }
+
+    It 'names the missing -Save2 for the save change scenario and nothing for the others' {
+        (@(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby_save') -Save 'A') -join ',') | Should -Be '-Save2'
+        @(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby_save') -Save 'A' -Save2 'B').Count | Should -Be 0
+        @(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby') -Save 'A').Count | Should -Be 0
+        (@(Get-AutoMissingJobValue -Scenario (Get-Scenario -Id 'L_lobby') -Save '') -join ',') | Should -Be '-Save'
+    }
+
+    It 'substitutes the save names in the slot scenario and keeps the job target' {
+        $table = New-AutoSlotScenario -Scenario (Get-Scenario -Id 'L_lobby_save') -SlotNumber 1 -RunId 'T' -Save 'Kopia A' -Save2 'Kopia B' -TimeoutScale 1.0
+        $jobs = @($table.steps | Where-Object { $_['op'] -eq 'job' })
+        @($jobs | Where-Object { $_['job'] -like 'host save=*' })[0]['job'] | Should -Be 'host save=Kopia%20A player=Host'
+        @($jobs | Where-Object { $_['job'] -like 'change_save*' })[0]['job'] | Should -BeLike 'change_save save=Kopia%20B *'
+        foreach ($job in $jobs) { $job['target'] | Should -Be 'menu' }
+    }
+}
+
 Describe 'New-AutoStagingMod' {
     It 'creates the mod folder with one driver per slot and injects the save name' {
         $template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
