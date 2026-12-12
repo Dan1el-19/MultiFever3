@@ -581,7 +581,11 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
                                       client_->state() == mf3::net::ClientState::ResyncReceiving ||
                                       client_->state() == mf3::net::ClientState::ResyncLoading));
   publish_session_gate(resyncing);
-  if (!resyncing && !env_.update_count().has_value()) {
+  // The counter of a world that a resync has just loaded is unknown until its first script update;
+  // a world loaded paused never has one, and then the session must keep pumping (a speed request is
+  // the only way out of the pause). Only the pause that the session itself shows (clock_.paused())
+  // is let through (D-136).
+  if (!resyncing && !env_.update_count().has_value() && !clock_.paused()) {
     return;
   }
   if (host_) {

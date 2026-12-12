@@ -182,6 +182,8 @@ return function(t)
     truthy(line:find("correction=3000", 1, true), line)
     truthy(line:find("book=sent", 1, true), line)
     truthy(find(diags, "MF3BRIDGE money book done ok=true amount=3000"))
+    local seen = find(diags, "MF3BRIDGE build wire money: ")
+    truthy(seen and seen:find("host_costs=1000 src=create", 1, true) and seen:find("mf3money", 1, true), seen)
     truthy(find(diags, "MF3BRIDGE money book sent=true"))
   end)
 

@@ -734,6 +734,21 @@ std::string LuaBridge::handle_ipc(std::string_view body, std::uint32_t thread_id
     const auto res = auto_mailbox_.take_result();
     return res ? "RES:" + *res : std::string("EMPTY");
   }
+  // cmd.auto_set:<slot>:<text> -> OK | ERR:off_or_full (an empty text clears the slot);
+  // cmd.auto_get:<slot> -> EMPTY | STATE:<text>. The slots survive a reload of the GUI Lua state
+  // (D-133).
+  if (body.starts_with("cmd.auto_set:")) {
+    const std::string_view rest = body.substr(13U);
+    const auto colon = rest.find(':');
+    if (colon == std::string_view::npos) return "ERR:bad_args";
+    return auto_mailbox_.set_state(rest.substr(0U, colon), rest.substr(colon + 1U))
+               ? "OK"
+               : "ERR:off_or_full";
+  }
+  if (body.starts_with("cmd.auto_get:")) {
+    const auto text = auto_mailbox_.get_state(body.substr(13U));
+    return text ? "STATE:" + *text : std::string("EMPTY");
+  }
 
   // cmd.state_want -> OFF | NONE | WANT:<epoch>
   if (body == "cmd.state_want") {

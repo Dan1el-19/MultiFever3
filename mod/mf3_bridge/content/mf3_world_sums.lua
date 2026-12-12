@@ -86,6 +86,22 @@ local function safe_get(obj, key)
   return nil
 end
 
+-- The highest ids of a sorted id list as text ("1,2,3"): the entities that a build has just created, logged next to
+-- the lanes so that a DESYNC on a lane that includes the ids can be read as "the two games numbered a new entity
+-- differently" or not (D-134).
+function M.tail_ids(list, n)
+  local out = {}
+  for i = math.max(1, #list - n + 1), #list do out[#out + 1] = tostring(list[i]) end
+  return table.concat(out, ",")
+end
+
+-- Whether the road lanes digest the entity ids. They do not (D-135): the two games are not stepped, so the free-id
+-- queues differ after a while of running and a new edge or node gets a different number on each game although the
+-- network is the same (in-game run of 2026-12-11, PR 112 `cde51d0`: newest edges 27234 and 27229, newest nodes
+-- 26501 and 27096 for the same road). An edge is digested through the positions of its two nodes, a node through its
+-- position; the ids are only logged (`world_sums ids`). Set to true once the ids are deterministic (task 8).
+M.HASH_ROAD_IDS = false
+
 -- One entity: a two-word digest of a list of words, started from the entity id.
 local Acc = {}
 Acc.__index = Acc
@@ -95,8 +111,10 @@ local function new_acc()
 end
 
 function Acc:begin(id)
-  self.a = mix(SEED_A, word(id))
-  self.b = mix(SEED_B, bit32.bxor(word(id), MASK_B))
+  -- `id` is nil for an entity whose number is left out of the digest (the road lanes, see HASH_ROAD_IDS)
+  local w = id ~= nil and word(id) or 0x9E3779B9
+  self.a = mix(SEED_A, w)
+  self.b = mix(SEED_B, bit32.bxor(w, MASK_B))
   self.n = 1
 end
 
@@ -334,30 +352,9 @@ function M.collect(api)
     local edge_ct = component_type(api, "BASE_EDGE")
     local node_ct = component_type(api, "BASE_NODE")
 
-    if get == nil or edge_ct == nil then
-      note("edges:no_BASE_EDGE")
-    else
-      local eacc = new_acc()
-      for i = 1, #edges do
-        local id = edges[i]
-        local cok, comp = safe_call(get, id, edge_ct)
-        if not cok then comp = nil end
-        eacc:begin(id)
-        if comp == nil then
-          eacc:feed(0xFFFFFFFD) -- a segment without a component: distinct from any real value
-        else
-          eacc:feed(word(guarded(guard, comp, "node0")))
-          eacc:feed(word(guarded(guard, comp, "node1")))
-          eacc:feed(word(guarded(guard, comp, "type")))
-          eacc:feed(word(guarded(guard, comp, "typeIndex")))
-          feed_vec3(eacc, guarded(guard, comp, "tangent0"))
-          feed_vec3(eacc, guarded(guard, comp, "tangent1"))
-        end
-        eacc:finish()
-      end
-      report.edges, report.edge_count = eacc:digest(), eacc.count
-    end
-
+    -- nodes first: an edge is digested through the positions of its two nodes (HASH_ROAD_IDS is off)
+    local node_pos = {}
+    local ids_on = M.HASH_ROAD_IDS == true
     if get == nil or node_ct == nil then
       note("nodes:no_BASE_NODE")
     else
@@ -366,15 +363,58 @@ function M.collect(api)
         local id = nodes[i]
         local cok, comp = safe_call(get, id, node_ct)
         if not cok then comp = nil end
-        nacc:begin(id)
+        nacc:begin(ids_on and id or nil)
         if comp == nil then
           nacc:feed(0xFFFFFFFD)
         else
-          feed_vec3(nacc, guarded(guard, comp, "position"))
+          local pos = guarded(guard, comp, "position")
+          if pos ~= nil then
+            node_pos[id] = { safe_get(pos, "x"), safe_get(pos, "y"), safe_get(pos, "z") }
+          end
+          feed_vec3(nacc, pos)
         end
         nacc:finish()
       end
       report.nodes, report.node_count = nacc:digest(), nacc.count
+      report.node_tail = M.tail_ids(nodes, 4)
+    end
+
+    local function feed_node_ref(acc, node_id)
+      if ids_on then
+        acc:feed(word(node_id))
+        return
+      end
+      local p = node_pos[node_id]
+      if p == nil then
+        for _ = 1, 3 do acc:feed_quantised(nil) end
+      else
+        for k = 1, 3 do acc:feed_quantised(p[k]) end
+      end
+    end
+
+    if get == nil or edge_ct == nil then
+      note("edges:no_BASE_EDGE")
+    else
+      local eacc = new_acc()
+      for i = 1, #edges do
+        local id = edges[i]
+        local cok, comp = safe_call(get, id, edge_ct)
+        if not cok then comp = nil end
+        eacc:begin(ids_on and id or nil)
+        if comp == nil then
+          eacc:feed(0xFFFFFFFD) -- a segment without a component: distinct from any real value
+        else
+          feed_node_ref(eacc, guarded(guard, comp, "node0"))
+          feed_node_ref(eacc, guarded(guard, comp, "node1"))
+          eacc:feed(word(guarded(guard, comp, "type")))
+          eacc:feed(word(guarded(guard, comp, "typeIndex")))
+          feed_vec3(eacc, guarded(guard, comp, "tangent0"))
+          feed_vec3(eacc, guarded(guard, comp, "tangent1"))
+        end
+        eacc:finish()
+      end
+      report.edges, report.edge_count = eacc:digest(), eacc.count
+      report.edge_tail = M.tail_ids(edges, 4)
     end
   end)
   if not ok then note("collect_failed") end
@@ -533,6 +573,13 @@ function M.new(deps)
       self.reports = self.reports + 1
     else
       self.rejected = self.rejected + 1
+    end
+    local tail = tostring(report.edge_tail) .. "/" .. tostring(report.node_tail)
+    if tail ~= self.last_tail then
+      self.last_tail = tail
+      diag("MF3BRIDGE world_sums ids epoch=" .. tostring(epoch) .. " edges=" .. tostring(report.edge_count) ..
+        " newest_edges=" .. tostring(report.edge_tail) .. " nodes=" .. tostring(report.node_count) ..
+        " newest_nodes=" .. tostring(report.node_tail))
     end
     if #report.notes > 0 or not ok then
       diag("MF3BRIDGE world_sums epoch=" .. tostring(epoch) .. " reported=" .. tostring(ok) ..

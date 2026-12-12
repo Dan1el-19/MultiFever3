@@ -19,11 +19,13 @@ section 5).
 | `sum_id` | Name | Content |
 | :--- | :--- | :--- |
 | 1 | `finance` | the `balance` and `loan` of the player's `ACCOUNT` component (entity id of the player included) |
-| 8 | `road_edges` | every segment of the street graph: entity id, `node0`, `node1`, `type`, `typeIndex`, `tangent0`, `tangent1` (`BASE_EDGE`) |
-| 9 | `road_nodes` | every node of the street graph: entity id, `position` (`BASE_NODE`) |
+| 8 | `road_edges` | every segment of the street graph: the positions of `node0` and `node1` (their ids when `HASH_ROAD_IDS`),  `type`, `typeIndex`, `tangent0`, `tangent1` (`BASE_EDGE`) |
+| 9 | `road_nodes` | every node of the street graph: `position` (the entity id when `HASH_ROAD_IDS`) (`BASE_NODE`) |
 
-Entity ids are part of the digests on purpose: a build that gives the two games different ids is
-one of the failures this check exists for (`docs/re_notes/free_id_queue_40444.md`). Floats are
+The road lanes do not digest entity ids since D-135: the games are not stepped, so their free-id queues differ and
+the same replayed road gets different ids on the two games (in-game run of 2026-12-11); `M.HASH_ROAD_IDS` brings the
+ids back once they are deterministic (`docs/re_notes/free_id_queue_40444.md`, task 8), and the newest ids stay in the
+log (`MF3BRIDGE world_sums ids`). The finance lane still includes the player's entity id. Floats are
 compared rounded to a millimetre. Objects on edges, street and track details, lines, vehicles,
 towns and buildings are not covered yet.
 

@@ -204,6 +204,31 @@ return function(t)
     t.truthy(ok, rerr)
   end)
 
+  test("proposal: station_plan recognises the tool's form (frozen nodes, plain track template, stretch from the world)", function()
+    local function values(frozen, touch)
+      return { proposal = {
+        constructionsToAdd = { { fileName = "x.con", frozenNodes = frozen, segmentsBefore = 1 } },
+        constructionsToRemove = {},
+        streetProposal = {
+          nodesToAdd = { { entity = -1 }, { entity = -2 } },
+          edgesToAdd = {
+            { entity = -3, comp = { node0 = touch and 5085 or -1, node1 = -2,
+              roadTemplate = "::/infrastructure/track/standard/standard.street_template" } },
+            { entity = -4, comp = { node0 = -1, node1 = -2,
+              roadTemplate = "::/infrastructure/track/standard/standard.street_template" } },
+          },
+          nodesToRemove = {}, edgesToRemove = {}, edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+        },
+      } }
+    end
+    t.truthy(proposal.station_plan(values({ 0 }, true)), "frozen nodes and a stretch from an existing node")
+    t.truthy(not proposal.station_plan(values({}, true)), "without frozen nodes the street part is the tool's own")
+    t.truthy(not proposal.station_plan(values({ 0 }, false)), "a standalone construction has no stretch")
+    -- a call after a build that did touch the world must not leak its filter result into a standalone one
+    proposal.station_plan(values({ 0 }, true))
+    t.truthy(not proposal.station_plan(values({ 0 }, false)), "no stale filter state")
+  end)
+
   test("proposal: normalizacja natywnego Proposal (toAdd/toRemove/proposal) do identycznych bajtów", function()
     local ref = {
       proposal = {
