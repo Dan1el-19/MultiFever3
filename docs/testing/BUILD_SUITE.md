@@ -2,7 +2,7 @@
 
 Status: implemented and unit-tested (Lua, C++, Pester); **not yet run in the game**. The first real run is the test of the automation itself, so every step has a timeout and reports a reason (`why=`, `verdict=`) instead of hanging or raising.
 
-The suite replaces the manual build rounds of the tree-mode work (PR 83, task 7): it builds and demolishes roads and a track on the host and on the join through the same code path a player's tool uses, waits for the other instance to replay them, and compares the two games.
+The suite replaces the manual build rounds of the tree-mode work (PR 83, task 7): it builds and demolishes roads, a track and a station on the host and on the join through the same code path a player's tool uses, waits for the other instance to replay them, and compares the two games.
 
 ## 1. Run
 
@@ -47,13 +47,13 @@ A job line is `<op> key=value ...` (values without spaces). The result line is `
 | `build` | `site=`, `start=existing` | Builds the site as the game's tool would; completes with the engine's verdict (callback, 30 s timeout). |
 | `demolish` | `site=`, `pick=first\|mid\|last\|all` | Sends the engine's own removal proposal for segments of the site. |
 | `wait_edge` | `site=`, `gone=1`, `min=`, `timeout=` | Waits until the road of the site exists (or is gone) in this world. |
-| `station` | `site=` | Reports `unsupported` (see section 6). |
+| `station` | `site=`, `name=`, `file=`, `gap=20`, `plan=1` | A rail station beyond the end `b` of the track site (D-125). The station file is `file=` or the first rail station of `res.constructionRep` (a small one first, in name order; `MF3AGENT station inventory`). The engine converts the construction in a dry run (`makeProposalData` of a proposal with only the construction) at 150 m beyond the end, once per orientation (`station conv try=1/2`, with `lon=`, `lat=`, `par=` of the free end nearest the track end); the orientation whose track is parallel to the site is shifted so that the free end lies `gap` metres beyond the track end, in line, and converted again (`station shifted`). The build is the tool's form of a snapped station: the conversion with a stretch of track (template and lanes of the site's variant) from the existing end node of the track to that free end, first in the street part, and the free end frozen in the construction (`station build stretch=... sb=... fz=...`). It goes through the capture path without a dry run of its own (the dry run is not known to take a native proposal). The stretch is registered as site `name` (default `S_st`) for `wait_edge`. `plan=1` only places and registers (the join). A raised conversion stops station attempts for the run (`circuit_open`). |
 
 ## 4. Scenario and verdicts
 
-Host: plans five sites (road R1, road R2 from the end of R1, road R3 through buildings, track T1 when the save has a track, road RJ for the join), then builds R1, builds R2 from an existing node, demolishes the middle of R1, builds R3 and T1, each followed by a 15 s pause and a `probe`. It then stays paused while the join builds RJ and demolishes R2, waits until both replays arrived, probes the final state and triggers one resync.
+Host: plans five sites (road R1, road R2 from the end of R1, road R3 through buildings, track T1 when the save has a track, road RJ for the join), then builds R1, builds R2 from an existing node, demolishes the middle of R1, builds R3 and T1, each followed by a 15 s pause and a `probe`, and then the station at the end of T1 (its stretch is site TS). It then stays paused while the join builds RJ and demolishes R2, waits until both replays arrived, probes the final state and triggers one resync.
 
-Join: plans the same sites, waits until R3 exists in its world (the host built it and the join replayed it), builds RJ, demolishes R2, probes the final state.
+Join: plans the same sites and the station's stretch (`station ... plan=1`), waits until R3 exists in its world (the host built it and the join replayed it), then up to 150 s for the stretch TS, builds RJ, demolishes R2, probes the final state. In a save without a track edge T1, the station and TS are `unsupported` (warning) and cost no time.
 
 | Check | Fails when |
 | :--- | :--- |
@@ -78,6 +78,14 @@ Both slots run with `build_costs=1` (D-123): the builder's cost travels with eve
 
 `MF3_TEST_C` is any copy of a save with towns, without the mod `urbangames_no_costs`, with `mf3_bridge_1` and `mf3_resync_1` enabled. Extra verdicts: `M.live` (a balance other than 0 on both instances), the money checks above as failures, the warning `M.booked` (at least one difference was booked), and `P.balance` that now means something. The sign of the booked amount and the booking command are unverified on build 40444: the `MF3BRIDGE money book done ... balance=b>a` line shows whether the balance moved the right way, and the first booking logs `MF3BRIDGE money inventory` (what the game offers for journal bookings). A Pester test keeps the steps of the two scenarios equal.
 
+**Variant with a track: `D_build_suite_rail`** (group `D_rail`, not run by `run D`). The same steps and configuration on a save with at least one track edge, so that T1 and the station really run:
+
+```powershell
+.\tools\mf3_auto.ps1 run D_build_suite_rail -Pr <PR number> -Save MF3_TEST_R -Comment
+```
+
+`MF3_TEST_R` is any copy of a save with towns and a track, with `mf3_bridge_1` and `mf3_resync_1` enabled. Extra verdicts: `T.track` (the host built T1), `T.station_plan` and `T.station_equal` (both instances placed the station at the same free end), `T.station_built` (the engine accepted the station), `T.stretch_join` (the stretch exists on the join after the replay), `B.job_unsupported` as a failure, and `R.host_to_join` with six replays. The join replays the station through the native route of D-121 (`MF3BRIDGE prop station_native ...`). A Pester test keeps the steps of the three scenarios equal.
+
 The `pair` check type compares the last value of one key per instance; the probes are keyed by their label, so both instances must probe `final` while the game is paused and settled.
 
 ## 5. Reading a result
@@ -86,7 +94,7 @@ report.md has the table of checks with evidence; `driver.txt` has every `JOB` an
 
 ## 6. Limits (stated, not hidden)
 
-- A **station snapped onto a track end** is not scripted: it needs the tool's street part and the engine's conversion (D-121) and cannot be reproduced from a hand-made proposal. `station` reports `unsupported`, shown as a warning. The GUI station tool stays a manual item.
+- The **station** (D-125) is built from the engine's conversion and assumes, unverified on build 40444: that `makeProposalData` returns the converted construction as `proposal` with `toAdd` and a street part `proposal.addedNodes/addedSegments`; that a rail station's track ends are nodes of one segment in that street part; that the tool's form puts the stretch first, counts it in `segmentsBefore` and freezes the free end by its 0-based index; that the build command takes the conversion itself. Each step logs its numbers, and a missing piece makes the job `fail` or `unsupported` with the reason. Only a straight station in line with the track is tried, and the GUI station tool stays a manual item.
 - The proposals are **built by the agent**, not produced by the game's tools; they are straight segments with fixed templates (`country_new_small.street_template`, `standard.track_template`). They exercise capture, tree or schema wire, replay variants and the engine's acceptance, not every shape a tool can produce.
 - **Unverified on build 40444** (each under `pcall`, reported by `caps` and as `unsupported`/`fail` with a reason, never an exception): `engine.util.proposal.makeProposalData` (dry run), `engine.terrain.getHeightAt`, `engine.system.townBuildingSystem.getTown2BuildingMap` (needed for the road through buildings; without it that site is `unsupported`), the template names, `cmd.sendCommand` with a callback for these proposals.
 - The comparison of balances needs a save in which money matters: with the mod `urbangames_no_costs` active every probe reads `balance=0`, and `P.balance` then proves nothing (the road and node counts and the world sums still do). `D_build_suite_costs` is the run on such a save.

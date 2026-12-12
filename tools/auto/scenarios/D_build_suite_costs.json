@@ -252,7 +252,7 @@
         },
         {
           "op": "job",
-          "job": "station site=T1",
+          "job": "station site=T1 name=TS",
           "timeout": 120
         },
         {
@@ -382,6 +382,12 @@
         },
         {
           "op": "job",
+          "job": "station site=T1 name=TS plan=1",
+          "timeout": 120,
+          "label": "plan TS"
+        },
+        {
+          "op": "job",
           "job": "site name=RJ kind=road len=70 rot=5",
           "timeout": 120,
           "label": "plan RJ"
@@ -394,6 +400,12 @@
           "op": "job",
           "job": "wait_edge site=R3 timeout=600",
           "timeout": 620
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=TS timeout=150",
+          "timeout": 170,
+          "label": "station stretch replayed on the join"
         },
         {
           "op": "wait_sec",
@@ -711,7 +723,7 @@
     }
   ],
   "manual": [
-    "A station snapped onto a track end is not scripted (it needs the tool's street part, D-121); the placed station and the GUI tools stay a manual item.",
+    "The station is scripted from the engine's conversion of the construction (D-125) and only runs in a save with a track edge; D_build_suite_rail makes it strict. The GUI tools themselves stay a manual item.",
     "Visual check of the builds is not needed: equal world sums and probes decide.",
     "Compare the 'MF3BRIDGE money book' lines with the balances before and after: the sign of the booked amount is a [HYPOTHESIS] (D-123)."
   ]

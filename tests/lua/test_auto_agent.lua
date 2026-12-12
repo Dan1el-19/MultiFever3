@@ -550,12 +550,152 @@ return function(t)
     eq(field(w2.results[1], "why"), "timeout")
   end)
 
-  test("auto_agent: station is reported as unsupported with the reason", function()
+  -- A fake engine conversion of a rail station: its track runs along the local x axis (or y with
+  -- `axis = "y"`) from -40 to +40 through three nodes, two segments.
+  local function station_world(opts)
+    opts = opts or {}
     local w = make_world()
-    w.agent.sites.T1 = { a = { x = 0, y = 0, z = 0 }, b = { x = 70, y = 0, z = 0 }, kind = "track" }
+    w.add_node(1, 0, 0); w.add_node(2, 120, 0)
+    w.edges[10] = { node0 = 1, node1 = 2, roadType = 0, type = 0, roadTemplate = "real/track.template", roadStyle = "" }
+    w.agent.sites.T1 = { a = { x = 0, y = 0, z = 0 }, b = { x = 120, y = 0, z = 0 }, kind = "track" }
+    w.api.res = { constructionRep = { getAll = function()
+      return opts.files or { "station/rail/modular_station.con", "station/road/bus.con", "station/rail/small.con" }
+    end } }
+    local last
+    w.codec.encode = function(_, data) last = data; return "BYTES" end
+    w.codec.decode = function() return { values = last } end
+    w.proposal.rebuild_args_staged = function(_, values)
+      local m = values.proposal
+      return { n = 4, { constructionsToAdd = m.constructionsToAdd,
+        streetProposal = { edgesToAdd = m.streetProposal and m.streetProposal.edgesToAdd or {} } }, { ctx = true },
+        false, true }
+    end
+    w.conversions = {}
+    w.api.engine.util.proposal.makeProposalData = function(sp)
+      local con = sp.constructionsToAdd and sp.constructionsToAdd[1]
+      if con == nil then return { errorState = { critical = false, messages = {} }, costs = 10 } end
+      if opts.raise then error("Assertion failed") end
+      local t = con.transf
+      local c, sn, px, py = t[1], t[2], t[13], t[14]
+      local function at(lx)
+        if opts.axis == "y" then return { x = px - sn * lx, y = py + c * lx, z = 0 } end
+        return { x = px + c * lx, y = py + sn * lx, z = 0 }
+      end
+      local conv = {
+        toAdd = { { fileName = con.fileName, frozenNodes = {}, segmentsBefore = 0 } },
+        proposal = {
+          addedNodes = { { entity = -1, comp = { position = at(-40) } }, { entity = -2, comp = { position = at(0) } },
+            { entity = -3, comp = { position = at(40) } } },
+          addedSegments = { { entity = -4, comp = { node0 = -1, node1 = -2 } },
+            { entity = -5, comp = { node0 = -2, node1 = -3 } } },
+        },
+      }
+      w.conversions[#w.conversions + 1] = { file = con.fileName, x = px, y = py }
+      return { errorState = { critical = false, messages = {} }, costs = 30000, proposal = conv }
+    end
+    return w
+  end
+
+  test("auto_agent: station_fit measures the free end nearest to the track end", function()
+    local rd = agent_mod.read_conversion({ toAdd = { {} }, proposal = {
+      addedNodes = { { entity = -1, comp = { position = { x = 150, y = 3 } } },
+        { entity = -2, comp = { position = { x = 190, y = 3 } } } },
+      addedSegments = { { entity = -3, comp = { node0 = -1, node1 = -2 } } } } })
+    eq(#rd.nodes, 2)
+    eq(rd.cons, 1)
+    local fit = agent_mod.station_fit(rd, { x = 120, y = 0 }, { x = 1, y = 0 })
+    eq(fit.node.id, -1)
+    eq(fit.node.idx0, 0)
+    eq(fit.lon, 30)
+    eq(fit.lat, 3)
+    eq(fit.par, 1)
+    local nr, why = agent_mod.read_conversion({ proposal = { addedNodes = {} } })
+    eq(nr, nil)
+    eq(why, "no_station_nodes")
+    eq(select(2, agent_mod.read_conversion({})), "no_street_part")
+  end)
+
+  test("auto_agent: station is placed in line beyond the track end and built in the tool's form", function()
+    local w = station_world()
+    local line
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.results, 0, "waiting for the callback")
+    eq(w.conversions[1].file, "station/rail/small.con", "a small rail station first")
+    eq(#w.conversions, 2, "one conversion, then the shifted one")
+    eq(w.events[1], "builder.proposalPrepareForApply")
+    eq(w.events[2], "builder.proposalApply")
+    local conv = w.sent[1].sp
+    local segs = conv.proposal.addedSegments
+    eq(#segs, 3)
+    eq(segs[1].entity, -6, "the stretch takes a fresh id")
+    eq(segs[1].comp.node0, 2, "from the existing end node of the track")
+    eq(segs[1].comp.node1, -1, "to the station's free end")
+    eq(segs[1].comp.roadTemplate, "real/track.template")
+    eq(conv.toAdd[1].segmentsBefore, 1)
+    eq(conv.toAdd[1].frozenNodes[1], 0)
+    eq(#conv.toAdd, 1)
+    w.callback({}, true)
+    w.agent.pump()
+    line = w.results[#w.results]
+    eq(field(line, "status"), "ok")
+    eq(field(line, "file"), "station/rail/small.con")
+    eq(field(line, "free_end"), "140,0,0", "the free end 20 m beyond the track end")
+    eq(field(line, "lat"), "0.0")
+    local st = w.agent.sites.T1_st
+    truthy(st and st.kind == "track")
+    eq(st.a.x, 120)
+    eq(st.b.x, 140)
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station inventory total=3 rail=2 pick=station/rail/small.con", 1, true), logs)
+    truthy(logs:find("station build stretch=-6 node0=2 node1=-1 sb=0>1", 1, true), logs)
+  end)
+
+  test("auto_agent: a station whose track runs along the other axis is turned", function()
+    local w = station_world({ axis = "y" })
+    run_job(w, "j1 station site=T1 plan=1 name=TS")
+    local line = w.results[#w.results]
+    eq(field(line, "status"), "ok")
+    eq(field(line, "ori"), "2")
+    eq(#w.sent, 0, "plan=1 builds nothing")
+    truthy(w.agent.sites.TS)
+    eq(math.floor(w.agent.sites.TS.b.x + 0.5), 140)
+    truthy(math.abs(w.agent.sites.TS.b.y) < 1e-6)
+    truthy(table.concat(w.diag_lines, "\n"):find("not_parallel", 1, true) == nil)
+  end)
+
+  test("auto_agent: station without rail stations or a track site degrades, and so does its stretch", function()
+    local w = station_world({ files = { "station/road/bus.con" } })
     local line = run_job(w, "j1 station site=T1")
     eq(field(line, "status"), "unsupported")
-    truthy(line:find("why=", 1, true))
+    eq(field(line, "why"), "no_rail_station")
+    eq(field(run_job(w, "j2 wait_edge site=T1_st timeout=1"), "status"), "unsupported")
+    local w2 = make_world()
+    w2.agent.skipped.T1 = "no_track_profile"
+    eq(field(run_job(w2, "j1 station site=T1"), "why"), "no_track_profile")
+    eq(field(run_job(w2, "j2 wait_edge site=T1_st timeout=1"), "why"), "no_track_profile")
+    local w3 = make_world()
+    w3.agent.sites.R1 = { a = { x = 0, y = 0, z = 0 }, b = { x = 70, y = 0, z = 0 }, kind = "road" }
+    eq(field(run_job(w3, "j1 station site=R1"), "why"), "site_not_track")
+  end)
+
+  test("auto_agent: an engine assertion in the station conversion stops station attempts", function()
+    local w = station_world({ raise = true })
+    local line = run_job(w, "j1 station site=T1")
+    eq(field(line, "status"), "fail")
+    eq(field(line, "why"), "not_placed")
+    truthy(line:find("raised", 1, true), line)
+    eq(w.agent.raised.station, 1)
+    eq(field(run_job(w, "j2 station site=T1"), "why"), "circuit_open")
+  end)
+
+  test("auto_agent: a station needs the end node of the built track", function()
+    local w = station_world()
+    w.nodes[2] = nil
+    w.edges[10] = nil
+    w.add_node(3, 0, 50); w.add_node(4, 20, 50)
+    w.edges[11] = { node0 = 3, node1 = 4, roadType = 0, type = 0, roadTemplate = "real/track.template", roadStyle = "" }
+    eq(field(run_job(w, "j1 station site=T1"), "why"), "no_node_at_track_end")
   end)
 
   test("auto_agent: unknown ops, bad lines and a throwing handler never raise", function()

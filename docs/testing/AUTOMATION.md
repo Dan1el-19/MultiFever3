@@ -25,7 +25,7 @@ Zawieszenie i awaria: limit czasu scenariusza (`timeoutSec`), wykrycie zastoju (
 .\tools\mf3_auto.ps1 run A2 -DryRun                               # tylko plan
 ```
 
-- `run <id|grupa|all> ...`: grupy `S` (setup), `A` (jedna instancja), `B` (dwie instancje, PR 29-31, 33), `C` (dwie instancje, nowe funkcje z PR 38-45, D-88), `D` (dwie instancje, zautomatyzowana budowa i burzenie przez mod: `D_build_suite`, D-122, `BUILD_SUITE.md`). Każdy scenariusz to osobne uruchomienie gry.
+- `run <id|grupa|all> ...`: grupy `S` (setup), `A` (jedna instancja), `B` (dwie instancje, PR 29-31, 33), `C` (dwie instancje, nowe funkcje z PR 38-45, D-88), `D` (dwie instancje, zautomatyzowana budowa i burzenie przez mod: `D_build_suite`, D-122, `BUILD_SUITE.md`; warianty na innych zapisach poza grupą `D`: `D_build_suite_costs` w grupie `D_costs`, D-123, i `D_build_suite_rail` w grupie `D_rail`, D-125). Każdy scenariusz to osobne uruchomienie gry.
 - `-Save <nazwa>`: zapis do wczytania (po nazwie przez `app.findAllSavegames`; gdy nie znaleziono, sterownik loguje `LOAD_BYNAME_FAILED` i wczytuje ostatnio użyty zapis profilu **[GRA]**). **Zalecane: kopia testowa, nie własny zapis.** Bez `-Save` wczytywany jest ostatni zapis.
 - `-Pr <nr>` / `-CiRun <id>` / `-From <folder|zip>`: najpierw `mf3_dev install` (DLL), na końcu `restore`; `-NoRestore` / `-Restore` zmieniają to zachowanie. `-Comment` (z `-Pr` albo `-CommentPr <nr>`): po testach wstawia komentarz z wynikiem pod PR (`gh pr comment`; ten sam tekst zawsze trafia do comment.md w folderze przebiegu). Mody (sterownik, sondy) instaluje zawsze `mf3_dev` i też je przywraca `restore`.
 - `-TimeoutScale 2`: podwaja limity (wolny PC). `-DelaySeconds` (domyślnie 5): odstęp startu instancji.
