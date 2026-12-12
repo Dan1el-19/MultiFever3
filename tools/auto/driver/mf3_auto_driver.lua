@@ -306,6 +306,32 @@ local function build(env, sc)
     return "done"
   end
 
+  --- ensure_running: {timeout=120, probe_sec=4}. Done as soon as the game's update counter advances; while it
+  --- stands still (a world that a resync has just loaded comes up paused) the speed command is sent again every
+  --- `probe_sec` seconds. Fails when the counter does not advance within `timeout` (D-134).
+  function ops.ensure_running(step, s)
+    s.t0 = s.t0 or now()
+    local timeout = tonumber(step.timeout) or 120
+    local uc = game_counters()
+    if uc ~= nil then
+      if s.last_uc ~= nil and uc > s.last_uc then
+        emit("RUNNING", "updates", uc, "speed_commands", s.sent or 0)
+        return "done"
+      end
+      s.last_uc = s.last_uc or uc
+      s.win = s.win or now()
+      if now() - s.win >= (tonumber(step.probe_sec) or 4) then
+        s.win = now()
+        s.last_uc = uc
+        s.sent = (s.sent or 0) + 1
+        local r, why = ops.set_speed({ speed = 1 }, {})
+        if r ~= "done" then return r, why end
+      end
+    end
+    if now() - s.t0 > timeout then return "fail", "game_not_running" end
+    return "wait"
+  end
+
   --- call: {path="a.b.c", args={...}, method=false}. Wynik trafia do logu (typ:wartosc).
   function ops.call(step)
     local fn, why = resolve(step.path)

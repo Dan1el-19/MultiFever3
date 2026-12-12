@@ -5,7 +5,7 @@ local agent_mod = require("mf3_bridge.content.mf3_auto_agent")
 
 local function make_world()
   local w = { nodes = {}, edges = {}, results = {}, events = {}, sent = {}, jobs = {}, enabled = true,
-    balance = 1000000, clock = 0, critical = false, removal = {}, builds = 0 }
+    balance = 1000000, clock = 0, critical = false, removal = {}, builds = 0, state = {} }
   w.add_node = function(id, x, y) w.nodes[id] = { x = x, y = y, z = 0 } end
   w.add_edge = function(id, n0, n1) w.edges[id] = { node0 = n0, node1 = n1 } end
   local function sorted_keys(t)
@@ -58,6 +58,9 @@ local function make_world()
       return table.remove(w.jobs, 1) or ""
     end,
     auto_put_result = function(line) w.results[#w.results + 1] = line; return true end,
+    -- the bridge's named slots: they outlive an agent (a reload of the GUI state, D-133)
+    auto_set_state = function(slot, text) w.state[slot] = text ~= "" and text or nil; return true end,
+    auto_get_state = function(slot) return w.state[slot] or "" end,
   }
   w.codec = {
     encode = function(_, data) return "BYTES", nil, data end,
@@ -69,15 +72,23 @@ local function make_world()
     rebuild_context = function() return {} end,
   }
   w.capture = {
-    handle_event = function(_, name) w.events[#w.events + 1] = name; return true end,
+    handle_event = function(_, name, param)
+      w.events[#w.events + 1] = name
+      w.event_params = w.event_params or {}
+      w.event_params[name] = param
+      return true
+    end,
   }
   w.diag_lines = {}
-  w.agent = agent_mod.new({
-    native = w.native, codec = w.codec, proposal = w.proposal, capture = w.capture,
-    world_sums_mod = w.sums, get_api = function() return w.api end,
-    diag = function(line) w.diag_lines[#w.diag_lines + 1] = line end,
-    clock = function() return w.clock end,
-  })
+  w.new_agent = function()
+    return agent_mod.new({
+      native = w.native, codec = w.codec, proposal = w.proposal, capture = w.capture,
+      world_sums_mod = w.sums, get_api = function() return w.api end,
+      diag = function(line) w.diag_lines[#w.diag_lines + 1] = line end,
+      clock = function() return w.clock end,
+    })
+  end
+  w.agent = w.new_agent()
   return w
 end
 
@@ -292,6 +303,22 @@ return function(t)
     eq(field(line, "buildings_hit"), "1")
   end)
 
+  test("auto_agent: a site is never planned over water (terrain below the land threshold)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0); w.add_node(2, 20, 0)
+    w.api.type = w.api.type or {}
+    w.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w.api.engine.terrain = { getHeightAt = function(v) return v.x > 30 and -5 or 10 end }
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "low"), "10.0")
+    local a, b = field(line, "a"), field(line, "b")
+    for _, p in ipairs({ a, b }) do
+      local x = tonumber(p:match("^(-?[%d%.]+)"))
+      truthy(x <= 30, line)
+    end
+  end)
+
   test("auto_agent: the anchor is the node nearest to the centre of the network and sites stay inside its area", function()
     local w = make_world()
     w.add_node(1, -3000, 0)   -- a node at the border of the map
@@ -331,17 +358,18 @@ return function(t)
   test("auto_agent: a variant the engine refuses is followed by the next one, and refusals are explained", function()
     local w = make_world()
     w.add_node(1, 0, 0)
-    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "",
+      laneConfigs = { { speed = 12 } } }
+    w.proposal.extract_lane_configs = function(raw) return { { speed = raw[1].speed } } end
     local calls = 0
     w.api.engine.util.proposal.makeProposalData = function()
       calls = calls + 1
       if calls == 1 then return { errorState = { critical = true, messages = { "bad.slope" } }, costs = 1 } end
-      if calls == 2 then return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 } end
       return { errorState = { critical = false, messages = {} }, costs = 7 }
     end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "ok")
-    eq(field(line, "variant"), "const")
+    eq(field(line, "variant"), "profile")
     local logged = false
     for _, l in ipairs(w.diag_lines) do
       if l:find("profile", 1, true) then logged = true end
@@ -405,10 +433,11 @@ return function(t)
     run_job(w2, "j1 site name=R1 kind=road len=70 max_tries=2")
     local trail = false
     for _, l in ipairs(w2.diag_lines) do
-      if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true)
-        and l:find("profile_lanes:critical", 1, true) and l:find("const:critical", 1, true) then trail = true end
+      if l:find("MF3AGENT reject", 1, true) and l:find("profile:critical", 1, true) then trail = true end
+      eq(l:find("profile_lanes", 1, true), nil, "no guessed lane layout beside a profile (D-134)")
+      eq(l:find("const:", 1, true), nil, "no guessed layout beside a profile (D-134)")
     end
-    truthy(trail, "one reject line names the outcome of each variant")
+    truthy(trail, "the reject line names the outcome of the variant")
   end)
 
   test("auto_agent: a track without an existing track edge is unsupported and never dry-run", function()
@@ -420,6 +449,75 @@ return function(t)
     local line = run_job(w, "j1 site name=T1 kind=track len=120")
     eq(field(line, "status"), "unsupported")
     eq(field(line, "why"), "no_track_profile")
+    eq(dry, 0)
+  end)
+
+  test("auto_agent: a track in a save without one uses the game's own track list (D-138)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = {
+      -- a crossing and a station resource are no templates; plain file names are no resource paths
+      railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/era_a_eu/era_a_eu.rcr" } end },
+      trackTypeRep = { getAll = function() return { [0] = "standard.lua" } end },
+      streetTemplateRep = { getAll = function() return {
+        [0] = "::/infrastructure/street/a.street_template",
+        [1] = "::/infrastructure/track/high_speed/high_speed.street_template",
+        [2] = "::/infrastructure/track/standard/standard_catenary.street_template",
+        [3] = "::/infrastructure/track/standard/standard.street_template",
+        [4] = "::/infrastructure/track/standard/standard.street",
+        [5] = "::/infrastructure/track/standard/16m_standard.mdl",
+        [6] = "::/infrastructure/track/standard/standard.track_template" } end },
+    }
+    local seen = {}
+    local prev = w.codec.encode
+    w.codec.encode = function(a, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { tmpl = e.comp.roadTemplate, style = e.comp.roadStyle, lanes = #e.comp.laneConfigs }
+      return prev and prev(a, data) or "BYTES"
+    end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120 catalog=1")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "variant"), "catalog1_lane")
+    truthy(#seen >= 1, "dry run built a proposal")
+    -- the plain standard track first, track templates only
+    eq(seen[1].tmpl, "::/infrastructure/track/standard/standard.street_template")
+    -- the template's own style: the same name without `_template` (an empty style asserted in the engine)
+    eq(seen[1].style, "::/infrastructure/track/standard/standard.street")
+    for _, one in ipairs(seen) do truthy(one.style ~= "", "every catalog variant carries a style") end
+    eq(seen[1].lanes, 1)
+    local inventory, first = false, false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("catalog repos=3", 1, true) and l:find("streetTemplateRep:3", 1, true) and l:find("tracks=3", 1, true) and not l:find("crossing", 1, true) then inventory = true end
+      if l:find("catalog track1=::/infrastructure/track/standard/standard.street_template", 1, true) then first = true end
+      if l:find("MF3AGENT catalog", 1, true) then truthy(#l < 140, "catalog line short: " .. l) end
+    end
+    truthy(inventory, "inventory line logged")
+    truthy(first, "first track template logged")
+  end)
+
+  test("auto_agent: the game's track list is not used unless the job asks for it (catalog=1)", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = { streetTemplateRep = { getAll = function() return { [0] = "::/infrastructure/track/standard/standard.street_template" } end } }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120")
+    eq(field(line, "status"), "unsupported")
+    eq(field(line, "why"), "no_track_profile")
+    eq(dry, 0)
+  end)
+
+  test("auto_agent: a game with only a crossing resource has no track list and the track is unsupported", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
+    w.api.res = { railroadCrossingRep = { getAll = function() return { [0] = "::/infrastructure/railroad_crossing/a.rcr" } end } }
+    local dry = 0
+    w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; return { errorState = { critical = false } } end
+    local line = run_job(w, "j1 site name=T1 kind=track len=120 catalog=1")
+    eq(field(line, "status"), "unsupported")
     eq(dry, 0)
   end)
 
@@ -653,9 +751,24 @@ return function(t)
     w.add_node(1, 0, 0); w.add_node(2, 120, 0)
     w.edges[10] = { node0 = 1, node1 = 2, roadType = 0, type = 0, roadTemplate = "real/track.template", roadStyle = "" }
     w.agent.sites.T1 = { a = { x = 0, y = 0, z = 0 }, b = { x = 120, y = 0, z = 0 }, kind = "track" }
-    w.api.res = { constructionRep = { getAll = function()
-      return opts.files or { "station/rail/modular_station.con", "station/road/bus.con", "station/rail/small.con" }
-    end } }
+    local files = opts.files or { "station/rail/modular_station.con", "station/road/bus.con", "station/rail/small.con" }
+    w.template_calls = {}
+    w.api.res = { constructionRep = {
+      getAll = function() return files end,
+      get = function(i)
+        if opts.no_description then return nil end
+        return { createTemplateScript = opts.no_script and {} or { fileName = "construction/station/modular@createTemplateFn" } }
+      end } }
+    if not opts.no_usefn then
+      w.api.util = { useFn = function(spec)
+        w.template_calls[#w.template_calls + 1] = spec
+        if opts.usefn_error then error("no such function") end
+        return function(capture, params)
+          w.template_params = params
+          return opts.modules or { [7401000] = "platform_passenger_era_c.module", [8402000] = "::/trainstation___/track.street_template" }
+        end
+      end }
+    end
     local last
     w.codec.encode = function(_, data) last = data; return "BYTES" end
     w.codec.decode = function() return { values = last } end
@@ -666,18 +779,23 @@ return function(t)
         false, true }
     end
     w.conversions = {}
-    w.api.engine.util.proposal.makeProposalData = function(sp)
-      local con = sp.constructionsToAdd and sp.constructionsToAdd[1]
-      if con == nil then return { errorState = { critical = false, messages = {} }, costs = 10 } end
-      if opts.raise then error("Assertion failed") end
+    w.scopes = { begun = 0, ended = 0 }
+    if not opts.no_scope then
+      w.native.begin_replay_scope = function() w.scopes.begun = w.scopes.begun + 1; return true end
+      w.native.end_replay_scope = function() w.scopes.ended = w.scopes.ended + 1; return true end
+    end
+    -- the engine's conversion comes back in the callback of a command with the construction twice (D-140)
+    local function convert(con)
       local t = con.transf
       local c, sn, px, py = t[1], t[2], t[13], t[14]
       local function at(lx)
         if opts.axis == "y" then return { x = px - sn * lx, y = py + c * lx, z = 0 } end
         return { x = px + c * lx, y = py + sn * lx, z = 0 }
       end
+      w.sent_params = con.params
       local conv = {
-        toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 } },
+        toAdd = { { fileName = con.fileName, frozenNodes = opts.frozen or {}, segmentsBefore = opts.sb or 0 },
+          { fileName = con.fileName, frozenNodes = {}, segmentsBefore = 0 } },
         proposal = {
           addedNodes = { { entity = -1, comp = { position = at(-40) } }, { entity = -2, comp = { position = at(0) } },
             { entity = -3, comp = { position = at(40) } } },
@@ -685,12 +803,55 @@ return function(t)
             { entity = -5, comp = { node0 = -2, node1 = -3 } } },
         },
       }
+      if opts.dup_street and opts.tags then
+        -- entries keyed by segment and by node that follow the street part (tags, node configurations)
+        conv.segmentTags = {}
+        -- one tag per segment in segment order (the first copy's two segments, then the second's)
+        conv.segmentTags = { "__module_a", "__module_b", "__module_c", "__module_d" }
+        conv.proposal.frozenNodes = { 0, 2, 3, 5 }
+        conv.proposal.nodeConfigsToAdd = {}
+        for _, id in ipairs({ -1, -2, -3, -6, -7, -8 }) do
+          conv.proposal.nodeConfigsToAdd[#conv.proposal.nodeConfigsToAdd + 1] = { entity = id, comp = {} }
+        end
+        conv.proposal.new2oldSegments = { [-4] = 1, [-9] = 1 }
+        conv.__members = { "toAdd", "proposal", "segmentTags" }
+        conv.proposal.__members = { "addedNodes", "addedSegments", "nodeConfigsToAdd", "new2oldSegments", "frozenNodes" }
+      end
+      if opts.dup_street then
+        -- the dry run's second copy of the construction: the same street part at the same places, ids offset
+        local nodes, segs = conv.proposal.addedNodes, conv.proposal.addedSegments
+        for i = 1, 3 do nodes[#nodes + 1] = { entity = -5 - i, comp = { position = nodes[i].comp.position } } end
+        segs[#segs + 1] = { entity = -9, comp = { node0 = -6, node1 = -7 } }
+        segs[#segs + 1] = { entity = -10, comp = { node0 = -7, node1 = -8 } }
+      end
       if opts.low_id then
         local segs = conv.proposal.addedSegments
         segs[#segs + 1] = { entity = opts.low_id, comp = { node0 = -2, node1 = -3 } }
       end
       w.conversions[#w.conversions + 1] = { file = con.fileName, x = px, y = py }
-      return { errorState = { critical = false, messages = {} }, costs = 30000, proposal = conv }
+      return conv
+    end
+    local plain_send = w.api.cmd.sendCommand
+    w.api.cmd.sendCommand = function(cmd, cb)
+      local cons = cmd.sp and cmd.sp.constructionsToAdd
+      if cons ~= nil and #cons == 2 then
+        w.dry_scope = w.scopes.begun - w.scopes.ended
+        if opts.raise then error("Assertion failed") end
+        if opts.no_callback_dry then return end
+        if opts.no_conversion then
+          cb({}, false)
+        else
+          local conv = convert(cons[1])
+          cb({ proposal = conv, resultProposalData = { costs = 2894948 } }, false)
+          if opts.collected then
+            -- the native conversion's parts die with their parent after the callback (a collected userdata
+            -- reads as nil): only what the callback kept stays readable (PR 112, `4473cc8`)
+            conv.proposal, conv.toAdd = nil, nil
+          end
+        end
+        return
+      end
+      return plain_send(cmd, cb)
     end
     return w
   end
@@ -712,6 +873,100 @@ return function(t)
     eq(nr, nil)
     eq(why, "no_station_nodes")
     eq(select(2, agent_mod.read_conversion({})), "no_street_part")
+  end)
+
+  test("auto_agent: a modular station gets modules from the construction's own createTemplateFn", function()
+    local w = station_world()
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(w.template_calls[1], "construction/station/modular@createTemplateFn")
+    eq(w.template_params.tracks, 1)
+    eq(w.sent_params.modules[7401000].name, "platform_passenger_era_c.module")
+    truthy(w.sent_params.modules[7401000].metadata.platform, "a passenger platform is marked")
+    truthy(w.sent_params.modules[8402000].metadata.track, "a track module is marked")
+    eq(w.sent_params.modules[7401000].variant, 0)
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station params file=station/rail/small.con ok", 1, true), logs)
+    truthy(logs:find("station params module1 slot=7401000", 1, true), logs)
+  end)
+
+  test("auto_agent: without useFn on the api the function is found through loaderHelper and game", function()
+    local saved_lh, saved_game = _G.loaderHelper, _G.game
+    local loaded
+    _G.loaderHelper = { useFn = function(self, file) loaded = file end }
+    _G.game = { ["construction/station/modular"] = { createTemplateFn = function(capture, params)
+      return { [7401000] = "platform_passenger_era_c.module" }
+    end } }
+    local w = station_world({ no_usefn = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    _G.loaderHelper, _G.game = saved_lh, saved_game
+    eq(loaded, "construction/station/modular")
+    eq(w.sent_params.modules[7401000].name, "platform_passenger_era_c.module")
+  end)
+
+  test("auto_agent: a missing useFn logs which globals exist", function()
+    local w = station_world({ no_usefn = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station params ref=construction/station/modular@createTemplateFn globals loaderHelper=", 1, true), logs)
+  end)
+
+  test("auto_agent: a station whose parameters cannot be built is unsupported with the reason", function()
+    for _, c in ipairs({
+      { opts = { no_description = true }, why = "no_description" },
+      { opts = { no_script = true }, why = "no_createTemplateScript" },
+      { opts = { no_usefn = true }, why = "no_useFn" },
+      { opts = { usefn_error = true }, why = "no_useFn" },
+      { opts = { modules = {} }, why = "createTemplateFn_empty" },
+    }) do
+      local w = station_world(c.opts)
+      w.jobs[1] = "j1 station site=T1"
+      for _ = 1, 5 do w.agent.pump() end
+      local line = w.results[#w.results]
+      eq(field(line, "status"), "unsupported", c.why)
+      truthy((field(line, "why") or ""):find("station_params_" .. c.why, 1, true), line)
+      eq(#w.conversions, 0, "no conversion is sent with guessed parameters")
+    end
+  end)
+
+  test("auto_agent: the game's rail stations under stations/rail/ are found", function()
+    local w = station_world({ files = { "::/stations/road/bus/bus.con", "::/stations/rail/modular_station/modular_station.con",
+      "::/stations/rail/modular_station/modular_station.mdl" } })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(w.conversions[1].file, "::/stations/rail/modular_station/modular_station.con")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station inventory total=3 rail=1 pick=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
+    truthy(logs:find("station inventory rail1=::/stations/rail/modular_station/modular_station.con", 1, true), logs)
+  end)
+
+  test("auto_agent: the station is not priced with makeProposalData, which takes only a SimpleProposal (D-143)", function()
+    local w = station_world()
+    local native_priced = 0
+    local base = w.api.engine.util.proposal.makeProposalData
+    w.api.engine.util.proposal.makeProposalData = function(sp, ctx)
+      -- the engine's own message of [GRA] 2026-12-12: "bad argument #2 ... (SimpleProposal expected, got Proposal)"
+      if type(sp) == "table" and sp.toAdd ~= nil then native_priced = native_priced + 1 end
+      return base(sp, ctx)
+    end
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.sent, 1, "the build is sent")
+    eq(native_priced, 0, "a native Proposal never goes to makeProposalData")
+    eq(w.event_params["builder.proposalPrepareForApply"][2], nil, "no data, so no cost is carried")
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station cost not carried", 1, true), logs)
+  end)
+
+  test("auto_agent: the price of the engine's refused conversion is logged next to the placement (D-143)", function()
+    local w = station_world()
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("station conv try=1 ", 1, true), logs)
+    truthy(logs:find("rcosts=2894948", 1, true), logs)
   end)
 
   test("auto_agent: station is placed in line beyond the track end and built in the tool's form", function()
@@ -748,6 +1003,86 @@ return function(t)
     local logs = table.concat(w.diag_lines, "\n")
     truthy(logs:find("station inventory total=3 rail=2 pick=station/rail/small.con", 1, true), logs)
     truthy(logs:find("station build stretch=-6 node0=2 node1=-1 sb=0>1", 1, true), logs)
+  end)
+
+  test("auto_agent: the station's street part is sent once when the conversion carries the construction twice", function()
+    local w = station_world({ dup_street = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local sp = w.sent[1].sp
+    local nodes, segs = sp.proposal.addedNodes, sp.proposal.addedSegments
+    eq(#nodes, 3, "no second copy of the station's nodes")
+    eq(#segs, 3, "the stretch and the two segments of the first copy")
+    local pos = {}
+    for _, n in ipairs(nodes) do
+      local k = n.comp.position.x .. "," .. n.comp.position.y
+      truthy(pos[k] == nil, "no two base nodes at one position")
+      pos[k] = true
+    end
+    for _, sg in ipairs(segs) do
+      truthy(sg.comp.node1 > -4 and sg.comp.node0 > -4, "no segment ends at a dropped node")
+    end
+    truthy(table.concat(w.diag_lines, "\n"):find("dup=3/2", 1, true), table.concat(w.diag_lines, "\n"))
+  end)
+
+  test("auto_agent: lists keyed by the dropped nodes and segments are pruned with them", function()
+    local w = station_world({ dup_street = true, tags = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local conv = w.sent[1].sp
+    eq(#conv.segmentTags, 3, "the stretch's empty tag, then the first copy's tags")
+    eq(conv.segmentTags[1], "")
+    eq(conv.segmentTags[2], "__module_a")
+    eq(conv.segmentTags[3], "__module_b")
+    eq(#conv.proposal.frozenNodes, 2, "no frozen index beyond the three kept nodes")
+    eq(#conv.proposal.nodeConfigsToAdd, 3)
+    local n = 0
+    for k in pairs(conv.proposal.new2oldSegments) do n = n + 1; truthy(k > -9) end
+    eq(n, 1)
+    local logs = table.concat(w.diag_lines, "\n")
+    truthy(logs:find("conv.segmentTags 4>3", 1, true), logs)
+    truthy(logs:find("sp.nodeConfigsToAdd 6>3", 1, true), logs)
+    truthy(logs:find("station members conv[", 1, true), logs)
+    truthy(logs:find("station members pruned[", 1, true), logs)
+  end)
+
+  test("auto_agent: the station goes to the end of the track whose ground is level and dry", function()
+    -- beyond the end b (x > 120) the ground drops into water, beyond the start a it stays level
+    local w = station_world()
+    w.api.type = w.api.type or {}
+    w.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w.api.engine.terrain = { getHeightAt = function(v) return v.x > 125 and -8 or 1 end }
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    truthy(w.sent[1] ~= nil, "built: " .. table.concat(w.diag_lines, "\n"))
+    w.callback({}, true)
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "status"), "ok")
+    eq(field(line, "free_end"), "-20,0,0", "20 m beyond the start of the track")
+    local segs = w.sent[1].sp.proposal.addedSegments
+    eq(segs[1].comp.node0, 1, "the stretch starts at the node at the start of the track")
+    truthy(table.concat(w.diag_lines, "\n"):find("station ends", 1, true))
+    -- level and dry on both sides: the end b stays the choice
+    local w2 = station_world()
+    w2.api.type = w2.api.type or {}
+    w2.api.type.Vec2f = { new = function(x, y) return { x = x, y = y } end }
+    w2.api.engine.terrain = { getHeightAt = function() return 1 end }
+    w2.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w2.agent.pump() end
+    w2.callback({}, true)
+    w2.agent.pump()
+    eq(field(w2.results[#w2.results], "free_end"), "140,0,0")
+  end)
+
+  test("auto_agent: the station's conversion is kept from the callback, not read again later", function()
+    local w = station_world({ collected = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    truthy(w.sent[1] ~= nil, "the build was sent: " .. table.concat(w.diag_lines, "\n"))
+    local conv = w.sent[1].sp
+    eq(#conv.proposal.addedSegments, 3, "the stretch and the station's two segments")
+    eq(#conv.toAdd, 1)
   end)
 
   test("auto_agent: the station's tool form keeps frozen nodes and counts the stretch once", function()
@@ -814,9 +1149,38 @@ return function(t)
     local line = run_job(w, "j1 station site=T1")
     eq(field(line, "status"), "fail")
     eq(field(line, "why"), "not_placed")
-    truthy(line:find("raised", 1, true), line)
+    truthy(line:find("Assertion", 1, true), line)
     eq(w.agent.raised.station, 1)
     eq(field(run_job(w, "j2 station site=T1"), "why"), "circuit_open")
+  end)
+
+  test("auto_agent: the conversion is a build command with the construction twice, sent inside a replay scope", function()
+    local w = station_world()
+    run_job(w, "j1 station site=T1 plan=1")
+    truthy(#w.conversions >= 2, "a conversion, then the shifted one")
+    eq(w.scopes.begun, w.scopes.ended, "every scope is closed")
+    truthy(w.scopes.begun >= 2, "each dry command is sent inside a scope")
+    eq(w.dry_scope, 1, "the scope is open while the command is sent")
+    eq(#w.sent, 0, "a dry command is not counted as a build")
+  end)
+
+  test("auto_agent: a conversion without a proposal in the result is reported", function()
+    local w = station_world({ no_conversion = true })
+    local line = run_job(w, "j1 station site=T1 plan=1")
+    eq(field(line, "status"), "fail")
+    truthy(line:find("o1:no_conversion", 1, true) and line:find("o2:no_conversion", 1, true), line)
+  end)
+
+  test("auto_agent: a conversion whose callback never comes times out and is reported", function()
+    local w = station_world({ no_callback_dry = true })
+    w.jobs[1] = "j1 station site=T1 plan=1"
+    for _ = 1, 3000 do
+      w.agent.pump()
+      if #w.results > 0 then break end
+    end
+    local line = w.results[#w.results]
+    truthy(line ~= nil, "a result after the timeout")
+    truthy(line:find("conversion_timeout", 1, true), line)
   end)
 
   test("auto_agent: a station needs the end node of the built track", function()
@@ -856,5 +1220,141 @@ return function(t)
       if l:find("MF3AGENT agent on", 1, true) then seen = true end
     end
     truthy(seen, "agent on is logged for the scenario check S.agent")
+  end)
+  test("auto_agent: a road across buildings that the engine flags is unsupported, with the engine's words", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 400, 0)
+    w.api.type.ComponentType.CONSTRUCTION = "CO"
+    local prev = w.api.engine.getComponent
+    local sites = { [901] = 120 }
+    w.api.engine.getComponent = function(id, ct)
+      if ct == "CO" then
+        local x = sites[id]
+        if not x then return nil end
+        local t = {}
+        t[13], t[14], t[15] = x, 0, 0
+        return { transf = t }
+      end
+      return prev(id, ct)
+    end
+    w.api.engine.forEachEntityWithComponent = function(cb) cb(901) end
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = { "Kolizja" } }, costs = 10 }
+    end
+    local line = run_job(w, "j1 site name=R3 kind=road len=90 through=buildings")
+    eq(field(line, "status"), "unsupported")
+    eq(field(line, "why"), "through_buildings_message")
+    truthy(line:find("Kolizja", 1, true), line)
+    -- the build of that site reports the same reason instead of an unknown site
+    local b = run_job(w, "j2 build site=R3")
+    eq(field(b, "status"), "unsupported")
+    eq(field(b, "why"), "through_buildings_message")
+  end)
+
+  -- ------------------------------------------------------------ the plan survives a reload (D-133)
+
+  test("auto_agent: the plan is kept in the bridge's slot and a new agent resumes with it", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 300, 0)
+    run_job(w, "j1 scan")
+    run_job(w, "j2 site name=R1 kind=road len=70")
+    run_job(w, "j3 site name=RJ kind=road len=70 rot=5")
+    truthy(w.state.plan, "the plan slot is written when a site is planned")
+    truthy(w.state.plan:find("S|R1|road|", 1, true), w.state.plan)
+    eq(w.state.job, nil, "no job in flight after the result")
+    local r1 = w.agent.sites.R1
+
+    -- the GUI state is reloaded: a new agent over the same bridge, the same world
+    local fresh = w.new_agent()
+    w.agent = fresh
+    eq(next(fresh.sites), nil, "a new agent knows nothing yet")
+    local probe = run_job(w, "j4 probe label=after site=R1")
+    eq(field(probe, "status"), "ok")
+    local s1 = fresh.sites.R1
+    truthy(s1 and fresh.sites.RJ, "the sites are back")
+    eq(s1.a.x, r1.a.x); eq(s1.b.y, r1.b.y); eq(s1.kind, "road")
+    -- a wait on a site that exists works again instead of failing with unknown_site
+    local wait = run_job(w, "j5 wait_edge site=R1 timeout=1")
+    truthy(field(wait, "why") ~= "unknown_site", wait)
+    local seen = false
+    for _, l in ipairs(w.diag_lines) do
+      if l:find("MF3AGENT restored sites=2", 1, true) then seen = true end
+    end
+    truthy(seen, "the restore is logged")
+  end)
+
+  test("auto_agent: a restored site is built with the variant read from the game", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "s",
+      laneConfigs = { { speed = 12 } } }
+    w.proposal.extract_lane_configs = function(raw) return { { speed = raw[1].speed } } end
+    local seen = {}
+    w.codec.encode = function(_, data)
+      local e = data.proposal.streetProposal.edgesToAdd[1]
+      seen[#seen + 1] = { template = e.comp.roadTemplate, speed = e.comp.laneConfigs[1] and e.comp.laneConfigs[1].speed }
+      return "BYTES"
+    end
+    run_job(w, "j1 site name=R1 kind=road len=70")
+    w.agent = w.new_agent()
+    seen = {}
+    w.jobs[1] = "j2 build site=R1"
+    for _ = 1, 3 do w.agent.pump() end
+    truthy(w.state.plan:find("|profile_edge", 1, true), w.state.plan)
+    eq(seen[#seen].template, "real/street.template", "the template of the existing edge, not the constant")
+    eq(seen[#seen].speed, 12, "its lanes")
+  end)
+
+  test("auto_agent: a job in flight at the reload is asked again when it only reads, and reported when it builds", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.state.job = "j7 probe label=x"
+    w.agent = w.new_agent()
+    w.agent.pump()
+    w.agent.pump()
+    local line = w.results[#w.results]
+    eq(field(line, "id"), "j7")
+    eq(field(line, "status"), "ok", "a probe is repeated")
+    eq(w.state.job, nil)
+
+    w.state.job = "j8 build site=R1"
+    w.agent = w.new_agent()
+    w.agent.pump()
+    local b = w.results[#w.results]
+    eq(field(b, "id"), "j8")
+    eq(field(b, "status"), "fail")
+    eq(field(b, "why"), "agent_restarted", "a build is never repeated: whether it ran is unknown")
+    eq(#w.sent, 0)
+    eq(w.state.job, nil)
+  end)
+
+  test("auto_agent: a bridge without state slots leaves the agent working as before", function()
+    local w = make_world()
+    w.native.auto_set_state, w.native.auto_get_state = nil, nil
+    w.agent = w.new_agent()
+    w.add_node(1, 0, 0)
+    eq(field(run_job(w, "j1 site name=R1 kind=road len=70"), "status"), "ok")
+    eq(field(run_job(w, "j2 probe label=x site=R1"), "status"), "ok")
+  end)
+
+  test("auto_agent: plan_text and restore_plan round-trip sites, unsupported sites, the anchor and the area", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.add_node(2, 300, 40)
+    run_job(w, "j1 scan")
+    run_job(w, "j2 site name=T1 kind=track len=120")
+    local text = w.agent.plan_text()
+    truthy(text:find("K|T1|no_track_profile", 1, true), text)
+    truthy(text:find("A|", 1, true) and text:find("B|", 1, true), text)
+    local other = w.new_agent()
+    eq(other.restore_plan(text), 0, "no site was planned, only the track was skipped")
+    eq(other.skipped.T1, "no_track_profile")
+    truthy(other.anchor and other.bbox)
+    eq(other.bbox.x1, 300)
+    eq(other.restore_plan("S|R1|road|1.000,2.000,3.000|4.000,5.000,6.000|const;garbage;S|bad|road|x|y"), 1)
+    eq(other.sites.R1.b.y, 5)
+    eq(other.sites.R1.variant.name, "const")
   end)
 end

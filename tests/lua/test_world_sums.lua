@@ -129,13 +129,32 @@ return function(t)
     eq(b.edge_count, 3); eq(b.node_count, 4)
   end)
 
-  test("world sums: the same road under different entity ids is a difference", function()
+  test("world sums: the same road under other entity ids is the same road (D-135), unless ids are hashed", function()
+    local function renumbered()
+      local w2 = make_world()
+      w2.edges[200] = w2.edges[101]; w2.edges[101] = nil -- same segment, other id
+      return w2
+    end
+    local a = sums.collect(make_api(make_world()))
+    local b = sums.collect(make_api(renumbered()))
+    eq(a.edges, b.edges)
+    eq(a.nodes, b.nodes)
+    eq(a.edge_tail ~= b.edge_tail, true, "the ids are still logged")
+    sums.HASH_ROAD_IDS = true
+    local a2 = sums.collect(make_api(make_world()))
+    local b2 = sums.collect(make_api(renumbered()))
+    sums.HASH_ROAD_IDS = false
+    eq(a2.edges ~= b2.edges, true, "with ids hashed a renumbered edge is a difference")
+    eq(a2.nodes, b2.nodes)
+  end)
+
+  test("world sums: an edge joined to another node is a difference whatever the ids", function()
     local w2 = make_world()
-    w2.edges[200] = w2.edges[101]; w2.edges[101] = nil -- same segment, other id
+    w2.nodes[54] = { position = vec(30, 8.25, 0.1) }
+    w2.edges[101].node1 = 54
     local a = sums.collect(make_api(make_world()))
     local b = sums.collect(make_api(w2))
     eq(a.edges ~= b.edges, true)
-    eq(a.nodes, b.nodes)
   end)
 
   test("world sums: a balance that differs by 48 081 changes only the money lane", function()
