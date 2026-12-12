@@ -210,6 +210,64 @@ bool WorldStartGate::observe(mf3::sync::TimeMs now, std::uint64_t update_calls) 
          last_advance_ - *streak_start_ >= min_span_ms_;
 }
 
+const char* world_wait_reason_name(WorldWaitReason reason) noexcept {
+  switch (reason) {
+    case WorldWaitReason::NoCounter:
+      return "no_counter";
+    case WorldWaitReason::LifecycleIdle:
+      return "lifecycle_idle";
+    case WorldWaitReason::NoUpdateStreak:
+      return "no_update_streak";
+    case WorldWaitReason::HandshakeHashes:
+      return "handshake_hashes";
+  }
+  return "?";
+}
+
+void WorldWaitLog::reset() noexcept {
+  last_ms_.reset();
+  last_.reset();
+}
+
+std::optional<std::string> WorldWaitLog::observe(mf3::sync::TimeMs now, const WorldWaitInputs& in) {
+  if (last_ms_ && now - *last_ms_ < every_ms_) return std::nullopt;
+  const bool same = last_ && last_->reason == in.reason && last_->counter == in.counter &&
+                    last_->has_update_calls == in.has_update_calls &&
+                    last_->update_calls == in.update_calls && last_->has_gui == in.has_gui &&
+                    last_->gui_heartbeats == in.gui_heartbeats;
+  if (same) return std::nullopt;
+  std::string line = "sync: waiting for the world reason=";
+  line += world_wait_reason_name(in.reason);
+  line += " counter=";
+  line += in.counter ? std::to_string(*in.counter) : std::string("-");
+  line += " update_calls=";
+  if (in.has_update_calls) {
+    line += std::to_string(in.update_calls);
+    if (last_ && last_->has_update_calls) {
+      if (in.update_calls >= last_->update_calls) {
+        line += " (+" + std::to_string(in.update_calls - last_->update_calls) + ")";
+      }
+    }
+  } else {
+    line += "-";
+  }
+  line += " gui_hb=";
+  if (in.has_gui) {
+    line += std::to_string(in.gui_heartbeats);
+    if (last_ && last_->has_gui) {
+      if (in.gui_heartbeats >= last_->gui_heartbeats) {
+        line += " (+" + std::to_string(in.gui_heartbeats - last_->gui_heartbeats) + ")";
+      }
+    }
+  } else {
+    line += "-";
+  }
+  if (last_ms_) line += " since_ms=" + std::to_string(now - *last_ms_);
+  last_ms_ = now;
+  last_ = in;
+  return line;
+}
+
 const char* world_exit_reason_name(WorldExitReason reason) noexcept {
   switch (reason) {
     case WorldExitReason::ExplicitExit:
