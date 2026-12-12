@@ -393,9 +393,18 @@ Describe 'D_build_suite_rail scenario' {
         $baseSlots = @($base.slots)
         $railSlots = @($rail.slots)
         $railSlots.Count | Should -Be $baseSlots.Count
+        # the rail scenario asks the agent for the game's own track list in the plan of T1 (D-138), plans the road RJ after
+        # the station and waits longer for the station's stretch (D-141); the waits, RJ and the stretch wait are left out here
+        $core = {
+            param($Steps)
+            $kept = @($Steps | Where-Object {
+                    $job = if ($_.PSObject.Properties['job']) { [string]$_.job } else { '' }
+                    $_.op -ne 'wait_sec' -and $job -notlike 'site name=RJ*' -and $job -notlike 'wait_edge site=TS*'
+                })
+            return ($kept | ConvertTo-Json -Depth 8 -Compress)
+        }
         for ($i = 0; $i -lt $baseSlots.Count; $i++) {
-            # the rail scenario asks the agent for the game's own track list in the plan of T1 (D-138); nothing else differs
-            (($railSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) -replace ' catalog=1', '') | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
+            ((& $core $railSlots[$i].steps) -replace ' catalog=1', '') | Should -Be (& $core $baseSlots[$i].steps)
             (@($railSlots[$i].config) -join '|') | Should -Be (@($baseSlots[$i].config) -join '|')
         }
     }
@@ -407,6 +416,17 @@ Describe 'D_build_suite_rail scenario' {
         $hostJobs | Should -Contain 'station site=T1 name=TS'
         $joinJobs | Should -Contain 'station site=T1 name=TS plan=1'
         $joinJobs | Should -Contain 'wait_edge site=TS timeout=150'
+    }
+
+    It 'plans the join road after the station on both instances and waits long enough for the station (D-141)' {
+        $rail = Get-Scenario -Id 'D_build_suite_rail'
+        $hostJobs = @($rail.slots[0].steps | Where-Object { $_.op -eq 'job' } | ForEach-Object { $_.job })
+        $joinJobs = @($rail.slots[1].steps | Where-Object { $_.op -eq 'job' } | ForEach-Object { $_.job })
+        $rj = 'site name=RJ kind=road len=70 rot=5'
+        @($hostJobs | Where-Object { $_ -eq $rj }).Count | Should -Be 1
+        @($joinJobs | Where-Object { $_ -eq $rj }).Count | Should -Be 1
+        $hostJobs.IndexOf($rj) | Should -BeGreaterThan $hostJobs.IndexOf('station site=T1 name=TS')
+        $joinJobs.IndexOf($rj) | Should -BeGreaterThan $joinJobs.IndexOf('wait_edge site=TS timeout=480')
     }
 
     It 'makes the track, the station and the stretch strict' {

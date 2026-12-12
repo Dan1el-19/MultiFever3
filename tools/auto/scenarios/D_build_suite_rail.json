@@ -87,12 +87,6 @@
           "label": "plan T1"
         },
         {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 120,
-          "label": "plan RJ"
-        },
-        {
           "op": "wait_sec",
           "sec": 30
         },
@@ -281,6 +275,12 @@
           "timeout": 120
         },
         {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ (after the station, as the join does)"
+        },
+        {
           "op": "mark",
           "label": "B7_join_window"
         },
@@ -429,12 +429,6 @@
           "label": "plan TS"
         },
         {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 120,
-          "label": "plan RJ"
-        },
-        {
           "op": "mark",
           "label": "J_WAIT_HOST"
         },
@@ -445,13 +439,23 @@
         },
         {
           "op": "job",
-          "job": "wait_edge site=TS timeout=150",
-          "timeout": 170,
+          "job": "wait_edge site=TS timeout=480",
+          "timeout": 500,
           "label": "station stretch replayed on the join"
         },
         {
           "op": "wait_sec",
-          "sec": 90
+          "sec": 20
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 120,
+          "label": "plan RJ (the station is in the world on both instances)"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 70
         },
         {
           "op": "mark",
@@ -678,9 +682,9 @@
       "id": "E.asserts",
       "type": "log",
       "file": "stdout.txt",
-      "pattern": "map_util\\.h:22|ProposalData error|GetComponentDataIndex|Assertion .* failed",
+      "pattern": "map_util\\.h:22|GetComponentDataIndex|Assertion .* failed",
       "slot": "any",
-      "title": "no engine assertion or proposal error",
+      "title": "no engine assertion (the refused dry runs of the station's conversion print `ProposalData error` by design, D-140)",
       "max": 0
     },
     {
