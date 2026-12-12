@@ -1217,6 +1217,41 @@ TEST_CASE("the one update while a world loads neither starts nor ends a session"
   CHECK(game.env.logged("heartbeat_timeout"));
 }
 
+TEST_CASE("a world that waits with a silent script update says so in the log",
+          "[runtime][load][diag]") {
+  // [GRA] 2026-12-09: a join that loaded a save written while paused started its session only
+  // at 1x. If the script update stays silent there while the GUI polls, the line shows it.
+  LuaBridge bridge;
+  auto opts = lone_host();
+  opts.lua_bridge = &bridge;
+  Instance game(std::move(opts));
+  game.env.has_update_calls = true;
+  game.env.counter = std::nullopt;
+  mf3::sync::TimeMs now = 0;
+  world(game, now, 20, false);  // main menu
+  CHECK(game.env.count("sync: waiting for the world reason=no_counter") == 1);
+
+  load_world(game, now, 711);
+  for (int s = 0; s < 200; ++s) {  // 10 s: GUI polls every 50 ms, the script update is silent
+    now += 50;
+    REQUIRE(bridge.handle_ipc("cmd.poll:gui", 1) == "NONE");
+    game.runtime->pump(now);
+  }
+  CHECK(game.runtime->status().state == RuntimeState::WaitingForWorld);
+  CHECK(game.env.logged("reason=no_update_streak counter=711 update_calls=1 (+0) gui_hb="));
+  const auto waits = game.env.count("sync: waiting for the world");
+  CHECK(waits >= 2);
+  CHECK(waits <= 6);  // at most one line every 5 s
+
+  world(game, now, 60, true);  // the game set to 1x: the gate opens
+  CHECK(game.runtime->status().state == RuntimeState::Connecting);
+  // At most one more line while the calls build the gate's 1 s streak, none once it is open.
+  CHECK(game.env.count("sync: waiting for the world") <= waits + 1);
+  const auto after_start = game.env.count("sync: waiting for the world");
+  world(game, now, 200, true);
+  CHECK(game.env.count("sync: waiting for the world") == after_start);
+}
+
 TEST_CASE("after an exit to the menu the next world gets a new session", "[runtime][exit][rearm]") {
   Instance game(lone_host());
   mf3::sync::TimeMs now = 0;

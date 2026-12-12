@@ -187,6 +187,8 @@ class SyncRuntime {
   void install_control_handlers() noexcept;
   void set_state(RuntimeState next) noexcept;
   void pump_world(mf3::sync::TimeMs now);
+  void report_wait(mf3::sync::TimeMs now, WorldWaitReason reason, const WorldSnapshot& snap,
+                   std::optional<std::int64_t> counter);
   void pump_connecting(mf3::sync::TimeMs now);
   void pump_running(mf3::sync::TimeMs now);
   // Tells the Lua bridge whether builds go through (cmd.refuse, build_preview_refuse).
@@ -218,6 +220,7 @@ class SyncRuntime {
   mf3::sync::WorldSumSampler sampler_;
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
+  WorldWaitLog wait_log_;
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
