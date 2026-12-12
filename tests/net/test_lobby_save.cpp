@@ -449,3 +449,89 @@ TEST_CASE("the client gives up when the host stops sending", "[net][lobbysave]")
   REQUIRE(rig.state() == LobbySaveProgress::State::Failed);
   CHECK(rig.client->lobby_save_progress().error == LobbySaveError::Timeout);
 }
+
+TEST_CASE("the host selects another save in the open lobby", "[net][lobbysave][lobbychange]") {
+  Rig rig;
+  ModSyncStatus ready;
+  ready.state = SyncState::Ready;
+  REQUIRE(rig.client->send_mod_status(ready).has_value());
+  REQUIRE(rig.client->send_lobby_ready(true).has_value());
+  REQUIRE(
+      rig.pump_until([&] { return rig.host->lobby_ready_mark(1) == std::optional<bool>{true}; }));
+  REQUIRE(rig.host->lobby_ready());
+  rig.client_events.clear();
+
+  const Bytes other = make_save(120 * 1024, 777);
+  const Hash256 other_sha = rig.sha.compute(other);
+  rig.source.offer(other_sha, other);
+  ModSyncManifest manifest = make_manifest();
+  manifest.mods.front().revision = 2;
+  REQUIRE(rig.host->set_lobby_save(other_sha, manifest, rig.net.now_ms()).has_value());
+  CHECK(rig.host->lobby_ready_mark(1) == std::optional<bool>{false});
+  CHECK(rig.host->lobby_status(1)->state == SyncState::Checking);
+  CHECK_FALSE(rig.host->lobby_ready());
+
+  REQUIRE(rig.pump_until([&] {
+    return rig.client->lobby_state() != nullptr &&
+           rig.client->lobby_state()->save_sha256 == other_sha;
+  }));
+  const auto* replaced = find_event<ClientModManifest>(rig.client_events);
+  REQUIRE(replaced != nullptr);
+  CHECK(replaced->replaced);
+  CHECK(replaced->manifest.mods.front().revision == 2);
+  REQUIRE(rig.client->mod_manifest() != nullptr);
+  CHECK(rig.client->mod_manifest()->mods.front().revision == 2);
+  CHECK(rig.client->expected_save_sha256() == other_sha);
+  CHECK(rig.client->state() == ClientState::Lobby);
+  REQUIRE(rig.client->lobby_state()->players.size() == 2);
+  CHECK_FALSE(rig.client->lobby_state()->players[1].ready);
+
+  // The new save is the one the lobby transfers.
+  REQUIRE(rig.client->request_lobby_save(rig.net.now_ms()).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.finished(); }, 2000));
+  CHECK(rig.state() == LobbySaveProgress::State::Done);
+  CHECK(rig.sink.last().sha == other_sha);
+  CHECK(rig.sink.last().data == other);
+}
+
+TEST_CASE("a save change cancels a running transfer", "[net][lobbysave][lobbychange]") {
+  Rig rig(600 * 1024);
+  REQUIRE(rig.client->request_lobby_save(rig.net.now_ms()).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.client->lobby_save_progress().received_bytes > 0; }));
+  REQUIRE(rig.state() == LobbySaveProgress::State::Receiving);
+  REQUIRE(rig.host->set_lobby_save(make_hash(0x42), make_manifest(), rig.net.now_ms()).has_value());
+  CHECK(rig.host->lobby_save_transfer_count() == 0);
+  REQUIRE(rig.pump_until([&] { return rig.finished(); }));
+  CHECK(rig.client->lobby_save_progress().error == LobbySaveError::Cancelled);
+  CHECK(rig.sink.last().aborted);
+  CHECK(rig.client->state() == ClientState::Lobby);
+}
+
+TEST_CASE("set_lobby_save checks its preconditions", "[net][lobbysave][lobbychange]") {
+  Rig rig;
+  const Hash256 before = rig.client->lobby_state()->save_sha256;
+  CHECK(rig.host->set_lobby_save(Hash256{}, make_manifest(), rig.net.now_ms()).error() ==
+        Errc::BadValue);
+  ModSyncManifest bad = make_manifest();
+  bad.mods.push_back(bad.mods.front());  // duplicate id: not canonical
+  CHECK_FALSE(rig.host->set_lobby_save(make_hash(0x43), bad, rig.net.now_ms()).has_value());
+  rig.pump_until([] { return false; }, 20);
+  CHECK(rig.client->lobby_state()->save_sha256 == before);
+  CHECK(rig.client->state() == ClientState::Lobby);
+
+  ModSyncStatus ready;
+  ready.state = SyncState::Ready;
+  REQUIRE(rig.client->send_mod_status(ready).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.host->lobby_ready(); }));
+  REQUIRE(rig.host->lobby_start(rig.net.now_ms()).has_value());
+  CHECK(rig.host->set_lobby_save(make_hash(0x44), make_manifest(), rig.net.now_ms()).error() ==
+        Errc::OutOfOrder);
+
+  HostConfig hc;
+  hc.game_build = 40444;
+  hc.mf3_version = 0x00010000U;
+  hc.save_sha256 = make_hash(0x45);
+  hc.world_session_nonce = 7;
+  LockstepHost plain(std::move(hc));
+  CHECK(plain.set_lobby_save(make_hash(0x46), make_manifest(), 0).error() == Errc::OutOfOrder);
+}

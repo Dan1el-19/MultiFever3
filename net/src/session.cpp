@@ -1365,6 +1365,62 @@ Result<void> LockstepHost::set_mod_manifest(const ModSyncManifest& manifest) {
   return {};
 }
 
+Result<void> LockstepHost::set_lobby_save(const Hash256& save_sha256,
+                                          const ModSyncManifest& manifest, TimeMs now_ms) {
+  if (!mod_manifest_.has_value() || lobby_started_ || session_started_) {
+    return fail(Errc::OutOfOrder);
+  }
+  // A client outside the lobby was told the old save in HELLO_ACCEPT and loads it now.
+  if (std::ranges::any_of(peers_, [](const auto& entry) {
+        return entry.second.phase != PeerPhase::AwaitingHello &&
+               entry.second.phase != PeerPhase::Lobby;
+      })) {
+    return fail(Errc::OutOfOrder);
+  }
+  if (is_zero_hash(save_sha256)) {
+    return fail(Errc::BadValue);
+  }
+  if (const auto bytes = mf3::core::encode_manifest(manifest); !bytes) {
+    return fail(bytes.error());
+  }
+  std::vector<ConnectionId> transfers;
+  transfers.reserve(lobby_saves_.size());
+  for (const auto& entry : lobby_saves_) {
+    transfers.push_back(entry.first);
+  }
+  for (const ConnectionId conn_id : transfers) {
+    fail_lobby_save(conn_id, LobbySaveError::Cancelled, false, now_ms);
+  }
+  cfg_.save_sha256 = save_sha256;
+  mod_manifest_ = ModManifestMsg{.manifest = manifest};
+  for (auto& entry : peers_) {
+    PeerSlot& slot = entry.second;
+    if (slot.phase == PeerPhase::Lobby) {
+      slot.lobby_ready_mark = false;
+      slot.sync_status = ModSyncStatus{};
+    }
+  }
+  // MOD_MANIFEST first: a client takes the LOBBY_STATE that follows as the state of the new save.
+  const auto manifest_frame = mf3::core::encode_message(*mod_manifest_);
+  const auto state_frame = mf3::core::encode_message(lobby_state_message());
+  for (auto& entry : peers_) {
+    PeerSlot& slot = entry.second;
+    if (slot.phase != PeerPhase::Lobby) {
+      continue;
+    }
+    if (manifest_frame) {
+      (void)slot.conn.enqueue_frame(Priority::Control, *manifest_frame);
+    }
+    if (state_frame) {
+      (void)slot.conn.enqueue_frame(Priority::Control, *state_frame);
+    }
+    (void)slot.conn.flush(now_ms);
+  }
+  lobby_state_dirty_ = false;
+  last_lobby_state_ms_ = now_ms;
+  return {};
+}
+
 std::size_t LockstepHost::lobby_client_count() const noexcept {
   std::size_t count = 0;
   for (const auto& entry : peers_) {
@@ -2529,6 +2585,9 @@ void LockstepClient::handle_frame(const Frame& frame, TimeMs now_ms) {
       }
       lobby_state_ = std::move(*msg);
       ++lobby_state_rev_;
+      if (!is_zero_hash(lobby_state_->save_sha256)) {
+        expected_save_sha256_ = lobby_state_->save_sha256;  // the host may select another save
+      }
       return;
     }
     case MsgType::LobbySaveStart: {
@@ -2788,12 +2847,14 @@ void LockstepClient::handle_hello_reject(const FrameHeader& header, const HelloR
 }
 
 void LockstepClient::handle_mod_manifest(ModManifestMsg msg, TimeMs now_ms) {
-  if (state_ != ClientState::Lobby || manifest_.has_value()) {
+  if (state_ != ClientState::Lobby) {
     fail_protocol("unexpected ModManifest", now_ms);
     return;
   }
+  // A second manifest in the lobby: the host selected another save (D-131).
+  const bool replaced = manifest_.has_value();
   manifest_ = std::move(msg.manifest);
-  events_.emplace_back(ClientModManifest{.manifest = *manifest_});
+  events_.emplace_back(ClientModManifest{.manifest = *manifest_, .replaced = replaced});
 }
 
 void LockstepClient::handle_lobby_start(TimeMs now_ms) {

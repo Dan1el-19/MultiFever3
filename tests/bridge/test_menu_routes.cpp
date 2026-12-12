@@ -64,9 +64,18 @@ class FakeNet final : public IMenuLobbyNet {
     kicked.push_back(id);
     return kick_error;
   }
+  std::optional<LobbyError> change_save(const std::string& save_name,
+                                        const ModSyncManifest& m) override {
+    changed.push_back(save_name);
+    change_manifest = m;
+    return change_error;
+  }
   [[nodiscard]] State state() const override { return current; }
 
   State current;
+  std::vector<std::string> changed;
+  ModSyncManifest change_manifest;
+  std::optional<LobbyError> change_error;
   int host_calls = 0;
   int leaves = 0;
   int starts = 0;
@@ -483,6 +492,98 @@ TEST_CASE("lobby.kick: checked id, forwarded, refusals answered", "[menuroutes]"
   net.kick_error = LobbyError{"bad_request", "player"};
   REQUIRE(call(routes, "lobby.kick\nid=i:8").code == "bad_request");
   REQUIRE(net.kicked == std::vector<std::uint32_t>{7, 8});
+}
+
+TEST_CASE("lobby.change_save: the host selects another save in its lobby", "[menuroutes]") {
+  const PackageDir d;
+  d.package("modhub", "111", "h_1", "one");
+  d.package("game/dlcs", "pack", "dlc_1", "dlc");
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+  settle(index, {"h_1", "dlc_1"});
+  const std::string change = std::string("lobby.change_save\n") +
+                             "manifest.dlcs.1=s:dlc_1\n"
+                             "manifest.mods.1.kind=s:modhub\n"
+                             "manifest.mods.1.mod_id=s:h_1\n"
+                             "manifest.mods.1.modhub_mod_id=s:111\n"
+                             "manifest.mods.1.name=s:One\n"
+                             "manifest.mods.1.order=i:1\n"
+                             "manifest.mods.1.source=s:mod.io\n"
+                             "manifest.mp_self.version=s:0.2\n"
+                             "manifest.rev=i:1\n"
+                             "save.name=s:Harbor";
+  {
+    MenuRoutes routes(kSha, index);
+    REQUIRE(call(routes, change).code == "NET_UNAVAILABLE");
+  }
+  FakeNet net;
+  MenuRoutes routes(kSha, index, &net);
+  const ipc::Reply idle = call(routes, change);
+  REQUIRE(idle.code == "bad_request");
+  REQUIRE(str(idle.fields, "detail") == "not in a lobby");
+  REQUIRE(call(routes, "lobby.change_save\nsave.name=s:Harbor").code == "bad_request");
+
+  REQUIRE(call(routes, kHostBody).ok);
+  REQUIRE(net.host_calls == 1);
+  const ipc::Reply r = call(routes, change);
+  REQUIRE(r.ok);
+  REQUIRE(net.changed == std::vector<std::string>{"Harbor"});
+  REQUIRE(net.change_manifest.mods.size() == 1);
+  REQUIRE(net.change_manifest.mods[0].content_hash != Hash256{});
+
+  // The layer checks the save on its thread, then reports a refusal in the state.
+  net.current.save_changing = true;
+  ipc::Reply snap = call(routes, "lobby.snapshot");
+  REQUIRE(snap.fields.find("save")->find("changing")->as_boolean() == true);
+  net.current.save_changing = false;
+  net.current.save_change_error = LobbyError{"save_unreadable", "Harbor"};
+  snap = call(routes, "lobby.snapshot");
+  REQUIRE(snap.fields.find("save")->find("changing") == nullptr);
+  REQUIRE(str(*snap.fields.find("save")->find("change_error"), "code") == "save_unreadable");
+  net.current.save_change_error.reset();
+
+  net.change_error = LobbyError{"bad_request", "not in a lobby"};
+  REQUIRE(call(routes, change).code == "bad_request");
+  net.current.start_requested = true;
+  REQUIRE(str(call(routes, change).fields, "detail") == "not in a lobby");
+  REQUIRE(net.changed.size() == 2);
+}
+
+TEST_CASE("lobby.change_save: pending hashes and blockers", "[menuroutes]") {
+  const PackageDir d;
+  d.package("modhub", "111", "h_1", "one");
+  d.package("modhub", "222", "h_2", "two");
+  d.package("game/dlcs", "pack", "dlc_1", "dlc");
+  HashingPackageIndex index(kSha, kHasher, d.roots(), d.modhub());
+  settle(index, {"h_1", "dlc_1"});
+  FakeNet net;
+  MenuRoutes routes(kSha, index, &net);
+  REQUIRE(call(routes, kHostBody).ok);
+  const std::string base = std::string("lobby.change_save\n") +
+                           "manifest.mods.1.kind=s:modhub\n"
+                           "manifest.mods.1.modhub_mod_id=s:222\n"
+                           "manifest.mods.1.name=s:Two\n"
+                           "manifest.mods.1.order=i:1\n"
+                           "manifest.mods.1.source=s:mod.io\n"
+                           "manifest.mp_self.version=s:0.2\n"
+                           "manifest.rev=i:1\n";
+  const ipc::Reply pending = call(routes, base + "manifest.mods.1.mod_id=s:h_2\nsave.name=s:B");
+  REQUIRE(pending.ok);
+  REQUIRE(pending.fields.find("save")->find("changing")->as_boolean() == true);
+  REQUIRE(net.changed.empty());
+  settle(index, {"h_2"});
+  (void)call(routes, "lobby.snapshot");
+  REQUIRE(net.changed == std::vector<std::string>{"B"});
+
+  const ipc::Reply blocked = call(routes, base + "manifest.mods.1.mod_id=s:h_9\nsave.name=s:C");
+  settle(index, {"h_9"});
+  const ipc::Reply after = blocked.ok ? call(routes, "lobby.snapshot") : blocked;
+  if (blocked.ok) {
+    REQUIRE(str(*after.fields.find("save")->find("change_error"), "code") == "HOST_MOD_MISSING");
+  } else {
+    REQUIRE(blocked.code == "HOST_MOD_MISSING");
+  }
+  REQUIRE(net.changed.size() == 1);
+  REQUIRE(str(call(routes, "lobby.snapshot").fields, "phase") == "lobby");
 }
 
 TEST_CASE("lobby.mod_status: without a network layer the status is kept", "[menuroutes]") {

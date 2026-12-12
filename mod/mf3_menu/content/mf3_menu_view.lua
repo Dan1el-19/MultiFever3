@@ -116,6 +116,15 @@ local function lobby_page(c, vm, kit)
     if snap.save.stored and snap.save.match == "match" then
       vm.lines[#vm.lines + 1] = { text = "Downloaded as: " .. tostring(snap.save.stored), tone = "normal" }
     end
+    if snap.save.changing then
+      vm.lines[#vm.lines + 1] = { text = "Checking the selected save...", tone = "normal" }
+    elseif type(snap.save.change_error) == "table" then
+      local e = snap.save.change_error
+      vm.lines[#vm.lines + 1] = {
+        text = "The save could not be changed (" .. tostring(e.code) .. (e.detail and (": " .. tostring(e.detail)) or "") .. ").",
+        tone = "error",
+      }
+    end
   end
   if c.diff then
     for _, e in ipairs(c.diff.entries) do
@@ -150,7 +159,10 @@ local function lobby_page(c, vm, kit)
       vm.buttons[#vm.buttons + 1] = btn("ready", "Ready", c:can_ready())
     end
   else
-    vm.buttons[#vm.buttons + 1] = btn("start", "Start", c:can_start())
+    vm.buttons[#vm.buttons + 1] = btn("start", "Start", c:can_start() and not (snap.save and snap.save.changing))
+    if c.can_change_save and c:can_change_save() then
+      vm.buttons[#vm.buttons + 1] = btn("change_save", "Change the save", not (snap.save and snap.save.changing))
+    end
     if c.can_kick and c:can_kick() then
       for _, p in ipairs(snap.players or {}) do
         if not p.self and type(p.id) == "number" then
@@ -197,7 +209,12 @@ function M.build(c, kit)
       vm.lines[#vm.lines + 1] = { text = #chk.manifest.mods .. " mods, " .. #chk.manifest.dlcs .. " DLCs", tone = "normal" }
     end
     multiplayer_line(c, vm)
-    vm.buttons = { btn("host", "Open lobby", c:can_host()), btn("back", "Back") }
+    if c.changing_save then
+      vm.title = "Change the save"
+      vm.buttons = { btn("host", "Use this save", c:can_host()), btn("back", "Back to the lobby") }
+    else
+      vm.buttons = { btn("host", "Open lobby", c:can_host()), btn("back", "Back") }
+    end
     if c.deps.compat and chk and chk.ok then table.insert(vm.buttons, 2, btn("go_mods", "Detected mods")) end
   elseif c.page == "join" then
     vm.title = "Join a game"

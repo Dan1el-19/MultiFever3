@@ -79,6 +79,10 @@ function M:back()
     self.page, self.message = self.mods_from or "home", nil
     return
   end
+  if self.changing_save then -- back to the lobby, the selected save stays
+    self.changing_save, self.page, self.message = false, "lobby", nil
+    return
+  end
   if self.in_session then return self:leave() end
   if self.page == "home" then self.page = "none" else self.page = "home" end
   self.message = nil
@@ -123,6 +127,15 @@ end
 function M:host()
   if not self:can_host() then return nil, "not_ready" end
   local s = self.saves[self.selected]
+  if self.changing_save then
+    local snap, err, detail = self.deps.bridge:change_save({ save = { name = s.name }, manifest = self.host_check.manifest })
+    if not snap then
+      self.message = "Could not change the save: " .. tostring(detail and detail.detail or err)
+      return nil, err
+    end
+    self.snapshot, self.changing_save, self.page, self.message = snap, false, "lobby", nil
+    return true
+  end
   local snap, err, detail = self.deps.bridge:host({
     name = self.form.name, port = self.form.port,
     save = { name = s.name }, manifest = self.host_check.manifest,
@@ -192,6 +205,19 @@ function M:kick(id)
   return snap ~= nil
 end
 
+-- Host: pick another save while the lobby is open (D-131). Every player is marked not ready again
+-- and the joins check their mods and save against the new one.
+function M:can_change_save()
+  return self:can_kick()
+end
+
+function M:begin_change_save()
+  if not self:can_change_save() then return nil, "not_allowed" end
+  self:refresh_saves()
+  self.changing_save, self.page, self.message = true, "host", nil
+  return true
+end
+
 function M:fetch_save()
   local snap, err = self.deps.bridge:fetch_save()
   if snap then self.snapshot = snap else self.message = "Could not download the host's save: " .. tostring(err) end
@@ -223,7 +249,7 @@ function M:_end_session(message)
   if self.deps.gate then self.deps.gate:uninstall() end
   self.in_session, self.snapshot, self.diff, self.downloader, self.download_summary = false, nil, nil, nil, nil
   self.load_state, self.manifest_rev, self.last_status_key, self.allow_downloads = "idle", nil, nil, false
-  self.verified = {}
+  self.verified, self.changing_save = {}, false
   self.page, self.message = "home", message
 end
 
@@ -394,8 +420,12 @@ function M:_begin_load()
   local snap = self.snapshot
   local save
   if snap.role == "host" then
-    local s = self.saves[self.selected or 0]
-    save = s and { id = s.id, name = s.name } or { name = snap.save and snap.save.name }
+    -- the save the bridge has selected: a change of save may have been refused (D-131)
+    local name = snap.save and snap.save.name
+    for _, s in ipairs(self.saves) do
+      if s.name == name then save = { id = s.id, name = s.name } break end
+    end
+    save = save or { name = name }
   else
     -- a downloaded copy is stored next to a differing save of the same name (D-129)
     save = { name = snap.save and (snap.save.stored or snap.save.name) }
@@ -432,6 +462,11 @@ function M:step()
   if not self.in_session then return end
 
   if snap.role == "join" and snap.manifest and snap.manifest.rev ~= self.manifest_rev then
+    if self.manifest_rev ~= nil then
+      -- the host selected another save (D-131): it cleared every status, so report again
+      self.last_status_key, self.downloader, self.download_summary = nil, nil, nil
+      self.message = "The host selected another save."
+    end
     self:_run_diff()
   elseif polled and self.diff and self.diff.pending then
     self:_run_diff() -- hashes arrive from the bridge's worker thread
@@ -478,6 +513,7 @@ function M:act(id, arg)
   elseif id == "unready" then self:set_ready(false)
   elseif id == "fetch_save" then self:fetch_save()
   elseif id == "kick" then self:kick(arg)
+  elseif id == "change_save" then self:begin_change_save()
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()

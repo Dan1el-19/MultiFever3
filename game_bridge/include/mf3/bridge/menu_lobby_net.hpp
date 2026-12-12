@@ -18,11 +18,14 @@
 //   session_start   host: its world and every client loaded (HostClientReady);
 //                   join: SESSION_START (ClientSessionStarted)
 //
+//   fetch_save  join: LOBBY_SAVE_REQ for the host's save (D-128, D-129)
+//   kick        host: LockstepHost::kick with the reason KICKED (D-130)
+//   change_save host: hash the new save, then LockstepHost::set_lobby_save (D-131)
+//
 // Not here: driving ticks (the started session is handed to the in-game runtime through
-// take_started_session(), which SyncRuntime consumes in `sync=menu`, D-127), a save transfer in
-// the lobby, and a host kick of a lobby client. After the start and until the hand-over the pump
-// only polls the session (heartbeats) and leaves its events for the runtime. Portable, no game
-// headers. Nothing here has run in the game.
+// take_started_session(), which SyncRuntime consumes in `sync=menu`, D-127). After the start and
+// until the hand-over the pump only polls the session (heartbeats) and leaves its events for the
+// runtime. Portable, no game headers. Nothing here has run in the game.
 
 #include <atomic>
 #include <cstdint>
@@ -123,6 +126,8 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   void report_mod_status(const mf3::core::ModSyncStatus& status) override;
   [[nodiscard]] std::optional<LobbyError> fetch_save() override;
   [[nodiscard]] std::optional<LobbyError> kick(std::uint32_t id) override;
+  [[nodiscard]] std::optional<LobbyError> change_save(
+      const std::string& save_name, const mf3::core::ModSyncManifest& manifest) override;
   [[nodiscard]] State state() const override;
 
   // One step of the pump: pending connect or hash job, accept, poll, events. Thread safe.
@@ -151,7 +156,13 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
 
   // A blocking job the pump runs without the lock; `generation` drops a stale result.
   struct Job {
-    enum class Kind : std::uint8_t { None, HostHash, Connect, JoinHash } kind = Kind::None;
+    enum class Kind : std::uint8_t {
+      None,
+      HostHash,
+      Connect,
+      JoinHash,
+      HostChangeHash
+    } kind = Kind::None;
     std::uint64_t generation = 0;
     std::string save_name;
     std::string address;
@@ -168,6 +179,8 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
                         mf3::core::Result<std::unique_ptr<mf3::core::ITransport>> stream,
                         mf3::net::TimeMs now_ms);
   void start_host_locked(const mf3::core::Hash256& save_hash);
+  void apply_save_change_locked(const std::string& save_name,
+                                std::optional<mf3::core::Hash256> hash, mf3::net::TimeMs now_ms);
   void pump_host_locked(mf3::net::TimeMs now_ms);
   void pump_client_locked(mf3::net::TimeMs now_ms);
   void flush_join_marks_locked();
@@ -204,6 +217,10 @@ class NetMenuLobby final : public IMenuLobbyNet, public IMenuSessionSource {
   std::unique_ptr<mf3::net::LockstepHost> host_;
   std::map<mf3::core::ClientId, Peer> roster_;
   mf3::core::Hash256 save_hash_{};
+  // A save selected in the open lobby, applied once hashed (D-131).
+  std::optional<std::string> change_save_name_;
+  std::optional<mf3::core::ModSyncManifest> change_manifest_;
+  std::optional<LobbyError> change_error_;
 
   // Join.
   std::unique_ptr<mf3::net::LockstepClient> client_;
