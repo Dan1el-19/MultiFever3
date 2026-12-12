@@ -48,6 +48,14 @@
   ],
   "checks": [
     {
+      "id": "P.m5_error",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO m5 (FAIL|error)",
+      "max": 0,
+      "title": "the probe host did not fail to load or install (the line names the reason)"
+    },
+    {
       "id": "P.installed",
       "type": "log",
       "file": "bridge.log",
