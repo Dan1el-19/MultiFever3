@@ -583,6 +583,18 @@ struct ResyncPair {
       }
     }
   }
+  // Steps until `done` holds or `max_steps` have run. The save provider reads, hashes and
+  // compresses on a worker thread, so a slow or briefly stalled CI runner can need more steps
+  // than a fixed count; the step budget (20 ms of simulated time each, below the 30 s transfer
+  // stall timeout) still bounds the test.
+  template <class Pred>
+  bool run_until(Pred done, int max_steps) {
+    for (int s = 0; s < max_steps; ++s) {
+      if (done()) return true;
+      run(1);
+    }
+    return done();
+  }
 };
 
 }  // namespace
@@ -603,7 +615,12 @@ TEST_CASE("two instances: manual resync.trigger completes full-save reload acros
   // Duplicate manual trigger while queued is rejected cleanly.
   CHECK(pair.host_ch.handle_ipc("resync.trigger:dup") == "ERR:already_queued");
 
-  pair.run(120);
+  const auto both_completed = [&] {
+    return pair.host->env.logged("host resync COMPLETED") &&
+           pair.join->env.logged("client resync COMPLETED");
+  };
+  CHECK(pair.run_until(both_completed, 1000));
+  pair.run(20);
   CHECK(pair.host->runtime->status().state == RuntimeState::Running);
   CHECK(pair.join->runtime->status().state == RuntimeState::Running);
   CHECK_FALSE(pair.host->env.logged("world changed"));
@@ -766,7 +783,13 @@ TEST_CASE("two instances: resync.force_desync triggers automatic resync and resu
   REQUIRE(pair.join->runtime->status().state == RuntimeState::Running);
 
   CHECK(pair.host_ch.handle_ipc("resync.force_desync") == "OK:armed");
-  pair.run(120);
+  CHECK(pair.run_until(
+      [&] {
+        return pair.host->env.logged("host resync COMPLETED") &&
+               pair.join->env.logged("client resync COMPLETED");
+      },
+      1000));
+  pair.run(20);
 
   CHECK(pair.host->env.logged("DESYNC"));
   CHECK(pair.host->env.logged("host resync COMPLETED"));
