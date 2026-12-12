@@ -798,6 +798,13 @@ return function(t)
             { entity = -5, comp = { node0 = -2, node1 = -3 } } },
         },
       }
+      if opts.dup_street then
+        -- the dry run's second copy of the construction: the same street part at the same places, ids offset
+        local nodes, segs = conv.proposal.addedNodes, conv.proposal.addedSegments
+        for i = 1, 3 do nodes[#nodes + 1] = { entity = -5 - i, comp = { position = nodes[i].comp.position } } end
+        segs[#segs + 1] = { entity = -9, comp = { node0 = -6, node1 = -7 } }
+        segs[#segs + 1] = { entity = -10, comp = { node0 = -7, node1 = -8 } }
+      end
       if opts.low_id then
         local segs = conv.proposal.addedSegments
         segs[#segs + 1] = { entity = opts.low_id, comp = { node0 = -2, node1 = -3 } }
@@ -940,6 +947,26 @@ return function(t)
     local logs = table.concat(w.diag_lines, "\n")
     truthy(logs:find("station inventory total=3 rail=2 pick=station/rail/small.con", 1, true), logs)
     truthy(logs:find("station build stretch=-6 node0=2 node1=-1 sb=0>1", 1, true), logs)
+  end)
+
+  test("auto_agent: the station's street part is sent once when the conversion carries the construction twice", function()
+    local w = station_world({ dup_street = true })
+    w.jobs[1] = "j1 station site=T1"
+    for _ = 1, 5 do w.agent.pump() end
+    local sp = w.sent[1].sp
+    local nodes, segs = sp.proposal.addedNodes, sp.proposal.addedSegments
+    eq(#nodes, 3, "no second copy of the station's nodes")
+    eq(#segs, 3, "the stretch and the two segments of the first copy")
+    local pos = {}
+    for _, n in ipairs(nodes) do
+      local k = n.comp.position.x .. "," .. n.comp.position.y
+      truthy(pos[k] == nil, "no two base nodes at one position")
+      pos[k] = true
+    end
+    for _, sg in ipairs(segs) do
+      truthy(sg.comp.node1 > -4 and sg.comp.node0 > -4, "no segment ends at a dropped node")
+    end
+    truthy(table.concat(w.diag_lines, "\n"):find("dup=3/2", 1, true), table.concat(w.diag_lines, "\n"))
   end)
 
   test("auto_agent: the station's tool form keeps frozen nodes and counts the stretch once", function()

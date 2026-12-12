@@ -247,15 +247,28 @@ function M.read_conversion(conv)
   if sp == nil then return nil, "no_street_part" end
   local raw_nodes = safe_get(sp, "addedNodes") or safe_get(sp, "nodesToAdd")
   local raw_segs = safe_get(sp, "addedSegments") or safe_get(sp, "edgesToAdd")
-  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(safe_get(conv, "toAdd")) }
+  -- `dropped` holds the ids of nodes that repeat the position of an earlier node: the conversion of a command
+  -- with the construction twice (D-140) carries its street part twice, and the engine refuses a proposal with
+  -- two base nodes at one position ([GRA] 2026-12-12, `03c2da2`). Those nodes and the segments at them are left
+  -- out, so the first copy stays; `idx0` counts the kept nodes, which is the first copy's own order.
+  local out = { nodes = {}, segs = {}, by_id = {}, cons = list_len(safe_get(conv, "toAdd")), dropped = {},
+    dup_nodes = 0, dup_segs = 0 }
+  local seen_pos = {}
   for i = 1, list_len(raw_nodes) do
     local n = list_at(raw_nodes, i)
     local id = tonumber(safe_get(n, "entity"))
     local pos = vec_of(safe_get(safe_get(n, "comp") or n, "position"))
     if id ~= nil and pos ~= nil then
-      local rec = { id = id, pos = pos, idx0 = i - 1, degree = 0 }
-      out.nodes[#out.nodes + 1] = rec
-      out.by_id[id] = rec
+      local key = string.format("%.2f,%.2f,%.2f", pos.x, pos.y, pos.z or 0)
+      if seen_pos[key] then
+        out.dropped[id] = true
+        out.dup_nodes = out.dup_nodes + 1
+      else
+        seen_pos[key] = true
+        local rec = { id = id, pos = pos, idx0 = #out.nodes, degree = 0 }
+        out.nodes[#out.nodes + 1] = rec
+        out.by_id[id] = rec
+      end
     end
   end
   for i = 1, list_len(raw_segs) do
@@ -263,7 +276,9 @@ function M.read_conversion(conv)
     local comp = safe_get(sg, "comp") or sg
     local id = tonumber(safe_get(sg, "entity"))
     local n0, n1 = tonumber(safe_get(comp, "node0")), tonumber(safe_get(comp, "node1"))
-    if id ~= nil and n0 ~= nil and n1 ~= nil then
+    if id ~= nil and n0 ~= nil and n1 ~= nil and (out.dropped[n0] or out.dropped[n1]) then
+      out.dup_segs = out.dup_segs + 1
+    elseif id ~= nil and n0 ~= nil and n1 ~= nil then
       out.segs[#out.segs + 1] = { id = id, n0 = n0, n1 = n1 }
       if out.by_id[n0] then out.by_id[n0].degree = out.by_id[n0].degree + 1 end
       if out.by_id[n1] then out.by_id[n1].degree = out.by_id[n1].degree + 1 end
@@ -1629,7 +1644,21 @@ function M.new(deps)
       edge.comp = comp -- a struct field may come back as a copy
       local segs = { edge }
       local raw = sp.addedSegments
-      for i = 1, list_len(raw) do segs[#segs + 1] = list_at(raw, i) end
+      for i = 1, list_len(raw) do
+        local sg = list_at(raw, i)
+        local sc = safe_get(sg, "comp") or sg
+        if not (rd.dropped[tonumber(safe_get(sc, "node0"))] or rd.dropped[tonumber(safe_get(sc, "node1"))]) then
+          segs[#segs + 1] = sg
+        end
+      end
+      if rd.dup_nodes > 0 then
+        local kept, rawn = {}, sp.addedNodes
+        for i = 1, list_len(rawn) do
+          local n = list_at(rawn, i)
+          if not rd.dropped[tonumber(safe_get(n, "entity"))] then kept[#kept + 1] = n end
+        end
+        sp.addedNodes = kept
+      end
       sp.addedSegments = segs
       conv.proposal = sp
       local fz = {}
@@ -1642,8 +1671,8 @@ function M.new(deps)
       conv.toAdd = { con }
     end)
     if not ok then return nil, "assemble_" .. short(err) end
-    local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s", sid, tostring(end_node), fit.node.id, sb0,
-      sb0 + 1, table.concat(fz0, "+"), fit.node.idx0)
+    local summary = fmt("stretch=%d node0=%s node1=%d sb=%d>%d fz=%s>%s dup=%d/%d", sid, tostring(end_node), fit.node.id, sb0,
+      sb0 + 1, table.concat(fz0, "+"), fit.node.idx0, rd.dup_nodes, rd.dup_segs)
     return { n = 4, conv, place.chk.ctx, false, true }, summary
   end
 
