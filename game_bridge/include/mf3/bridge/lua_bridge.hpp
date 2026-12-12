@@ -54,6 +54,8 @@ struct LuaBridgeConfig {
   bool build_preview_refuse = false;
   // `build_wire` of config.txt: reported to the Lua side by `cmd.build_wire` (D-113).
   bool build_wire = false;
+  // `build_costs` of config.txt: reported to the Lua side by `cmd.build_costs` (D-123).
+  bool build_costs = false;
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
@@ -72,6 +74,7 @@ struct LuaBridgeConfig {
   out.stage_ttl_ms = config.stage_ttl_ms;
   out.build_preview_refuse = config.build_preview_refuse;
   out.build_wire = config.build_wire;
+  out.build_costs = config.build_costs;
   out.world_sums = config.world_sums;
   out.auto_jobs = config.auto_jobs;
   return out;

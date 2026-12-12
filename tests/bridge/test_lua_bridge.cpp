@@ -439,6 +439,19 @@ TEST_CASE("cmd.build_wire reports the config switch (build_wire, D-113)",
   CHECK(on.handle_ipc("cmd.status", 1).find("wire") == std::string::npos);
 }
 
+TEST_CASE("cmd.build_costs reports the config switch (build_costs, D-123)",
+          "[bridge][lua_bridge][wire]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.build_costs", 1) == "OK:0");
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_costs);
+  cfg.build_costs = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.build_costs", 1) == "OK:1");
+  CHECK(on.handle_ipc("cmd.build_wire", 1) == "OK:0");
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+}
+
 TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs, D-122)",
           "[bridge][lua_bridge][auto]") {
   LuaBridge off;

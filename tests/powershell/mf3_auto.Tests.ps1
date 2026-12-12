@@ -331,6 +331,45 @@ Describe 'D_build_suite scenario' {
     It 'is selected by group D' {
         @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D')).Count | Should -Be 1
     }
+
+    It 'switches the cost booking on for both instances (build_costs=1, D-123)' {
+        $scenario = Get-Scenario -Id 'D_build_suite'
+        foreach ($slot in @($scenario.slots)) {
+            @($slot.config) | Should -Contain 'build_costs=1'
+            @($slot.config) | Should -Contain 'build_wire=1'
+        }
+        @($scenario.checks | Where-Object { $_.id -like 'M.*' }).Count | Should -BeGreaterOrEqual 3
+    }
+}
+
+Describe 'D_build_suite_costs scenario' {
+    It 'repeats the steps and the config of D_build_suite on a save with costs' {
+        $base = Get-Scenario -Id 'D_build_suite'
+        $costs = Get-Scenario -Id 'D_build_suite_costs'
+        $costs | Should -Not -BeNullOrEmpty
+        $costs.group | Should -Be 'D_costs'
+        $baseSlots = @($base.slots)
+        $costSlots = @($costs.slots)
+        $costSlots.Count | Should -Be $baseSlots.Count
+        for ($i = 0; $i -lt $baseSlots.Count; $i++) {
+            ($costSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
+            (@($costSlots[$i].config) -join '|') | Should -Be (@($baseSlots[$i].config) -join '|')
+        }
+    }
+
+    It 'makes the money checks strict and asks for a balance other than 0' {
+        $costs = Get-Scenario -Id 'D_build_suite_costs'
+        foreach ($id in @('M.carried', 'M.compared', 'M.book_failed', 'M.live', 'P.balance')) {
+            $check = @($costs.checks | Where-Object { $_.id -eq $id })
+            $check.Count | Should -Be 1
+            (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Not -Be 'warn'
+        }
+    }
+
+    It 'is not run by group D (it needs another save)' {
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D') | ForEach-Object { $_.id }) | Should -Not -Contain 'D_build_suite_costs'
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D_costs')).Count | Should -Be 1
+    }
 }
 
 Describe 'New-AutoExtraMod' {

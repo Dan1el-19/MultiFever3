@@ -99,6 +99,13 @@ struct BridgeConfig {
   // `cmd.build_wire`; the receiving side decodes both formats without the switch. Needs
   // lua_bridge=1; it switches nothing on by itself.
   bool build_wire = false;
+  // build_costs=1: EXPERIMENTAL (docs/DECISIONS.md D-123). In tree mode the builder's cost travels
+  // with type 52; a replaying game that charged a different amount books the difference on the
+  // local player's account (journal command inside the replay scope), so that demolition refunds
+  // and town-building costs do not make the balances of the peers drift apart. Off: the costs are
+  // only compared and logged. Needs lua_bridge=1 and build_wire=1 on the builder's side; switch it
+  // on for BOTH peers. The booking command is unverified on build 40444.
+  bool build_costs = false;
   // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a

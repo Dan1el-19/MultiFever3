@@ -32,6 +32,7 @@ local tree = require_sibling("tree")
 local reflect = require_sibling("reflect")
 local roles = require_sibling("roles")
 local refs = require_sibling("refs")
+local money = require_sibling("money")
 
 local M = {}
 
@@ -87,6 +88,17 @@ function M.new(opts)
       local oki, ids = pcall(refs.id_summary, norm)
       ids_line = oki and ids or nil
     end
+    -- the builder's cost travels with the build, so that a replaying game can book the difference (D-123)
+    local money_line = "-"
+    if type(ctx) == "table" and ctx.money ~= nil then
+      local vm, merr = money.validate(ctx.money)
+      if vm then
+        plain[money.KEY] = vm
+        money_line = tostring(vm.costs)
+      else
+        money_line = "invalid:" .. tostring(merr)
+      end
+    end
     local body, info = self.dict:encode(plain)
     local t3 = clock()
     if not body then
@@ -105,6 +117,7 @@ function M.new(opts)
       return nil, "WorldBuildProposal: payload " .. #bytes .. " B exceeds the limit " .. max_len
     end
     info.size = #bytes
+    info.money = money_line
     info.refs_line = refs_line
     info.ids_line = ids_line
     local oke, ex = pcall(refs.extras, plain)
@@ -167,6 +180,15 @@ function M.new(opts)
       end
       rdescs = vd
     end
+    local rmoney = nil
+    if plain[money.KEY] ~= nil then
+      local vm, merr = money.validate(plain[money.KEY])
+      if not vm then
+        self.stats.decode_failed = self.stats.decode_failed + 1
+        return nil, c.name .. ": " .. tostring(merr)
+      end
+      rmoney = vm
+    end
     local okv, verr = proposal.validate_decoded(norm)
     if not okv then
       self.stats.decode_failed = self.stats.decode_failed + 1
@@ -174,7 +196,7 @@ function M.new(opts)
     end
     self.stats.decoded = self.stats.decoded + 1
     self.stats.decode_s = self.stats.decode_s + (clock() - t0)
-    return { id = id, name = c.name, kind = c.kind, values = norm, tree = plain, refs = rdescs }
+    return { id = id, name = c.name, kind = c.kind, values = norm, tree = plain, refs = rdescs, money = rmoney }
   end
 
   --- One-line summary of the accumulated numbers for the bridge log.

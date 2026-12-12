@@ -133,6 +133,22 @@ function M.new(deps)
     return true
   end
 
+  -- `build_costs=1` (D-123): whether a replayed build books the difference between the builder's cost and its own.
+  -- Asked once; a bridge that does not know the route (older build) or does not answer leaves booking off.
+  local build_costs_cached = nil
+  local function build_costs_on()
+    if build_costs_cached == nil then
+      local en = false
+      if type(native.build_costs_enabled) == "function" then
+        local ok, v = pcall(native.build_costs_enabled)
+        en = ok and v == true
+      end
+      build_costs_cached = en
+      log_fn("MF3BRIDGE build costs booking=" .. (en and "on" or "off"))
+    end
+    return build_costs_cached
+  end
+
   -- Connects to the bridge without pumping (the build capture of the GUI game script can see a
   -- builder event before, or in another script instance than, the pump that connects).
   self.ensure_ready = ensure_ready
@@ -181,6 +197,7 @@ function M.new(deps)
           job_id = job.job_id,
           diag = deps.diag,
         }
+        if job.type_id == 52 then replay_ctx.build_costs = build_costs_on() end
         if role == "gui" then
           -- A construction attached to the network is built in two steps (D-121): the engine converts it in a dry
           -- run and the build is sent from that command's callback, which arrives after this scope has ended.

@@ -302,6 +302,21 @@ local function make_client(transport)
     return en == "1", nil
   end
 
+  -- cmd.build_costs -> OK:<0|1>. Returns true/false (config `build_costs=1`: a replaying game books the
+  -- difference between the builder's cost and its own, D-123) or (nil, err) when the bridge does not answer
+  -- or does not know the route (an older bridge: booking stays off).
+  function client.build_costs_enabled()
+    local reply, err = send("cmd.build_costs")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
   -- Test automation mailbox (config `auto_jobs=1`, D-122). cmd.auto_enabled -> OK:<0|1>: true/false,
   -- or (nil, err) when the bridge does not answer or does not know the route.
   function client.auto_enabled()

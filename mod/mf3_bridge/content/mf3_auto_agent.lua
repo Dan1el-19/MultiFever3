@@ -41,7 +41,8 @@ local ROAD_TEMPLATE = "::/infrastructure/street/country/country_new_small.street
 local TRACK_TEMPLATE = "::/infrastructure/track/standard.track_template"
 local TOOL = "mf3_auto"
 local CALLBACK_TIMEOUT_S = 30
-local RAISE_LIMIT = 3 -- raised dry runs (engine assertions) per kind before the agent stops trying
+local RAISE_LIMIT = 1 -- raised dry runs (engine assertions) per kind before the agent stops trying: each one stalls
+                      -- the game for seconds and the join can lose the host (second run, 2026-12-10)
 local PUMPS_PER_SECOND = 30 -- clock fallback when os.clock is frozen (reseed=1)
 
 local function safe_get(obj, key)

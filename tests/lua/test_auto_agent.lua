@@ -335,7 +335,7 @@ return function(t)
     local calls = 0
     w.api.engine.util.proposal.makeProposalData = function()
       calls = calls + 1
-      if calls == 1 then error("lane assertion") end
+      if calls == 1 then return { errorState = { critical = true, messages = { "bad.slope" } }, costs = 1 } end
       if calls == 2 then return { errorState = { critical = true, messages = { "bad.terrain" } }, costs = 1 } end
       return { errorState = { critical = false, messages = {} }, costs = 7 }
     end
@@ -423,7 +423,7 @@ return function(t)
     eq(dry, 0)
   end)
 
-  test("auto_agent: after repeated engine assertions the agent stops trying that kind", function()
+  test("auto_agent: after the first engine assertion the agent stops trying that kind", function()
     local w = make_world()
     w.add_node(1, 0, 0)
     w.edges[11] = { node0 = 1, node1 = 1, roadType = 1, type = 0, roadTemplate = "real/street.template", roadStyle = "" }
@@ -431,13 +431,17 @@ return function(t)
     w.api.engine.util.proposal.makeProposalData = function() dry = dry + 1; error("assertion") end
     local line = run_job(w, "j1 site name=R1 kind=road len=70")
     eq(field(line, "status"), "fail")
-    eq(dry, 3, "no dry run after the third assertion")
-    truthy(line:find("raised=3", 1, true), line)
+    eq(dry, 1, "no dry run after the first assertion")
+    truthy(line:find("raised=1", 1, true), line)
     local opened = false
     for _, l in ipairs(w.diag_lines) do
       if l:find("circuit_open", 1, true) then opened = true end
     end
     truthy(opened)
+    -- a later site of the same kind is not dry-run at all
+    local line2 = run_job(w, "j2 site name=R2 kind=road len=70")
+    eq(field(line2, "status"), "fail")
+    eq(dry, 1, "the circuit stays open for the kind")
   end)
 
   test("auto_agent: site with an unknown reference fails with the reason", function()
