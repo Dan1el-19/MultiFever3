@@ -146,6 +146,10 @@ struct BridgeConfig {
   // game asserts `IsCurrentlySaving()` in its autosave completion ([GRA] 2026-12-07). Default off:
   // the command is dropped and the host's own timer orders the saves.
   bool autosave_release_game_save = false;
+  // autosave_client_release=1 (D-155, experimental): a client lets its game finish its own
+  // autosave at once instead of dropping the command (the dropped command leaves the game's
+  // autosave dialog open). Default off.
+  bool autosave_client_release = false;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs

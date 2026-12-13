@@ -575,6 +575,8 @@ void SyncRuntime::attach_autosave() {
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
       number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
       (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
+      (opt_.autosave_config.release_client_request ? ", client's own request RELEASED (experimental)"
+                                                   : std::string()) +
       ", own timer " +
       (opt_.autosave_config.own_timer_ms != 0
            ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
@@ -870,11 +872,19 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
         (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
-    say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
-        " type=" + number(dropped->drop.type) +
-        (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed
-             ? " error=" + std::string(mf3::core::to_string(dropped->drop.error))
-             : std::string()));
+    // tools/mf3_logdiff matches the prefix; a repeat summary (D-154) adds repeats= and in_ms=.
+    const auto& drop = dropped->drop;
+    say(std::string("sync: command suppressed and not sent: ") + drop_name(drop.reason) +
+        " type=" + number(drop.type) +
+        (drop.reason == mf3::sync::DropReason::EncodeFailed
+             ? " error=" + std::string(mf3::core::to_string(drop.error))
+             : std::string()) +
+        (drop.reason == mf3::sync::DropReason::UnsupportedSpeed
+             ? " speedup=" + std::to_string(drop.speedup)
+             : std::string()) +
+        (dropped->repeat_ms != 0 ? " repeats=" + number(drop.repeats) +
+                                       " in_ms=" + number(dropped->repeat_ms)
+                                 : std::string()));
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));

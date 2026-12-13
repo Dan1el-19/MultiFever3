@@ -57,8 +57,12 @@ struct AutosaveConfig {
   // placed) for this long, the host orders a save from its own timer. 0 = off.
   TimeMs own_timer_ms = 0;
   // Experimental (D-103, crashed the host in the game): run the game's own command after the
-  // synchronised save instead of dropping it. Last member: aggregate initialisers name the others.
+  // synchronised save instead of dropping it. Aggregate initialisers name the members.
   bool release_game_command = false;
+  // Experimental (D-155): a client lets its game finish its own autosave at once (a local file of
+  // the game's) instead of dropping the command, when no synchronised save is running or ordered.
+  // Meant to close the game's autosave dialog that a dropped command leaves open.
+  bool release_client_request = false;
 };
 
 // What a peer has to save. `local_token` is the deferred game command of this peer's own
@@ -176,6 +180,10 @@ class AutosaveController {
   void service(TimeMs now);
   // Client: the game asked, the host decides. Reports Skipped(ClientRequest).
   void note_client_request();
+  // Client: what to do with its game's own autosave command. With `release_client_request` and no
+  // synchronised save running or awaited, the command goes back to the game at once (released);
+  // otherwise as game_save_unused(now, token, true). Returns true when it was released.
+  bool client_game_save(TimeMs now, std::uint64_t local_token);
   // The game's own command `local_token` is not needed for a synchronised save (the order was
   // skipped or failed, or this is a client). Dropped at once by default; with
   // `release_game_command` released as soon as saving is possible.

@@ -67,6 +67,23 @@ void AutosaveController::note_client_request() {
       AutosaveEvent{.outcome = AutosaveOutcome::Skipped, .reason = SkipReason::ClientRequest});
 }
 
+bool AutosaveController::client_game_save(TimeMs now, std::uint64_t local_token) {
+  if (local_token == 0) {
+    return false;
+  }
+  now_ = std::max(now_, now);
+  // Released only while nothing of ours saves: a release after app.saveGame asserted in the
+  // game's own completion (`IsCurrentlySaving()`, D-104); before it, the game's autosave state is
+  // still its own [HYPOTHESIS, D-155].
+  if (cfg_.release_client_request && phase_ == Phase::Idle && !awaiting_) {
+    writer_.release_game_save(local_token);
+    ++game_released_;
+    return true;
+  }
+  game_save_unused(now, local_token, true);
+  return false;
+}
+
 void AutosaveController::note_bundle(const mf3::core::TickBundle& bundle) {
   bundle_runs_ = !bundle.paused;
   const auto commands = static_cast<std::uint64_t>(std::ranges::count_if(

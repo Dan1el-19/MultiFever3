@@ -168,14 +168,41 @@ bool SyncDriver::check_resyncing() {
   return state_ == SyncState::Resyncing;
 }
 
+void SyncDriver::report_drops(TimeMs now) {
+  // The first drop of a kind is reported at once; its repeats (a GUI that sends the same command on
+  // every frame) are summed and reported at most once per drop_repeat_every_ms (D-154).
+  for (const GateDrop& d : gate_.take_drops()) {
+    auto it = std::find_if(drop_repeats_.begin(), drop_repeats_.end(),
+                           [&](const RepeatedDrop& r) { return r.drop.same_kind(d); });
+    if (it == drop_repeats_.end()) {
+      if (drop_repeats_.size() >= kMaxRepeatedDrops) {
+        drop_repeats_.erase(drop_repeats_.begin());
+      }
+      GateDrop first = d;
+      first.repeats = 1;
+      events_.emplace_back(CommandDropped{.drop = first});
+      drop_repeats_.push_back(RepeatedDrop{.drop = first, .last_report = now, .pending = d.repeats - 1});
+    } else {
+      it->pending += d.repeats;
+    }
+  }
+  for (RepeatedDrop& r : drop_repeats_) {
+    if (r.pending != 0 && now - r.last_report >= cfg_.drop_repeat_every_ms) {
+      GateDrop summary = r.drop;
+      summary.repeats = r.pending;
+      events_.emplace_back(CommandDropped{.drop = summary, .repeat_ms = now - r.last_report});
+      r.pending = 0;
+      r.last_report = now;
+    }
+  }
+}
+
 void SyncDriver::pump(TimeMs now) {
   if (state_ == SyncState::Halted) {
     return;
   }
   port_->poll(now);
-  for (const GateDrop& d : gate_.take_drops()) {
-    events_.emplace_back(CommandDropped{.drop = d});
-  }
+  report_drops(now);
   if (check_halted()) {
     return;
   }
@@ -434,7 +461,7 @@ void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
   }
   if (port_->self_id() != mf3::core::kHostClientId) {
     autosave_->note_client_request();
-    autosave_->game_save_unused(now, save.local_token, true);
+    static_cast<void>(autosave_->client_game_save(now, save.local_token));
     return;
   }
   const SaveDecision decision = autosave_->plan_order(now, save.is_auto);

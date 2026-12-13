@@ -164,6 +164,30 @@ TEST_CASE("GameSetSpeed becomes a pause / speed target, odd speeds are dropped",
   const auto drops = gate.take_drops();
   REQUIRE(drops.size() == 1);
   CHECK(drops[0].reason == DropReason::UnsupportedSpeed);
+  CHECK(drops[0].speedup == 8);
+  CHECK(drops[0].repeats == 1);
+}
+
+TEST_CASE("repeated identical drops fold into one entry with a count (D-154)", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kA, 17);
+  put_command(kB, 17);
+  enc.prepared[kA] = EncodedSpeed{.speedup = 3, .local_token = 0};
+  enc.prepared[kB] = EncodedSpeed{.speedup = 5, .local_token = 0};
+  for (int i = 0; i < 100; ++i) {
+    CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  }
+  CHECK(gate.on_add(call(kB), fake_read) == Verdict::Suppress);
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 2);
+  CHECK(drops[0].speedup == 3);
+  CHECK(drops[0].repeats == 100);
+  CHECK(drops[1].speedup == 5);
+  CHECK(drops[1].repeats == 1);
+  CHECK(gate.stats().dropped == 101);
+  CHECK(gate.take_drops().empty());
 }
 
 TEST_CASE("full queue: command is suppressed and counted, never executed", "[sync][gate]") {
@@ -177,8 +201,10 @@ TEST_CASE("full queue: command is suppressed and counted, never executed", "[syn
   }
   CHECK(gate.drain().size() == 2);
   const auto drops = gate.take_drops();
-  REQUIRE(drops.size() == 3);
+  REQUIRE(drops.size() == 1);
   CHECK(drops[0].reason == DropReason::QueueFull);
+  CHECK(drops[0].repeats == 3);
+  CHECK(gate.stats().dropped == 3);
 }
 
 TEST_CASE("other entry point uses the same decision path", "[sync][gate]") {

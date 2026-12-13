@@ -299,6 +299,9 @@ TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config
   CHECK_FALSE(parse_config("").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
   CHECK(parse_config("autosave_release_game_save=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=1").autosave_client_release);
+  CHECK(parse_config("autosave_client_release=1").autosave_client_release);
+  CHECK_FALSE(parse_config("autosave_client_release=1").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave_release_game_save=yes").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave_release_game_save=1").any());  // only matters with autosave=1
 }

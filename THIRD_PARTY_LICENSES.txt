@@ -56,6 +56,12 @@ MPFever (kod skopiowany lub adaptowany wg D-57)
     addSingletonWindow przez getDefaultWindowContainer, forma filePath "<mod>::/<plik>.script@<Receptura>". Źródło:
     mod/mpfever_1/content/mpfever_ui.script.lua (linie ok. 2020-2030, 3050-3060, 6310-6360, 7660-7720) i mpfever_bar.res.lua,
     commit a9e75db. Dosłownie nic nie skopiowano (nazwy funkcji API gry nie są wyrażeniem twórczym); wpis dla przejrzystości.
+  - mod/mf3_bridge/content/mf3_speed_clamp.lua (D-154, 2026-12-13): pomysł i kształt opakowania
+    api.gui.game.getEstimatedMaximumGameSpeed (w sesji zwraca maksimum, nigdy 0). Źródło:
+    mod/mpfever_1/content/mpfever_ui.script.lua, linie 465-482, commit 035b8c2 (GPL-3.0-or-later).
+    Zmiany: przepisane od nowa, warunek sesji z mostu (refuse_state), wartość 4 zamiast maksimum MPFever,
+    log obniżonej oceny, wyłącznik MF3_SPEED_CLAMP=1. Ten sam mechanizm opisuje TPF3-MP (MIT,
+    speed_control.script.lua, linie 177-187, commit 6c63639); nota MIT w nagłówku pliku MF3.
   Przy każdym skopiowanym fragmencie dopisać tu: plik MF3, plik i commit MPFever, zakres, zmiany; w nagłówku pliku MF3 ta sama informacja.
   Kopiowany kod GPL wiąże repozytorium z GPL-3.0 (D-03, D-57).
 

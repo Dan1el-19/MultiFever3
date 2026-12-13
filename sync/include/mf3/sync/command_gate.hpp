@@ -64,6 +64,16 @@ struct GateDrop {
   std::uint8_t type = mf3::bridge::kUnknownType;
   EntryPoint entry = EntryPoint::CommandListAdd;
   mf3::core::Errc error = mf3::core::Errc::BadValue;  // for EncodeFailed
+  std::int64_t speedup = 0;                           // for UnsupportedSpeed: the rejected value
+  // How many identical drops this entry stands for (D-154): the gate folds a repeat of a
+  // pending drop into it, so a flood of one command keeps one entry with its count.
+  std::uint64_t repeats = 1;
+
+  // Same drop apart from the count.
+  [[nodiscard]] bool same_kind(const GateDrop& other) const noexcept {
+    return reason == other.reason && type == other.type && entry == other.entry &&
+           error == other.error && speedup == other.speedup;
+  }
 };
 
 struct GateStats {

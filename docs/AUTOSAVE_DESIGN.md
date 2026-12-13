@@ -130,3 +130,9 @@ Consequences for the design:
 - **Proper fix**, if (1) or (2) fail: hook `UI::CGameUI::AutoSave` so that the game never creates the command (the fallback (b) of section 7). It needs a target found from the exe: `docs/testing/prompts/ghidra_game_autosave.md`.
 
 **Game result 2026-12-09 (`8bfc645`) [GRA]:** the default (drop plus host timer) passed `B_autosave`: 9 consecutive synchronised saves on both peers over about 10 minutes, slots alternating, manual and quick save unaffected, no assertion. Risks (1) and (2) above did not materialise in this run. Details: `docs/testing/autosave_p1.md`.
+
+## 10. The joiner's dialog on a large save; experimental release of the client's own request (2026-12-13, D-155)
+
+Evidence [GRA]: the large-save run of 2026-12-13 (65 mods, results file of PR 122, branch `claude/project-thread-optr8b`): two synchronised autosaves worked (8.7 s and 9.4 s), but the joiner's autosave dialog stayed on screen with `game_saves_dropped=1`. A client drops its game's `GameSave` command at once under D-104, and a dropped command never runs its completion, so the dialog the game opened for it is never closed.
+
+Experiment (default off): `autosave_client_release=1` in the client's `config.txt`. `AutosaveController::client_game_save` releases the client's own command when no synchronised save is running or ordered, and drops it as before otherwise. [HYPOTHESIS] before any `app.saveGame` of ours the saving state is still the game's own, so the command completes normally; the crash of section 9 came from a release after our `app.saveGame`, which this path never does. Cost: the client writes the game's own `autosave_*` file (a stall of several seconds on a large save, absorbed by the lockstep as a pause of that peer). The proper fix stays the native one of section 9 (`docs/testing/prompts/ghidra_game_autosave.md`).

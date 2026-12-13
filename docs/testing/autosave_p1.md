@@ -82,3 +82,5 @@ Comment on PR 69, [GRA]: `B_autosave`, about 10 minutes, `autosave_interval_min=
 - No `DESYNC`, no `FAILED` / `TIMED OUT`.
 
 Observations: opening the in-game menu on the host stops only the host's game updates (local pause, not synchronised), so `drift` grows (-9 to -82). The join's game requested its own autosave only after the host quit; [HYPOTHESIS] host-ordered saves keep restarting the join game's autosave timer. Open: indicator behaviour over a longer session, and a session longer than 10 minutes with a large save.
+
+**2026-12-13 (D-155, not run in the game):** for the joiner's autosave dialog that stayed open on a large save, the client's `config.txt` takes `autosave_client_release=1` (experimental, default off; `docs/AUTOSAVE_DESIGN.md` section 10). Expected: the joiner's game finishes its own autosave and closes the dialog, `autosave status:` counts `game_released=`, no `IsCurrentlySaving()` assertion. Do not combine with `autosave_release_game_save=1`.
