@@ -92,6 +92,47 @@ TEST_CASE("saving the game passes locally and is neither encoded nor sent", "[sy
   CHECK(gate.stats().dropped == 0);
 }
 
+TEST_CASE("the game's own autosave is taken only by a synced intercepting gate (D-160)",
+          "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  CHECK_FALSE(gate.take_game_autosave());  // passthrough: the game saves as it would alone
+  gate.set_mode(GateMode::Intercept);
+  CHECK_FALSE(gate.take_game_autosave());  // local saves: the game's dialog and command run
+  gate.set_save_handling(SaveHandling::Synced);
+  {
+    const ReplayScope replay;
+    CHECK_FALSE(gate.take_game_autosave());
+  }
+  CHECK(gate.drain().empty());
+  CHECK(gate.take_game_autosave());
+  const auto out = gate.drain();
+  REQUIRE(out.size() == 1);
+  const auto* save = std::get_if<OutboundSave>(&out.front());
+  REQUIRE(save != nullptr);
+  CHECK(save->is_auto);
+  CHECK(save->local_token == 0);
+  CHECK(gate.stats().game_autosaves_taken == 1);
+  CHECK(enc.calls == 0);
+  CHECK(gate.take_drops().empty());
+}
+
+TEST_CASE("a taken autosave on a full queue is dropped and still not left to the game (D-160)",
+          "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr, 1);
+  gate.set_mode(GateMode::Intercept);
+  gate.set_save_handling(SaveHandling::Synced);
+  CHECK(gate.take_game_autosave());
+  CHECK(gate.take_game_autosave());
+  CHECK(gate.drain().size() == 1);
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 1);
+  CHECK(drops.front().reason == DropReason::QueueFull);
+  CHECK(drops.front().type == mf3::bridge::kGameSaveType);
+  CHECK(gate.stats().game_autosaves_taken == 1);
+}
+
 TEST_CASE("replay on this thread passes through the hook", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);

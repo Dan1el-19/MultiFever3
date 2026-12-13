@@ -344,40 +344,6 @@ TEST_CASE("the game's own command is dropped by default and the writer never run
   CHECK(c.game_saves_released() == 0);
 }
 
-TEST_CASE("a client drops its game's own request unless the client release is on (D-155)",
-          "[sync][autosave]") {
-  FakeWriter writer;
-  AutosaveController off(writer);
-  CHECK_FALSE(off.client_game_save(10, 5));
-  CHECK(writer.dropped == std::vector<std::uint64_t>{5});
-  CHECK(writer.released.empty());
-  CHECK_FALSE(off.client_game_save(10, 0));  // no command: nothing happens
-  CHECK(writer.dropped.size() == 1);
-}
-
-TEST_CASE("client release: the game finishes its own autosave only while ours is idle (D-155)",
-          "[sync][autosave]") {
-  FakeWriter writer;
-  writer.polls_to_finish = 2;
-  AutosaveConfig cfg;
-  cfg.release_client_request = true;
-  AutosaveController c(writer, cfg);
-  const SaveNowPayload p{.slot = 1, .is_auto = true, .save_seq = 1};
-
-  CHECK(c.client_game_save(10, 5));  // idle: back to the game at once
-  CHECK(writer.released == std::vector<std::uint64_t>{5});
-  CHECK(c.game_saves_released() == 1);
-
-  // A synchronised save is running: never released after app.saveGame (D-104), dropped instead.
-  c.note_bundle(bundle(1, false));
-  REQUIRE(c.on_save_now(3, save_cmd(p), false, 0).has_value());
-  c.poll(20);
-  REQUIRE(c.holds_tick());
-  CHECK_FALSE(c.client_game_save(30, 6));
-  CHECK(writer.dropped == std::vector<std::uint64_t>{6});
-  CHECK(writer.released == std::vector<std::uint64_t>{5});
-}
-
 TEST_CASE("experimental: the game's own command is released after the save (D-103)",
           "[sync][autosave]") {
   FakeWriter writer;

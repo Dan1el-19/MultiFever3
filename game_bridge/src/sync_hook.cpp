@@ -41,6 +41,7 @@ std::atomic<SyncRuntime*> g_runtime{nullptr};
 std::atomic<LuaBridge*> g_lua_bridge{nullptr};
 FlightDumper* g_dumper = nullptr;  // set before g_runtime is published
 safetyhook::InlineHook* g_hook = nullptr;
+safetyhook::InlineHook* g_autosave_hook = nullptr;  // game_autosave_hook=1 (D-160)
 LogFn g_log = nullptr;
 HMODULE g_module = nullptr;
 std::atomic<DWORD> g_ui_thread{0};
@@ -183,6 +184,30 @@ void* add_detour(void* list, void* result, void* command, void* callback, void* 
     }
   }
   return g_hook->unsafe_call<void*>(list, result, command, callback, progress);
+}
+
+// UI::CGameUI::AutoSave(this), MSVC x64, void (docs/re_notes/game_autosave_40444.md, D-160).
+// Called from UI::CGameUI::DoStep on the UI thread, which zeroes the game's autosave timer right
+// after the call, so returning without the original re-arms nothing and loops nowhere [STAT].
+// Returning first means the game never shows its dialog, never sets its saving flag and never
+// sends its GameSave command; the request goes to the autosave controller instead.
+void auto_save_detour(void* game_ui) noexcept {
+  SyncRuntime* runtime = g_runtime.load(std::memory_order_acquire);
+  if (runtime != nullptr) {
+    const DWORD last_error = GetLastError();
+    const bool taken = runtime->gate().take_game_autosave();
+    SetLastError(last_error);
+    if (taken) return;
+  }
+  g_autosave_hook->unsafe_call<void>(game_ui);
+}
+
+// Another inline hook already sits at the entry: a jump where the function's prologue belongs.
+bool entry_looks_hooked(std::span<const std::byte> image, std::uint32_t rva) noexcept {
+  if (rva + 2U > image.size()) return false;
+  const auto b0 = std::to_integer<std::uint8_t>(image[rva]);
+  const auto b1 = std::to_integer<std::uint8_t>(image[rva + 1U]);
+  return b0 == 0xE9U || (b0 == 0xFFU && b1 == 0x25U);
 }
 
 // The window of the game: the largest visible top level window of this process without an
@@ -442,6 +467,24 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     const auto targets =
         resolve_command_list_add(image, reinterpret_cast<std::uint64_t>(image.data()), &step);
     if (!targets) return refuse(log, targets.error(), step);
+    // UI::CGameUI::AutoSave (D-160): fail-closed, no session without it when it is asked for.
+    std::optional<GameAutosaveTargets> autosave_targets;
+    if (config.game_autosave_hook && !config.autosave) {
+      log("sync WARNING: game_autosave_hook=1 needs autosave=1; the game's autosave is not hooked");
+    } else if (config.game_autosave_hook) {
+      const char* autosave_step = "image";
+      const auto found = resolve_game_autosave_targets(
+          image, reinterpret_cast<std::uint64_t>(image.data()), targets->add_rva, &autosave_step);
+      if (!found) {
+        const std::string msg = std::string("game_autosave_hook: ") + autosave_step;
+        return refuse(log, found.error(), msg.c_str());
+      }
+      if (entry_looks_hooked(image, found->auto_save_rva)) {
+        return refuse(log, core::Errc::Ambiguous, "game_autosave_hook: entry already hooked");
+      }
+      autosave_targets = *found;
+      note_active_hook("game_autosave");
+    }
 
     g_log = log;
     if (GetModuleHandleExW(
@@ -471,9 +514,12 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     // by default and the game then stops ordering, so the timer period is one interval; with the
     // experimental release the game keeps ordering and the timer is only a safety net (1.5 x).
     options.autosave_config.release_game_command = config.autosave_release_game_save;
-    options.autosave_config.release_client_request = config.autosave_client_release;
+    // With the AutoSave hook (D-160) the game keeps asking once per interval, so the timer is a
+    // safety net as in the release mode.
+    options.game_autosave_hooked = autosave_targets.has_value();
     options.autosave_config.own_timer_ms =
-        options.autosave_config.min_gap_ms * (config.autosave_release_game_save ? 3 : 2);
+        options.autosave_config.min_gap_ms *
+        (config.autosave_release_game_save || options.game_autosave_hooked ? 3 : 2);
     if (config.resync_provider) {
       options.save_provider = active_save_provider();
       options.resync_sha256 = active_resync_sha256();
@@ -531,11 +577,34 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (!hook) return refuse(log, core::Errc::BadValue, "hook could not be created");
     // The trampoline must be published before the first detour call.
     g_hook = new safetyhook::InlineHook(std::move(*hook));
+    if (autosave_targets) {
+      auto autosave_hook = safetyhook::InlineHook::create(
+          image.data() + autosave_targets->auto_save_rva,
+          reinterpret_cast<void*>(&auto_save_detour), safetyhook::InlineHook::StartDisabled);
+      if (!autosave_hook) {
+        return refuse(log, core::Errc::BadValue, "game_autosave_hook: hook could not be created");
+      }
+      g_autosave_hook = new safetyhook::InlineHook(std::move(*autosave_hook));
+    }
     runtime->set_flight_dumper(g_dumper);
     g_runtime.store(runtime, std::memory_order_release);
     if (!g_hook->enable()) {
       g_runtime.store(nullptr, std::memory_order_release);
       return refuse(log, core::Errc::BadValue, "hook could not be enabled");
+    }
+    if (g_autosave_hook != nullptr && !g_autosave_hook->enable()) {
+      g_runtime.store(nullptr, std::memory_order_release);
+      static_cast<void>(g_hook->disable());
+      return refuse(log, core::Errc::BadValue, "game_autosave_hook: hook could not be enabled");
+    }
+    if (autosave_targets) {
+      std::array<char, 192> autosave_line{};
+      std::snprintf(autosave_line.data(), autosave_line.size(),
+                    "game_autosave_hook ACTIVE: UI::CGameUI::AutoSave rva=0x%x AutoSave2 rva=0x%x "
+                    "call site rva=0x%x (D-160)",
+                    autosave_targets->auto_save_rva, autosave_targets->auto_save2_rva,
+                    autosave_targets->call_site_rva);
+      log(autosave_line.data());
     }
     if (menu_service != nullptr) {
       register_os_getenv_ipc_route("lobby.", [menu_service](std::string_view body, std::uint32_t) {

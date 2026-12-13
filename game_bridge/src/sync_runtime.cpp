@@ -573,11 +573,10 @@ void SyncRuntime::attach_autosave() {
   say("sync: synchronised autosave ON (the game's autosave is replaced by " +
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
-      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
-      (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
-      (opt_.autosave_config.release_client_request
-           ? ", client's own request RELEASED (experimental)"
-           : std::string()) +
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game " +
+      (opt_.game_autosave_hooked ? std::string("autosave stopped before it starts (D-160)")
+       : opt_.autosave_config.release_game_command ? std::string("command RELEASED (experimental)")
+                                                   : std::string("command dropped")) +
       ", own timer " +
       (opt_.autosave_config.own_timer_ms != 0
            ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
@@ -917,8 +916,9 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
       " passed_sim=" + number(g.passed_simulation) + " passed_local=" + number(g.passed_local) +
-      " other_thread=" + number(classifier_.other_thread_calls()) + " deferred taken=" +
-      number(d.taken) + " released=" + number(d.released) + " pending=" + number(store_.pending()) +
+      " game_autosaves_taken=" + number(g.game_autosaves_taken) + " other_thread=" +
+      number(classifier_.other_thread_calls()) + " deferred taken=" + number(d.taken) +
+      " released=" + number(d.released) + " pending=" + number(store_.pending()) +
       " drift=" + drift + " remote_refused=" + number(refused));
   if (opt_.lua_bridge != nullptr) {
     const auto ls = opt_.lua_bridge->stats();
@@ -958,17 +958,19 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
   // By default the game's own command is dropped and the game stops ordering (D-104): silence is
-  // expected and the host's timer orders the saves. Only in the experimental release mode
-  // (D-103) is a silent game a finding: say so once per silence.
+  // expected and the host's timer orders the saves. With the AutoSave hook (D-160) and in the
+  // experimental release mode (D-103) the game keeps asking, so a silent game is a finding: say
+  // so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
-  const bool silent = opt_.autosave_config.release_game_command && last &&
-                      autosave_->saves_started() != 0 && now >= *last &&
-                      now - *last > interval * 3 + kStatusEveryMs;
+  const bool game_keeps_asking =
+      opt_.game_autosave_hooked || opt_.autosave_config.release_game_command;
+  const bool silent = game_keeps_asking && last && autosave_->saves_started() != 0 &&
+                      now >= *last && now - *last > interval * 3 + kStatusEveryMs;
   if (silent && !autosave_silence_warned_) {
     autosave_silence_warned_ = true;
     say("autosave WARNING: the game has not requested an autosave for " + age + " (interval " +
         number(interval / 1000) +
-        " s) although this peer saved and released the game's command: the game's own autosave "
+        " s) although this peer saved: the game's own autosave "
         "may be stuck for another reason; the host's own timer orders the saves "
         "(docs/AUTOSAVE_DESIGN.md section 9)");
   } else if (!silent) {

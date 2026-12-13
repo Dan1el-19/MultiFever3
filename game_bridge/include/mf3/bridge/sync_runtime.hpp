@@ -99,6 +99,9 @@ struct SyncOptions {
   // `save_bridge_channel` (it saves through it); otherwise it stays off and says so in the log.
   bool autosave = false;
   mf3::sync::AutosaveConfig autosave_config;
+  // The game's autosave is stopped at UI::CGameUI::AutoSave and reaches the controller as a
+  // request without a game command (game_autosave_hook=1, D-160); for the log and the warning.
+  bool game_autosave_hooked = false;
   // File stem tag and save folder of the autosave writer (SaveChannelAutosaveWriter options). An
   // empty folder switches the check of the written file off (tests with a fake driver).
   std::string autosave_tag;

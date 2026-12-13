@@ -299,9 +299,7 @@ TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config
   CHECK_FALSE(parse_config("").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
   CHECK(parse_config("autosave_release_game_save=1").autosave_release_game_save);
-  CHECK_FALSE(parse_config("autosave_release_game_save=1").autosave_client_release);
-  CHECK(parse_config("autosave_client_release=1").autosave_client_release);
-  CHECK_FALSE(parse_config("autosave_client_release=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=1").game_autosave_hook);
   CHECK_FALSE(parse_config("autosave_release_game_save=yes").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave_release_game_save=1").any());  // only matters with autosave=1
 }
@@ -388,4 +386,13 @@ TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[conf
   CHECK(parse_config("auto_jobs=1").any());
   CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
   CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
+}
+
+TEST_CASE("game_autosave_hook is opt-in (D-160)", "[config][autosave]") {
+  CHECK_FALSE(parse_config("").game_autosave_hook);
+  CHECK_FALSE(parse_config("autosave=1").game_autosave_hook);
+  CHECK(parse_config("game_autosave_hook=1").game_autosave_hook);
+  CHECK_FALSE(parse_config("game_autosave_hook=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("game_autosave_hook=yes").game_autosave_hook);
+  CHECK_FALSE(parse_config("game_autosave_hook=1").any());  // only matters with autosave=1
 }

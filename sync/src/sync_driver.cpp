@@ -462,7 +462,7 @@ void SyncDriver::send_save(const OutboundSave& save, TimeMs now) {
   }
   if (port_->self_id() != mf3::core::kHostClientId) {
     autosave_->note_client_request();
-    static_cast<void>(autosave_->client_game_save(now, save.local_token));
+    autosave_->game_save_unused(now, save.local_token, true);
     return;
   }
   const SaveDecision decision = autosave_->plan_order(now, save.is_auto);
