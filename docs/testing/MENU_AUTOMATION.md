@@ -83,7 +83,7 @@ Checks at `warn` level report a deviation that does not fail the run (for exampl
 
 ## Mod download in the lobby (D-152, groups `MS`)
 
-Status: implemented and unit-tested (Lua, Pester); **not yet run in the game**. Two scenarios, both on two instances of one PC, both end at "ready" without starting the world:
+Status: implemented and unit-tested (Lua, Pester); in the game 2026-12-13 on `5ee66b8` (PR 119 comments 7668668118 and 7668766009): `M_modsync_hide` **PASS** (27 of 27) and `M_modsync` **PASS** (28 of 28) on the save copy `MF3_TEST_D` [GRA]. The first guesses of the port were wrong and were corrected before the passing runs: the Mod Hub records live under `api.type.modhub` (lower case), so every subscribe ended with `no_modid_ctor`, and a callback result is an `AsyncResult` with `isSuccess()` / `getError()` that the field checks read as success even on failure (`5ee66b8`). Two scenarios, both on two instances of one PC, both end at "ready" without starting the world:
 
 ```powershell
 .\tools\mf3_auto.ps1 run M_modsync_hide -CiRun <id> -CommentPr <N> -Save <save with a Mod Hub mod> -Comment   # first: touches nothing
