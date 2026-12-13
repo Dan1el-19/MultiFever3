@@ -157,7 +157,7 @@ StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
       ++stats_.passthrough_batches;
       return StepGrant{.steps = game_speed, .from_budget = false, .tick = 0};
     }
-    if (queue_.empty() || !queue_.front().min_swap || *queue_.front().min_swap > swaps_) {
+    if (queue_.empty() || queue_.front().min_swap.value_or(swaps_ + 1) > swaps_) {
       ++stats_.idle_batches;
       return StepGrant{.steps = 0, .from_budget = true, .tick = 0};
     }

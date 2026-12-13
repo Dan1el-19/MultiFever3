@@ -57,7 +57,7 @@ struct TickStepperStats {
   std::uint64_t enqueued_ticks = 0;
   std::uint64_t enqueued_steps = 0;
   std::uint64_t granted_steps = 0;
-  std::uint64_t completed_steps = 0;      // updates the game reported after the batches
+  std::uint64_t completed_steps = 0;      // updates the game reported after budget batches
   std::uint64_t granting_batches = 0;     // batches that got steps
   std::uint64_t idle_batches = 0;         // engaged batches that got 0 steps
   std::uint64_t passthrough_batches = 0;  // batches while not engaged

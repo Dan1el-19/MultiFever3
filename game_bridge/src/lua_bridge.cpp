@@ -455,14 +455,14 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
     if (!picked) {
       return std::nullopt;
     }
-  } else if (!gui_role && pending_.front().gui_only) {
+  } else if (const mf3::sync::TickStepper* stepper = tick_stepper_.load(std::memory_order_acquire);
+             !gui_role &&
+             (pending_.front().gui_only ||
+              (stepper != nullptr && !stepper->sim_replay_allowed(pending_.front().job.tick)))) {
     // Route WorldBuildProposal exclusively through GUI guiUpdate (Main Thread), keeping
     // later sim commands queued until it executes so entity/tick ordering holds.
-    return std::nullopt;
-  } else if (const mf3::sync::TickStepper* stepper = tick_stepper_.load(std::memory_order_acquire);
-             !gui_role && stepper != nullptr &&
-             !stepper->sim_replay_allowed(pending_.front().job.tick)) {
-    // D-160: the script update that polls belongs to an earlier tick than the job's.
+    // D-160: with a tick stepper, the script update that polls may also belong to an earlier
+    // tick than the job's; the job waits for the update of its own tick.
     return std::nullopt;
   } else {
     picked = std::move(pending_.front().job);

@@ -142,7 +142,8 @@ std::int32_t tick_step_override(std::int32_t game_speed, const void* /*cgt*/) no
   if (!g_tick.active.load(std::memory_order_acquire) || stepper == nullptr) return game_speed;
   const mf3::sync::StepGrant grant = stepper->grant(game_speed);
   g_tick.overrides.fetch_add(1, std::memory_order_relaxed);
-  t_tick_granted = grant.steps;
+  // Only budget batches are checked: a passthrough batch runs the game's own speed.
+  t_tick_granted = grant.from_budget ? grant.steps : -1;
   // get_speed_detour read and published the counter right before calling the override.
   t_tick_before = g_sim.published_updates.load(std::memory_order_acquire);
   return grant.steps;
