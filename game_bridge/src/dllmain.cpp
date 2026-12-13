@@ -137,19 +137,19 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     mf3::bridge::note_active_hook("makeseed");
     // The diagnostics and the experiments are off unless the config asks for them.
     const auto config = read_config();
-    std::array<char, 384> line{};
-    std::snprintf(line.data(), line.size(),
-                  "config: log_commands=%d log_scripts=%d reseed=%d sync=%d lua_bridge=%d "
-                  "resync_provider=%d resync_debug=%d probe_alloc=%d probe_gametime=%d "
-                  "det_script_pool=%d det_sim_step=%d det_free_id_sort=%d det_getlocaltime=%d "
-                  "stage_match=%d stage_ttl_ms=%u",
-                  config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0,
-                  static_cast<int>(config.sync), config.lua_bridge ? 1 : 0,
-                  config.resync_provider ? 1 : 0, config.resync_debug ? 1 : 0,
-                  config.probe_alloc ? 1 : 0, config.probe_gametime ? 1 : 0,
-                  config.det_script_pool ? 1 : 0, config.det_sim_step ? 1 : 0,
-                  config.det_free_id_sort ? 1 : 0, config.det_getlocaltime ? 1 : 0,
-                  static_cast<int>(config.stage_match), config.stage_ttl_ms);
+    std::array<char, 448> line{};
+    std::snprintf(
+        line.data(), line.size(),
+        "config: log_commands=%d log_scripts=%d reseed=%d sync=%d lua_bridge=%d "
+        "resync_provider=%d resync_debug=%d probe_alloc=%d probe_gametime=%d "
+        "det_script_pool=%d det_sim_step=%d det_free_id_sort=%d det_getlocaltime=%d "
+        "menu_tile=%d probe_menu=%d stage_match=%d stage_ttl_ms=%u",
+        config.log_commands ? 1 : 0, config.log_scripts ? 1 : 0, config.reseed ? 1 : 0,
+        static_cast<int>(config.sync), config.lua_bridge ? 1 : 0, config.resync_provider ? 1 : 0,
+        config.resync_debug ? 1 : 0, config.probe_alloc ? 1 : 0, config.probe_gametime ? 1 : 0,
+        config.det_script_pool ? 1 : 0, config.det_sim_step ? 1 : 0,
+        config.det_free_id_sort ? 1 : 0, config.det_getlocaltime ? 1 : 0, config.menu_tile ? 1 : 0,
+        config.probe_menu ? 1 : 0, static_cast<int>(config.stage_match), config.stage_ttl_ms);
     append_log(line.data());
     mf3::bridge::activate_extras(image, append_log, append_commands, config);
   }
