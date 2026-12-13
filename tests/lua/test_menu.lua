@@ -4,7 +4,7 @@ local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]lua[/\\]run%.lua$
 ROOT = (ROOT and ROOT ~= "" and (ROOT .. "/") or "")
 local DIR = ROOT .. "mod/mf3_menu/content/"
 
-local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
+local NAMES = { "ipc", "bridge", "manifest", "modcheck", "gate", "loader", "lobby", "view", "page", "layout", "ports", "ui_theme", "ui_model", "ui_kit", "ui_game", "compat_data", "compat" }
 
 local function load_module(name)
   return assert(loadfile(DIR .. name .. ".lua"))()
@@ -190,6 +190,7 @@ return function(t)
       source = function(id) return (st.installed or {})[id] and st.installed[id].source or nil end,
       content_hash = function(id) return st.hashes and st.hashes[id] or (st.installed or {})[id] and st.installed[id].hash end,
       mp_hash = function(ids) if st.mp_seen then st.mp_seen[#st.mp_seen + 1] = ids end return st.mp end,
+      forget = function() st.forgets = (st.forgets or 0) + 1 end,
     }
   end
   local manifest = {
@@ -344,6 +345,22 @@ return function(t)
     t.deep_eq(calls[#calls].mp, { "fallback_1" })
   end)
 
+  t.test("ports: forget drops the cached hashes and asks the bridge to rescan", function()
+    local refreshes, reply = 0, { pending = false, hashes = { a_1 = "AA" } }
+    local bridge = {
+      hashes = function() return reply end,
+      refresh_index = function() refreshes = refreshes + 1; return { pending = true } end,
+    }
+    local lp = M.ports.local_port({}, bridge)
+    t.eq(lp.content_hash("a_1"), "AA")
+    lp.forget()
+    t.eq(refreshes, 1)
+    reply = { pending = true, hashes = {} }
+    t.eq(lp.content_hash("a_1"), "pending") -- asked again, not answered from the cache
+    reply = { pending = false, hashes = { a_1 = "BB" } }
+    t.eq(lp.content_hash("a_1"), "BB")
+  end)
+
   t.test("bridge client: lobby.hashes carries both lists through the codec", function()
     local sent
     local client = M.bridge.new(function(body) sent = body return "ok\npending=b:false\nmp_self=s:ab" end, ipc)
@@ -453,6 +470,19 @@ return function(t)
     t.eq(calls, 3)
   end)
 
+  t.test("gate: a callable-table startReadyGame is wrapped and released once", function()
+    local calls = 0
+    local app = { startReadyGame = setmetatable({}, { __call = function() calls = calls + 1 end }) }
+    local g = M.gate.new(app)
+    t.eq(g:install(), true)
+    app.startReadyGame()
+    t.eq(calls, 0)
+    t.eq(g:release(), true)
+    t.eq(calls, 1)
+    g:uninstall()
+    t.eq(type(app.startReadyGame), "table")
+  end)
+
   t.test("gate: read-only app and missing function are reported", function()
     local ro = setmetatable({}, { __index = { startReadyGame = function() end }, __newindex = function() error("ro") end })
     t.eq(select(2, M.gate.new(ro):install()), "app_readonly")
@@ -501,6 +531,24 @@ return function(t)
     t.eq(l:poll(), "loading")
     env.progress = 1
     t.eq(l:poll(), "ready")
+  end)
+
+  t.test("loader: the poll logs what it reads when it changes, and a failing read does not report ready", function()
+    local env = load_env()
+    local lines = {}
+    env.log = function(m) lines[#lines + 1] = m end
+    local l = M.loader.new(env)
+    l:begin({ name = "Alpha" }, { dlcs = {}, mods = {} }, {})
+    env.progress = 0.5
+    l:poll(); l:poll()
+    t.eq(#lines, 1) -- the same reading is logged once
+    t.truthy(lines[1]:find("load poll: waiting=true progress=0.5", 1, true))
+    env.progress = 0.97
+    t.eq(l:poll(), "loading")
+    t.eq(#lines, 2)
+    env.app.getProgressMonitor = function() error("no monitor") end
+    t.eq(l:poll(), "loading")
+    t.truthy(lines[#lines]:find("error", 1, true))
   end)
 
   t.test("loader: unknown save, failed info and asynchronous info", function()
@@ -561,7 +609,8 @@ return function(t)
     local env = load_env()
     local fb = over.bridge or fake_bridge()
     local installed = over.installed or {}
-    local lp = local_port({ mp = "mphash", installed = installed })
+    local lp_state = { mp = "mphash", installed = installed }
+    local lp = local_port(lp_state)
     local hub = fake_hub()
     local app_calls = { start = 0 }
     env.app.startReadyGame = function() app_calls.start = app_calls.start + 1 end
@@ -576,7 +625,7 @@ return function(t)
       gate = M.gate.new(env.app), saves = saves, lp = lp, hub = hub, clock = function() return now end,
       mp_ids = { "mf3_menu_1" }, defaults = { name = "Me" },
     })
-    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed }
+    return ctl, { fb = fb, now = function(v) if v then now = v end return now end, app = env.app, app_calls = app_calls, env = env, hub = hub, installed = installed, lp_state = lp_state }
   end
 
   t.test("lobby: home, host page lists saves without autosaves and checks the selected one", function()
@@ -608,6 +657,25 @@ return function(t)
     t.truthy(vm.lines[1].text:find("mine_1", 1, true))
   end)
 
+  t.test("lobby: the host sends the port as an integer, a bad port is refused before the bridge", function()
+    local ctl, h = make_ctl()
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    ctl:act("set_field", { name = "port", value = "27150" })
+    t.truthy(ctl:host())
+    t.eq(h.fb.calls[#h.fb.calls].arg.port, 27150)
+    local ctl2, h2 = make_ctl()
+    ctl2:act("go_host"); ctl2:act("select_save", 1)
+    local n = #h2.fb.calls
+    for _, bad in ipairs({ "", "abc", "0", "70000", "12.5" }) do
+      ctl2:act("set_field", { name = "port", value = bad })
+      local r, why = ctl2:host()
+      t.eq(r, nil)
+      t.eq(why, "bad_port")
+    end
+    t.eq(#h2.fb.calls, n)
+    t.truthy(ctl2.message:find("port", 1, true))
+  end)
+
   t.test("lobby: host flow up to the world start behind the barrier", function()
     local ctl, h = make_ctl()
     ctl:act("go_host"); ctl:act("select_save", 1)
@@ -629,14 +697,13 @@ return function(t)
     h.now(3); ctl:step()
     t.eq(ctl.page, "loading")
     t.eq(ctl.load_state, "begun")
-    h.app.startReadyGame()
-    t.eq(h.app_calls.start, 0)
     -- the world finishes loading: LOADED goes to the bridge, the world still waits
     h.env.progress = 1
     h.now(4); ctl:step()
     t.eq(ctl.load_state, "loaded")
     local last = h.fb.calls[#h.fb.calls]
     t.eq(last.name, "loaded")
+    h.app.startReadyGame() -- an early click: blocked, the gate waits for the other players and gives up
     t.eq(h.app_calls.start, 0)
     -- SESSION_START
     h.fb.snap.session_start = true
@@ -644,6 +711,103 @@ return function(t)
     t.eq(h.app_calls.start, 1)
     t.eq(ctl.page, "none")
     t.eq(ctl.in_session, false)
+  end)
+
+  t.test("lobby: the Start click reports loaded and waits for SESSION_START when the step timer has stopped", function()
+    local ctl, h = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    ctl.snapshot = { phase = "loading", role = "join", start_requested = true, players = {} }
+    ctl.deps.gate:install()
+    ctl.deps.gate.on_click = function() ctl:_on_start_click() end
+    ctl.deps.clock = h.clock_fn or ctl.deps.clock
+    -- no SESSION_START: the click reports loaded once, polls, gives up and the world does not start
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.app.startReadyGame()
+    t.eq(h.app_calls.start, 0)
+    t.eq(ctl.load_state, "loaded")
+    local reports = 0
+    for _, c in ipairs(h.fb.calls) do if c.name == "loaded" then reports = reports + 1 end end
+    t.eq(reports, 1)
+    h.app.startReadyGame() -- a second click does not report again
+    reports = 0
+    for _, c in ipairs(h.fb.calls) do if c.name == "loaded" then reports = reports + 1 end end
+    t.eq(reports, 1)
+    t.eq(h.app_calls.start, 0)
+    -- SESSION_START arrived in the meantime: the click opens the gate and the game's function runs once
+    h.fb.snap = { phase = "loading", role = "join", session_start = true, players = {} }
+    h.app.startReadyGame()
+    t.eq(h.app_calls.start, 1)
+    t.eq(ctl.load_state, "released")
+    t.eq(ctl.in_session, false)
+    -- a session that ended while waiting does not start the world
+    local ctl2, h2 = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl2.in_session, ctl2.load_state = true, "begun"
+    ctl2.deps.gate:install()
+    ctl2.deps.gate.on_click = function() ctl2:_on_start_click() end
+    h2.fb.snap = { phase = "closed", players = {} }
+    h2.app.startReadyGame()
+    t.eq(h2.app_calls.start, 0)
+  end)
+
+  t.test("lobby: a Start click while the pump runs reports loaded and returns at once; the step releases the world (D-151)", function()
+    local ctl, h = make_ctl({ installed = { hub_1 = { source = "mod.io" } } })
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    ctl.snapshot = { phase = "loading", role = "join", start_requested = true, players = {} }
+    ctl.deps.gate:install()
+    ctl.deps.gate.on_click = function() ctl:_on_start_click() end
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.now(10)
+    ctl:step("frame") -- the pump ran a moment ago
+    t.eq(ctl:pump_alive(), true)
+    local polls = 0
+    local snapshot = h.fb.snapshot
+    h.fb.snapshot = function(...) polls = polls + 1; return snapshot(...) end
+    h.now(10.5)
+    h.app.startReadyGame() -- early click: no SESSION_START yet
+    t.eq(h.app_calls.start, 0)
+    t.eq(ctl.load_state, "loaded")
+    t.truthy(polls <= 2) -- one snapshot, not the blocking loop of a stalled pump
+    -- the next step of the pump sees SESSION_START and releases the world, once
+    h.fb.snap = { phase = "loading", role = "join", session_start = true, players = {} }
+    h.now(11)
+    ctl:step("frame")
+    t.eq(h.app_calls.start, 1)
+    t.eq(ctl.load_state, "released")
+    -- a click after a pump that stopped (no step for longer than PUMP_ALIVE_S) is the blocking fallback again
+    local ctl2, h2 = make_ctl()
+    ctl2.in_session, ctl2.load_state = true, "begun"
+    ctl2.deps.gate:install()
+    ctl2.deps.gate.on_click = function() ctl2:_on_start_click() end
+    h2.fb.snap = { phase = "loading", role = "join", players = {} }
+    h2.now(1)
+    ctl2:step("timer")
+    h2.now(1 + M.lobby.PUMP_ALIVE_S + 1)
+    t.eq(ctl2:pump_alive(), false)
+    local n2 = 0
+    local snapshot2 = h2.fb.snapshot
+    h2.fb.snapshot = function(...) n2 = n2 + 1; return snapshot2(...) end
+    ctl2.deps.clock = (function() local c = 0; return function() c = c + 5; return c + 100 end end)()
+    ctl2.last_step_at = nil
+    h2.app.startReadyGame()
+    t.truthy(n2 > 2) -- it waited and polled until the limit
+    t.eq(h2.app_calls.start, 0)
+  end)
+
+  t.test("lobby: the heartbeat names the sources that stepped the controller", function()
+    local ctl, h = make_ctl()
+    local logs = {}
+    ctl.deps.log = function(m) logs[#logs + 1] = m end
+    ctl.in_session, ctl.load_state, ctl.page = true, "begun", "loading"
+    h.fb.snap = { phase = "loading", role = "join", players = {} }
+    h.now(1); ctl:step("frame")
+    h.now(2); ctl:step("timer")
+    h.now(3); ctl:step("frame")
+    t.eq(ctl.step_sources.frame, 2)
+    t.eq(ctl.step_sources.timer, 1)
+    local seen
+    for _, m in ipairs(logs) do if m:find("step alive", 1, true) then seen = m end end
+    t.truthy(seen)
+    t.truthy(seen:find("src=frame:", 1, true))
   end)
 
   t.test("lobby: join flow, mod check, download consent, ready", function()
@@ -677,6 +841,7 @@ return function(t)
     h.now(5); ctl:step()
     t.eq(ctl.diff.ready, true)
     t.eq(ctl:can_ready(), true)
+    t.eq(h.lp_state.forgets, 1) -- the bridge rescans its packages once after the download
     local found
     for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" and c.arg.state == "READY" then found = true end end
     t.truthy(found, "READY reported")
@@ -738,6 +903,149 @@ return function(t)
     local failed
     for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" and c.arg.errors[1] == "LOAD_FAILED" then failed = true end end
     t.truthy(failed)
+  end)
+
+  t.test("lobby: a join waits for the host's save, retries a failed download and loads the copy", function()
+    local ctl, h = make_ctl({ installed = {} })
+    h.fb.fetch_save = function() h.fb.calls[#h.fb.calls + 1] = { name = "fetch_save" }; return h.fb.snap end
+    ctl:act("go_join"); ctl.form.address = "h"
+    ctl:join()
+    local man = { rev = 1, dlcs = {}, mods = {} }
+    h.fb.snap = { phase = "lobby", role = "join", manifest = man, players = { { name = "Host", ready = true }, { name = "Me", self = true } },
+      save = { name = "Alpha", match = "mismatch", transfer = { state = "receiving", received = 25, total = 100 } } }
+    h.now(1); ctl:step()
+    t.eq(ctl.diff.ready, true)
+    t.eq(ctl:can_ready(), false) -- a differing save would desync
+    local vm = M.view.build(ctl)
+    local seen
+    for _, l in ipairs(vm.lines) do if l.text:find("Downloading the host's save: 25%", 1, true) then seen = true end end
+    t.truthy(seen, "progress line")
+    t.eq(M.ui_model.session_summary(h.fb.snap).save_warn, "downloading the host's save")
+
+    h.fb.snap.save.transfer = { state = "failed", received = 0, total = 100, error = "timeout" }
+    h.now(2); ctl:step()
+    vm = M.view.build(ctl)
+    local retry
+    for _, b in ipairs(vm.buttons) do if b.id == "fetch_save" then retry = b end end
+    t.truthy(retry, "retry button")
+    ctl:act("fetch_save")
+    t.eq(h.fb.calls[#h.fb.calls].name, "fetch_save")
+
+    -- the copy is stored next to the player's own "Alpha" and loaded by its own name
+    h.env.saves.find = function(name) if name == "Alpha (mf3)" then return { ref = "copy" } end end
+    h.fb.snap.save = { name = "Alpha", match = "match", stored = "Alpha (mf3)", transfer = { state = "done", received = 100, total = 100 } }
+    h.now(3); ctl:step()
+    t.eq(ctl:can_ready(), true)
+    vm = M.view.build(ctl)
+    seen = nil
+    for _, l in ipairs(vm.lines) do if l.text == "Downloaded as: Alpha (mf3)" then seen = true end end
+    t.truthy(seen, "stored name line")
+    h.fb.snap.phase, h.fb.snap.start_requested = "loading", true
+    h.now(4); ctl:step()
+    t.eq(ctl.load_state, "begun")
+  end)
+
+  t.test("lobby: the host removes a player, the removed join is told why", function()
+    local ctl, h = make_ctl()
+    h.fb.kick = function(_, id) h.fb.calls[#h.fb.calls + 1] = { name = "kick", arg = id }; return h.fb.snap end
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    h.fb.snap = { phase = "lobby", role = "host", players = { { name = "Me", self = true }, { name = "Bob", id = 3 } } }
+    h.now(1); ctl:step()
+    local vm = M.view.build(ctl)
+    local kick
+    for _, b in ipairs(vm.buttons) do if b.id == "kick" then kick = b end end
+    t.truthy(kick, "remove button")
+    t.eq(kick.label, "Remove Bob")
+    t.eq(kick.arg, 3)
+    ctl:act("kick", kick.arg)
+    t.eq(h.fb.calls[#h.fb.calls].name, "kick")
+    t.eq(h.fb.calls[#h.fb.calls].arg, 3)
+    h.fb.snap.start_requested = true
+    t.eq(ctl:can_kick(), false)
+    t.eq(select(2, ctl:kick(3)), "not_allowed")
+
+    local jc, jh = make_ctl()
+    jc:act("go_join"); jc.form.address = "h"
+    jc:join()
+    jh.fb.snap = { phase = "closed", role = "join", error = { code = "disconnected", detail = "KICKED kicked by the host" }, players = {} }
+    jh.now(1); jc:step()
+    t.eq(jc.page, "home")
+    t.eq(jc.message, "The host removed you from the lobby.")
+  end)
+
+  t.test("lobby: the host changes the save in the open lobby", function()
+    local ctl, h = make_ctl()
+    h.fb.change_save = function(_, arg) h.fb.calls[#h.fb.calls + 1] = { name = "change_save", arg = arg }; return h.fb.snap end
+    ctl:act("go_host"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    h.fb.snap = { phase = "lobby", role = "host", save = { name = "Alpha" },
+      players = { { name = "Me", self = true }, { name = "Bob", id = 3, ready = true } } }
+    h.now(1); ctl:step()
+    local function button(vm, id) for _, b in ipairs(vm.buttons) do if b.id == id then return b end end end
+    t.truthy(button(M.view.build(ctl), "change_save"), "change button")
+    ctl:act("change_save")
+    t.eq(ctl.page, "host")
+    t.eq(ctl.in_session, true)
+    local vm = M.view.build(ctl)
+    t.eq(vm.title, "Change the save")
+    t.eq(button(vm, "host").label, "Use this save")
+    -- back keeps the lobby and its save
+    ctl:act("back")
+    t.eq(ctl.page, "lobby")
+    t.eq(ctl.in_session, true)
+    ctl:act("change_save"); ctl:act("select_save", 1)
+    t.truthy(ctl:host())
+    local call = h.fb.calls[#h.fb.calls]
+    t.eq(call.name, "change_save")
+    t.eq(call.arg.save.name, "Alpha")
+    t.eq(call.arg.manifest.mods[1].mod_id, "hub_1")
+    t.eq(ctl.page, "lobby")
+    -- the bridge checks the save, then reports a refusal
+    h.fb.snap.save = { name = "Alpha", changing = true }
+    h.now(2); ctl:step()
+    vm = M.view.build(ctl)
+    t.eq(button(vm, "start").enabled, false)
+    t.eq(button(vm, "change_save").enabled, false)
+    local seen
+    for _, l in ipairs(vm.lines) do if l.text == "Checking the selected save..." then seen = true end end
+    t.truthy(seen, "checking line")
+    h.fb.snap.save = { name = "Alpha", change_error = { code = "save_unreadable", detail = "Beta" } }
+    h.now(3); ctl:step()
+    seen = nil
+    for _, l in ipairs(M.view.build(ctl).lines) do
+      if l.text == "The save could not be changed (save_unreadable: Beta)." then seen = l.tone end
+    end
+    t.eq(seen, "error")
+    -- the load uses the save the bridge kept, not the last one picked
+    h.fb.snap = { phase = "loading", role = "host", start_requested = true, save = { name = "Alpha" },
+      manifest = { rev = 1, mods = {}, dlcs = {} }, players = { { name = "Me", self = true }, { name = "Bob" } } }
+    h.now(4); ctl:step()
+    t.eq(ctl.load_state, "begun")
+    t.eq(ctl:can_change_save(), false)
+  end)
+
+  t.test("lobby: a join reports again when the host selects another save", function()
+    local ctl, h = make_ctl({ installed = { dlc_a = {}, b_1 = {} } })
+    ctl:act("go_join"); ctl.form.address = "h"
+    t.truthy(ctl:join())
+    local man = { rev = 1, mp_self = { content_hash = "mphash" }, dlcs = { "dlc_a" }, mods = { { mod_id = "b_1", kind = "builtin" } } }
+    h.fb.snap = { phase = "lobby", role = "join", manifest = man, save = { name = "Alpha", match = "match" },
+      players = { { name = "Host" }, { name = "Me", self = true } } }
+    h.now(1); ctl:step()
+    local function count_status()
+      local n = 0
+      for _, c in ipairs(h.fb.calls) do if c.name == "mod_status" then n = n + 1 end end
+      return n
+    end
+    t.eq(count_status(), 1)
+    h.now(2); ctl:step()
+    t.eq(count_status(), 1) -- unchanged
+    h.fb.snap.manifest = { rev = 2, mp_self = man.mp_self, dlcs = man.dlcs, mods = man.mods }
+    h.fb.snap.save = { name = "Beta", match = "match" }
+    h.now(3); ctl:step()
+    t.eq(count_status(), 2) -- the same result is reported again: the host cleared it
+    t.eq(ctl.message, "The host selected another save.")
   end)
 
   t.test("lobby: a rebuilt menu picks the running session up again", function()
@@ -816,6 +1124,135 @@ return function(t)
     t.truthy(env.react.recipeReplace[prog])
     t.deep_eq(rep.installed, { "MainPage", "ProgressPage" })
     rep.uninstall()
+  end)
+
+  -- [GAME] probe M4: makeRecipeId is a table in the menu state; game functions may be callable tables
+  local function callable_table(fn)
+    return setmetatable({}, { __call = function(_, ...) return fn(...) end })
+  end
+
+  t.test("page: makeRecipeId and the original recipes may be callable tables", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    local plain = env.detail.makeRecipeId
+    env.detail.makeRecipeId = callable_table(function(name)
+      local id = plain(name)
+      env.react.originalRecipeFn[id] = callable_table(function() return { orig = name } end)
+      return id
+    end)
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    local main = env.detail.makeRecipeId("MainPage")
+    t.truthy(env.react.recipeReplace[main])
+    local tree = env.react.recipeReplace[main]()
+    t.eq(tree.kind, "floating")
+    t.deep_eq(tree.a[1].node, { orig = "MainPage" })
+    rep.uninstall()
+    t.eq(type(env.detail.makeRecipeId), "table")
+  end)
+
+  t.test("page: a protected makeRecipeId that fails when called is restored and its error stands", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    local logs = {}
+    env.log = function(m) logs[#logs + 1] = m end
+    local broken = setmetatable({}, { __metatable = "locked" })
+    env.detail.makeRecipeId = broken
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    local ok, err = pcall(env.detail.makeRecipeId, "MainPage")
+    t.eq(ok, false)
+    t.truthy(tostring(err):find("attempt to call", 1, true))
+    t.eq(rawequal(env.detail.makeRecipeId, broken), true, "the game's value is back")
+    t.truthy(logs[#logs] and logs[#logs]:find("wrapper removed", 1, true))
+  end)
+
+  t.test("page: a makeRecipeId that is not a function, table or userdata is reported, nothing is installed", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.detail.makeRecipeId = 42
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "makeRecipeId_not_callable")
+    t.eq(rep.info, "number")
+    t.eq(M.page.describe(setmetatable({}, { __metatable = "locked" })), "table mt=protected:string")
+    t.eq(M.page.describe(setmetatable({}, { __index = {} })), "table mt={__index}")
+    t.eq(M.page.describe({}), "table mt=none")
+    t.eq(M.page.describe(7), "number")
+    env.detail.makeRecipeId = nil
+    t.eq(M.page.install(env, ctl).reason, "no_makeRecipeId")
+    t.eq(M.page.callable(print), true)
+    t.eq(M.page.callable(42), false)
+  end)
+
+  t.test("layout: the right half of the New game card from the game's sizes, and its alignment", function()
+    local L = M.layout
+    local p = L.right_half_of_new_game()
+    -- measured on build 40444 (D-146): the grid is 1197 wide and centred (left edge 361.5), the card 794x314,
+    -- one half 391 wide; the box takes the right half and the 12 unit gap strip in front of it
+    t.eq(p.w, 403)
+    t.eq(p.h, 314)
+    t.eq(p.gap, 12)
+    t.eq(p.x, 361.5 + 391)
+    t.eq(p.y, 378)
+    local h, v = L.alignment(p)
+    t.truthy(h > 0.4 and h < 0.6, "the right half of the card lies near the middle of the screen")
+    t.truthy(v > 0 and v < 0.5)
+    -- the logo height only moves the card vertically
+    local q = L.right_half_of_new_game({ logo_h = L.LOGO_H + 100 })
+    t.eq(q.x, p.x)
+    t.eq(q.y - p.y, 50)  -- half of the extra 100
+    -- bad numbers fall back to the defaults, an oversized child is clamped
+    t.eq(L.right_half_of_new_game({ logo_h = "x", card_w = 0 / 0 }).w, 403)
+    t.deep_eq({ L.alignment({ x = 5000, y = -5, w = 100, h = 100 }) }, { 1, 0 })
+    t.truthy(L.describe(p):find("x=752 y=378 w=403 h=314", 1, true), L.describe(p))
+  end)
+
+  t.test("page: with the layout module the card covers the right half of the New game card", function()
+    local ctl = make_ctl()
+    local env = page_env()
+    env.layout = M.layout
+    M.page.install(env, ctl)
+    local id = env.detail.makeRecipeId("MainPage")
+    local tree = env.react.recipeReplace[id]()
+    local part, card = tree.a[2], tree.a[2].node
+    t.deep_eq(card.a.size, { 403, 314 })
+    t.eq(card.a.gap, 12)
+    local h, v = M.layout.alignment(M.layout.right_half_of_new_game())
+    t.eq(part.anchor[1], h)
+    t.eq(part.anchor[2], v)
+    -- a broken layout module leaves the card at the bottom centre
+    local env2 = page_env()
+    env2.layout = { right_half_of_new_game = function() error("broken") end, alignment = function() end }
+    M.page.install(env2, make_ctl())
+    local id2 = env2.detail.makeRecipeId("MainPage")
+    t.deep_eq(env2.react.recipeReplace[id2]().a[2].anchor, { 0.5, 0.95 })
+  end)
+
+  t.test("page: a table makeRecipeId with a hidden metatable is accepted and its shape is logged", function()
+    -- the game calls makeRecipeId itself (main_page.tl), so the wrapper accepts it whatever getmetatable shows
+    local ctl = make_ctl()
+    local env = page_env()
+    local orig = env.detail.makeRecipeId
+    local logged = {}
+    env.log = function(line) logged[#logged + 1] = line end
+    env.detail.makeRecipeId = setmetatable({}, { __metatable = "locked", __call = function(_, name) return orig(name) end })
+    local rep = M.page.install(env, ctl)
+    t.eq(rep.ok, true)
+    t.eq(rep.make_shape, "hidden")
+    local found = false
+    for _, line in ipairs(logged) do if line == "page makeRecipeId shape=hidden" then found = true end end
+    t.eq(found, true)
+    local id = env.detail.makeRecipeId("MainPage")
+    t.eq(type(env.react.recipeReplace[id]), "function")
+    rep.uninstall()
+    t.eq(M.page.call_shape(print), "function")
+    t.eq(M.page.call_shape(setmetatable({}, { __call = function() end })), "__call")
+    t.eq(M.page.call_shape(setmetatable({}, {})), "no_call")
+    t.eq(M.page.call_shape({}), "no_metatable")
+    t.eq(M.page.call_shape(42), "not_callable")
+    t.eq(M.page.game_callable({}), true)
+    t.eq(M.page.game_callable("x"), false)
   end)
 
   t.test("page: the card floats over the original page, a click opens the lobby page", function()
@@ -952,12 +1389,13 @@ return function(t)
     t.eq(env.detail.makeRecipeId, env.detail.makeRecipeId)
     local env2 = entry_env({ ui = false })
     t.eq(entry.install(env2).reason, "no_ui_adapter")
-    -- without an adapter the game binding is used, and it reports that it does not exist yet
+    -- without an adapter the game binding is used; outside the game it finds no module loader
     local env4 = entry_env()
     env4.ui = nil
     local rep4 = entry.install(env4)
-    t.eq(rep4.reason, "no_ui_adapter")
-    t.truthy(rep4.ui_reason:find("M5", 1, true))
+    -- the adapter's reason is folded into `reason`, which is the field the menu prefix logs
+    t.eq(rep4.reason, "no_ui_adapter:no_ug_require")
+    t.eq(rep4.ui_reason, "no_ug_require")
     local env3 = entry_env({ app = false })
     t.eq(entry.install(env3).reason, "no_app_api")
     t.eq(entry.install(nil).reason, "no_loader")
@@ -969,5 +1407,67 @@ return function(t)
     t.eq(rep.ok, false)
     t.eq(rep.stage, "load_lobby")
     t.truthy(rep.reason:find("syntax", 1, true))
+  end)
+
+  -- test runner automation (mf3_menu_auto, D-144) ---------------------------------------------------
+  local function with_vars(vars, over)
+    local lines = {}
+    local env = entry_env(over)
+    env.getenv = function(name) return vars[name] end
+    env.log = function(m) lines[#lines + 1] = m end
+    return env, lines
+  end
+  local function has(lines, text)
+    for _, l in ipairs(lines) do if l:find(text, 1, true) then return true end end
+    return false
+  end
+
+  t.test("entry: a player's game (no automation variables) loads no automation", function()
+    local env, lines = with_vars({})
+    local loaded = {}
+    local base = env.load
+    env.load = function(n) loaded[#loaded + 1] = n return base(n) end
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.eq(rep.auto, nil)
+    t.eq(rep.autoplay, nil)
+    for _, n in ipairs(loaded) do t.truthy(n ~= "mf3_menu_auto", "mf3_menu_auto is not loaded") end
+    t.eq(has(lines, "MF3MENUAUTO"), false)
+    t.truthy(has(lines, "tile layout: right half of the New game card"), "the layout numbers are logged")
+  end)
+
+  t.test("entry: MF3_AUTO_MENU_PROBES=diag logs the probe lines and still installs the tile", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "diag" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=diag"))
+    t.truthy(has(lines, "MF3MENUAUTO ui resolve="))
+  end)
+
+  t.test("entry: an M5 run replaces the tile (both replace MainPage) and says why", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_PROBES = "m5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, false)
+    t.eq(rep.reason, "auto_m5")
+    t.truthy(has(lines, "MF3MENUAUTO start probes=m5"))
+    t.eq(next(env.react.recipeReplace), nil, "no MainPage replacement installed")
+  end)
+
+  t.test("entry: a lobby role attaches the autoplay to the controller's step", function()
+    local env, lines = with_vars({ MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "Alpha", MF3_AUTO_MENU_TIMEOUT = "5" })
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    t.truthy(rep.autoplay)
+    t.truthy(has(lines, "MF3MENUAUTO start probes=- lobby=host"))
+    rep.controller:step()
+    t.truthy(has(lines, "MF3MENUAUTO lobby stage="), "the first step starts the script")
+  end)
+
+  t.test("entry: without an await_info of the environment the controller's step polls the save info", function()
+    local env = entry_env()
+    local rep = entry.install(env)
+    t.eq(rep.ok, true)
+    -- a step of the controller still works with the awaiter wrapper around it
+    t.truthy(pcall(function() rep.controller:step() end))
   end)
 end

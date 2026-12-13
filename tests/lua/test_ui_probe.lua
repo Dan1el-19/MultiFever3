@@ -362,6 +362,18 @@ return function(t)
     t.eq(has_line(sink, "built X1"), false)
   end)
 
+  t.test("gallery: the root of every recipe is a layout, never a component or a text ([GRA] 2026-12-12)", function()
+    local g = gallery_for({ settings = { allow_risky = true } })
+    t.eq(g.page({}).kind, "BoxLayout")
+    for id, recipe in pairs(g.recipes) do
+      t.eq(recipe({}).kind, "BoxLayout", id)
+    end
+    local broken = { STAGES = { { id = "X1", cat = "text", title = "x", risk = "low", note = "n",
+      build = function() error("boom") end } } }
+    local g2 = gallery_for({ settings = {} }, broken)
+    t.eq(g2.recipes.X1({}).kind, "BoxLayout")
+  end)
+
   t.test("gallery: the automatic tour walks the visible stages and stops", function()
     local now = 0
     local g, sink, react = gallery_for({ clock = function() return now end,
@@ -472,6 +484,25 @@ return function(t)
     t.eq(back ~= nil, true)
     back.props.onClick()
     t.eq(#find(repl({}), function(n) return n.kind == "OriginalMainPage" end), 1)
+  end)
+
+  -- [GAME] probe M4: makeRecipeId is a table in the menu state; game functions may be callable tables
+  t.test("menu: gallery mode works when makeRecipeId and the original recipe are callable tables", function()
+    local env = menu_env("gallery")
+    local plain = env.detail.makeRecipeId
+    env.detail.makeRecipeId = setmetatable({}, { __call = function(_, ...) return plain(...) end })
+    local orig = env.react_internal.originalRecipeFn["id:MainPage"]
+    env.react_internal.originalRecipeFn["id:MainPage"] = setmetatable({}, { __call = function(_, p) return orig(p) end })
+    local rep = menu.install(env)
+    t.eq(rep.replacement, true)
+    t.eq(env.detail.makeRecipeId("MainPage"), "id:MainPage")
+    local tree = env.react_internal.recipeReplace["id:MainPage"]({ commonParams = {} })
+    t.eq(#find(tree, function(n) return n.kind == "OriginalMainPage" end), 1)
+    local env2 = menu_env("gallery")
+    env2.detail.makeRecipeId = 42
+    local rep2 = menu.install(env2)
+    t.eq(rep2.replacement, false)
+    t.eq(has_line(rep2.sink, "not armed: makeRecipeId_not_callable"), true)
   end)
 
   t.test("menu: if the gallery cannot be built the game's own page is returned", function()

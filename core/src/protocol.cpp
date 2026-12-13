@@ -670,4 +670,109 @@ Result<ResyncAbort> ResyncAbort::decode(std::span<const std::uint8_t> payload) {
   return done(r, m);
 }
 
+// ---- Lobby save transfer ---------------------------------------------------
+
+std::string_view lobby_save_error_name(LobbySaveError error) noexcept {
+  switch (error) {
+    case LobbySaveError::Unavailable:
+      return "unavailable";
+    case LobbySaveError::TooLarge:
+      return "too_large";
+    case LobbySaveError::ReadFailed:
+      return "read_failed";
+    case LobbySaveError::HashMismatch:
+      return "hash_mismatch";
+    case LobbySaveError::WriteFailed:
+      return "write_failed";
+    case LobbySaveError::Timeout:
+      return "timeout";
+    case LobbySaveError::Cancelled:
+      return "cancelled";
+    case LobbySaveError::BadStream:
+      return "bad_stream";
+  }
+  return "unknown";
+}
+
+void LobbySaveReq::encode(ByteWriter& w) const { w.hash(save_sha256); }
+
+Result<LobbySaveReq> LobbySaveReq::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveReq m;
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveStart::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u8(static_cast<std::uint8_t>(codec));
+  w.u64(uncompressed_bytes);
+  w.hash(save_sha256);
+}
+
+Result<LobbySaveStart> LobbySaveStart::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveStart m;
+  m.transfer_id = r.u64();
+  const std::uint8_t codec = r.u8();
+  if (r.ok() && codec != static_cast<std::uint8_t>(ResyncCodec::ZstdFrame)) {
+    r.set_error(Errc::BadValue);
+  }
+  m.codec = static_cast<ResyncCodec>(codec);
+  m.uncompressed_bytes = r.u64();
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveChunk::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u64(byte_offset);
+  w.blob(data);
+}
+
+Result<LobbySaveChunk> LobbySaveChunk::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveChunk m;
+  m.transfer_id = r.u64();
+  m.byte_offset = r.u64();
+  const auto data = r.blob(kMaxResyncChunk);
+  if (r.ok() && data.empty()) {
+    r.set_error(Errc::BadValue);
+  }
+  m.data.assign(data.begin(), data.end());
+  return done(r, m);
+}
+
+void LobbySaveEnd::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u64(compressed_bytes);
+  w.hash(save_sha256);
+}
+
+Result<LobbySaveEnd> LobbySaveEnd::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveEnd m;
+  m.transfer_id = r.u64();
+  m.compressed_bytes = r.u64();
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveAbort::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u8(static_cast<std::uint8_t>(error));
+}
+
+Result<LobbySaveAbort> LobbySaveAbort::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveAbort m;
+  m.transfer_id = r.u64();
+  const std::uint8_t error = r.u8();
+  if (r.ok() && (error == 0 || error > kMaxLobbySaveError)) {
+    r.set_error(Errc::BadValue);
+  }
+  m.error = static_cast<LobbySaveError>(error);
+  return done(r, m);
+}
+
 }  // namespace mf3::core

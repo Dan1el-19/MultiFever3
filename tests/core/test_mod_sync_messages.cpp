@@ -1,7 +1,8 @@
 // Wire messages of the lobby phase (docs/PROTOCOL.md §3.1, docs/MOD_SYNC.md §5): MOD_MANIFEST
 // (0x000B), MOD_SYNC_STATUS (0x000C), LOBBY_START (0x000D), LOBBY_STATE (0x000E) and LOBBY_READY
-// (0x000F). The payload layouts of the first two are the ones of mod_sync_codec.hpp; these tests
-// check the framing around them and the layouts of the last two.
+// (0x000F), and the lobby save transfer LOBBY_SAVE_* (0x0010..0x0014, D-128). The payload layouts
+// of the first two are the ones of mod_sync_codec.hpp; these tests check the framing around them
+// and the layouts of the last two.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -52,7 +53,7 @@ TEST_CASE("lobby message types are known and numbered 0x000B..0x000F", "[protoco
   for (std::uint16_t t = 0x000B; t <= 0x000F; ++t) {
     CHECK(is_known_msg_type(t));
   }
-  CHECK_FALSE(is_known_msg_type(0x0010));
+  CHECK(is_known_msg_type(0x0010));  // LOBBY_SAVE_REQ (D-128)
 }
 
 TEST_CASE("MOD_MANIFEST payload is exactly encode_manifest bytes", "[protocol][lobby]") {
@@ -260,4 +261,93 @@ TEST_CASE("LOBBY_READY is one strict boolean byte", "[protocol][lobby]") {
   CHECK(LobbyReady::decode(Bytes{2}).error() == Errc::BadValue);
   CHECK(LobbyReady::decode(Bytes{}).error() == Errc::Truncated);
   CHECK(LobbyReady::decode(Bytes{1, 0}).error() == Errc::TrailingBytes);
+}
+
+// ---- Lobby save transfer (D-128) --------------------------------------------
+
+TEST_CASE("lobby save message types are known and numbered 0x0010..0x0014",
+          "[protocol][lobbysave]") {
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbySaveReq) == 0x0010);
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbySaveStart) == 0x0011);
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbySaveChunk) == 0x0012);
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbySaveEnd) == 0x0013);
+  CHECK(static_cast<std::uint16_t>(MsgType::LobbySaveAbort) == 0x0014);
+  for (std::uint16_t t = 0x0010; t <= 0x0014; ++t) {
+    CHECK(is_known_msg_type(t));
+  }
+  CHECK_FALSE(is_known_msg_type(0x0015));
+}
+
+namespace {
+
+template <class T>
+T round_trip(const T& msg, std::size_t expected_size) {
+  const auto payload = encode_payload(msg);
+  REQUIRE(payload.has_value());
+  CHECK(payload->size() == expected_size);
+  const auto back = T::decode(*payload);
+  REQUIRE(back.has_value());
+  CHECK(*back == msg);
+  // Every strict prefix is truncated, one more byte is trailing.
+  for (std::size_t n = 0; n < payload->size(); ++n) {
+    const Bytes prefix(payload->begin(), payload->begin() + static_cast<std::ptrdiff_t>(n));
+    CHECK_FALSE(T::decode(prefix).has_value());
+  }
+  Bytes longer = *payload;
+  longer.push_back(0);
+  CHECK(T::decode(longer).error() == Errc::TrailingBytes);
+  return *back;
+}
+
+}  // namespace
+
+TEST_CASE("LOBBY_SAVE_REQ, START, END and ABORT round-trip", "[protocol][lobbysave]") {
+  (void)round_trip(LobbySaveReq{.save_sha256 = filled(0xC3)}, 32);
+  (void)round_trip(LobbySaveStart{.transfer_id = 7,
+                                  .codec = ResyncCodec::ZstdFrame,
+                                  .uncompressed_bytes = 123456789,
+                                  .save_sha256 = filled(0xC3)},
+                   8 + 1 + 8 + 32);
+  (void)round_trip(
+      LobbySaveEnd{.transfer_id = 7, .compressed_bytes = 4242, .save_sha256 = filled(0xC3)},
+      8 + 8 + 32);
+  for (std::uint8_t e = 1; e <= kMaxLobbySaveError; ++e) {
+    (void)round_trip(LobbySaveAbort{.transfer_id = 7, .error = static_cast<LobbySaveError>(e)}, 9);
+    CHECK_FALSE(lobby_save_error_name(static_cast<LobbySaveError>(e)).empty());
+  }
+}
+
+TEST_CASE("LOBBY_SAVE_CHUNK round-trips and bounds its data", "[protocol][lobbysave]") {
+  LobbySaveChunk chunk{.transfer_id = 3, .byte_offset = 65536, .data = Bytes{1, 2, 3, 4, 5}};
+  const auto back = round_trip(chunk, 8 + 8 + 4 + 5);
+  CHECK(back.data == chunk.data);
+
+  chunk.data.assign(kMaxResyncChunk, 0xAB);
+  const auto full = encode_payload(chunk);
+  REQUIRE(full.has_value());
+  CHECK(LobbySaveChunk::decode(*full).has_value());
+  chunk.data.push_back(0);
+  const auto over = encode_payload(chunk);
+  REQUIRE(over.has_value());
+  CHECK_FALSE(LobbySaveChunk::decode(*over).has_value());
+
+  // An empty chunk is refused by the decoder.
+  chunk.data.clear();
+  const auto empty = encode_payload(chunk);
+  REQUIRE(empty.has_value());
+  CHECK_FALSE(LobbySaveChunk::decode(*empty).has_value());
+}
+
+TEST_CASE("lobby save decoders refuse a bad codec or error code", "[protocol][lobbysave]") {
+  auto start = encode_payload(LobbySaveStart{.transfer_id = 1, .uncompressed_bytes = 10});
+  REQUIRE(start.has_value());
+  (*start)[8] = 2;  // codec
+  CHECK(LobbySaveStart::decode(*start).error() == Errc::BadValue);
+
+  auto abort = encode_payload(LobbySaveAbort{.transfer_id = 1, .error = LobbySaveError::Timeout});
+  REQUIRE(abort.has_value());
+  (*abort)[8] = 0;
+  CHECK(LobbySaveAbort::decode(*abort).error() == Errc::BadValue);
+  (*abort)[8] = static_cast<std::uint8_t>(kMaxLobbySaveError + 1);
+  CHECK(LobbySaveAbort::decode(*abort).error() == Errc::BadValue);
 }

@@ -79,7 +79,10 @@ function M:player_list(props)
   props = type(props) == "table" and props or {}
   local rows = type(props.rows) == "table" and props.rows or {}
   local kids = {}
-  kids[#kids + 1] = self:_text((props.title or "Players") .. " (" .. #rows .. ")", "muted")
+  -- compact: no header line (the loading overlay has only the strip above the picture)
+  if not props.compact then
+    kids[#kids + 1] = self:_text((props.title or "Players") .. " (" .. #rows .. ")", "muted")
+  end
   if #rows == 0 then
     kids[#kids + 1] = self:_text("nobody here yet", "muted")
   end

@@ -13,11 +13,15 @@
 #include <thread>
 #include <vector>
 
+#include "mem_lobby_transport.hpp"
 #include "mf3/bridge/menu_lobby_net.hpp"
 #include "mf3/core/modset/mod_sync_codec.hpp"
 #include "mf3/net/memory_transport.hpp"
+#include "package_fixture.hpp"
 
 using namespace mf3::bridge;
+using mf3::bridge::test::MemNet;
+using mf3::bridge::test::MemTransport;
 using mf3::core::Hash256;
 using mf3::core::ModSyncManifest;
 using mf3::core::ModSyncStatus;
@@ -56,58 +60,6 @@ ModSyncStatus status(SyncState state, std::uint32_t done = 0, std::uint32_t tota
   return s;
 }
 
-// A listener and connections on one InMemoryNetwork, shared by every adapter of a test.
-struct MemNet {
-  mf3::net::InMemoryNetwork net;
-  std::deque<std::unique_ptr<mf3::core::ITransport>> pending;
-  std::optional<std::uint16_t> listening;
-  bool refuse_bind = false;
-};
-
-class MemTransport final : public ILobbyTransport {
- public:
-  explicit MemTransport(MemNet& net) : net_(net) {}
-
-  mf3::core::Result<void> listen(std::uint16_t port) override {
-    if (net_.refuse_bind) {
-      return mf3::core::fail(mf3::core::Errc::Closed);
-    }
-    net_.listening = port == 0 ? std::uint16_t{41000} : port;
-    owns_listener_ = true;
-    return {};
-  }
-  std::optional<std::unique_ptr<mf3::core::ITransport>> accept() override {
-    if (net_.pending.empty()) {
-      return std::nullopt;
-    }
-    auto s = std::move(net_.pending.front());
-    net_.pending.pop_front();
-    return s;
-  }
-  std::uint16_t local_port() const override {
-    return owns_listener_ ? net_.listening.value_or(0) : std::uint16_t{0};
-  }
-  void close_listener() override {
-    if (owns_listener_) {
-      net_.listening.reset();
-      owns_listener_ = false;
-    }
-  }
-  mf3::core::Result<std::unique_ptr<mf3::core::ITransport>> connect(std::string_view /*address*/,
-                                                                    std::uint16_t port) override {
-    if (net_.listening != port) {
-      return mf3::core::fail(mf3::core::Errc::Closed);
-    }
-    auto [c, h] = net_.net.create_link(mf3::net::LinkConfig{.one_way_latency_ms = 5});
-    net_.pending.push_back(std::move(h));
-    return std::unique_ptr<mf3::core::ITransport>(std::move(c));
-  }
-
- private:
-  MemNet& net_;
-  bool owns_listener_ = false;
-};
-
 mf3::net::HostConfig host_base() {
   mf3::net::HostConfig cfg;
   cfg.game_build = 40444;
@@ -128,6 +80,7 @@ mf3::net::ClientConfig client_base() {
 }
 
 constexpr std::uint16_t kPort = 27150;
+const mf3::test::FoldSha kFoldSha;
 const Hash256 kSaveHash = make_hash(0xC3);
 
 struct Rig {
@@ -138,8 +91,11 @@ struct Rig {
 
   Rig() { host = make(host_saves); }
 
-  std::unique_ptr<NetMenuLobby> make(std::map<std::string, std::optional<Hash256>>& saves) {
+  std::unique_ptr<NetMenuLobby> make(std::map<std::string, std::optional<Hash256>>& saves,
+                                     IMenuSaveSink* sink = nullptr) {
     NetMenuLobby::Options o;
+    o.lobby_save_sink = sink;
+    o.lobby_save_sha256 = sink != nullptr ? &kFoldSha : nullptr;
     o.host_config = host_base();
     o.client_config = client_base();
     o.save_sha256 = [&saves](const std::string& name) -> std::optional<Hash256> {
@@ -151,8 +107,9 @@ struct Rig {
     return std::make_unique<NetMenuLobby>(std::make_unique<MemTransport>(mem), std::move(o));
   }
 
-  NetMenuLobby& add_join(std::map<std::string, std::optional<Hash256>>& saves) {
-    joins.push_back(make(saves));
+  NetMenuLobby& add_join(std::map<std::string, std::optional<Hash256>>& saves,
+                         IMenuSaveSink* sink = nullptr) {
+    joins.push_back(make(saves, sink));
     return *joins.back();
   }
 
@@ -508,4 +465,129 @@ TEST_CASE("the pump threads run a lobby over loopback TCP", "[menulobbynet][tcp]
   bob.loaded();
   host.loaded();
   REQUIRE(wait_for([&] { return bob.state().session_start && host.state().session_start; }));
+}
+
+TEST_CASE("a join requests a differing save once and retries on request", "[menulobbynet]") {
+  Rig rig;  // the host has no save source: every request is refused
+  rig.open_host();
+  mf3::test::PackageDir dir;
+  FolderLobbySaveSink sink(dir.path() / "save");
+  std::map<std::string, std::optional<Hash256>> saves{{"Lakeside", make_hash(0x01)}};
+  NetMenuLobby& bob = rig.add_join(saves, &sink);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return bob.state().save_transfer.state == "failed"; }));
+  auto st = bob.state();
+  CHECK(st.save_match == "mismatch");
+  CHECK(st.save_transfer.error == "unavailable");
+  CHECK(st.save_stored_name.empty());
+  rig.pump_for(500);
+  CHECK(bob.state().save_transfer.state == "failed");  // no automatic second request
+
+  REQUIRE_FALSE(bob.fetch_save().has_value());
+  CHECK(bob.state().save_transfer.state == "requested");
+  const auto busy = bob.fetch_save();
+  REQUIRE(busy.has_value());
+  CHECK(busy->code == "busy");
+  REQUIRE(rig.pump_until([&] { return bob.state().save_transfer.state == "failed"; }));
+  CHECK_FALSE(std::filesystem::exists(dir.path() / "save" / "Lakeside.sav"));
+
+  // A host without the transfer is never asked by a lobby that has no sink.
+  std::map<std::string, std::optional<Hash256>> other{{"Lakeside", make_hash(0x02)}};
+  NetMenuLobby& cid = rig.add_join(other);
+  REQUIRE_FALSE(cid.join("Cid", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return cid.state().save_match == "mismatch"; }));
+  rig.pump_for(200);
+  CHECK(cid.state().save_transfer.state.empty());
+  REQUIRE(cid.fetch_save().has_value());
+}
+
+TEST_CASE("the host kicks a join from the lobby", "[menulobbynet]") {
+  Rig rig;
+  rig.open_host();
+  auto saves = matching_saves();
+  NetMenuLobby& bob = rig.add_join(saves);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return rig.host->state().players.size() == 2; }));
+  const auto hs = rig.host->state();
+  CHECK(hs.players[0].id == 0);  // the host itself
+  const std::uint32_t bob_id = hs.players[1].id;
+  REQUIRE(bob_id != 0);
+
+  const auto from_join = bob.kick(bob_id);
+  REQUIRE(from_join.has_value());
+  CHECK(from_join->code == "bad_request");
+  const auto unknown = rig.host->kick(bob_id + 100);
+  REQUIRE(unknown.has_value());
+  CHECK(unknown->detail == "player");
+
+  REQUIRE_FALSE(rig.host->kick(bob_id).has_value());
+  CHECK(rig.host->state().players.size() == 1);
+  REQUIRE(rig.pump_until([&] { return bob.state().phase == "closed"; }));
+  REQUIRE(bob.state().error.has_value());
+  CHECK(bob.state().error->code == "disconnected");
+  CHECK(bob.state().error->detail.starts_with("KICKED"));
+  CHECK(rig.host->state().phase == "lobby");
+  CHECK(rig.host->kick(bob_id).has_value());  // gone
+}
+
+TEST_CASE("the host selects another save in the open lobby", "[menulobbynet][lobbychange]") {
+  Rig rig;
+  const Hash256 harbor = make_hash(0xE1);
+  rig.host_saves["Harbor"] = harbor;
+  rig.open_host();
+  auto saves = matching_saves();
+  saves["Harbor"] = harbor;
+  NetMenuLobby& bob = rig.add_join(saves);
+  REQUIRE_FALSE(bob.join("Bob", "host", kPort).has_value());
+  REQUIRE(rig.pump_until([&] { return bob.state().save_match == "match"; }));
+  bob.report_mod_status(status(SyncState::Ready));
+  bob.set_ready(true);
+  rig.host->set_ready(true);
+  REQUIRE(rig.pump_until([&] { return find_player(rig.host->state(), "Bob")->ready; }));
+  const std::uint32_t rev_before = bob.state().manifest_rev;
+
+  // Refused outside a hosted lobby and without a name.
+  CHECK(bob.change_save("Harbor", make_manifest()).has_value());
+  CHECK(rig.host->change_save("", make_manifest()).has_value());
+
+  ModSyncManifest manifest = make_manifest();
+  manifest.mods.front().revision = 5;
+  REQUIRE_FALSE(rig.host->change_save("Harbor", manifest).has_value());
+  auto hs = rig.host->state();
+  CHECK(hs.save_changing);
+  CHECK(hs.save_name == "Lakeside");  // until the new save is hashed
+  CHECK_FALSE(hs.players[0].ready);
+  const auto refused = rig.host->start();
+  REQUIRE(refused.has_value());
+  CHECK(refused->detail == "save change");
+
+  REQUIRE(rig.pump_until([&] {
+    const auto st = bob.state();
+    return st.save_name == "Harbor" && st.save_match == "match" && st.manifest_rev != rev_before;
+  }));
+  hs = rig.host->state();
+  CHECK_FALSE(hs.save_changing);
+  CHECK_FALSE(hs.save_change_error.has_value());
+  CHECK(hs.save_name == "Harbor");
+  REQUIRE(hs.manifest.has_value());
+  CHECK(hs.manifest->mods.front().revision == 5);
+  const auto* bob_row = find_player(hs, "Bob");
+  REQUIRE(bob_row != nullptr);
+  CHECK_FALSE(bob_row->ready);
+  CHECK_FALSE(bob_row->mod_status.has_value());
+  const auto bs = bob.state();
+  REQUIRE(bs.manifest.has_value());
+  CHECK(bs.manifest->mods.front().revision == 5);
+  CHECK_FALSE(bs.players[1].ready);  // the join's own mark was cleared too
+  rig.pump_for(200);
+  CHECK_FALSE(find_player(rig.host->state(), "Bob")->ready);
+
+  // A save the host cannot read keeps the selected one.
+  REQUIRE_FALSE(rig.host->change_save("Missing", make_manifest()).has_value());
+  REQUIRE(rig.pump_until([&] { return !rig.host->state().save_changing; }));
+  hs = rig.host->state();
+  REQUIRE(hs.save_change_error.has_value());
+  CHECK(hs.save_change_error->code == "save_unreadable");
+  CHECK(hs.save_name == "Harbor");
+  CHECK(hs.phase == "lobby");
 }

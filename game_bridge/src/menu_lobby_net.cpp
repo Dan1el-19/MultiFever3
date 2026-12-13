@@ -184,6 +184,7 @@ void NetMenuLobby::reset_locked() {
     transport_->close_listener();
   }
   host_.reset();
+  host_save_source_.reset();
   client_.reset();
   roster_.clear();
   phase_ = Phase::Idle;
@@ -206,6 +207,11 @@ void NetMenuLobby::reset_locked() {
   host_save_hash_ = Hash256{};
   local_save_hash_.reset();
   local_hash_done_ = false;
+  save_stored_name_.clear();
+  save_auto_requested_ = false;
+  change_save_name_.reset();
+  change_manifest_.reset();
+  change_error_.reset();
 }
 
 void NetMenuLobby::close_locked(std::string code, std::string detail) {
@@ -352,6 +358,9 @@ std::optional<LobbyError> NetMenuLobby::start() {
   if (role_ != Role::Host || phase_ != Phase::Lobby || !host_) {
     return LobbyError{"NOT_READY", "not hosting a lobby"};
   }
+  if (change_save_name_) {
+    return LobbyError{"NOT_READY", "save change"};
+  }
   if (roster_.empty()) {
     return LobbyError{"NOT_READY", "no players"};
   }
@@ -387,6 +396,119 @@ void NetMenuLobby::loaded() {
     const Hash256 hash = local_save_hash_.value_or(Hash256{});
     (void)client_->notify_save_loaded(hash, ok);
   }
+}
+
+std::optional<LobbyError> NetMenuLobby::kick(std::uint32_t id) {
+  const std::lock_guard lock(mutex_);
+  if (role_ != Role::Host || phase_ != Phase::Lobby || start_requested_ || !host_ || handed_off_) {
+    return LobbyError{"bad_request", "not in a lobby"};
+  }
+  if (!roster_.contains(id) ||
+      !host_->kick(id, DisconnectReason::Kicked, "kicked by the host", now())) {
+    return LobbyError{"bad_request", "player"};
+  }
+  roster_.erase(id);
+  return std::nullopt;
+}
+
+std::optional<LobbyError> NetMenuLobby::change_save(const std::string& save_name,
+                                                    const mf3::core::ModSyncManifest& manifest) {
+  const std::lock_guard lock(mutex_);
+  if (role_ != Role::Host || phase_ != Phase::Lobby || start_requested_ || !host_ || handed_off_) {
+    return LobbyError{"bad_request", "not in a lobby"};
+  }
+  if (save_name.empty()) {
+    return LobbyError{"bad_request", "save_name"};
+  }
+  change_save_name_ = save_name;
+  change_manifest_ = manifest;
+  change_error_.reset();
+  self_ready_ = false;  // the host marks itself ready again for the new save
+  push_lobby_details_locked();
+  pending_job_ = Job{.kind = Job::Kind::HostChangeHash,
+                     .generation = generation_,
+                     .save_name = save_name,
+                     .address = {},
+                     .port = 0,
+                     .expected = {}};
+  return std::nullopt;
+}
+
+void NetMenuLobby::apply_save_change_locked(const std::string& save_name,
+                                            std::optional<Hash256> hash, TimeMs now_ms) {
+  if (!change_save_name_ || *change_save_name_ != save_name || !change_manifest_) {
+    return;  // a newer change replaced this one; its own job follows
+  }
+  const std::string name = *change_save_name_;
+  const mf3::core::ModSyncManifest manifest = *change_manifest_;
+  change_save_name_.reset();
+  change_manifest_.reset();
+  if (role_ != Role::Host || phase_ != Phase::Lobby || start_requested_ || !host_ || handed_off_) {
+    return;
+  }
+  if (!hash) {
+    change_error_ = LobbyError{"save_unreadable", name};
+    return;
+  }
+  // The new source is attached before the old one goes: set_lobby_save() cancels the transfers
+  // that read the old save.
+  std::unique_ptr<mf3::core::ILobbySaveSource> source =
+      opts_.lobby_save_source ? opts_.lobby_save_source(name, *hash) : nullptr;
+  // The details first: the LOBBY_STATE that set_lobby_save() sends names the new save.
+  host_->set_lobby_details({.host_name = params_.name, .save_name = name, .host_ready = false});
+  if (auto changed = host_->set_lobby_save(*hash, manifest, now_ms); !changed) {
+    change_error_ = changed.error() == mf3::core::Errc::OutOfOrder
+                        ? LobbyError{"NOT_READY", "players outside the lobby"}
+                        : LobbyError{"MANIFEST_TOO_LARGE", ""};
+    push_lobby_details_locked();  // the old save stays selected
+    return;
+  }
+  host_->set_lobby_save_source(source.get());
+  host_save_source_ = std::move(source);
+  save_hash_ = *hash;
+  params_.save_name = name;
+  manifest_ = manifest;
+  manifest_rev_ += 1;
+  for (auto& entry : roster_) {
+    entry.second.status.reset();  // the joins check their mods and save again
+  }
+  push_lobby_details_locked();
+}
+
+std::optional<LobbyError> NetMenuLobby::fetch_save() {
+  const std::lock_guard lock(mutex_);
+  return request_save_locked(true, now());
+}
+
+std::optional<LobbyError> NetMenuLobby::request_save_locked(bool manual, TimeMs now_ms) {
+  if (role_ != Role::Join || phase_ != Phase::Lobby || start_requested_ || !client_ ||
+      handed_off_) {
+    return LobbyError{"bad_request", "not in a lobby"};
+  }
+  if (opts_.lobby_save_sink == nullptr || opts_.lobby_save_sha256 == nullptr) {
+    return LobbyError{"bad_request", "save transfer"};
+  }
+  if (!local_hash_done_) {
+    return LobbyError{"busy", "save check"};
+  }
+  if (local_save_hash_ && *local_save_hash_ == host_save_hash_) {
+    return LobbyError{"bad_request", "save matches"};
+  }
+  const auto running = client_->lobby_save_progress().state;
+  if (running == mf3::net::LobbySaveProgress::State::Requested ||
+      running == mf3::net::LobbySaveProgress::State::Receiving) {
+    return LobbyError{"busy", "save transfer"};
+  }
+  if (!manual && save_auto_requested_) {
+    return std::nullopt;  // once per host save; a retry is the player's
+  }
+  save_auto_requested_ = true;
+  opts_.lobby_save_sink->set_save_name(save_name_);
+  client_->set_lobby_save_sink(opts_.lobby_save_sink, opts_.lobby_save_sha256);
+  if (auto requested = client_->request_lobby_save(now_ms); !requested) {
+    return LobbyError{"bad_request", "save transfer"};
+  }
+  return std::nullopt;
 }
 
 void NetMenuLobby::update_host_session_start_locked() {
@@ -439,6 +561,10 @@ IMenuLobbyNet::State NetMenuLobby::state() const {
 
   if (role_ == Role::Host) {
     st.save_name = params_.save_name;
+    st.save_changing = change_save_name_.has_value();
+    st.save_change_error = change_error_;
+    st.manifest = manifest_;
+    st.manifest_rev = manifest_rev_;
     Player self;
     self.name = self_name_;
     self.ready = self_ready_;
@@ -447,6 +573,7 @@ IMenuLobbyNet::State NetMenuLobby::state() const {
     st.players.push_back(std::move(self));
     for (const auto& [id, peer] : roster_) {
       Player p;
+      p.id = id;
       p.name = peer.name;
       p.loaded = peer.loaded;
       p.mod_status = peer.status;
@@ -466,6 +593,31 @@ IMenuLobbyNet::State NetMenuLobby::state() const {
     if (local_hash_done_) {
       st.save_match =
           local_save_hash_ && *local_save_hash_ == host_save_hash_ ? "match" : "mismatch";
+    }
+    st.save_stored_name = save_stored_name_;
+    if (client_ && !handed_off_) {
+      const mf3::net::LobbySaveProgress& p = client_->lobby_save_progress();
+      switch (p.state) {
+        case mf3::net::LobbySaveProgress::State::Idle:
+          break;
+        case mf3::net::LobbySaveProgress::State::Requested:
+          st.save_transfer.state = "requested";
+          break;
+        case mf3::net::LobbySaveProgress::State::Receiving:
+          st.save_transfer.state = "receiving";
+          break;
+        case mf3::net::LobbySaveProgress::State::Done:
+          st.save_transfer.state = "done";
+          break;
+        case mf3::net::LobbySaveProgress::State::Failed:
+          st.save_transfer.state = "failed";
+          break;
+      }
+      st.save_transfer.received = p.received_bytes;
+      st.save_transfer.total = p.total_bytes;
+      if (p.error) {
+        st.save_transfer.error = std::string(mf3::core::lobby_save_error_name(*p.error));
+      }
     }
     st.manifest = manifest_;
     st.manifest_rev = manifest_rev_;
@@ -502,6 +654,8 @@ std::unique_ptr<mf3::net::LockstepHost> NetMenuLobby::take_host() {
     return nullptr;
   }
   handed_off_ = true;
+  transport_->close_listener();           // nobody joins a running session (no hot join in v1)
+  host_->set_lobby_save_source(nullptr);  // the source stays with the lobby
   return std::move(host_);
 }
 
@@ -511,7 +665,22 @@ std::unique_ptr<mf3::net::LockstepClient> NetMenuLobby::take_client() {
     return nullptr;
   }
   handed_off_ = true;
+  client_->set_lobby_save_sink(nullptr, nullptr);
   return std::move(client_);
+}
+
+MenuSession NetMenuLobby::take_started_session() {
+  MenuSession session;
+  session.host = take_host();
+  if (!session.host) {
+    session.client = take_client();
+  }
+  return session;
+}
+
+bool NetMenuLobby::session_pending() const {
+  const std::lock_guard lock(mutex_);
+  return !handed_off_ && (phase_ == Phase::Loading || phase_ == Phase::Started);
 }
 
 NetMenuLobby::Job NetMenuLobby::take_job_locked() {
@@ -577,16 +746,25 @@ void NetMenuLobby::apply_job_locked(const Job& job, std::optional<Hash256> hash,
       cfg.player_name = self_name_;
       cfg.client_caps |= mf3::core::kCapModhubSync;
       cfg.save_sha256 = Hash256{};  // not checked for a lobby client (docs/PROTOCOL.md §3.1)
-      client_ = std::make_unique<mf3::net::LockstepClient>(std::move(*stream), std::move(cfg));
+      if (opts_.save_provider != nullptr && opts_.resync_sha256 != nullptr) {
+        client_ = std::make_unique<mf3::net::LockstepClient>(
+            std::move(*stream), std::move(cfg), opts_.save_provider, opts_.resync_sha256);
+      } else {
+        client_ = std::make_unique<mf3::net::LockstepClient>(std::move(*stream), std::move(cfg));
+      }
       if (auto started = client_->start(now_ms); !started) {
         close_locked("connect_failed", "handshake");
       }
       return;
     }
+    case Job::Kind::HostChangeHash:
+      apply_save_change_locked(job.save_name, hash, now_ms);
+      return;
     case Job::Kind::JoinHash:
       if (job.save_name == save_name_ && job.expected == host_save_hash_) {
         local_save_hash_ = hash;
         local_hash_done_ = true;
+        (void)request_save_locked(false, now_ms);
       }
       return;
   }
@@ -601,16 +779,30 @@ void NetMenuLobby::start_host_locked(const Hash256& save_hash) {
     return;
   }
   save_hash_ = save_hash;
-  host_ = std::make_unique<mf3::net::LockstepHost>(cfg);
+  const bool resync = opts_.save_provider != nullptr && opts_.resync_sha256 != nullptr;
+  host_ = resync ? std::make_unique<mf3::net::LockstepHost>(cfg, opts_.save_provider,
+                                                            opts_.resync_sha256)
+                 : std::make_unique<mf3::net::LockstepHost>(cfg);
   if (!manifest_ || !host_->set_mod_manifest(*manifest_)) {
     close_locked("MANIFEST_TOO_LARGE", "");
     return;
+  }
+  if (opts_.lobby_save_source) {
+    host_save_source_ = opts_.lobby_save_source(params_.save_name, save_hash);
+    host_->set_lobby_save_source(host_save_source_.get());
+    if (!resync) {
+      host_->set_sha256(opts_.lobby_save_sha256);  // verifies what the source reads
+    }
   }
   push_lobby_details_locked();
   phase_ = Phase::Lobby;
 }
 
 void NetMenuLobby::pump_host_locked(TimeMs now_ms) {
+  if (phase_ == Phase::Started) {  // heartbeats only: the events are the runtime's
+    host_->poll(now_ms);
+    return;
+  }
   if (phase_ == Phase::Lobby) {  // no new players once the start was requested
     for (int i = 0; i < kMaxAcceptsPerPump; ++i) {
       auto stream = transport_->accept();
@@ -641,11 +833,21 @@ void NetMenuLobby::pump_host_locked(TimeMs now_ms) {
 }
 
 void NetMenuLobby::pump_client_locked(TimeMs now_ms) {
+  if (phase_ == Phase::Started) {  // heartbeats only: the events are the runtime's
+    client_->poll(now_ms);
+    return;
+  }
   client_->poll(now_ms);
   for (auto& event : client_->take_events()) {
     if (auto* manifest = std::get_if<mf3::net::ClientModManifest>(&event)) {
       manifest_ = std::move(manifest->manifest);
       manifest_rev_ += 1;
+      if (manifest->replaced) {
+        // The host selected another save (D-131) and cleared every mark: send false explicitly
+        // so that a ready mark still in flight for the old save does not stand.
+        self_ready_ = false;
+        ready_sent_ = false;
+      }
       if (phase_ == Phase::Connecting) {
         phase_ = Phase::Lobby;
       }
@@ -653,6 +855,14 @@ void NetMenuLobby::pump_client_locked(TimeMs now_ms) {
       client_.reset();  // already closed by the client
       close_locked("rejected", with_message(reason_name(rejected->reason), rejected->message));
       return;
+    } else if (const auto* got = std::get_if<mf3::net::ClientLobbySaveReceived>(&event)) {
+      if (got->save_sha256 == host_save_hash_) {
+        local_save_hash_ = host_save_hash_;
+        local_hash_done_ = true;
+        const auto stored =
+            opts_.lobby_save_sink != nullptr ? opts_.lobby_save_sink->saved_name() : std::nullopt;
+        save_stored_name_ = stored && *stored != save_name_ ? *stored : std::string{};
+      }
     } else if (std::holds_alternative<mf3::net::ClientLobbyStarted>(event)) {
       start_requested_ = true;
       phase_ = Phase::Loading;
@@ -675,10 +885,13 @@ void NetMenuLobby::pump_client_locked(TimeMs now_ms) {
     seen_lobby_rev_ = client_->lobby_state_revision();
     const mf3::core::LobbyStateMsg& lobby = *client_->lobby_state();
     if (lobby.save_name != save_name_ || lobby.save_sha256 != host_save_hash_) {
+      client_->cancel_lobby_save(now_ms);  // a transfer of the previous save, if any
       save_name_ = lobby.save_name;
       host_save_hash_ = lobby.save_sha256;
       local_save_hash_.reset();
       local_hash_done_ = false;
+      save_stored_name_.clear();
+      save_auto_requested_ = false;
       if (!save_name_.empty()) {
         pending_job_ = Job{.kind = Job::Kind::JoinHash,
                            .generation = generation_,

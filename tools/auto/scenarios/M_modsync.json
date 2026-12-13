@@ -1,0 +1,316 @@
+{
+  "id": "M_modsync",
+  "group": "MS",
+  "instances": 2,
+  "title": "Mod download in the lobby: the join removes one small Mod Hub mod, sees it missing, downloads it from Mod Hub and reports ready",
+  "description": "Two instances on one PC (so both have every mod installed). The host hosts the save of -Save, which must list at least one Mod Hub mod, and ends its script when the join is ready (the world is not started: MF3_AUTO_MENU_END=ready). The join connects, checks that every mod matches, then (MF3_AUTO_MENU_DROP=smallest) makes the host's smallest Mod Hub mod missing on this machine with api.modhub.unsubscribeModAsync (MF3_AUTO_MENU_DROP_MODE=unsubscribe) and refreshes the mods, so the engine no longer lists it. The lobby's diff shows MISSING_MODHUB, the script presses the download button itself (MF3_AUTO_MENU_DOWNLOAD=1, the consent a player gives by clicking), the downloader subscribes, polls the install state, calls app.refreshMods, waits for ModRep, the bridge rescans its packages, the diff is repeated (hash of the downloaded package equal to the host's) and the join reports ready. If the run fails after the removal the script subscribes to the mod again (`restore:` lines). Changes the owner's Mod Hub subscriptions for the time of the run: one small mod is removed and fetched again. Documentation: docs/testing/MENU_AUTOMATION.md section Mod download.",
+  "needs": [
+    "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain, and the logging of the Mod Hub port): -Pr <N>, or -CiRun <id> -CommentPr <N>",
+    "the repository tree on the same branch (the mods are installed from it)",
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled and at least one Mod Hub mod (-Save MF3_TEST_B if it has one)",
+    "a Mod Hub (mod.io) account signed in on this PC and network access",
+    "no other game running (two instances share the game's save folder and the mods)",
+    "consent to remove and fetch again the smallest Mod Hub mod of the save (the script does it; use M_modsync_hide first to see the subscribe path without touching the installation)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1500,
+  "stallSec": 420,
+  "slots": [
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "host",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Host",
+        "MF3_AUTO_MENU_END": "ready"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "HOST_MENU"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 420
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "join",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Join",
+        "MF3_AUTO_MENU_ADDR": "127.0.0.1",
+        "MF3_AUTO_MENU_END": "ready",
+        "MF3_AUTO_MENU_DOWNLOAD": "1",
+        "MF3_AUTO_MENU_DROP": "smallest",
+        "MF3_AUTO_MENU_DROP_MODE": "unsubscribe"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_MENU"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 390
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "L.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "the tile installed on both instances",
+      "note": "FAIL = run M_tile first"
+    },
+    {
+      "id": "L.autoplay",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby autoplay role=",
+      "slot": "all",
+      "title": "the lobby script started on both instances"
+    },
+    {
+      "id": "L.host_check",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby host check ok mods=\\d+ dlcs=\\d+ modhub=[1-9]",
+      "slot": 1,
+      "title": "host: the save's manifest was built and lists at least one Mod Hub mod",
+      "note": "modhub=0 = the save has no Mod Hub mod: use another -Save"
+    },
+    {
+      "id": "L.hosting",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby stage=wait_players",
+      "slot": 1,
+      "title": "host: the lobby is open"
+    },
+    {
+      "id": "L.joined",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby joined after",
+      "slot": 2,
+      "title": "join: connected to the host's lobby"
+    },
+    {
+      "id": "D.diff_ok",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby diff ready=true",
+      "slot": 2,
+      "title": "join: before the drop every mod of the host matched"
+    },
+    {
+      "id": "D.drop",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop mod=\\S+ hub_id=\\d+ size=\\S+ mode=unsubscribe",
+      "slot": 2,
+      "title": "join: a Mod Hub mod of the manifest was chosen to be made missing"
+    },
+    {
+      "id": "D.unsub",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop unsubscribe ok=true",
+      "slot": 2,
+      "title": "join: api.modhub.unsubscribeModAsync returned success",
+      "note": "FAIL = see the `modhub ModId ...` and `modhub unsubscribe ...` lines: constructor or result shape differs from the guess"
+    },
+    {
+      "id": "D.removed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop done: \\S+ is no longer installed",
+      "slot": 2,
+      "title": "join: ModRep no longer lists the mod after app.refreshMods",
+      "note": "FAIL = drop_still_installed: the engine keeps listing an unsubscribed mod (restart needed?)"
+    },
+    {
+      "id": "D.missing",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby diff after drop ready=false errors=- downloadable=1",
+      "slot": 2,
+      "title": "join: the diff shows exactly one downloadable missing mod"
+    },
+    {
+      "id": "D.started",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "downloads started: 1 mod\\(s\\) \\S+, logged_in=true",
+      "slot": 2,
+      "title": "join: the downloader started and the Mod Hub session is signed in",
+      "note": "logged_in=false = sign in to Mod Hub in the game's menu first"
+    },
+    {
+      "id": "D.subscribe",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "modhub subscribeModAsync result",
+      "slot": 2,
+      "title": "join: the subscribe call answered (shape of the result is logged once)"
+    },
+    {
+      "id": "D.installed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: installed",
+      "slot": 2,
+      "title": "join: getModInstallState reached Installed"
+    },
+    {
+      "id": "D.visible",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: visible",
+      "slot": 2,
+      "title": "join: ModRep lists the downloaded mod (no restart needed)",
+      "note": "`invisible` instead = the game needs a restart to see new mods (pending_join is then needed)"
+    },
+    {
+      "id": "D.finished",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "downloads finished: state=done",
+      "slot": 2,
+      "title": "join: the downloader finished"
+    },
+    {
+      "id": "D.done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby download done ready=true",
+      "slot": 2,
+      "title": "join: the diff is ready after the download (the package hash equals the host's)"
+    },
+    {
+      "id": "D.join_ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby DONE lobby ready, world skipped",
+      "slot": 2,
+      "title": "join: ready was sent"
+    },
+    {
+      "id": "D.host_ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby DONE lobby ready, start skipped",
+      "slot": 1,
+      "title": "host: the join's ready mark arrived, the start would be enabled"
+    },
+    {
+      "id": "L.fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby FAIL",
+      "slot": "any",
+      "title": "no lobby stage failed or timed out",
+      "max": 0,
+      "note": "the line names the stage and the reason"
+    },
+    {
+      "id": "D.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: failed",
+      "slot": "any",
+      "title": "no download item failed",
+      "max": 0
+    },
+    {
+      "id": "D.raised",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "modhub \\S+ raised:",
+      "slot": "any",
+      "title": "no api.modhub call raised an error",
+      "max": 0,
+      "level": "warn"
+    },
+    {
+      "id": "D.restore",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby restore:",
+      "slot": "any",
+      "title": "the script did not have to put a removed mod back",
+      "max": 0,
+      "level": "warn"
+    },
+    {
+      "id": "L.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "title": "no DESYNC",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "The look of the lobby's download button and progress needs screenshots; the script presses the controller's action, not the button.",
+    "A mod that needs a game restart after the download (D.visible FAIL with `invisible`) is not covered: the persistence of the join across a restart is not implemented.",
+    "The unsubscribe call and the two Mod Hub constructors are guesses from the tealdef: the first run reads `modhub ...` lines of the lobby log to correct them."
+  ]
+}

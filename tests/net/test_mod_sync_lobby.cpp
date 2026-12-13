@@ -548,7 +548,7 @@ TEST_CASE("the client rejects bad lobby messages from the host", "[net][lobby]")
     REQUIRE(d != nullptr);
     CHECK(d->reason == DisconnectReason::ProtoError);
   }
-  SECTION("a second manifest") {
+  SECTION("a second manifest in the lobby replaces the first (D-131)") {
     Rig rig;
     auto raw = fake_host(rig, lobby_client_config("Bob"));
     ModManifestMsg m;
@@ -556,6 +556,25 @@ TEST_CASE("the client rejects bad lobby messages from the host", "[net][lobby]")
     raw->send(m);
     rig.pump_for(40);
     REQUIRE(rig.clients.back()->mod_manifest() != nullptr);
+    (void)rig.clients.back()->take_events();
+    raw->send(m);
+    rig.pump_for(40);
+    CHECK(rig.clients.back()->state() == ClientState::Lobby);
+    const auto events = rig.clients.back()->take_events();
+    const auto* again = find_event<ClientModManifest>(events);
+    REQUIRE(again != nullptr);
+    CHECK(again->replaced);
+  }
+  SECTION("a manifest after LOBBY_START") {
+    Rig rig;
+    auto raw = fake_host(rig, lobby_client_config("Bob"));
+    ModManifestMsg m;
+    m.manifest = make_manifest();
+    raw->send(m);
+    rig.pump_for(40);
+    raw->send(LobbyStart{});
+    rig.pump_for(40);
+    REQUIRE(rig.clients.back()->state() == ClientState::LoadingSave);
     raw->send(m);
     rig.pump_for(40);
     CHECK(rig.clients.back()->state() == ClientState::Disconnected);

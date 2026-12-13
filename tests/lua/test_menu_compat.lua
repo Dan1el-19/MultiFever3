@@ -131,6 +131,45 @@ return function(t)
     t.eq(none.installed(), nil)
   end)
 
+  t.test("ports: exists, source and mod_id hand the engine's ModId to ModRep, not the name", function()
+    -- the engine's ModId is not a string: ModRep refuses a name ("const ModId expected, got string")
+    local ids, installed = {}, { "a_1", "dlc_x" }
+    local function id_for(name) ids[name] = ids[name] or setmetatable({ name = name }, { __tostring = function() return "ModId" end }) return ids[name] end
+    local seen_args = {}
+    local rep = {}
+    rep.getInstalledMods = function(_)
+      local list = { n = #installed }
+      for i, name in ipairs(installed) do list[i] = id_for(name) end
+      return list
+    end
+    rep.exists = function(_, id)
+      seen_args[#seen_args + 1] = id
+      if type(id) == "string" then error("const ModId expected, got string") end
+      return true
+    end
+    rep.getModSource = function(_, id)
+      if type(id) == "string" then error("const ModId expected, got string") end
+      return id.name == "a_1" and "BuiltInMods" or "DLC"
+    end
+    local app = { getUserProfile = function() return { getModRep = function() return rep end } end }
+    local lp = ports.local_port(app, { hashes = function() return nil end }, function() return {} end)
+    t.eq(lp.exists("a_1"), true)
+    t.eq(seen_args[#seen_args], id_for("a_1"))
+    t.eq(lp.exists("nope_1"), false)
+    t.eq(lp.source("dlc_x"), "DLC")
+    t.eq(lp.source("nope_1"), nil)
+    t.eq(lp.mod_id("a_1"), id_for("a_1"))
+    t.eq(lp.mod_id("nope_1"), "nope_1")
+    t.deep_eq(lp.installed(), { "a_1", "dlc_x" })
+    -- a mod that appears later is found by the rescan on a miss
+    installed[#installed + 1] = "late_1"
+    t.eq(lp.exists("late_1"), true)
+    -- forget drops the index (a mod that was removed is not reported any more)
+    installed = { "a_1" }
+    lp.forget()
+    t.eq(lp.exists("dlc_x"), false)
+  end)
+
   -- controller ------------------------------------------------------------------------------------------
   local function make_ctl(opts)
     opts = opts or {}
