@@ -742,6 +742,30 @@ return function(t)
     t.eq(logged_out.logged_in(), false)
   end)
 
+  -- [GRA] 2026-12-13: the shapes the game really has
+  t.test("hub port: the constructors live under api.type.modhub and ModId.new takes no argument", function()
+    local api, seen = hub_api()
+    api.type.modhub = { ModId = { new = function(v) if v ~= nil then error("no matching overload") end return {} end },
+      SubscribeModRequest = api.type.SubscribeModRequest }
+    api.type.SubscribeModRequest = nil
+    local lines, log = recorder()
+    local hub = ports.hub(api, {}, log)
+    local result
+    hub.subscribe("6421005", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { true, nil })
+    t.eq(seen.sub.req.modid.value, "6421005")
+    t.truthy(has(lines, "modhub ModId from modhub.ModId new()+value: value reads back"))
+  end)
+
+  t.test("hub port: an AsyncResult is read through isSuccess and getError", function()
+    local good = { isSuccess = function() return true end, getError = function() return 0 end }
+    local bad = { isSuccess = function() return false end, getError = function() return 12 end }
+    t.eq(ports.result_ok(good), true)
+    local ok, why = ports.result_ok(bad)
+    t.eq(ok, false)
+    t.eq(why, "12")
+  end)
+
   t.test("downloader: a subscribed mod whose install state stays None, or never finishes, fails with a reason", function()
     local now = 0
     local hub = { logged_in = function() return true end, subscribe = function(_, cb) cb(true) end,

@@ -23,11 +23,11 @@ local function shape(v)
 end
 M.shape = shape
 
--- Where a constructor of api/type/modhub.d.tl may live in `api.type` ([TO VERIFY] M6: the tealdef names the
--- records `Modhub.ModId`, `Modhub.SubscribeModRequest`; how the game exposes them is not established).
-local MODID_PATHS = { "Modhub.ModId", "ModhubModId", "ModId_Modhub", "ModHubModId" }
-local SUBSCRIBE_PATHS = { "Modhub.SubscribeModRequest", "SubscribeModRequest" }
-local UNSUBSCRIBE_PATHS = { "Modhub.UnsubscribeModRequest", "UnsubscribeModRequest" }
+-- Where the constructors of api/type/modhub.d.tl live in `api.type`: api/type.d.tl declares the namespace
+-- as `modhub` (lower case) inside `record Type`. The other spellings are kept as fallbacks.
+local MODID_PATHS = { "modhub.ModId", "Modhub.ModId", "ModhubModId", "ModId_Modhub", "ModHubModId" }
+local SUBSCRIBE_PATHS = { "modhub.SubscribeModRequest", "Modhub.SubscribeModRequest", "SubscribeModRequest" }
+local UNSUBSCRIBE_PATHS = { "modhub.UnsubscribeModRequest", "Modhub.UnsubscribeModRequest", "UnsubscribeModRequest" }
 
 local function lookup(root, path)
   local cur = root
@@ -40,10 +40,17 @@ local function lookup(root, path)
   return cur
 end
 
--- A result of an AsyncResult<T> callback: success unless it carries an error. The shape is not verified;
--- the first result is logged so that a wrong reading shows in the log.
+-- A result of an AsyncResult<T> callback. api/type/modhub.d.tl declares it with the methods isSuccess(),
+-- getData() and getError(); the field checks below remain for results without isSuccess.
 local function result_ok(result)
   if result == nil then return false, "no_result" end
+  local mok, is_success = pcall(function() return result.isSuccess end)
+  if mok and type(is_success) == "function" then
+    local sok, good = pcall(is_success, result)
+    if sok and good == true then return true end
+    local eok, err = pcall(function() return result:getError() end)
+    return false, eok and tostring(err) or "isSuccess=false"
+  end
   local function read(k)
     local ok, v = pcall(function() return result[k] end)
     if ok then return v end
