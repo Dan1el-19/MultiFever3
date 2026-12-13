@@ -696,7 +696,7 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
   if (auto* stepper = active_tick_stepper(); stepper != nullptr) {
     const mf3::sync::TickStepperStats ts = stepper->stats();
     const TickStepHookStats th = tick_step_hook_stats();
-    // Two lines: the 320-byte buffer must hold each one whole.
+    // Three lines: the 320-byte buffer must hold each one whole.
     emit(std::snprintf(line.data(), line.size(),
                        "det_tick_step engaged=%d queued=%llu enq_ticks=%llu enq_steps=%llu "
                        "granted=%llu completed=%llu short=%llu resets=%llu orphaned=%llu\n",
@@ -717,6 +717,13 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
         static_cast<unsigned long long>(ts.passthrough_batches),
         static_cast<unsigned long long>(ts.gate_waits), static_cast<unsigned long long>(ts.swaps),
         static_cast<unsigned long long>(th.swaps), static_cast<unsigned long long>(th.overrides)));
+    emit(std::snprintf(line.data(), line.size(),
+                       "det_tick_step tickCount override=%llu pass=%llu check=%u "
+                       "off_thread_adds=%llu\n",
+                       static_cast<unsigned long long>(th.tick_count_overrides),
+                       static_cast<unsigned long long>(th.tick_count_passthrough),
+                       static_cast<unsigned>(th.tick_count_check),
+                       static_cast<unsigned long long>(th.off_thread_adds)));
   }
   if (free_id_sort_hook_active()) {
     const FreeIdSortStats fi = free_id_sort_stats();
@@ -1271,7 +1278,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
         // D-161: per-tick stepping drives hook 2's GetSpeed override; fail-closed like the rest.
         const char* tick_step = "image";
         if (const auto tick_res = activate_tick_step_hook(
-                image, log, res->cmd_swap_rva, config.tick_step_max_per_batch, &tick_step)) {
+                image, log, *res, config.tick_step_max_per_batch, &tick_step)) {
           det_tick_step_ok = true;
         } else {
           fail_det("det_tick_step", tick_step, tick_res.error());

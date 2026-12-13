@@ -318,7 +318,7 @@ TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autos
 TEST_CASE("det_tick_step is off by default and its batch cap is bounded", "[config][determinism]") {
   const BridgeConfig none = parse_config("");
   CHECK_FALSE(none.det_tick_step);
-  CHECK(none.tick_step_max_per_batch == 16);
+  CHECK(none.tick_step_max_per_batch == 4);
 
   const BridgeConfig on = parse_config("det_tick_step=1\n");
   CHECK(on.det_tick_step);
@@ -329,12 +329,12 @@ TEST_CASE("det_tick_step is off by default and its batch cap is bounded", "[conf
     CAPTURE(bad);
     CHECK_FALSE(parse_config(bad).det_tick_step);
   }
-  CHECK(parse_config("tick_step_max_per_batch=4").tick_step_max_per_batch == 4);
+  CHECK(parse_config("tick_step_max_per_batch=8").tick_step_max_per_batch == 8);
   CHECK(parse_config("tick_step_max_per_batch=64").tick_step_max_per_batch == 64);
   for (const char* bad :
        {"tick_step_max_per_batch=0", "tick_step_max_per_batch=65", "tick_step_max_per_batch=x"}) {
     CAPTURE(bad);
-    CHECK(parse_config(bad).tick_step_max_per_batch == 16);
+    CHECK(parse_config(bad).tick_step_max_per_batch == 4);
   }
   // The cap alone switches nothing on.
   CHECK_FALSE(parse_config("tick_step_max_per_batch=4").any());

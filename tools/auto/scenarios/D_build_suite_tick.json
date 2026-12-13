@@ -561,6 +561,31 @@
       "title": "the orphan guard never freed the world while a session was running"
     },
     {
+      "id": "K.tickcount",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "det_tick_step: GetTickCount check ok",
+      "slot": "all",
+      "title": "GetTickCount answers with updateCount while the world is stepped (the resolved function passed its first check, D-162)"
+    },
+    {
+      "id": "K.tickcheck",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "GetTickCount check FAILED",
+      "max": 0,
+      "title": "the resolved GetTickCount is not behind updateCount (otherwise the override was disabled and the world diverges)"
+    },
+    {
+      "id": "K.offthread",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "det_tick_step WARNING: CommandList::Add on thread",
+      "max": 0,
+      "level": "warn",
+      "title": "every CommandList::Add ran on the thread of CommandList::Swap (the list has no lock) [HYPOTHESIS]"
+    },
+    {
       "id": "S.running",
       "type": "log",
       "file": "bridge.log",

@@ -143,6 +143,45 @@ TEST_CASE("fail-closed: unencodable commands are suppressed and reported", "[syn
   CHECK(gate.stats().dropped == 3);
 }
 
+TEST_CASE("GamePerformSimulationSteps is blocked while the world is stepped per tick",
+          "[sync][gate][det_tick_step]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kA, 57);
+  put_command(kB, 24);
+  enc.prepared[kA] = build(1, 11);
+  enc.prepared[kB] = build(2, 22);
+
+  // Default: not blocked, the command travels like any other.
+  CHECK_FALSE(gate.blocks_simulation_steps());
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  CHECK(gate.drain().size() == 1);
+
+  gate.set_block_simulation_steps(true);
+  const auto before = enc.calls;
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  CHECK(enc.calls == before);  // never encoded, never sent
+  CHECK(gate.drain().empty());
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 1);
+  CHECK(drops[0].reason == DropReason::Blocked);
+  CHECK(drops[0].type == 57);
+
+  // Other types are untouched; the block also holds in passthrough and for replays.
+  CHECK(gate.on_add(call(kB), fake_read) == Verdict::Suppress);
+  CHECK(gate.drain().size() == 1);
+  gate.set_mode(GateMode::Passthrough);
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  CHECK(gate.on_add(call(kB), fake_read) == Verdict::PassToGame);
+  {
+    const ReplayScope replay;
+    CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  }
+  gate.set_block_simulation_steps(false);
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::PassToGame);
+}
+
 TEST_CASE("GameSetSpeed becomes a pause / speed target, odd speeds are dropped", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);

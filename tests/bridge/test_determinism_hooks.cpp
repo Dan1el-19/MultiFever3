@@ -93,6 +93,7 @@ struct FakeGame {
   std::int32_t speed = 1;
   std::int32_t update_count = 100;
   std::int64_t game_time = 20000;
+  std::int32_t tick_count = 5000;  // grows in every batch, also those without an update
 };
 
 using RawGetSpeedFn = std::int32_t (*)(const void* cgt);
@@ -109,6 +110,10 @@ std::int32_t fake_get_speed(const void* cgt) noexcept {
 std::int32_t fake_get_update_count(const void* cgt) noexcept {
   return static_cast<const FakeGame*>(cgt)->update_count;
 }
+std::int32_t fake_get_tick_count(const void* cgt) noexcept {
+  return static_cast<const FakeGame*>(cgt)->tick_count;
+}
+void fake_cmd_swap() noexcept {}
 std::int64_t fake_get_game_time(const void* cgt) noexcept {
   return static_cast<const FakeGame*>(cgt)->game_time;
 }
@@ -328,6 +333,9 @@ TEST_CASE(
   constexpr std::uint32_t fn_stop_sim = kText + 0x0A80;
   constexpr std::uint32_t fn_step_helper = kText + 0x0B00;
   constexpr std::uint32_t fn_tj_thunk = kText + 0x0B80;
+  constexpr std::uint32_t fn_get_tick_count = kText + 0x0C00;
+  constexpr std::uint32_t fn_land_vehicle = kText + 0x0C80;
+  constexpr std::uint32_t fn_account = kText + 0x0CC0;
 
   pe.text(s_loop, "CGame::RunGameSimLoop");
   pe.text(s_sync, "CGame::Sync");
@@ -365,10 +373,11 @@ TEST_CASE(
   pe.lea(fn_sim_step + 0x40, s_step);
   pe.call(fn_sim_step + 0x4A, fn_assert);
 
-  // Callable for the tick-step MidHook (D-161): 16 NOPs and a ret before the resolver anchor.
+  // Callable for the tick-step post-call hook (D-162): 16 NOPs and a jump to a fake that returns,
+  // before the resolver anchor.
   pe.function(fn_cmd_swap, fn_cmd_swap + 0x30);
   emit_nops(pe, fn_cmd_swap, 16);
-  pe.put8(fn_cmd_swap + 16, 0xC3);
+  emit_abs_jmp(pe, fn_cmd_swap + 16, reinterpret_cast<std::uint64_t>(&fake_cmd_swap));
   pe.lea(fn_cmd_swap + 0x20, s_swap);
   pe.function(fn_assert, fn_assert + 0x20);
   pe.function(fn_step_helper, fn_step_helper + 0x20);
@@ -406,6 +415,16 @@ TEST_CASE(
   emit_nops(pe, fn_get_game_time, 16);
   emit_abs_jmp(pe, fn_get_game_time + 16, reinterpret_cast<std::uint64_t>(&fake_get_game_time));
   pe.call(fn_get_game_time + 0x24, fn_get_gt_comp);
+
+  // CGameTime::GetTickCount (D-162): a third pure getter of the component with two callers.
+  pe.function(fn_get_tick_count, fn_get_tick_count + 0x40);
+  emit_nops(pe, fn_get_tick_count, 16);
+  emit_abs_jmp(pe, fn_get_tick_count + 16, reinterpret_cast<std::uint64_t>(&fake_get_tick_count));
+  pe.call(fn_get_tick_count + 0x24, fn_get_gt_comp);
+  pe.function(fn_land_vehicle, fn_land_vehicle + 0x30);
+  pe.call(fn_land_vehicle + 0x08, fn_get_tick_count);
+  pe.function(fn_account, fn_account + 0x30);
+  pe.call(fn_account + 0x08, fn_get_tick_count);
 
   pe.function(fn_replicate, fn_replicate + 0x30);
   pe.lea(fn_replicate + 0x04, s_repl);
@@ -497,21 +516,38 @@ TEST_CASE(
   CHECK(st.get_speed_other_calls == 1);
   CHECK(st.read_failures == 0);
 
-  // Hook 2b (D-161): the stepper decides the step count once a session engages it.
-  REQUIRE(activate_tick_step_hook(image, record_log, res->cmd_swap_rva, 4).has_value());
+  // Hook 2b (D-161, D-162): the stepper decides the step count once a session engages it.
+  REQUIRE(activate_tick_step_hook(image, record_log, *res, 4).has_value());
   CHECK(tick_step_hook_active());
   auto* stepper = active_tick_stepper();
   REQUIRE(stepper != nullptr);
   using SwapFn = void (*)();
+  using TickCountFn = std::int32_t (*)(const void*);
   const auto cmd_swap = reinterpret_cast<SwapFn>(image.data() + res->cmd_swap_rva);
+  const auto tick_count_rva = [&] {
+    const char* step = nullptr;
+    const auto target = resolve_tick_count_target(image, *res, &step);
+    REQUIRE(target.has_value());
+    return target->get_tick_count_rva;
+  }();
+  CHECK(tick_count_rva == fn_get_tick_count);
+  const auto get_tick_count = reinterpret_cast<TickCountFn>(image.data() + tick_count_rva);
 
   world2.speed = 1;
+  world2.tick_count = 9000;
   sim_step(&world2, 200'000);  // not engaged: the game's own speed
   CHECK(sim_step_published_update_count() == 52);
+  CHECK(get_tick_count(&world2) == 9000);  // not engaged: the game's own tickCount
+  CHECK(tick_step_hook_stats().tick_count_overrides == 0);
 
   stepper->engage();
   sim_step(&world2, 200'000);  // engaged, nothing queued: pause path
   CHECK(sim_step_published_update_count() == 52);
+  // Engaged: GetTickCount answers with updateCount, which idle batches do not move.
+  CHECK(get_tick_count(&world2) == 52);
+  CHECK(get_tick_count(&world2) == 52);
+  CHECK(tick_step_hook_stats().tick_count_check == 1);
+  CHECK(tick_step_hook_stats().tick_count_overrides == 2);
 
   REQUIRE(stepper->enqueue(1, 3).has_value());
   CHECK(stepper->release() == 1);
@@ -523,16 +559,31 @@ TEST_CASE(
   CHECK(tick_step_hook_stats().swaps == 1);
   sim_step(&world2, 200'000);  // the tick's three updates, at 1x
   CHECK(sim_step_published_update_count() == 55);
+  CHECK(get_tick_count(&world2) == 55);
   CHECK(stepper->all_granted());
   CHECK(stepper->stats().completed_steps == 3);
   CHECK(stepper->stats().short_batches == 0);
   CHECK(g_sim_get_speed_entry(&world2) == 1);  // other callers still see the game's speed
 
+  // A GetTickCount that is behind updateCount is not the function it was taken for: the first
+  // engaged call disables the override.
   deactivate_tick_step_hook();
   CHECK_FALSE(tick_step_hook_active());
   CHECK(active_tick_stepper() == nullptr);
-  sim_step(&world2, 200'000);  // free again
+  CHECK(get_tick_count(&world2) == 9000);  // hook gone: the game's own function
+  sim_step(&world2, 200'000);              // free again
   CHECK(sim_step_published_update_count() == 56);
+
+  REQUIRE(activate_tick_step_hook(image, record_log, *res, 4).has_value());
+  active_tick_stepper()->engage();
+  FakeGame odd;
+  odd.update_count = 700;
+  odd.tick_count = 3;
+  CHECK(get_tick_count(&odd) == 3);
+  CHECK(tick_step_hook_stats().tick_count_check == 2);
+  CHECK(get_tick_count(&world2) == 9000);  // still the game's value
+  CHECK(tick_step_hook_stats().tick_count_overrides == 0);
+  deactivate_tick_step_hook();
 
   deactivate_sim_step_hook();
   g_sim_get_speed_entry = nullptr;
@@ -545,7 +596,8 @@ TEST_CASE("Hook 2b (det_tick_step) refuses to activate without hook 2",
   deactivate_sim_step_hook();
   std::array<std::byte, 64> image{};
   const char* step = nullptr;
-  const auto res = activate_tick_step_hook(image, record_log, 0x10, 16, &step);
+  const auto res =
+      activate_tick_step_hook(image, record_log, SimStepTargets{.cmd_swap_rva = 0x10}, 4, &step);
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error() == mf3::core::Errc::NotFound);
   CHECK_FALSE(tick_step_hook_active());

@@ -105,14 +105,19 @@ thread_local bool t_awaiting_get_speed = false;
 thread_local const void* t_active_cgt = nullptr;
 
 // ===========================================================================
-// Hook 2b (D-161): per-tick stepping on top of hook 2
+// Hook 2b (D-161, D-162): per-tick stepping on top of hook 2
 // ===========================================================================
 //
 // The session's ticks queue their update budget in a TickStepper; the GetSpeed override of hook 2
-// hands that budget to GameSim::Step batch by batch, and a MidHook at the entry of
-// CommandList::Swap (inside CGame::Sync, before the Simulation Thread is signalled; [STAT]
-// docs/re_notes/loop_state_ptr_40444.md) counts the swaps, so a tick is granted only in a batch
-// whose swapped commands include everything the pump added for it.
+// hands that budget to GameSim::Step batch by batch. A post-call InlineHook on CommandList::Swap
+// (inside CGame::Sync on the Main Thread, before the Simulation Thread is signalled; [STAT]
+// docs/re_notes/tick_step_40444.md sections 2 and 3) counts the swaps, so a tick is granted only in
+// a batch whose swapped commands include everything the pump added for it. Post-call: the count
+// moves only after the swap has completed, including the completion callbacks of the previous
+// batch that Swap fires before it swaps the vectors, and a command added by such a callback is
+// counted into the swap that carries it. A second InlineHook on CGameTime::GetTickCount hands the
+// game updateCount instead of tickCount while a session steps the world, because tickCount also
+// grows in the batches without an update and those differ between peers.
 
 struct TickStepState {
   std::mutex mutex;
@@ -120,7 +125,15 @@ struct TickStepState {
   std::atomic<mf3::sync::TickStepper*> stepper{nullptr};
   std::atomic<std::uint64_t> swaps{0};
   std::atomic<std::uint64_t> overrides{0};
-  safetyhook::MidHook swap_hook;
+  std::atomic<std::uint32_t> swap_thread{0};
+  std::atomic<std::uint64_t> off_thread_adds{0};
+  std::atomic<bool> off_thread_logged{false};
+  std::atomic<std::uint64_t> tick_count_overrides{0};
+  std::atomic<std::uint64_t> tick_count_passthrough{0};
+  // 0: not checked yet, 1: tickCount >= updateCount seen, 2: it was not (override disabled).
+  std::atomic<std::uint32_t> tick_count_check{0};
+  safetyhook::InlineHook swap_hook;
+  safetyhook::InlineHook tick_count_hook;
 };
 
 TickStepState g_tick;
@@ -129,12 +142,62 @@ TickStepState g_tick;
 thread_local std::int32_t t_tick_granted = -1;
 thread_local std::int64_t t_tick_before = -1;
 
-void on_cmd_swap_entry(safetyhook::Context& /*ctx*/) noexcept {
-  if (!g_tick.active.load(std::memory_order_acquire)) return;
-  g_tick.swaps.fetch_add(1, std::memory_order_relaxed);
-  if (auto* stepper = g_tick.stepper.load(std::memory_order_acquire); stepper != nullptr) {
-    stepper->note_swap();
+// CommandList::Swap(this, commands), post-call. The result register is handed back untouched: the
+// return type of Swap is not established, so none is assumed.
+std::uint64_t cmd_swap_detour(void* list, void* commands) noexcept {
+  const auto result = g_tick.swap_hook.unsafe_call<std::uint64_t>(list, commands);
+  if (g_tick.active.load(std::memory_order_acquire)) {
+    const DWORD last_error = GetLastError();
+    g_tick.swap_thread.store(static_cast<std::uint32_t>(GetCurrentThreadId()),
+                             std::memory_order_release);
+    g_tick.swaps.fetch_add(1, std::memory_order_relaxed);
+    if (auto* stepper = g_tick.stepper.load(std::memory_order_acquire); stepper != nullptr) {
+      stepper->note_swap();
+    }
+    SetLastError(last_error);
   }
+  return result;
+}
+
+// CGameTime::GetTickCount(this). While a session steps the world, tickCount is replaced by
+// updateCount, which both peers advance by the same granted steps; otherwise the game's own value.
+std::int32_t tick_count_detour(const void* cgt) noexcept {
+  auto* stepper = g_tick.stepper.load(std::memory_order_acquire);
+  if (g_tick.active.load(std::memory_order_acquire) && stepper != nullptr && stepper->engaged() &&
+      g_tick.tick_count_check.load(std::memory_order_acquire) != 2 &&
+      g_sim.get_update_count != nullptr && cgt != nullptr) {
+    std::int32_t updates = -1;
+    try {
+      updates = g_sim.get_update_count(cgt);
+    } catch (...) {  // NOLINT(bugprone-empty-catch): falls through to the game's own value
+    }
+    if (updates >= 0) {
+      if (g_tick.tick_count_check.load(std::memory_order_acquire) == 0) {
+        // The resolver found this function by shape only: the first call checks the one relation
+        // that must hold (tickCount counts every batch, updateCount only those with updates).
+        const std::int32_t own = g_tick.tick_count_hook.unsafe_call<std::int32_t>(cgt);
+        std::uint32_t expected = 0;
+        const std::uint32_t verdict = own >= updates ? 1U : 2U;
+        if (g_tick.tick_count_check.compare_exchange_strong(expected, verdict,
+                                                            std::memory_order_acq_rel) &&
+            g_sim.log != nullptr) {
+          const DWORD last_error = GetLastError();
+          logf(g_sim.log, "det_tick_step: GetTickCount check %s (tickCount=%d updateCount=%d)",
+               verdict == 1U ? "ok" : "FAILED, override disabled", static_cast<int>(own),
+               static_cast<int>(updates));
+          SetLastError(last_error);
+        }
+        if (verdict == 2U) {
+          g_tick.tick_count_passthrough.fetch_add(1, std::memory_order_relaxed);
+          return own;
+        }
+      }
+      g_tick.tick_count_overrides.fetch_add(1, std::memory_order_relaxed);
+      return updates;
+    }
+  }
+  g_tick.tick_count_passthrough.fetch_add(1, std::memory_order_relaxed);
+  return g_tick.tick_count_hook.unsafe_call<std::int32_t>(cgt);
 }
 
 std::int32_t tick_step_override(std::int32_t game_speed, const void* /*cgt*/) noexcept {
@@ -621,7 +684,7 @@ void set_sim_step_override(SimStepOverrideFn fn) noexcept {
 // ===========================================================================
 
 core::Result<void> activate_tick_step_hook(std::span<std::byte> image, LogFn log,
-                                           std::uint32_t cmd_swap_rva,
+                                           const SimStepTargets& targets,
                                            std::uint32_t max_steps_per_batch,
                                            const char** failed_step_out) noexcept {
   const auto stop = [&](core::Errc error, const char* step) -> core::Result<void> {
@@ -639,12 +702,25 @@ core::Result<void> activate_tick_step_hook(std::span<std::byte> image, LogFn log
     if (!g_sim.active.load(std::memory_order_acquire)) {
       return stop(core::Errc::NotFound, "det_sim_step is not active");
     }
-    if (cmd_swap_rva == 0 || cmd_swap_rva >= image.size()) {
+    if (targets.cmd_swap_rva == 0 || targets.cmd_swap_rva >= image.size()) {
       return stop(core::Errc::NotFound, "CommandList::Swap");
     }
-    auto h_swap = safetyhook::MidHook::create(image.data() + cmd_swap_rva, on_cmd_swap_entry,
-                                              safetyhook::MidHook::StartDisabled);
+    const char* tick_count_step = "CGameTime::GetTickCount";
+    const auto tick_count = resolve_tick_count_target(image, targets, &tick_count_step);
+    if (!tick_count) return stop(tick_count.error(), tick_count_step);
+    if (tick_count->get_tick_count_rva >= image.size()) {
+      return stop(core::Errc::NotFound, "CGameTime::GetTickCount");
+    }
+    auto h_swap = safetyhook::InlineHook::create(image.data() + targets.cmd_swap_rva,
+                                                 reinterpret_cast<void*>(&cmd_swap_detour),
+                                                 safetyhook::InlineHook::StartDisabled);
     if (!h_swap) return stop(core::Errc::BadValue, "CommandList::Swap hook could not be created");
+    auto h_tick = safetyhook::InlineHook::create(image.data() + tick_count->get_tick_count_rva,
+                                                 reinterpret_cast<void*>(&tick_count_detour),
+                                                 safetyhook::InlineHook::StartDisabled);
+    if (!h_tick) {
+      return stop(core::Errc::BadValue, "CGameTime::GetTickCount hook could not be created");
+    }
 
     // Never destroyed: the Simulation Thread may still read it after a deactivation.
     static auto* stepper = new mf3::sync::TickStepper(  // NOLINT(cppcoreguidelines-owning-memory)
@@ -652,20 +728,29 @@ core::Result<void> activate_tick_step_hook(std::span<std::byte> image, LogFn log
     stepper->disengage();
     g_tick.swaps.store(0, std::memory_order_relaxed);
     g_tick.overrides.store(0, std::memory_order_relaxed);
+    g_tick.swap_thread.store(0, std::memory_order_relaxed);
+    g_tick.off_thread_adds.store(0, std::memory_order_relaxed);
+    g_tick.off_thread_logged.store(false, std::memory_order_relaxed);
+    g_tick.tick_count_overrides.store(0, std::memory_order_relaxed);
+    g_tick.tick_count_passthrough.store(0, std::memory_order_relaxed);
+    g_tick.tick_count_check.store(0, std::memory_order_relaxed);
     g_tick.swap_hook = std::move(*h_swap);
+    g_tick.tick_count_hook = std::move(*h_tick);
     g_tick.stepper.store(stepper, std::memory_order_release);
     g_tick.active.store(true, std::memory_order_release);
-    if (!g_tick.swap_hook.enable().has_value()) {
+    if (!g_tick.swap_hook.enable().has_value() || !g_tick.tick_count_hook.enable().has_value()) {
       g_tick.active.store(false, std::memory_order_release);
       g_tick.stepper.store(nullptr, std::memory_order_release);
-      g_tick.swap_hook = safetyhook::MidHook{};
-      return stop(core::Errc::BadValue, "CommandList::Swap hook could not be enabled");
+      g_tick.tick_count_hook = safetyhook::InlineHook{};
+      g_tick.swap_hook = safetyhook::InlineHook{};
+      return stop(core::Errc::BadValue, "det_tick_step hooks could not be enabled");
     }
     set_sim_step_override(tick_step_override);
     logf(log,
-         "det_tick_step ACTIVE: swap=0x%x max_steps_per_batch=%u (world free until a session "
-         "engages the stepper)",
-         cmd_swap_rva, static_cast<unsigned>(max_steps_per_batch));
+         "det_tick_step ACTIVE: swap=0x%x (post-call) get_tick_count=0x%x max_steps_per_batch=%u "
+         "(world free until a session engages the stepper)",
+         targets.cmd_swap_rva, tick_count->get_tick_count_rva,
+         static_cast<unsigned>(max_steps_per_batch));
     return {};
   } catch (...) {
     return stop(core::Errc::BadValue, "unexpected exception");
@@ -683,7 +768,8 @@ void deactivate_tick_step_hook() noexcept {
         stepper != nullptr) {
       stepper->disengage();
     }
-    g_tick.swap_hook = safetyhook::MidHook{};
+    g_tick.tick_count_hook = safetyhook::InlineHook{};
+    g_tick.swap_hook = safetyhook::InlineHook{};
   } catch (...) {  // NOLINT(bugprone-empty-catch): noexcept teardown
   }
 }
@@ -695,10 +781,29 @@ mf3::sync::TickStepper* active_tick_stepper() noexcept {
   return g_tick.stepper.load(std::memory_order_acquire);
 }
 
+void tick_step_note_add_thread() noexcept {
+  if (!g_tick.active.load(std::memory_order_acquire)) return;
+  const std::uint32_t swap_thread = g_tick.swap_thread.load(std::memory_order_acquire);
+  if (swap_thread == 0 || swap_thread == static_cast<std::uint32_t>(GetCurrentThreadId())) return;
+  // CommandList has no lock (tick_step_40444.md section 1.2): an Add from another thread than the
+  // one that runs CGame::Sync can race the Swap and breaks the swap counting.
+  g_tick.off_thread_adds.fetch_add(1, std::memory_order_relaxed);
+  if (!g_tick.off_thread_logged.exchange(true, std::memory_order_acq_rel) && g_sim.log != nullptr) {
+    logf(g_sim.log,
+         "det_tick_step WARNING: CommandList::Add on thread %lu, CommandList::Swap runs on thread "
+         "%lu (no lock in the list; the swap count may be wrong)",
+         static_cast<unsigned long>(GetCurrentThreadId()), static_cast<unsigned long>(swap_thread));
+  }
+}
+
 TickStepHookStats tick_step_hook_stats() noexcept {
   return {
       .swaps = g_tick.swaps.load(std::memory_order_relaxed),
       .overrides = g_tick.overrides.load(std::memory_order_relaxed),
+      .off_thread_adds = g_tick.off_thread_adds.load(std::memory_order_relaxed),
+      .tick_count_overrides = g_tick.tick_count_overrides.load(std::memory_order_relaxed),
+      .tick_count_passthrough = g_tick.tick_count_passthrough.load(std::memory_order_relaxed),
+      .tick_count_check = g_tick.tick_count_check.load(std::memory_order_relaxed),
   };
 }
 

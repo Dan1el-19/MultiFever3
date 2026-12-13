@@ -9,13 +9,16 @@
 // Portable and thread-safe; the game side (hooks) only calls the three thread-specific entry
 // points below.
 //
-// Ordering contract [STAT for the game's batch order, HYPOTHESIS for the bridge threads]:
+// Ordering contract [STAT for the game's batch order (tick_step_40444.md), HYPOTHESIS for the
+// bridge threads: every CommandList::Add of the bridge runs on the thread that runs
+// CommandList::Swap, the list has no lock]:
 //   1. The pump runs tick T: the tick's local commands are released into CommandList::Add, the
 //      remote ones are queued for replay, then `enqueue(T, steps)`.
 //   2. `release(settled)` gives the tick a `min_swap` = swaps() + 1 once `settled(T)` is true
 //      (the replays that go through CommandList::Add, such as builds, have been added).
 //   3. CGame::Sync on the Main Thread moves the pending commands into the batch with
-//      CommandList::Swap (post-call: `note_swap()`), then wakes the Simulation Thread.
+//      CommandList::Swap, the hook calls `note_swap()` after the swap has completed, and Sync then
+//      wakes the Simulation Thread (docs/re_notes/tick_step_40444.md section 2).
 //   4. The batch applies the swapped commands, then GameSim::Step asks `grant()`: the front tick
 //      is granted only in a batch whose swap number is >= its min_swap, so the tick's commands
 //      are always applied before its first update and never after.
@@ -25,6 +28,7 @@
 // A batch never takes steps of two ticks. A batch without an eligible tick takes 0 steps, which
 // is the game's own pause path (safe, loop_state_ptr_40444.md §7).
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -79,7 +83,8 @@ class TickStepper {
   void engage() noexcept;
   // Back to the game's own speed; the queue is dropped.
   void disengage() noexcept;
-  [[nodiscard]] bool engaged() const noexcept;
+  // Lock-free: read by the game's hooks on every thread.
+  [[nodiscard]] bool engaged() const noexcept { return engaged_.load(std::memory_order_acquire); }
   // Drops the queued ticks (freeze, resync, world change); stays engaged.
   void reset() noexcept;
   // Sign of life of the pump (see TickStepperConfig::orphan_batches).
@@ -98,7 +103,7 @@ class TickStepper {
   // Nothing held and nothing left to grant: the pump may start the next tick.
   [[nodiscard]] bool all_granted() const;
 
-  // ---- Main Thread (CommandList::Swap entry, inside CGame::Sync) -----------------------------
+  // ---- Main Thread (after CommandList::Swap returns, inside CGame::Sync) ---------------------
 
   void note_swap() noexcept;
   [[nodiscard]] std::uint64_t swaps() const noexcept;
@@ -133,7 +138,7 @@ class TickStepper {
   mutable std::mutex mutex_;
   std::deque<Entry> queue_;
   std::optional<core::Tick> last_enqueued_;
-  bool engaged_ = false;
+  std::atomic<bool> engaged_{false};  // written under mutex_, read without it (engaged())
   std::uint32_t silent_batches_ = 0;
   bool alive_since_batch_ = false;
   bool has_granted_ = false;

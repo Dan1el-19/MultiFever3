@@ -56,6 +56,7 @@ enum class DropReason : std::uint8_t {
   UnknownType,       // the command type could not be read
   UnsupportedSpeed,  // GameSetSpeed value without a protocol mapping
   QueueFull,         // the session thread does not keep up
+  Blocked,           // a type the session must not let through (D-162)
   Exception,         // exception in the encoder (suppressed, fail-closed)
 };
 
@@ -107,6 +108,16 @@ class CommandGate {
     return save_handling_.load(std::memory_order_acquire);
   }
 
+  // While set, GamePerformSimulationSteps (type 57) is suppressed in every mode, replays
+  // included: it adds updates to the game's pending debug steps outside the per-tick budget
+  // (D-162, docs/re_notes/tick_step_40444.md §4.1). Default off.
+  void set_block_simulation_steps(bool block) noexcept {
+    block_simulation_steps_.store(block, std::memory_order_release);
+  }
+  [[nodiscard]] bool blocks_simulation_steps() const noexcept {
+    return block_simulation_steps_.load(std::memory_order_acquire);
+  }
+
   // Hook on CommandList::Add. Never throws.
   [[nodiscard]] Verdict on_add(const mf3::bridge::AddCall& call, mf3::bridge::ReadFn read) noexcept;
 
@@ -133,6 +144,7 @@ class CommandGate {
   std::size_t capacity_;
   std::atomic<GateMode> mode_{GateMode::Passthrough};
   std::atomic<SaveHandling> save_handling_{SaveHandling::Local};
+  std::atomic<bool> block_simulation_steps_{false};
 
   mutable std::mutex mutex_;
   std::vector<Outbound> queue_;

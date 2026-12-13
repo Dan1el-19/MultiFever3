@@ -24,8 +24,8 @@ void TickStepper::clear_locked() noexcept {
 void TickStepper::engage() noexcept {
   try {
     const std::lock_guard lock(mutex_);
-    if (!engaged_) clear_locked();
-    engaged_ = true;
+    if (!engaged_.load(std::memory_order_relaxed)) clear_locked();
+    engaged_.store(true, std::memory_order_release);
     silent_batches_ = 0;
     alive_since_batch_ = true;
   } catch (...) {  // NOLINT(bugprone-empty-catch): a failed lock leaves the state unchanged
@@ -35,18 +35,9 @@ void TickStepper::engage() noexcept {
 void TickStepper::disengage() noexcept {
   try {
     const std::lock_guard lock(mutex_);
-    engaged_ = false;
+    engaged_.store(false, std::memory_order_release);
     clear_locked();
   } catch (...) {  // NOLINT(bugprone-empty-catch): a failed lock leaves the state unchanged
-  }
-}
-
-bool TickStepper::engaged() const noexcept {
-  try {
-    const std::lock_guard lock(mutex_);
-    return engaged_;
-  } catch (...) {
-    return false;
   }
 }
 
@@ -69,7 +60,7 @@ void TickStepper::note_alive() noexcept {
 
 core::Result<void> TickStepper::enqueue(core::Tick tick, std::uint64_t steps) {
   const std::lock_guard lock(mutex_);
-  if (!engaged_) return fail(Errc::BadValue);
+  if (!engaged_.load(std::memory_order_relaxed)) return fail(Errc::BadValue);
   if (steps > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
     return fail(Errc::BadValue);
   }
@@ -142,7 +133,7 @@ std::uint64_t TickStepper::swaps() const noexcept {
 StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
   try {
     const std::lock_guard lock(mutex_);
-    if (!engaged_) {
+    if (!engaged_.load(std::memory_order_relaxed)) {
       ++stats_.passthrough_batches;
       return StepGrant{.steps = game_speed, .from_budget = false, .tick = 0};
     }
@@ -151,7 +142,7 @@ StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
       silent_batches_ = 0;
     } else if (++silent_batches_ > cfg_.orphan_batches) {
       // The session is gone without telling: the world belongs to the game again.
-      engaged_ = false;
+      engaged_.store(false, std::memory_order_release);
       clear_locked();
       ++stats_.orphaned;
       ++stats_.passthrough_batches;
@@ -192,7 +183,7 @@ void TickStepper::complete(std::int32_t granted, std::int64_t updates_before,
 bool TickStepper::sim_replay_allowed(core::Tick job_tick) const noexcept {
   try {
     const std::lock_guard lock(mutex_);
-    if (!engaged_) return true;
+    if (!engaged_.load(std::memory_order_relaxed)) return true;
     return has_granted_ && job_tick <= granted_tick_;
   } catch (...) {
     return false;

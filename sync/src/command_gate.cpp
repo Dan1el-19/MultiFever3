@@ -18,7 +18,8 @@ CommandGate::CommandGate(ICommandEncoder& encoder, IOriginClassifier* classifier
     : encoder_(encoder), classifier_(classifier), capacity_(queue_capacity) {}
 
 Verdict CommandGate::on_add(const mf3::bridge::AddCall& call, mf3::bridge::ReadFn read) noexcept {
-  if (mode() == GateMode::Passthrough || ReplayScope::active()) {
+  // Without the block nothing is read in passthrough and for replays (they never touch a type).
+  if ((mode() == GateMode::Passthrough || ReplayScope::active()) && !blocks_simulation_steps()) {
     return decide(EntryPoint::CommandListAdd, call, mf3::bridge::kUnknownType, std::nullopt);
   }
   const std::uint8_t type = mf3::bridge::read_command_type(call.command, read);
@@ -73,6 +74,10 @@ Verdict CommandGate::decide_save(const mf3::bridge::AddCall& call,
 Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, std::uint8_t type,
                             std::optional<mf3::bridge::GameSaveFlags> save_flags) noexcept {
   try {
+    if (type == mf3::bridge::kGamePerformSimulationStepsType && blocks_simulation_steps()) {
+      record_drop(GateDrop{.reason = DropReason::Blocked, .type = type, .entry = entry});
+      return Verdict::Suppress;
+    }
     if (mode() == GateMode::Passthrough) {
       const std::lock_guard lock(mutex_);
       ++stats_.passed_passthrough;

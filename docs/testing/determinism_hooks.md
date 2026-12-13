@@ -110,23 +110,24 @@ Expected: exit code `0`, `OK` lines printed for `det_script_pool`, `det_sim_step
 
 ## 3. Per-Tick Stepping (`det_tick_step=1`, D-161)
 
-Statically derived and not yet run in the game. The assumptions behind it (A1 to A6) and the open calibration of `steps_per_tick_1x` are listed in `docs/testing/prompts/ghidra_tick_step.md`; read the resulting note on build 40444 (tick_step_40444.md under docs/re_notes/) first once it exists.
+Not yet run in the game. The assumptions behind it (A1 to A6) were checked statically on build 40444 in `docs/re_notes/tick_step_40444.md` (PR 135); what changed in the code because of it is D-162. The pause-batch scripts remain an open source of drift (D-162 item 5, `docs/testing/prompts/ghidra_tick_step.md` follow-up).
 
 1. Configuration on both instances (in addition to the session keys of the scenario):
    ```ini
    det_sim_step=1
    det_tick_step=1
-   tick_step_max_per_batch=16
+   tick_step_max_per_batch=4
    sync_steps_per_tick=1
    ```
-   `sync_steps_per_tick` (default 1) is the number of game updates granted per network tick at 1x; the network runs at 5 Hz and the native game runs about one update per 200-400 ms batch at 1x [STAT], so 1 is the first guess, not a measurement.
+   `sync_steps_per_tick` (default 1) is the number of game updates granted per network tick at 1x; the network runs at 5 Hz and the native game runs about one update per 200-400 ms batch at 1x [STAT], so 1 is confirmed for the 5 Hz network tick (tick_step_40444.md section 6.3). `tick_step_max_per_batch` defaults to 4, the most the game runs in one batch itself.
    `det_tick_step=1` without `det_sim_step=1` is refused at start-up (`FAIL-CLOSED: det_tick_step ... det_sim_step=1 required`), so Host/Join stay blocked.
 2. Scripted run (the build suite with stepping enabled, group `D_tick`):
    ```powershell
    .\tools\mf3_auto.ps1 run D_build_suite_tick -Pr <N> -Save MF3_TEST_B -Comment
    ```
 3. Expected `bridge.log` lines:
-   - start-up: `det_tick_step ACTIVE: swap=0x... max_steps_per_batch=16 (world free until a session engages the stepper)`;
+   - start-up: `det_tick_step ACTIVE: swap=0x... (post-call) get_tick_count=0x... max_steps_per_batch=4 (world free until a session engages the stepper)`; a refusal names the step (`det_tick_step DISABLED: CGameTime::GetTickCount (Ambiguous)` means the structural resolver found zero or several candidates: run `mf3_resolve_check` on the image and report the candidates);
+   - the first engaged call of `GetTickCount`: `det_tick_step: GetTickCount check ok (tickCount=... updateCount=...)`; `check FAILED, override disabled` means the resolved function is not the tick count (the world then diverges again, stop the run);
    - session start: `sync ACTIVE: ... tick_step=1 (EXPERIMENTAL)` (without `game stepping not controlled`);
    - no `sync: tick stepper refused tick` (the queue overflowed or the stepper was disengaged);
    - at exit: `det_tick_step engaged=... granted=... completed=... short=... resets=... orphaned=...` and `det_tick_step batches grant=... idle=... pass=... gate_waits=... swaps=... hook_swaps=... overrides=...`.

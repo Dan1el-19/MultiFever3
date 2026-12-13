@@ -1243,7 +1243,48 @@ core::Result<SimStepTargets> resolve_sim_step_targets(std::span<const std::byte>
       .start_sim_rva = *start_sim,
       .stop_sim_rva = *stop_sim,
       .cmd_swap_rva = *cmd_swap,
+      .game_time_getter_rva = gt_targets->getter_rva,
   };
+}
+
+core::Result<TickCountTarget> resolve_tick_count_target(std::span<const std::byte> bytes,
+                                                        const SimStepTargets& sim,
+                                                        const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  if (sim.game_time_getter_rva == 0 || sim.get_update_count_rva == 0 ||
+      sim.get_game_time_rva == 0) {
+    return stop(Errc::NotFound, "GameTime getter targets");
+  }
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  // Pure getters: small functions whose only direct callee is the component getter.
+  constexpr std::uint32_t kMaxGetterBytes = 0x60;
+  constexpr std::size_t kMinCallers = 2;
+  std::vector<std::uint32_t> candidates;
+  for (const std::uint32_t caller :
+       callers_of(image, *layout, functions, sim.game_time_getter_rva)) {
+    if (caller == sim.get_update_count_rva || caller == sim.get_game_time_rva) continue;
+    std::uint32_t bytes_in_body = 0;
+    for (const Range& range : functions.body(caller)) bytes_in_body += range.end - range.begin;
+    if (bytes_in_body > kMaxGetterBytes) continue;
+    const auto callees = direct_callees_of(image, functions, caller, true);
+    if (callees.empty() || !std::ranges::all_of(callees, [&](const auto& c) {
+          return c.second == sim.game_time_getter_rva;
+        })) {
+      continue;
+    }
+    if (callers_of(image, *layout, functions, caller).size() < kMinCallers) continue;
+    candidates.push_back(caller);
+  }
+  const auto tick_count = only(candidates);
+  if (!tick_count) return stop(tick_count.error(), "CGameTime::GetTickCount");
+  return TickCountTarget{.get_tick_count_rva = *tick_count};
 }
 
 core::Result<FreeIdSortTargets> resolve_free_id_sort_targets(std::span<const std::byte> bytes,

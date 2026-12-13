@@ -68,6 +68,8 @@ const char* drop_name(mf3::sync::DropReason reason) noexcept {
       return "queue_full";
     case mf3::sync::DropReason::Exception:
       return "exception";
+    case mf3::sync::DropReason::Blocked:
+      return "blocked";
   }
   return "?";
 }
@@ -594,6 +596,8 @@ void SyncRuntime::begin_driver() {
   }
   clock_.set_apply_sim_state(mode() != SyncMode::Loopback && opt_.intercept);
   if (autosave_) gate_.set_save_handling(mf3::sync::SaveHandling::Synced);
+  // A stepped world takes its updates from the tick budget only (D-162).
+  gate_.set_block_simulation_steps(opt_.tick_stepper != nullptr);
   env_.world_nonce(1);
   say(std::string("sync: session running, gate=") +
       (gate_.mode() == mf3::sync::GateMode::Intercept ? "intercept" : "passthrough"));
@@ -1092,6 +1096,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
     }
     gate_.set_mode(mf3::sync::GateMode::Passthrough);
     gate_.set_save_handling(mf3::sync::SaveHandling::Local);
+    gate_.set_block_simulation_steps(false);
     publish_session_gate(false);  // the gate passes everything through now: Inactive
     if (autosave_) autosave_->cancel();
     static_cast<void>(gate_.drain());

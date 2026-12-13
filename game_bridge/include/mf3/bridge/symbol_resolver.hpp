@@ -177,12 +177,29 @@ struct SimStepTargets {
   std::uint32_t start_sim_rva = 0;         // CGame::StartGameSim
   std::uint32_t stop_sim_rva = 0;          // CGame::StopGameSim
   std::uint32_t cmd_swap_rva = 0;          // CommandList::Swap (called by CGame::Sync)
+  std::uint32_t game_time_getter_rva = 0;  // ecs::Engine::GetComponent<GameTime>
 };
 
 // Resolves all simulation-step and world-lifecycle targets with exact
 // uniqueness (count == 1 at every step). Errors: BadValue, NotFound, Ambiguous.
 [[nodiscard]] core::Result<SimStepTargets> resolve_sim_step_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 2b (tick_step_40444.md section 5.2): CGameTime::GetTickCount, the only C++ reader of
+// GameTime.tickCount. tickCount grows by one in every batch, including the batches without an
+// update, so peers that run different numbers of idle batches disagree on it (it seeds the vehicle
+// shuffle, picks the account serviced in a step and stamps TickEpoch). Resolved structurally, as
+// the third pure getter of the GameTime component next to GetUpdateCount and GetGameTime: a
+// function whose only direct callee is the component getter, that is small, that has at least
+// two callers and that is neither of those two. Exactly one such function or the resolution
+// fails. Not run against the real binary here: `mf3_resolve_check` on the build-40444 image is
+// the check (docs/testing/determinism_hooks.md). Errors: NotFound, Ambiguous.
+struct TickCountTarget {
+  std::uint32_t get_tick_count_rva = 0;  // CGameTime::GetTickCount
+};
+[[nodiscard]] core::Result<TickCountTarget> resolve_tick_count_target(
+    std::span<const std::byte> image, const SimStepTargets& sim,
+    const char** failed_step = nullptr);
 
 // Hook 3 (free_id_queue_40444.md): ecs::Engine free-ID queue bulk insert inside
 // EndModification (`std::deque<int32_t>::insert`, binary-wide caller count == 1).

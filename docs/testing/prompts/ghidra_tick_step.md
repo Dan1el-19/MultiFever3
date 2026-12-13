@@ -1,6 +1,6 @@
 # Prompt for a local Ghidra session: stepping the world per network tick (D-161)
 
-Status: 2026-12-13. Paste the block below to the local agent (Windows, Ghidra 12.2 + JDK 25 with its MCP server, a COPY of `TransportFever3.exe` build 40444, read only). The result is a reverse-engineering note `docs/re_notes/tick_step_40444.md` and a short comment on the pull request that adds `det_tick_step` (PR 130, branch `claude/project-thread-bxu8uk`). Common rules: [`README.md`](README.md).
+Status: 2026-12-13. The first prompt below was answered by `docs/re_notes/tick_step_40444.md` (PR 135); its consequences are D-162. The "Follow-up (D-162)" section at the end is the remaining open question. Paste the block below to the local agent (Windows, Ghidra 12.2 + JDK 25 with its MCP server, a COPY of `TransportFever3.exe` build 40444, read only). The result is a reverse-engineering note `docs/re_notes/tick_step_40444.md` and a short comment on the pull request that adds `det_tick_step` (PR 130, branch `claude/project-thread-bxu8uk`). Common rules: [`README.md`](README.md).
 
 ## Why
 
@@ -37,4 +37,20 @@ Questions:
 6. CalcGuiFrameTime: inputs (stepTime, replTime), whether long idle batches (steps == 0 while waiting for the network) or long catch-up batches change guiFrameTime, and whether there is a runtime-resolvable way to keep guiFrameTime at 200 ms (the camera-recording flag CGame+0x298 is one; how is it set?). This decides steps_per_tick_1x (native: 1 update per batch at 1x).
 7. The six other GetSpeed callers (A5) and anything on the Simulation Thread that reads the speed from CGameTime directly (not through GetSpeed).
 8. CommandList::Swap prologue and resolution (A6).
+```
+
+## Follow-up (D-162): scripts in pause batches
+
+Why: with `det_tick_step=1` the batches between ticks that have no budget run the pause path of `GameSim::Step`, and `ecs::GameScriptSystem::Update(engine, ?, 0.0f)` runs every script there (tick_step_40444.md section 5.3). Peers run different numbers of such batches, so a script (base game or mod) that mutates state, counts its calls or draws random numbers without checking for `dt > 0` diverges. The bridge cannot gate the call without its signature, and MF3's own scripts read the world counter in those updates (D-92), so a blanket skip is not an option yet.
+
+```
+Same setup and rules as above (COPY of TransportFever3.exe build 40444, Ghidra 12.2, read only, do not run the game, mark every fact [STAT] / [HYPOTHESIS] / [TO VERIFY] / "not established"). Read docs/re_notes/tick_step_40444.md section 5 and docs/DECISIONS.md D-162 first.
+Result: append a section "Scripts at dt = 0" to a NEW note docs/re_notes/tick_step_scripts_40444.md (new branch from main, only this file, a short English pull request). No hook code.
+Questions:
+1. The exact signature and calling convention of ecs::GameScriptSystem::Update (this, engine, the second argument, dt: which registers) and of its two callees game_script_util::Update and game_script_util::PostUpdate, as seen from the call in GameSim::Step.
+2. What game_script_util::Update does with dt: is dt passed to the Lua `update` of every script, is it compared with 0 or with a threshold anywhere, and does a script with dt == 0 differ from one with dt > 0 in anything but the argument (state commit, command flush, timers)?
+3. Is there a place that runs at dt == 0 that MF3 could skip per script rather than for all scripts (a per-script call with an identifiable script id or name), so the MF3 bridge's own scripts keep running? Which structure holds the script's resource name?
+4. Can the `state:set()` commit and the script command flush be skipped when no script ran, and does anything else in ecs::GameScriptSystem::Update (scheduling, pool use, the counters MF3 reads) have to run in every batch?
+5. Do the vanilla scripts under base/ (game scripts, if their files are readable from the install) read the `dt` argument of update(), or count calls? List those that act on dt == 0 with file and line, or say the files were not available.
+6. Is type 57 (GamePerformSimulationSteps) ever sent by a script through api.cmd.sendCommand in the simulation state (apply_command without CommandList::Add)?
 ```

@@ -22,6 +22,7 @@ using mf3::bridge::resolve_free_id_sort_targets;
 using mf3::bridge::resolve_get_local_time_targets;
 using mf3::bridge::resolve_script_pool_targets;
 using mf3::bridge::resolve_sim_step_targets;
+using mf3::bridge::resolve_tick_count_target;
 using mf3::bridge::sort_free_id_range;
 using mf3::core::Errc;
 
@@ -121,10 +122,14 @@ struct SimStepLayout {
   std::uint32_t fn_stop_sim = kText + 0x0A80;
   std::uint32_t fn_step_helper = kText + 0x0B00;
   std::uint32_t fn_tj_thunk = kText + 0x0B80;
+  // CGameTime::GetTickCount and two of its callers (docs/re_notes/tick_step_40444.md §5.2).
+  std::uint32_t fn_get_tick_count = kText + 0x0C00;
+  std::uint32_t fn_land_vehicle = kText + 0x0C40;
+  std::uint32_t fn_account = kText + 0x0C80;
 
   std::uint32_t get_speed_call = fn_sim_step + 0x10;
 
-  SimStepLayout() {
+  explicit SimStepLayout(bool with_tick_count = true) {
     pe.text(s_loop, "CGame::RunGameSimLoop");
     pe.text(s_sync, "CGame::Sync");
     pe.text(s_step, "GameSim::Step");
@@ -215,6 +220,15 @@ struct SimStepLayout {
     pe.function(fn_menu_stop, fn_menu_stop + 0x40);
     pe.lea(fn_menu_stop + 0x04, s_menu_stop);
     pe.call(fn_menu_stop + 0x14, fn_stop_sim);
+
+    pe.function(fn_land_vehicle, fn_land_vehicle + 0x30);
+    pe.function(fn_account, fn_account + 0x30);
+    if (with_tick_count) {
+      pe.function(fn_get_tick_count, fn_get_tick_count + 0x30);
+      pe.call(fn_get_tick_count + 0x08, fn_get_gt_comp);
+      pe.call(fn_land_vehicle + 0x08, fn_get_tick_count);
+      pe.call(fn_account + 0x08, fn_get_tick_count);
+    }
   }
 };
 
@@ -424,6 +438,63 @@ TEST_CASE("resolve_sim_step_targets resolves all targets and fails closed on amb
     const auto res = resolve_sim_step_targets(img.pe.bytes(), &step);
     REQUIRE_FALSE(res.has_value());
     CHECK(res.error() == Errc::Ambiguous);
+  }
+}
+
+TEST_CASE("resolve_tick_count_target finds the third pure GameTime getter and fails closed",
+          "[resolver][det_tick_step]") {
+  const auto resolve = [](SimStepLayout& img, const char** step = nullptr) {
+    const auto sim = resolve_sim_step_targets(img.pe.bytes(), step);
+    REQUIRE(sim.has_value());
+    CHECK(sim->game_time_getter_rva == img.fn_get_gt_comp);
+    return resolve_tick_count_target(img.pe.bytes(), *sim, step);
+  };
+  {
+    SimStepLayout img;
+    const auto res = resolve(img);
+    REQUIRE(res.has_value());
+    CHECK(res->get_tick_count_rva == img.fn_get_tick_count);
+  }
+  // A second pure getter with two callers is a second candidate -> Ambiguous.
+  {
+    SimStepLayout img;
+    constexpr std::uint32_t extra = kText + 0x0CC0;
+    img.pe.function(extra, extra + 0x30);
+    img.pe.call(extra + 0x08, img.fn_get_gt_comp);
+    img.pe.call(img.fn_land_vehicle + 0x18, extra);
+    img.pe.call(img.fn_account + 0x18, extra);
+    const auto res = resolve(img);
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error() == Errc::Ambiguous);
+  }
+  // No tick count getter at all -> NotFound.
+  {
+    SimStepLayout img(false);
+    const auto res = resolve(img);
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error() == Errc::NotFound);
+  }
+  // A getter with another callee, one with a single caller and a big one are not candidates.
+  {
+    SimStepLayout img;
+    constexpr std::uint32_t other = kText + 0x0D00;
+    img.pe.function(other, other + 0x30);
+    img.pe.call(other + 0x08, img.fn_get_gt_comp);
+    img.pe.call(other + 0x10, img.fn_assert);  // a second callee: not a pure getter
+    img.pe.call(img.fn_land_vehicle + 0x18, other);
+    img.pe.call(img.fn_account + 0x18, other);
+    constexpr std::uint32_t lone = kText + 0x0D40;
+    img.pe.function(lone, lone + 0x30);
+    img.pe.call(lone + 0x08, img.fn_get_gt_comp);
+    img.pe.call(img.fn_land_vehicle + 0x20, lone);  // one caller only
+    constexpr std::uint32_t big = kText + 0x0D80;
+    img.pe.function(big, big + 0x200);
+    img.pe.call(big + 0x08, img.fn_get_gt_comp);
+    img.pe.call(img.fn_land_vehicle + 0x28, big);
+    img.pe.call(img.fn_account + 0x28, big);
+    const auto res = resolve(img);
+    REQUIRE(res.has_value());
+    CHECK(res->get_tick_count_rva == img.fn_get_tick_count);
   }
 }
 

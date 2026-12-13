@@ -76,22 +76,28 @@ void set_sim_step_world_stopped_callback(WorldStoppedCallback cb) noexcept;
 void set_sim_step_override(SimStepOverrideFn fn) noexcept;
 
 // ---------------------------------------------------------------------------
-// Hook 2b (D-161): per-tick stepping on top of hook 2
+// Hook 2b (D-161, D-162): per-tick stepping on top of hook 2
 // ---------------------------------------------------------------------------
 
 struct TickStepHookStats {
-  std::uint64_t swaps = 0;      // CommandList::Swap entries seen
+  std::uint64_t swaps = 0;      // CommandList::Swap calls seen (counted after the call returns)
   std::uint64_t overrides = 0;  // GameSim::Step batches whose step count came from the stepper
+  std::uint64_t off_thread_adds = 0;         // CommandList::Add on another thread than Swap runs on
+  std::uint64_t tick_count_overrides = 0;    // GetTickCount answered with updateCount
+  std::uint64_t tick_count_passthrough = 0;  // GetTickCount answered by the game
+  std::uint32_t tick_count_check = 0;        // 0 not checked, 1 ok, 2 failed (override disabled)
 };
 
-// Needs hook 2 (det_sim_step) active. Installs a MidHook at the entry of CommandList::Swap
-// (`cmd_swap_rva`, SimStepTargets::cmd_swap_rva) that counts swaps into a process-wide
-// TickStepper, and sets the GetSpeed override of hook 2 to TickStepper::grant. The stepper starts
+// Needs hook 2 (det_sim_step) active. Installs two InlineHooks: a post-call hook on
+// CommandList::Swap (`targets.cmd_swap_rva`) that counts swaps into a process-wide TickStepper
+// after each swap has completed, and a hook on CGameTime::GetTickCount (resolved by
+// `resolve_tick_count_target`) that answers with updateCount while a session has engaged the
+// stepper; and sets the GetSpeed override of hook 2 to TickStepper::grant. The stepper starts
 // disengaged, so the game runs as without the hook until a session engages it
 // (GameClock::freeze). A stopped world resets its queue. Errors: NotFound (hook 2 inactive, no
-// Swap target), BadValue (hook creation).
+// Swap or GetTickCount target), Ambiguous (GetTickCount), BadValue (hook creation).
 [[nodiscard]] core::Result<void> activate_tick_step_hook(
-    std::span<std::byte> image, LogFn log, std::uint32_t cmd_swap_rva,
+    std::span<std::byte> image, LogFn log, const SimStepTargets& targets,
     std::uint32_t max_steps_per_batch, const char** failed_step_out = nullptr) noexcept;
 
 void deactivate_tick_step_hook() noexcept;
@@ -99,6 +105,9 @@ void deactivate_tick_step_hook() noexcept;
 // The stepper the hook drives; null while the hook is inactive.
 [[nodiscard]] mf3::sync::TickStepper* active_tick_stepper() noexcept;
 [[nodiscard]] TickStepHookStats tick_step_hook_stats() noexcept;
+// Called by the CommandList::Add hook: counts (and logs once) an Add on a thread other than the
+// one that runs CommandList::Swap. No-op while the hook is inactive.
+void tick_step_note_add_thread() noexcept;
 
 // ---------------------------------------------------------------------------
 // Hook 3: Sorted free entity ID insertion in ecs::Engine::EndModification

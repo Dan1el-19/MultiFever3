@@ -12,7 +12,7 @@ Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lok
 | 6 | [`ghidra_entity_exists.md`](ghidra_entity_exists.md) | `EntityExists`/`HasComponent` (asercja `ModuleBuilder.cpp:268`) i cienki getter `GameTime` | `entity_exists_40444.md` | niezależny, mały |
 | 7 | [`ghidra_getlocaltime.md`](ghidra_getlocaltime.md) | Źródło czasu w `api.util.getLocalTime` (nie objęte hookami PR 19) | `getlocaltime_40444.md` | niezależny, mały |
 | 8 | [`ghidra_game_autosave.md`](ghidra_game_autosave.md) | `UI::CGameUI::AutoSave`: stan zapisu `IsCurrentlySaving`, lambda ukończenia, cel hooka, który wyłącza autozapis gry (D-104) | `game_autosave_40444.md` | niezależny, mały; zastępuje timer hosta z D-104 |
-| 9 | [`ghidra_tick_step.md`](ghidra_tick_step.md) | Czy założenia krokowania pod tick (D-161) trzymają się w exe: kolejka `CommandList::Add`/`Swap`, ścieżka pauzy, użycie liczby kroków w `GameSim::Step`, `CalcGuiFrameTime` | `tick_step_40444.md` + komentarz w PR D-161 | przed pierwszym testem `det_tick_step` w grze |
+| 9 | [`ghidra_tick_step.md`](ghidra_tick_step.md) | Czy założenia krokowania pod tick (D-161) trzymają się w exe: kolejka `CommandList::Add`/`Swap`, ścieżka pauzy, użycie liczby kroków w `GameSim::Step`, `CalcGuiFrameTime` | `tick_step_40444.md` + komentarz w PR D-161 | odpowiedź: PR 135; wnioski w D-162; otwarte pytanie o skrypty przy `dt = 0` w sekcji "Follow-up (D-162)" tego promptu |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 
