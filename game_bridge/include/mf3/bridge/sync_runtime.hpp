@@ -78,6 +78,11 @@ struct SyncOptions {
   std::uint32_t mf3_version = 0x00000100U;
   mf3::net::SimControlPolicy sim_control_policy = mf3::net::SimControlPolicy::Anyone;
   mf3::sync::TimeMs speed_dedupe_ms = 1000;
+  // cmd_timing=1 (D-159): log every executed command of a bundle ("sync: cmd exec ...", with the
+  // sender's wait) and every successful Lua replay ("sync: lua replay done ..."), so that the
+  // report of the v1 acceptance measurement (tools/mf3_v1_report.py) can pair an action with its
+  // execution on the other peer. Off: these lines are not written.
+  bool cmd_timing = false;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
   // How long a missing counter or silent heartbeat may persist before treating the world as

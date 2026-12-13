@@ -137,6 +137,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.build_costs = on;
     } else if (key == "world_sums") {
       config.world_sums = on;
+    } else if (key == "cmd_timing") {
+      config.cmd_timing = on;
     } else if (key == "auto_jobs") {
       config.auto_jobs = on;
     } else if (key == "resync_provider") {

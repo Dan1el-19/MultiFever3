@@ -129,6 +129,21 @@ local function build(env, sc)
     return nil
   end
 
+  --- GameSpeed.speedup of the world (0, 1, 2, 4); nil when it cannot be read. The component reads in the GUI
+  --- and the engine [GRA, docs/spike_40444.md]; its Lua name GAME_SPEED is [HYPOTHESIS] (by analogy with
+  --- GAME_TIME), so the heartbeat says "n/a" when it is wrong (D-159).
+  local function game_speed()
+    local ok, sp = pcall(function()
+      local api = env.api
+      local kind = api.type.ComponentType.GAME_SPEED
+      if kind == nil then return nil end
+      local gs = api.engine.getComponent(api.engine.util.getWorld(), kind)
+      return gs and gs.speedup
+    end)
+    if ok and type(sp) == "number" then return sp end
+    return nil
+  end
+
   local function sorted_keys(t)
     local keys = {}
     local ok = pcall(function()
@@ -842,7 +857,7 @@ local function build(env, sc)
     if t - last_hb >= hb_sec then
       last_hb = t
       local uc, tc = game_counters()
-      emit("HB", "step", idx, "updates", updates, "uc", uc or "n/a", "tc", tc or "n/a")
+      emit("HB", "step", idx, "updates", updates, "uc", uc or "n/a", "tc", tc or "n/a", "sp", game_speed() or "n/a")
     end
     if t > max_total then
       emit("TIMEOUT", "step", idx, "max_total_sec", max_total)

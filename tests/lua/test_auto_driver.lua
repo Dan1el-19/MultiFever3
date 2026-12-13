@@ -281,8 +281,21 @@ return function(t)
     local drv = module.build(env, { hb_sec = 2, steps = { { op = "wait_sec", sec = 20 } } })
     pump(env, drv, 12, 0.5)
     truthy(find(env, "ev=HB step=1 updates=%d+ uc=42"))
+    truthy(find(env, "ev=HB .* sp=n/a"), "no GAME_SPEED in the mock: n/a")
     drv.handleEvent("x", "ready")
     truthy(find(env, "ev=EVENT name=ready"))
+  end)
+
+  test("auto: heartbeat carries GameSpeed.speedup when the component reads (D-159)", function()
+    local env = make_env()
+    env.api.type.ComponentType.GAME_SPEED = "GS"
+    env.api.engine.getComponent = function(_, kind)
+      if kind == "GS" then return { speedup = 4 } end
+      return { updateCount = 10, tickCount = 15 }
+    end
+    local drv = module.build(env, { hb_sec = 2, steps = { { op = "wait_sec", sec = 20 } } })
+    pump(env, drv, 12, 0.5)
+    truthy(find(env, "ev=HB step=1 updates=%d+ uc=10 tc=15 sp=4"))
   end)
 
   test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()

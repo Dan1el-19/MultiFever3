@@ -68,6 +68,7 @@ struct Side {
   FlightRecorder recorder{77, 0};
   ICommandExecutor* executor = nullptr;  // default: `game`
   IStateSampler* sampler = nullptr;      // default: `game`
+  SyncConfig config;                     // default: SyncConfig{}
   std::unique_ptr<SyncDriver> driver;
   std::vector<SyncEvent> events;
   std::uint64_t next_addr = 0x10000;
@@ -133,7 +134,7 @@ struct Rig {
         std::make_unique<HostPort>(*host, hc.default_company_id, hc.tick_rate_hz,
                                    hc.state_sum_interval_ticks),
         h.gate, h.executor != nullptr ? *h.executor : h.game, h.game,
-        h.sampler != nullptr ? *h.sampler : h.game, &h.recorder);
+        h.sampler != nullptr ? *h.sampler : h.game, &h.recorder, h.config);
     if (with_client) {
       auto [cs, hs] = net.create_link(LinkConfig{.one_way_latency_ms = 20});
       client = std::make_unique<LockstepClient>(std::move(cs), client_cfg());
@@ -142,7 +143,8 @@ struct Rig {
       c.driver =
           std::make_unique<SyncDriver>(std::make_unique<ClientPort>(*client), c.gate,
                                        c.executor != nullptr ? *c.executor : c.game, c.game,
-                                       c.sampler != nullptr ? *c.sampler : c.game, &c.recorder);
+                                       c.sampler != nullptr ? *c.sampler : c.game, &c.recorder,
+                                       c.config);
       for (int i = 0; i < 50 && client->state() != ClientState::LoadingSave; ++i) {
         step(10, false);
       }
@@ -223,6 +225,60 @@ TEST_CASE("both peers execute the same commands on the same ticks", "[sync][driv
   CHECK(rig.c.driver->state() == SyncState::Running);
   CHECK(rig.h.game.frozen);
   CHECK(rig.c.game.frozen);
+}
+
+TEST_CASE("report_executed names each command on both peers and the sender's wait (D-159)",
+          "[sync][driver][timing]") {
+  Rig rig(host_cfg(), true, [](Side& h, Side& c) {
+    h.config.report_executed = true;
+    c.config.report_executed = true;
+  });
+  CHECK(rig.c.build(2, 200) == Verdict::Suppress);
+  rig.run(300);
+  CHECK(rig.h.build(1, 100) == Verdict::Suppress);
+  rig.run(300);
+
+  const auto executed = [](const Side& side) {
+    std::vector<CommandExecuted> out;
+    for (const auto& e : side.events) {
+      if (const auto* p = std::get_if<CommandExecuted>(&e)) {
+        out.push_back(*p);
+      }
+    }
+    return out;
+  };
+  const auto on_host = executed(rig.h);
+  const auto on_client = executed(rig.c);
+  REQUIRE(on_host.size() == 2);
+  REQUIRE(on_client.size() == 2);
+  for (std::size_t i = 0; i < 2; ++i) {
+    // The same command on the same tick on both peers: the pairing key of the report.
+    CHECK(on_host[i].tick == on_client[i].tick);
+    CHECK(on_host[i].client_id == on_client[i].client_id);
+    CHECK(on_host[i].client_seq == on_client[i].client_seq);
+    CHECK(on_host[i].kind == CmdKind::ApiCmd);
+    CHECK(on_host[i].ok);
+    CHECK(on_client[i].ok);
+    CHECK(on_host[i].local != on_client[i].local);
+    // Only the sender knows how long it waited; it waited at least the input delay.
+    const CommandExecuted& sender = on_host[i].local ? on_host[i] : on_client[i];
+    const CommandExecuted& other = on_host[i].local ? on_client[i] : on_host[i];
+    REQUIRE(sender.wait_ms.has_value());
+    CHECK(*sender.wait_ms >= 2 * 200);  // input_delay_ticks = 2 at 5 Hz
+    CHECK(*sender.wait_ms < 3000);
+    CHECK_FALSE(other.wait_ms.has_value());
+  }
+  CHECK_FALSE(on_client[0].client_id == mf3::core::kHostClientId);
+  CHECK(on_host[1].client_id == mf3::core::kHostClientId);
+}
+
+TEST_CASE("without report_executed no CommandExecuted is emitted", "[sync][driver][timing]") {
+  Rig rig;
+  CHECK(rig.h.build(1, 100) == Verdict::Suppress);
+  rig.run(300);
+  CHECK(rig.h.game.exec_ticks.size() == 1);
+  CHECK(rig.h.count<CommandExecuted>() == 0);
+  CHECK(rig.c.count<CommandExecuted>() == 0);
 }
 
 TEST_CASE("commands before begin() are refused with feedback", "[sync][driver]") {

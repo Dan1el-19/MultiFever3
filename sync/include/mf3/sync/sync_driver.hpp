@@ -35,6 +35,9 @@ struct SyncConfig {
   std::uint32_t max_ticks_per_pump = 16;
   // Drops identical repeated speed requests (with local_token == 0) inside this window (0 = off).
   TimeMs speed_dedupe_ms = 0;
+  // Emit a CommandExecuted event for every command of a bundle (v1 acceptance measurement,
+  // D-159). Off: no event, nothing else changes.
+  bool report_executed = false;
 };
 
 enum class SyncState : std::uint8_t {
@@ -87,8 +90,25 @@ struct ResyncCompleted {
   friend bool operator==(const ResyncCompleted&, const ResyncCompleted&) = default;
 };
 
+// A command of a bundle ran through the executor (only with SyncConfig::report_executed).
+// (client_id, client_seq, tick) names the same command on every peer, so the logs of two peers
+// can be paired. `wait_ms` is set on the peer that sent the command only: the wall-clock time
+// from the submission to the port until this execution (the pump's clock, so its resolution is
+// one pump). On the other peers it is empty.
+struct CommandExecuted {
+  mf3::core::Tick tick = 0;
+  mf3::core::ClientId client_id = 0;
+  std::uint64_t client_seq = 0;
+  mf3::core::CmdKind kind = mf3::core::CmdKind::ApiCmd;
+  bool local = false;
+  bool ok = false;
+  std::optional<TimeMs> wait_ms;
+
+  friend bool operator==(const CommandExecuted&, const CommandExecuted&) = default;
+};
+
 using SyncEvent = std::variant<CommandRejected, CommandDropped, ExecFailed, Halted, ResyncStarted,
-                               ResyncCompleted, AutosaveEvent>;
+                               ResyncCompleted, AutosaveEvent, CommandExecuted>;
 
 class SyncDriver {
  public:
@@ -128,6 +148,7 @@ class SyncDriver {
     std::uint64_t seq = 0;  // 0: unknown (host)
     std::uint64_t token = 0;
     bool is_speed = false;
+    TimeMs sent_ms = 0;  // pump clock at the submission to the port
   };
 
   void send_outbound(TimeMs now);
@@ -141,7 +162,7 @@ class SyncDriver {
                                                         const ExecContext& ctx);
   void run_steps(std::uint64_t steps);
   void cancel_autosave();
-  void track(std::uint64_t seq, std::uint64_t token, bool is_speed);
+  void track(std::uint64_t seq, std::uint64_t token, bool is_speed, TimeMs now);
   void reject_local(std::uint64_t token, mf3::core::Errc error);
   void reject_all_pending(mf3::core::Errc error);
   void start_tick(const mf3::core::TickBundle& bundle);
@@ -167,6 +188,7 @@ class SyncDriver {
 
   SyncState state_ = SyncState::Lobby;
   bool stepping_ = false;
+  TimeMs now_ = 0;  // clock of the current pump
   mf3::core::Tick current_tick_ = 0;
   std::optional<mf3::core::Tick> last_completed_;
   std::optional<std::pair<bool, std::uint8_t>> shown_state_;
