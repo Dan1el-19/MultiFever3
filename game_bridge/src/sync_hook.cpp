@@ -471,8 +471,14 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     // by default and the game then stops ordering, so the timer period is one interval; with the
     // experimental release the game keeps ordering and the timer is only a safety net (1.5 x).
     options.autosave_config.release_game_command = config.autosave_release_game_save;
+    // D-155: the game keeps ordering when its command completes, so the timer is a safety net.
+    options.autosave_config.release_game_command_early =
+        config.autosave_game_save_first && !config.autosave_release_game_save;
     options.autosave_config.own_timer_ms =
-        options.autosave_config.min_gap_ms * (config.autosave_release_game_save ? 3 : 2);
+        options.autosave_config.min_gap_ms *
+        (config.autosave_release_game_save || options.autosave_config.release_game_command_early
+             ? 3
+             : 2);
     if (config.resync_provider) {
       options.save_provider = active_save_provider();
       options.resync_sha256 = active_resync_sha256();

@@ -574,7 +574,9 @@ void SyncRuntime::attach_autosave() {
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
       number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
-      (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
+      (opt_.autosave_config.release_game_command         ? "RELEASED (experimental)"
+       : opt_.autosave_config.release_game_command_early ? "RUNS FIRST (experimental, D-155)"
+                                                         : "dropped") +
       ", own timer " +
       (opt_.autosave_config.own_timer_ms != 0
            ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
@@ -943,15 +945,17 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
   say("autosave status: game_requests=" + number(autosave_->requests()) +
       " saves_started=" + number(autosave_->saves_started()) + " last_request_ago=" + age +
       " game_saves_released=" + number(autosave_->game_saves_released()) +
-      " game_saves_dropped=" + number(autosave_->game_saves_dropped()) + " game_saves_held=" +
+      " game_saves_dropped=" + number(autosave_->game_saves_dropped()) +
+      " game_save_waits=" + number(autosave_->game_save_waits()) + " game_saves_held=" +
       number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
   // By default the game's own command is dropped and the game stops ordering (D-104): silence is
   // expected and the host's timer orders the saves. Only in the experimental release mode
   // (D-103) is a silent game a finding: say so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
-  const bool silent = opt_.autosave_config.release_game_command && last &&
-                      autosave_->saves_started() != 0 && now >= *last &&
+  const bool silent = (opt_.autosave_config.release_game_command ||
+                       opt_.autosave_config.release_game_command_early) &&
+                      last && autosave_->saves_started() != 0 && now >= *last &&
                       now - *last > interval * 3 + kStatusEveryMs;
   if (silent && !autosave_silence_warned_) {
     autosave_silence_warned_ = true;

@@ -43,6 +43,12 @@ void AutosaveController::order_submitted(TimeMs now, const mf3::core::SaveNowPay
   now_ = now;
   awaiting_ = true;
   awaiting_since_ = now;
+  if (cfg_.release_game_command_early && game_token != 0) {
+    // Runs before our save (D-155); phase_ is Idle here (plan_order refused otherwise).
+    writer_.release_game_save(game_token);
+    ++game_released_;
+    game_token = 0;
+  }
   order_token_ = game_token;
   last_order_ = now;
   next_slot_ = payload.slot == 1 ? std::uint8_t{2} : std::uint8_t{1};
@@ -140,6 +146,11 @@ void AutosaveController::game_save_unused(TimeMs now, std::uint64_t local_token,
     return;
   }
   now_ = std::max(now_, now);
+  if (cfg_.release_game_command_early && phase_ == Phase::Idle) {
+    writer_.release_game_save(local_token);  // D-155: before our save, never after it
+    ++game_released_;
+    return;
+  }
   if (!cfg_.release_game_command) {
     release_game_save(local_token);  // dropped: nothing to wait for
     return;
@@ -198,6 +209,7 @@ std::optional<SaveDecision> AutosaveController::due_timer_order(TimeMs now) {
 void AutosaveController::finish_phase() {
   phase_ = Phase::Idle;
   phase_since_.reset();
+  game_waited_ = false;
   release_game_save(std::exchange(job_.local_token, 0));
   release_held();
 }
@@ -215,6 +227,18 @@ void AutosaveController::poll(TimeMs now) {
       emit(AutosaveOutcome::Skipped, SkipReason::DrainTimeout);
       finish_phase();  // the game's own save runs instead
       return;
+    }
+    if (cfg_.release_game_command_early && writer_.game_save_busy()) {
+      if (now < *phase_since_ || now - *phase_since_ < cfg_.game_save_wait_ms) {
+        game_waited_ = true;
+        return;  // the game's own save is still running: ours must not overlap it
+      }
+      // Waited long enough: go on (the writer's check may be wrong), the log shows it.
+      emit(AutosaveOutcome::Skipped, SkipReason::GameSaveWait);
+    }
+    if (game_waited_) {
+      ++game_waits_;
+      game_waited_ = false;
     }
     const auto started = writer_.begin(job_);
     if (!started) {

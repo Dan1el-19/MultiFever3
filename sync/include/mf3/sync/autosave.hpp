@@ -59,6 +59,14 @@ struct AutosaveConfig {
   // Experimental (D-103, crashed the host in the game): run the game's own command after the
   // synchronised save instead of dropping it. Last member: aggregate initialisers name the others.
   bool release_game_command = false;
+  // D-155 (experimental): the game's own GameSave command runs at once, before our save, instead
+  // of being dropped. Its completion then finds the game's saving state set (the assertion of
+  // D-103 came from running it after our save had cleared the state), the dialog "Autosave..."
+  // ends and the game orders again. Our save starts only after the writer reports the game's
+  // own save finished (`IAutosaveWriter::game_save_busy`), at most `game_save_wait_ms` later.
+  // A command that arrives while our save runs is dropped (running it then would repeat D-103).
+  bool release_game_command_early = false;
+  TimeMs game_save_wait_ms = 60'000;
 };
 
 // What a peer has to save. `local_token` is the deferred game command of this peer's own
@@ -95,6 +103,9 @@ class IAutosaveWriter {
   virtual void release_game_save(std::uint64_t local_token) noexcept = 0;
   // Forgets the game's own held GameSave command without running it (the default, D-84).
   virtual void drop_game_save(std::uint64_t local_token) noexcept = 0;
+  // D-155: the game's own save, started by release_game_save(), has not finished yet. Polled
+  // before our save starts.
+  [[nodiscard]] virtual bool game_save_busy() { return false; }
 };
 
 enum class AutosaveOutcome : std::uint8_t { Skipped, Saved, Failed, TimedOut };
@@ -109,6 +120,7 @@ enum class SkipReason : std::uint8_t {
   DrainTimeout,   // replay queue did not drain in drain_timeout_ms
   Cancelled,      // resync or halt
   BeginFailed,    // writer refused to start (reported as Failed)
+  GameSaveWait,   // D-155: the game's own save did not end in time, ours started anyway
 };
 
 struct AutosaveEvent {
@@ -142,6 +154,8 @@ struct AutosaveEvent {
       return "cancelled";
     case SkipReason::BeginFailed:
       return "begin_failed";
+    case SkipReason::GameSaveWait:
+      return "game_save_wait";
   }
   return "unknown";
 }
@@ -210,6 +224,7 @@ class AutosaveController {
   [[nodiscard]] std::uint64_t timer_orders() const noexcept { return timer_orders_; }
   [[nodiscard]] std::uint64_t game_saves_released() const noexcept { return game_released_; }
   [[nodiscard]] std::uint64_t game_saves_dropped() const noexcept { return game_dropped_; }
+  [[nodiscard]] std::uint64_t game_save_waits() const noexcept { return game_waits_; }
   [[nodiscard]] std::size_t game_saves_held() const noexcept { return held_.size(); }
 
  private:
@@ -249,7 +264,9 @@ class AutosaveController {
   std::uint64_t timer_orders_ = 0;
   std::uint64_t game_released_ = 0;
   std::uint64_t game_dropped_ = 0;
-  TimeMs now_ = 0;  // last time seen, for held commands noted without a clock
+  bool game_waited_ = false;
+  std::uint64_t game_waits_ = 0;  // saves that waited for the game's own save (D-155)
+  TimeMs now_ = 0;                // last time seen, for held commands noted without a clock
   std::vector<HeldGameSave> held_;
   std::vector<AutosaveEvent> events_;
 };

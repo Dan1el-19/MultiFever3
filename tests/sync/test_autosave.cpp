@@ -48,6 +48,7 @@ struct FakeWriter final : IAutosaveWriter {
   std::vector<WorldSnapshot> snapshots;
   std::vector<std::uint64_t> released;  // the game's own held commands run (experimental mode)
   std::vector<std::uint64_t> dropped;   // the game's own held commands forgotten (default)
+  int game_busy_polls = 0;              // game_save_busy() answers true this many times
   int cancels = 0;
   int finished = 0;
 
@@ -79,6 +80,13 @@ struct FakeWriter final : IAutosaveWriter {
   }
   void release_game_save(std::uint64_t token) noexcept override { released.push_back(token); }
   void drop_game_save(std::uint64_t token) noexcept override { dropped.push_back(token); }
+  bool game_save_busy() override {
+    if (game_busy_polls > 0) {
+      --game_busy_polls;
+      return true;
+    }
+    return false;
+  }
 };
 
 BundleCmd save_cmd(SaveNowPayload p, mf3::core::ClientId from = 0) {
@@ -896,4 +904,67 @@ TEST_CASE("experimental release mode: both games' commands run after the synchro
   CHECK(rig.c.writer.released == std::vector<std::uint64_t>{600});
   CHECK(rig.h.writer.dropped.empty());
   CHECK(rig.c.writer.dropped.empty());
+}
+
+TEST_CASE("game save first (D-155): the game's command runs at the request, our save waits for it",
+          "[sync][autosave][driver]") {
+  Rig rig(AutosaveConfig{.min_gap_ms = 0, .release_game_command_early = true});
+  rig.h.writer.game_busy_polls = 5;
+  rig.c.writer.game_busy_polls = 5;
+  rig.run(100);
+  CHECK(rig.h.game_autosave(500) == Verdict::Suppress);
+  CHECK(rig.c.game_autosave(600) == Verdict::Suppress);
+  rig.run(2);
+  // At once, before any save of ours: the game's completion has to find its saving state set.
+  CHECK(rig.h.writer.released == std::vector<std::uint64_t>{500});
+  CHECK(rig.c.writer.released == std::vector<std::uint64_t>{600});
+  CHECK(rig.h.writer.began.empty());
+  rig.run(400);
+  REQUIRE(rig.h.writer.began.size() == 1);
+  REQUIRE(rig.c.writer.began.size() == 1);
+  CHECK(rig.h.writer.began[0].local_token == 0);  // nothing left to release after our save
+  CHECK(rig.h.writer.dropped.empty());
+  CHECK(rig.c.writer.dropped.empty());
+  CHECK(rig.h.writer.released.size() == 1);  // and no second run after it
+  CHECK(rig.h.autosave.game_save_waits() == 1);
+  CHECK(rig.h.rejected_tokens().empty());
+  CHECK(rig.c.rejected_tokens().empty());
+}
+
+TEST_CASE("game save first: a game command that arrives during our save is dropped, not run",
+          "[sync][autosave][driver]") {
+  Rig rig(AutosaveConfig{.min_gap_ms = 0, .release_game_command_early = true});
+  rig.h.writer.polls_to_finish = 100000;
+  rig.c.writer.polls_to_finish = 100000;
+  rig.run(100);
+  CHECK(rig.h.game_autosave(1) == Verdict::Suppress);
+  rig.run(200);
+  REQUIRE(rig.c.autosave.holds_tick());
+  CHECK(rig.c.game_autosave(7) == Verdict::Suppress);
+  rig.run(2);
+  CHECK(rig.c.writer.dropped == std::vector<std::uint64_t>{7});
+  CHECK(rig.c.writer.released.empty());
+}
+
+TEST_CASE("game save first: a game save that never ends does not block ours for ever",
+          "[sync][autosave]") {
+  FakeWriter writer;
+  writer.game_busy_polls = 1'000'000;
+  AutosaveController c(
+      writer, AutosaveConfig{
+                  .min_gap_ms = 0, .release_game_command_early = true, .game_save_wait_ms = 500});
+  c.note_bundle(bundle(1, false));
+  const auto d = c.plan_order(0, true);
+  REQUIRE(d.submit);
+  c.order_submitted(0, d.payload, 9);
+  CHECK(writer.released == std::vector<std::uint64_t>{9});
+  REQUIRE(c.on_save_now(2, save_cmd(d.payload), true, 0).has_value());
+  c.poll(10);
+  c.poll(300);
+  CHECK(writer.began.empty());
+  c.poll(600);
+  CHECK(writer.began.size() == 1);
+  const auto ev = c.take_events();
+  REQUIRE_FALSE(ev.empty());
+  CHECK(ev.front().reason == SkipReason::GameSaveWait);
 }

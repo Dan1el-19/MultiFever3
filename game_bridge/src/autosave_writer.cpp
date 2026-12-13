@@ -1,5 +1,8 @@
 #include "mf3/bridge/autosave_writer.hpp"
 
+#include <cctype>
+#include <filesystem>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -127,7 +130,61 @@ void SaveChannelAutosaveWriter::release_game_save(std::uint64_t local_token) noe
   // game asserted IsCurrentlySaving() right after it ([GRA] 2026-12-07).
   if (local_token != 0) {
     store_.release(local_token);
+    if (!native_) {
+      native_.emplace();
+      native_->since = std::chrono::steady_clock::now();
+      native_->since_file = std::filesystem::file_time_type::clock::now();
+    }
   }
+}
+
+bool SaveChannelAutosaveWriter::game_save_busy() {
+  if (!native_) return false;
+  const auto now = std::chrono::steady_clock::now();
+  const auto idle = [&] {
+    native_.reset();
+    return false;
+  };
+  if (options_.save_dir.empty()) {
+    return now - native_->since < options_.native_fallback ? true : idle();
+  }
+  // Newest file of the game's own autosaves written after the release.
+  std::error_code ec;
+  std::uintmax_t size = 0;
+  std::filesystem::file_time_type written{};
+  bool found = false;
+  for (std::filesystem::directory_iterator it(options_.save_dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    const auto& path = it->path();
+    if (path.extension() != ".sav") continue;
+    std::string name = path.stem().string();
+    if (name.size() < options_.native_prefix.size()) continue;
+    bool match = true;
+    for (std::size_t i = 0; i < options_.native_prefix.size() && match; ++i) {
+      match = std::tolower(static_cast<unsigned char>(name[i])) ==
+              std::tolower(static_cast<unsigned char>(options_.native_prefix[i]));
+    }
+    if (!match) continue;
+    std::error_code file_ec;
+    const auto time = std::filesystem::last_write_time(path, file_ec);
+    if (file_ec || time + kClockSlack < native_->since_file) continue;
+    if (!found || time > written) {
+      written = time;
+      size = std::filesystem::file_size(path, file_ec);
+      found = true;
+    }
+  }
+  if (!found) {
+    return now - native_->since < options_.native_appear ? true : idle();
+  }
+  if (!native_->seen || size != native_->size || written != native_->written) {
+    native_->seen = true;
+    native_->size = size;
+    native_->written = written;
+    native_->changed_at = now;
+    return true;
+  }
+  return now - *native_->changed_at < options_.native_settle ? true : idle();
 }
 
 void SaveChannelAutosaveWriter::drop_game_save(std::uint64_t local_token) noexcept {

@@ -39,8 +39,27 @@ struct AutosaveWriterOptions {
   std::filesystem::path save_dir;
   // How long the file may lag behind the callback before the save counts as failed.
   std::chrono::milliseconds verify_timeout{3000};
+  // D-155: how the writer tells that the game's own save, started by release_game_save(), has
+  // ended. The game's own files start with this prefix (case ignored) and end in ".sav" in
+  // `save_dir`; the save counts as over when such a file newer than the release stopped changing
+  // for `native_settle`. Without `save_dir` a fixed `native_fallback` is waited.
+  std::string native_prefix = "autosave";
+  std::chrono::milliseconds native_settle{1500};
+  // No such file appeared by then: the command wrote nothing (or somewhere else), stop waiting.
+  std::chrono::milliseconds native_appear{15000};
+  std::chrono::milliseconds native_fallback{8000};
   // Diagnostics (the reason of a failed file check). May be empty.
   std::function<void(const std::string&)> log;
+};
+
+// The game's own save released by release_game_save() while we wait for it to end (D-155).
+struct NativeSave {
+  std::chrono::steady_clock::time_point since{};
+  std::filesystem::file_time_type since_file{};
+  std::optional<std::chrono::steady_clock::time_point> changed_at;
+  std::uintmax_t size = 0;
+  std::filesystem::file_time_type written{};
+  bool seen = false;
 };
 
 class SaveChannelAutosaveWriter final : public mf3::sync::IAutosaveWriter {
@@ -58,6 +77,7 @@ class SaveChannelAutosaveWriter final : public mf3::sync::IAutosaveWriter {
   void cancel() noexcept override;
   void release_game_save(std::uint64_t local_token) noexcept override;
   void drop_game_save(std::uint64_t local_token) noexcept override;
+  [[nodiscard]] bool game_save_busy() override;
 
   // Transfer ids of autosaves have this bit set, so they never collide with a resync's.
   static constexpr std::uint64_t kTransferIdBit = std::uint64_t{1} << 63;
@@ -73,6 +93,8 @@ class SaveChannelAutosaveWriter final : public mf3::sync::IAutosaveWriter {
   std::filesystem::path expected_file_;
   std::filesystem::file_time_type begun_at_;
   std::optional<std::chrono::steady_clock::time_point> reported_done_;
+  // The game's own save released by release_game_save() (D-155).
+  std::optional<NativeSave> native_;
 };
 
 }  // namespace mf3::bridge

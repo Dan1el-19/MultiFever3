@@ -295,6 +295,13 @@ TEST_CASE("autosave is off by default; the interval is a plain number in range",
   }
 }
 
+TEST_CASE("autosave_game_save_first is an opt-in experiment (D-155)", "[config][autosave]") {
+  CHECK_FALSE(parse_config("").autosave_game_save_first);
+  CHECK_FALSE(parse_config("autosave=1").autosave_game_save_first);
+  CHECK(parse_config("autosave_game_save_first=1").autosave_game_save_first);
+  CHECK_FALSE(parse_config("autosave_game_save_first=yes").autosave_game_save_first);
+}
+
 TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config][autosave]") {
   CHECK_FALSE(parse_config("").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
