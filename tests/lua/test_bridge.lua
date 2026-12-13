@@ -732,5 +732,69 @@ return function(t)
     eq(ok2, false)
     eq(err2, "bridge_absent")
   end)
+
+  test("mf3_ui_wrap reports refused and uncaptured sends in the bridge log (D-167)", function()
+    local api = make_tf3_like_api()
+    local bridge_state, transport = make_fake_bridge()
+    local native = mf3_native.with_transport(transport)
+    -- A factory taken before the wrapper is installed: its commands are not tagged.
+    local early_maker = api.cmd.makeScriptingSendEventCmd
+    local diag, stdout = {}, {}
+    local stats, werr = mf3_ui_wrap.install(api, {
+      codec = codec, schema = schema, native = native,
+      log = function(line) stdout[#stdout + 1] = line end,
+      diag = function(line) diag[#diag + 1] = line end,
+    })
+    eq(werr, nil)
+    local function staged_count() return #bridge_state.staged_history end
+
+    -- 1. A param the codec cannot carry (a function): encode error with the event's names, not staged.
+    local before = staged_count()
+    api.cmd.sendCommand(api.cmd.makeScriptingSendEventCmd("mod.script", "other", "ev", { f = function() end }))
+    eq(staged_count(), before)
+    eq(stats.encode_errors, 1)
+    eq(#diag, 1)
+    t.truthy(diag[1]:find("MF3BRIDGE encode error id=27", 1, true) ~= nil)
+    t.truthy(diag[1]:find("event file=mod.script id=other name=ev param=table", 1, true) ~= nil)
+    eq(#stdout, 0) -- refusals go to the bridge log, not only to stdout
+
+    -- 2. Staged once; the same object sent again is not staged again and is counted.
+    local ok_cmd = api.cmd.makeScriptingSendEventCmd("mod.script", "other", "ok", 1)
+    api.cmd.sendCommand(ok_cmd)
+    eq(staged_count(), before + 1)
+    api.cmd.sendCommand(ok_cmd)
+    eq(staged_count(), before + 1)
+    eq(stats.resent, 1)
+    t.truthy(diag[#diag]:find("already sent once id=27", 1, true) ~= nil)
+
+    -- 3. Speed, mf3_ui events and replays are not reported.
+    local n = #diag
+    api.cmd.sendCommand(api.cmd.makeGameSetSpeedCmd(2))
+    api.cmd.sendCommand(api.cmd.makeScriptingSendEventCmd("mod.script", "mf3_ui", "click", {}))
+    eq(#diag, n)
+    eq(stats.uncaptured, 0)
+
+    -- 4. A command made by a factory the wrapper does not know: reported, rate limited.
+    api.cmd.sendCommand(early_maker("mod.script", "other", "early", 1))
+    eq(stats.uncaptured, 1)
+    t.truthy(diag[#diag]:find("MF3BRIDGE send without capture obj=", 1, true) ~= nil)
+    for _ = 1, 30 do api.cmd.sendCommand(early_maker("mod.script", "other", "early", 1)) end
+    eq(stats.uncaptured, 31)
+    eq(#diag, n + 20) -- the first 20 lines only, the next one at the 100th
+    eq(staged_count(), before + 1)
+    eq(#api.sent, 36) -- every command still reaches the game's sendCommand
+
+    -- 5. Without diag the lines go to log (older callers).
+    local api2 = make_tf3_like_api()
+    local lines = {}
+    local stats2 = mf3_ui_wrap.install(api2, {
+      codec = codec, schema = schema, native = native,
+      log = function(line) lines[#lines + 1] = line end,
+    })
+    api2.cmd.sendCommand(api2.cmd.makeScriptingSendEventCmd("f", "i", "n", { f = function() end }))
+    eq(stats2.encode_errors, 1)
+    eq(#lines, 1)
+  end)
+
 end
 
