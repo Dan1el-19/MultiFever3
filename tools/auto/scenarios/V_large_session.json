@@ -36,6 +36,7 @@
         "resync_provider=1",
         "reseed=1",
         "world_sums=1",
+        "world_sums_guard=1",
         "build_wire=1",
         "build_costs=1",
         "auto_jobs=1",
@@ -372,6 +373,7 @@
         "resync_provider=1",
         "reseed=1",
         "world_sums=1",
+        "world_sums_guard=1",
         "build_wire=1",
         "build_costs=1",
         "auto_jobs=1",
@@ -553,6 +555,24 @@
       "slot": "any",
       "title": "no DESYNC during the whole session",
       "max": 0
+    },
+    {
+      "id": "V.world_clock",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: world sums tick=\\d+ accounts=\\d+ edges=\\d+ nodes=\\d+ updates=\\d+",
+      "slot": "all",
+      "title": "the world sums carry the simulation update count (world_sums_guard, D-157)",
+      "level": "warn"
+    },
+    {
+      "id": "V.speed_held",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "SPEED_HELD",
+      "slot": "any",
+      "title": "speed commands of the automation held back during a resync (D-157)",
+      "level": "info"
     },
     {
       "id": "V.stopped",

@@ -153,6 +153,9 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
   mode_.store(opt_.mode, std::memory_order_release);
+  if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_guard_enabled()) {
+    sampler_.set_world_clock([this]() { return env_.update_count(); });
+  }
   if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
     LuaBridge* const bridge = opt_.lua_bridge;
     activity_executor_.emplace(hybrid_executor_, bridge->world_book(),

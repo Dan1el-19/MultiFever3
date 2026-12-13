@@ -119,6 +119,15 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // world_sums_guard=1: EXPERIMENTAL (D-157), meaningful only with world_sums=1. Each peer also
+  // reports its simulation update count at the sampled state (STATE_SUM lane world_clock, 10);
+  // when the two counts differ the host skips the finance, road_edges and road_nodes lanes for
+  // that tick, because the game is not stepped per tick and two paused peers then show different
+  // moments of the simulation (a running town or economy changes these values every update).
+  // Off: every sampled world lane is compared. Switch it on for BOTH peers: lane 10 present on
+  // one peer only is a desync. With the guard on, a real difference is found only at a pause
+  // that both peers reach at the same update count.
+  bool world_sums_guard = false;
   // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
   // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
   // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by

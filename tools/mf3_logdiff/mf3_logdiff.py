@@ -38,8 +38,14 @@ LANE_NAMES = {
     7: "lua",
     8: "road_edges",
     9: "road_nodes",
+    10: "world_clock",
     0x100: "exec_digest",
 }
+# mf3::core::kSumWorldClock i kClockGuardedSums (D-157): gdy obie strony odczytały lane 10, a liczniki
+# aktualizacji symulacji są różne, DesyncDetector pomija w tym ticku lane 1, 8, 9 i 10 (strony stanęły
+# w pauzie w różnych chwilach gry); narzędzie robi to samo.
+WORLD_CLOCK_LANE = 10
+CLOCK_GUARDED_LANES = (1, 8, 9, 10)
 # mf3::core::kSumUnsampled (core/include/mf3/core/sync/state_sum.hpp): lane, którego strona nie
 # odczytała (sumy świata poza pauzą, D-112). DesyncDetector pomija lane z tą wartością po którejkolwiek
 # stronie; narzędzie robi to samo, inaczej każdy tick odczytany tylko po jednej stronie byłby różnicą.
@@ -537,6 +543,7 @@ class RecordComparison:
     ticks_with_sums: int = 0
     one_sided_sums: int = 0  # tick ma sumy tylko z jednej strony
     sums_unsampled: int = 0  # (tick, lane) pominięte: SUM_UNSAMPLED po którejś stronie
+    sums_clock_skipped: int = 0  # (tick, lane) pominięte: różne zegary świata (lane 10, D-157)
     cmds_a: int = 0
     cmds_b: int = 0
     nonce_mismatch: bool = False
@@ -607,10 +614,16 @@ def compare_recordings(a: Recording, b: Recording) -> RecordComparison:
             res.ticks_with_sums += 1
             lanes = sorted(set(ta.sums) | set(tb.sums))
             different = []
+            ca, cb = ta.sums.get(WORLD_CLOCK_LANE), tb.sums.get(WORLD_CLOCK_LANE)
+            clocks_differ = (ca is not None and cb is not None and SUM_UNSAMPLED not in (ca, cb)
+                             and ca != cb)
             for lane in lanes:
                 va, vb = ta.sums.get(lane), tb.sums.get(lane)
                 if va == SUM_UNSAMPLED or vb == SUM_UNSAMPLED:
                     res.sums_unsampled += 1
+                    continue
+                if clocks_differ and lane in CLOCK_GUARDED_LANES and va is not None and vb is not None:
+                    res.sums_clock_skipped += 1
                     continue
                 res.sums_compared += 1
                 if va != vb:
@@ -789,6 +802,8 @@ def decide(
             v.basis.append(f"sumy: {rec.sums_compared} porównań w {rec.ticks_with_sums} tickach")
         if rec.sums_unsampled:
             v.basis.append(f"pominięte nieodczytane sumy: {rec.sums_unsampled}")
+        if rec.sums_clock_skipped:
+            v.basis.append(f"pominięte sumy świata przy różnym zegarze świata: {rec.sums_clock_skipped}")
         if rec.overlap is None and rec.range_a and rec.range_b:
             v.warnings.append(f"zapisy nie mają wspólnych ticków (A {rec.range_a[0]}..{rec.range_a[1]}, B {rec.range_b[0]}..{rec.range_b[1]})")
         if rec.nonce_mismatch:
@@ -928,6 +943,8 @@ def render_text(
             w("brak sum do porównania w zakresie wspólnym")
         if rec.sums_unsampled:
             w(f"pominięto {rec.sums_unsampled} par (tick, lane) z sumą nieodczytaną po którejś stronie")
+        if rec.sums_clock_skipped:
+            w(f"pominięto {rec.sums_clock_skipped} par (tick, lane) sum świata: różny zegar świata (lane 10)")
 
         w("")
         w("== Sekwencja komend ==")
@@ -1076,6 +1093,7 @@ def to_json(inst: list[Instance], rec: RecordComparison | None, logs: LogCompari
             "missing_in_a": rec.only_b,
             "sums_compared": rec.sums_compared,
             "sums_unsampled": rec.sums_unsampled,
+            "sums_clock_skipped": rec.sums_clock_skipped,
             "first_sum_diff": None if not rec.sum_diffs else {
                 "tick": rec.sum_diffs[0].tick,
                 "lanes": [{"lane": lane, "name": lane_name(lane), "a": va, "b": vb} for lane, va, vb in rec.sum_diffs[0].lanes],

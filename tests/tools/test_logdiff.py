@@ -333,6 +333,21 @@ class RecordCompare(Tmp):
         self.assertIn("pominięte nieodczytane sumy: 2", out)
         self.assertIn("pominięto 2 par", out)
 
+    def test_different_world_clocks_skip_world_lanes(self):
+        # D-157: lane 10 differs on both sides, so lanes 1, 8, 9 and 10 are not compared.
+        a = mutate(session(), 40, lambda t: t["sums"].update({1: 123, 8: 457, 9: 450, 10: 5000}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({1: 124, 8: 458, 9: 451, 10: 5868}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_OK, out)
+        self.assertIn("różnym zegarze świata: 4", out)
+
+    def test_equal_world_clocks_compare_world_lanes(self):
+        a = mutate(session(), 40, lambda t: t["sums"].update({8: 457, 10: 5000}))
+        b = mutate(session(), 40, lambda t: t["sums"].update({8: 458, 10: 5000}))
+        code, out, _ = self.compare(a, b)
+        self.assertEqual(code, ld.EXIT_DESYNC, out)
+        self.assertIn("lane 8 road_edges", out)
+
     def test_unsampled_on_both_sides_is_skipped(self):
         u = ld.SUM_UNSAMPLED
         a = mutate(session(), 40, lambda t: t["sums"].update({8: u}))

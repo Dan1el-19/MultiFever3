@@ -758,6 +758,18 @@ TEST_CASE("cmd.state_want and cmd.state_report are off unless world_sums is on",
   CHECK_FALSE(lua_bridge_config_from(BridgeConfig{}).world_sums);
 }
 
+TEST_CASE("the world clock lane needs both world_sums and world_sums_guard (D-157)",
+          "[bridge][lua_bridge][world_sums]") {
+  BridgeConfig cfg;
+  cfg.world_sums_guard = true;
+  CHECK_FALSE(LuaBridge(lua_bridge_config_from(cfg)).world_sums_guard_enabled());
+  cfg.world_sums = true;
+  CHECK(lua_bridge_config_from(cfg).world_sums_guard);
+  CHECK(LuaBridge(lua_bridge_config_from(cfg)).world_sums_guard_enabled());
+  cfg.world_sums_guard = false;
+  CHECK_FALSE(LuaBridge(lua_bridge_config_from(cfg)).world_sums_guard_enabled());
+}
+
 TEST_CASE("the Lua side is asked to read the world only when paused, idle and quiet",
           "[bridge][lua_bridge][world_sums]") {
   std::uint64_t now = 10'000;
