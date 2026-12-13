@@ -216,4 +216,23 @@ struct GetLocalTimeTargets {
 [[nodiscard]] core::Result<GetLocalTimeTargets> resolve_get_local_time_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
 
+// Lua 5.2 `lua_load(L, reader, data, chunkname, mode)` for main-menu prefix
+// injection (docs/re_notes/menu_lua_load_40444.md section 6):
+// "reader function must return a string" -> generic_reader -> unique LEA in
+// luaB_load (cross-checked with "=(load)") -> first `call rel32` after that LEA
+// -> lua_load (verified to have exactly kExpectedCallers direct callers).
+struct LuaLoadTargets {
+  static constexpr std::uint32_t kExpectedCallers = 4;
+  std::uint32_t lua_load_rva = 0;        // lua_load
+  std::uint32_t lua_b_load_rva = 0;      // luaB_load
+  std::uint32_t generic_reader_rva = 0;  // generic_reader
+  std::uint32_t lua_load_call_rva = 0;   // `call lua_load` site inside luaB_load
+  std::uint32_t callers = 0;             // direct caller count (verified == kExpectedCallers)
+};
+
+// Resolves `lua_load` with exact uniqueness (`count == 1` at every step plus the
+// four-callers sanity check). Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<LuaLoadTargets> resolve_lua_load_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge
