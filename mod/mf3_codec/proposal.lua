@@ -1645,6 +1645,64 @@ local function make_proposal_summary(m, opts)
 end
 
 
+-- ------------------------------------------------------------------ removals of existing street entities (D-154)
+
+--- True when the street part removes existing segments or nodes (a pure bulldozer build, a junction that
+--- splits a track, a crossover). Such a build is never replayed as a script `SimpleProposal` (D-154).
+function M.removes_existing(st)
+  if type(st) ~= "table" then return false end
+  return #(st.edgesToRemove or {}) > 0 or #(st.nodesToRemove or {}) > 0
+end
+
+--- True when a native `Proposal` can be made for this build in this game: the type exists, the engine's own
+--- removal proposal exists when segments are removed, and the build adds no construction or edge object (those
+--- keep the script or station routes).
+function M.native_form_possible(api, m, st)
+  if type(st) ~= "table" or type(m) ~= "table" then return false end
+  if #(m.constructionsToAdd or {}) > 0 or #(st.edgeObjectsToAdd or {}) > 0 then return false end
+  local pctor = resolve_path(api, "type.Proposal")
+  if pctor == nil or safe_get(pctor, "new") == nil then return false end
+  if #(st.edgesToRemove or {}) > 0 then
+    local mk = resolve_path(api, "engine.util.proposal.makeSegmentsRemoveProposal")
+    if type(mk) ~= "function" and type(mk) ~= "table" then return false end
+  end
+  return true
+end
+
+local function component_of(api, ent, ctype_name)
+  local ct = resolve_path(api, "type.ComponentType." .. ctype_name)
+  local get = resolve_path(api, "engine.getComponent")
+  if ct == nil or type(get) ~= "function" then return nil, false end
+  local ok, c = pcall(get, ent, ct)
+  if not ok then return nil, true end
+  return c, true
+end
+
+--- Removal targets (segments and nodes with a positive id) that do not exist in this game's world.
+--- Removing a component an entity does not have is a fatal engine assertion
+--- (`ecs::Engine::PostRemoveComponent`, `Engine.cpp:693`), so such a build must never reach the engine.
+--- Returns an array of "edge N" / "node N" strings; empty when everything exists or cannot be checked
+--- (no component API: mocks, a game without the types).
+function M.missing_removals(api, values)
+  local out = {}
+  local m = type(values) == "table" and values.proposal or nil
+  local st = type(m) == "table" and m.streetProposal or nil
+  if type(st) ~= "table" then return out end
+  for _, e in ipairs(st.edgesToRemove or {}) do
+    if is_int(e) and e > 0 then
+      local c, can = component_of(api, e, "BASE_EDGE")
+      if can and c == nil then out[#out + 1] = "edge " .. e end
+    end
+  end
+  for _, e in ipairs(st.nodesToRemove or {}) do
+    if is_int(e) and e > 0 then
+      local c, can = component_of(api, e, "BASE_NODE")
+      if can and c == nil then out[#out + 1] = "node " .. e end
+    end
+  end
+  return out
+end
+
 -- ------------------------------------------------------------------ engine removal and native form
 -- (D-121) Ported from MPFever (mpfever_bridge.script.lua `removalPlan` / `engineReplay` / `replayNativeStreet`,
 -- mpfever_common.lua `C.rebuildNativeWithConstruction`), re-written for this codec's normalized values.
@@ -1760,7 +1818,12 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
         ne.entity = e
         if type(get_comp) == "function" and bn ~= nil then
           local okc, comp = pcall(get_comp, e, bn)
-          if okc and comp ~= nil then pcall(function() ne.comp = comp end) end
+          if okc and comp ~= nil then
+            pcall(function() ne.comp = comp end)
+          else
+            -- a removed node without its component would reach the engine as an empty node (D-154)
+            return nil, "removed node " .. tostring(e) .. " does not exist in this world"
+          end
         end
         list[i] = ne
       end
@@ -1887,6 +1950,12 @@ function M.rebuild_args_staged(api, values, opts)
     and (M.last_con_filter.dropped .. "/" .. M.last_con_filter.kept_touch .. "/" .. M.last_con_filter.total) or "-"
   if variant.kind == "removal" then
     return build_removal_args(api, values, opts, summary, variant)
+  end
+  if not variant.native and M.removes_existing(effective_st) and M.native_form_possible(api, m, effective_st) then
+    -- D-154: a script SimpleProposal that replaces existing segments is accepted by the factory but the engine
+    -- asserts when it executes it (`PostRemoveComponent`, 2026-12-13, host crash); only the engine's own
+    -- removal and the native forms apply to such a build
+    return nil, M.NA, summary
   end
   if variant.native and variant.station then
     if opts.conv == nil or effective_st == nil or #(m.constructionsToAdd or {}) == 0

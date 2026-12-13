@@ -714,6 +714,11 @@ local function script_variants(api, d, ctx, c, maker)
   local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
   emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
     .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+  if last_err == nil and attempt == 0 then
+    -- every variant was skipped as not applicable (e.g. a build that removes existing segments without a native
+    -- form available, D-154): nothing was sent
+    return nil, nil, c.name .. ": no replay variant applies to this proposal"
+  end
   return nil, nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
 end
 
@@ -924,6 +929,13 @@ function M.replay(api, bytes, ctx)
   if maker == nil then return nil, "brak api.cmd." .. (c.debug and "debug." or "") .. c.maker end
   local cmdobj, prop_summary
   if c.custom_proposal then
+    -- D-154: a removal of something that does not exist here is a fatal engine assertion on execution
+    -- (`PostRemoveComponent`), so the build is refused before the engine sees it
+    local okm, missing = pcall(proposal.missing_removals, api, d.values)
+    if okm and #missing > 0 then
+      emit_prop_diag(ctx, "MF3BRIDGE prop preflight_fail missing=" .. table.concat(missing, ","))
+      return nil, c.name .. ": removal target missing in this world: " .. table.concat(missing, ",")
+    end
     -- A construction attached to the network (a station on a track) takes the native route of MPFever: the engine
     -- converts the construction in a refused dry run, then the native proposal is built from that conversion
     -- (D-121). It needs the replay scope again when the conversion arrives, so it only runs where the caller supplies
