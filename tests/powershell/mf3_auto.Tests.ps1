@@ -1779,6 +1779,17 @@ Describe 'Measurement of the v1 criterion (D-159)' {
         $speeds.Count | Should -Be 2
         $speeds[0].speed | Should -Be 4
         $speeds[1].not | Should -BeTrue
+        # both instances plan the road sites in the loaded world, before any phase and any build
+        foreach ($slot in @($session.slots)) {
+            $order = @($slot.steps | ForEach-Object { if ($_.op -eq 'mark') { $_.label } elseif ($_.op -eq 'job') { $_.job } else { '' } })
+            $p1 = [array]::IndexOf($order, 'P1_1x')
+            $planR1 = [array]::IndexOf($order, 'site name=R1 kind=road len=70')
+            $planRJ = [array]::IndexOf($order, 'site name=RJ kind=road len=70 rot=5')
+            $planR1 | Should -BeGreaterThan -1
+            $planRJ | Should -BeGreaterThan -1
+            $planR1 | Should -BeLessThan $p1
+            $planRJ | Should -BeLessThan $p1
+        }
         $stopped = @($session.checks | Where-Object { $_.id -eq 'V1.stopped' })[0]
         $stopped.pattern | Should -Not -Match 'connection lost'
     }

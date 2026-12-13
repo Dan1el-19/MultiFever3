@@ -3,7 +3,7 @@
   "group": "V1",
   "instances": 2,
   "title": "v1 criterion, session: 1x and 4x phases, speed commands and a scripted build from each side, timed",
-  "description": "Host and join on one PC by configuration (as V_large_session of PR 122, shortened): 5 min at 1x (P1_1x), 10 min at 4x (P2_4x), then speed commands from each side (pause and resume three times) and one scripted road build from each side. cmd_timing=1 logs every executed lockstep command on both instances (sync: cmd exec ... wait_ms=) and the end of each Lua replay, so tools/mf3_v1_report.py pairs every action with its execution on the other instance; it also counts resyncs per hour of session and the update and simulation rates per phase, and compares them with V1_bare (D-159). The join sends no speed command before JOIN_ACTIONS and marks P2_4x and HOST_ACTIONS when it reads the speed the host set (op wait_speed), so the 4x phase covers the same stretch of the session on both instances; it starts its own speed actions 100 s after the host's 4x phase ends, after the host's (90 s) and before the host plans its build (210 s).",
+  "description": "Host and join on one PC by configuration (as V_large_session of PR 122, shortened): both instances plan the scripted road sites R1 and RJ right after the world loads (PLAN), so both plan them in the same world before any build; then 5 min at 1x (P1_1x), 10 min at 4x (P2_4x), speed commands from each side (pause and resume three times) and one scripted road build from each side (the host builds R1, the join waits for R1 and builds RJ, the host waits for RJ). cmd_timing=1 logs every executed lockstep command on both instances (sync: cmd exec ... wait_ms=) and the end of each Lua replay, so tools/mf3_v1_report.py pairs every action with its execution on the other instance; it also counts resyncs per hour of session and the update and simulation rates per phase, and compares them with V1_bare (D-159). The join sends no speed command before JOIN_ACTIONS and marks P2_4x and HOST_ACTIONS when it reads the speed the host set (op wait_speed), so the 4x phase covers the same stretch of the session on both instances; it starts its own speed actions 100 s after the host's 4x phase ends, after the host's (90 s) and before the host builds R1 (210 s).",
   "needs": [
     "CI build of the branch under test (-CiRun or -Pr)",
     "-Save: a save copy with mf3_bridge_1, mf3_resync_1 and mf3_ui_1 enabled",
@@ -70,6 +70,32 @@
         {
           "op": "ensure_running",
           "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "PLAN"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
         },
         {
           "op": "mark",
@@ -160,28 +186,6 @@
           "sec": 120
         },
         {
-          "op": "job",
-          "job": "caps",
-          "timeout": 120
-        },
-        {
-          "op": "job",
-          "job": "scan",
-          "timeout": 300
-        },
-        {
-          "op": "job",
-          "job": "site name=R1 kind=road len=70",
-          "timeout": 600,
-          "label": "plan R1"
-        },
-        {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 600,
-          "label": "plan RJ"
-        },
-        {
           "op": "mark",
           "label": "B_HOST"
         },
@@ -253,6 +257,32 @@
         {
           "op": "wait_sec",
           "sec": 60
+        },
+        {
+          "op": "mark",
+          "label": "PLAN"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
         },
         {
           "op": "mark",
@@ -333,28 +363,6 @@
         {
           "op": "wait_sec",
           "sec": 20
-        },
-        {
-          "op": "job",
-          "job": "caps",
-          "timeout": 120
-        },
-        {
-          "op": "job",
-          "job": "scan",
-          "timeout": 300
-        },
-        {
-          "op": "job",
-          "job": "site name=R1 kind=road len=70",
-          "timeout": 600,
-          "label": "plan R1"
-        },
-        {
-          "op": "job",
-          "job": "site name=RJ kind=road len=70 rot=5",
-          "timeout": 600,
-          "label": "plan RJ"
         },
         {
           "op": "mark",

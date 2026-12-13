@@ -93,7 +93,7 @@ Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STO
 | `B_build` | C | 2 | przepływ typu 52 bez klikania: krok `build` (koder, `cmd.stage`, `api.cmd`), `stage_match=latest`, kontrola `command suppressed ... type=52`, liczniki `staged/consumed/enqueued/ok` | j.w.; krok `unsupported` = WARN, nie FAIL |
 | `B_logs` | C | 2 | osobne `commands_<pid>.log` (PR 38): dwa niepuste pliki, komenda typu 17 w obu | build z PR 37 |
 | `V1_bare` | V1 | 1 | baza kryterium v1 (D-159): `native=off`, zapis z `-BaseSave`, fazy `P1_1x` i `P2_4x`, prędkość w `HB` (`sp=`) | `-BaseSave` (zapis bez modów MF3), pliki natywne zainstalowane przez `mf3_dev` |
-| `V1_session` | V1 | 2 | sesja z `cmd_timing=1`: te same fazy, przełączenia prędkości z obu stron, budowa R1 i RJ (jak `D_build_suite`), linie `sync: cmd exec`; raport `v1_report.md` | zapis z modami MF3 (`MF3_TEST_B`), build z D-159 |
+| `V1_session` | V1 | 2 | sesja z `cmd_timing=1`: te same fazy, przełączenia prędkości z obu stron, budowa R1 i RJ (jak `D_build_suite`, plany obu dróg zaraz po wczytaniu świata, przed fazami), linie `sync: cmd exec`; raport `v1_report.md` | zapis z modami MF3 (`MF3_TEST_B`), build z D-159 |
 
 Scenariusze `A3`, `B_*` (poza `B_logs`) same instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`), ale instalacja nie włącza ich w zapisie: zapis testowy musi mieć oba mody włączone (np. kopia `MF3_TEST_B`). Punkty `L.bridge_alive` (`gui_hb>0` w linii `lua bridge status:`) i `L.resync_alive` (`hellos>0` w `resync lua status:`) zgłaszają FAIL, gdy strona Lua nie działa.
 
