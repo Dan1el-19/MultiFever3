@@ -871,7 +871,7 @@ function M.replay_station_native(api, d, ctx, c, maker)
   return true
 end
 
--- Prefix of the error of a replay that the reference guard refused (D-154); the replay loop asks the host for a
+-- Prefix of the error of a replay that the reference guard refused (D-156); the replay loop asks the host for a
 -- resync when it sees it, because the two worlds no longer describe the same network.
 M.REFS_GUARD = "refs_guard"
 
@@ -927,7 +927,7 @@ function M.replay(api, bytes, ctx)
   end
   if c.custom_proposal then
     -- the translated proposal must describe this world before the engine sees it: a removal of an entity that is not
-    -- here, or not what the other instance removed, asserts in the engine instead of failing the command (D-154)
+    -- here, or not what the other instance removed, asserts in the engine instead of failing the command (D-156)
     local okg, gok, gline, ginfo = pcall(refs.guard, d.values, api, rstats)
     if not okg then
       gok, gline, ginfo = false, "refs guard: failed " .. tostring(gok), nil

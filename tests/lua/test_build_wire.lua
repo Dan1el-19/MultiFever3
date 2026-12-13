@@ -446,7 +446,7 @@ return function(t)
     t.truthy(saw, "replay logs the size and cost of a tree-mode build")
   end)
 
-  test("build_wire: a replay whose removal is not in this world is refused before the factory (D-154)", function()
+  test("build_wire: a replay whose removal is not in this world is refused before the factory (D-156)", function()
     -- regression of the 2026-12-13 large-save run: the host replayed a join's track edit whose removal named an entity
     -- that is not a segment there, and the engine asserted in PostRemoveComponent instead of failing the command
     local api = mock.new({ strict_tf3_userdata = true })

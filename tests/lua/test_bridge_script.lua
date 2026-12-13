@@ -408,7 +408,7 @@ return function(t)
     t.truthy(has_pre_log, "missing MF3BRIDGE prop pre diagnostic")
   end)
 
-  test("mf3_replay: a build refused by the reference guard is acked as failed and asks for a resync (D-154)", function()
+  test("mf3_replay: a build refused by the reference guard is acked as failed and asks for a resync (D-156)", function()
     local wire = require("mf3_codec.wire")
     local schema = require("mf3_codec.schema")
     local mf3_replay = require("mf3_bridge.content.mf3_replay")

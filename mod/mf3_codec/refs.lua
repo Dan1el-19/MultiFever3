@@ -440,7 +440,7 @@ end
 --- Returns stats { refs, same, moved, missing, unlisted, map = {host id -> local id}, line }.
 function M.apply(norm, descs, api, opts)
   -- missing_ids: sender id -> kind of every descriptor that resolved to nothing; collisions: one line per local
-  -- id that two different sender ids of the same kind resolved to (both are read by M.guard, D-154)
+  -- id that two different sender ids of the same kind resolved to (both are read by M.guard, D-156)
   local stats = { refs = 0, same = 0, moved = 0, missing = 0, unlisted = 0, map = {}, missing_ids = {}, collisions = {} }
   local taken = {}
   local by_id = {}
@@ -520,7 +520,7 @@ local function eo_exists(api, id)
   return edge > 0
 end
 
---- Checks the translated values against the local world before they reach the engine (D-154). The engine does
+--- Checks the translated values against the local world before they reach the engine (D-156). The engine does
 --- not check a removal itself: an id in a removal list that is not the expected entity here, or that is listed
 --- twice, ends in the engine assertion `it != components.end()` of `PostRemoveComponent` (`Engine.h:323`), which killed
 --- the host of the 2026-12-13 large-save run on the replay of a track edit built on the join [GRA]. A refused

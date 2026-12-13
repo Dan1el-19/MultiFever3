@@ -262,7 +262,7 @@ return function(t)
     t.truthy(d2 and d2.refs == nil)
   end)
 
-  -- ------------------------------------------------------------------ guard (D-154)
+  -- ------------------------------------------------------------------ guard (D-156)
   -- Regression of the 2026-12-13 large-save run: a track edit built on the join (a junction that removes one node
   -- and three segments) killed the host in ecs::Engine::PostRemoveComponent when it was replayed, with five of its
   -- nine references at other ids on the host. The builder (`b`) has nodes 100..104 and segments 200..203; the
@@ -325,7 +325,7 @@ return function(t)
 
   test("refs guard: a removed segment that is not on this instance is refused, not handed to the engine", function()
     -- drift: the branch 102-103 is not on the host, and its sender id 202 is a node here (the raw id of an unresolved
-    -- reference is kept, so before D-154 the engine was asked to remove a segment component of a node)
+    -- reference is kept, so before D-156 the engine was asked to remove a segment component of a node)
     local b, h = junction_worlds(function(hw)
       hw.edges[207] = nil
       hw.nodes[110] = nil
