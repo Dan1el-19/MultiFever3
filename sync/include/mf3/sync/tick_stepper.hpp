@@ -1,6 +1,6 @@
 #pragma once
 
-// Stepping of the game world per lockstep tick (D-159, PROGRESS.md section 6 hook 2).
+// Stepping of the game world per lockstep tick (D-160, PROGRESS.md section 6 hook 2).
 //
 // The session decides how many simulation updates a tick gets (`steps_for_tick`); this class
 // carries that budget from the thread that runs the session (the UI thread of the bridge's pump)

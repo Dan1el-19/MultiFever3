@@ -170,7 +170,7 @@ struct BridgeConfig {
   bool det_sim_step = false;
   bool det_free_id_sort = false;
   bool det_getlocaltime = false;
-  // det_tick_step=1: EXPERIMENTAL (D-159). Steps the world per network tick: a session's tick
+  // det_tick_step=1: EXPERIMENTAL (D-160). Steps the world per network tick: a session's tick
   // hands `steps_per_tick_1x * speed` updates to the Simulation Thread through the GetSpeed
   // override of det_sim_step, counted against CommandList::Swap so a tick's commands are applied
   // before its updates. Needs det_sim_step=1 and a session (sync=host|join|loopback|menu);

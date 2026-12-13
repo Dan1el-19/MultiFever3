@@ -2,13 +2,13 @@
   "id": "D_build_suite_tick",
   "group": "D_tick",
   "instances": 2,
-  "title": "Scripted build suite with the world stepped per network tick (det_sim_step=1, det_tick_step=1, D-159)",
-  "description": "D_build_suite with the game world stepped per lockstep tick on both instances (D-159): the session queues each tick's updates, GameSim::Step runs only those (GetSpeed override of hook 2) and only after CommandList::Swap carried the tick's commands, so both games should apply every build at the same update. Extra checks: both hooks active, the stepper engaged and completing steps, no refused tick, no fail-closed. The suite's own checks are unchanged; D.ids_equal stays a warning (free-ID order is hook 3, not enabled here). Not run in the game yet. Documentation: docs/testing/determinism_hooks.md section 3.",
+  "title": "Scripted build suite with the world stepped per network tick (det_sim_step=1, det_tick_step=1, D-160)",
+  "description": "D_build_suite with the game world stepped per lockstep tick on both instances (D-160): the session queues each tick's updates, GameSim::Step runs only those (GetSpeed override of hook 2) and only after CommandList::Swap carried the tick's commands, so both games should apply every build at the same update. Extra checks: both hooks active, the stepper engaged and completing steps, no refused tick, no fail-closed. The suite's own checks are unchanged; D.ids_equal stays a warning (free-ID order is hook 3, not enabled here). Not run in the game yet. Documentation: docs/testing/determinism_hooks.md section 3.",
   "needs": [
     "build from CI of the branch under test (-Pr N or -From)",
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), a map with towns for the road through buildings",
     "the repository tree on the same branch (the mods are installed from it)",
-    "the branch must contain D-159 (det_tick_step); run D_build_suite first on the same build as the reference without stepping"
+    "the branch must contain D-160 (det_tick_step); run D_build_suite first on the same build as the reference without stepping"
   ],
   "mods": [
     "mod/mf3_bridge",
@@ -866,7 +866,7 @@
   "manual": [
     "The station is scripted from the engine's conversion of the construction (D-125) and only runs in a save with a track edge; D_build_suite_rail makes it strict. The GUI tools themselves stay a manual item.",
     "Visual check of the builds is not needed: equal world sums and probes decide.",
-    "D-159: compare the sync status lines (drift=) of both instances over the run; with stepping the drift should stay constant while the session runs.",
-    "D-159: a pause on one instance must pause both at the same update count (MF3BRIDGE world_sums lines carry the update count of the paused state)."
+    "D-160: compare the sync status lines (drift=) of both instances over the run; with stepping the drift should stay constant while the session runs.",
+    "D-160: a pause on one instance must pause both at the same update count (MF3BRIDGE world_sums lines carry the update count of the paused state)."
   ]
 }

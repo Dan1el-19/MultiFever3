@@ -462,7 +462,7 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
   } else if (const mf3::sync::TickStepper* stepper = tick_stepper_.load(std::memory_order_acquire);
              !gui_role && stepper != nullptr &&
              !stepper->sim_replay_allowed(pending_.front().job.tick)) {
-    // D-159: the script update that polls belongs to an earlier tick than the job's.
+    // D-160: the script update that polls belongs to an earlier tick than the job's.
     return std::nullopt;
   } else {
     picked = std::move(pending_.front().job);

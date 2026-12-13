@@ -108,7 +108,7 @@ Expected: exit code `0`, `OK` lines printed for `det_script_pool`, `det_sim_step
    - Confirm `sync=host` / `sync=join` refuse to activate (`sync DISABLED: Host/Join blocked (fail-closed): ...`).
    - With `resync_provider=1` and `mod/mf3_ui_1` enabled, confirm the MF3 status panel displays `ERR:fail_closed:<hook>: <step> (<errc>)`.
 
-## 3. Per-Tick Stepping (`det_tick_step=1`, D-159)
+## 3. Per-Tick Stepping (`det_tick_step=1`, D-160)
 
 Statically derived and not yet run in the game. The assumptions behind it (A1 to A6) and the open calibration of `steps_per_tick_1x` are listed in `docs/testing/prompts/ghidra_tick_step.md`; read the resulting note on build 40444 (tick_step_40444.md under docs/re_notes/) first once it exists.
 

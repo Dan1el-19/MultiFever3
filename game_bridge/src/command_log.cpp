@@ -1268,7 +1268,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
       set_sim_step_world_stopped_callback(on_sim_step_world_stopped);
       det_sim_step_ok = true;
       if (config.det_tick_step) {
-        // D-159: per-tick stepping drives hook 2's GetSpeed override; fail-closed like the rest.
+        // D-160: per-tick stepping drives hook 2's GetSpeed override; fail-closed like the rest.
         const char* tick_step = "image";
         if (const auto tick_res = activate_tick_step_hook(
                 image, log, res->cmd_swap_rva, config.tick_step_max_per_batch, &tick_step)) {

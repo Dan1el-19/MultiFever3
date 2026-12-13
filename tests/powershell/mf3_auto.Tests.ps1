@@ -1684,7 +1684,7 @@ Describe 'Injected window clicks (D-150)' {
 }
 
 Describe 'D_build_suite_tick scenario' {
-    It 'repeats D_build_suite with per-tick stepping on both instances (D-159)' {
+    It 'repeats D_build_suite with per-tick stepping on both instances (D-160)' {
         $base = Get-Scenario -Id 'D_build_suite'
         $tick = Get-Scenario -Id 'D_build_suite_tick'
         $tick | Should -Not -BeNullOrEmpty

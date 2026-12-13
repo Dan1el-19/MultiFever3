@@ -463,7 +463,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (config.lua_bridge) {
       options.lua_bridge = active_lua_bridge();
     }
-    // D-159: null unless det_tick_step=1 activated; then a session steps the world per tick.
+    // D-160: null unless det_tick_step=1 activated; then a session steps the world per tick.
     options.tick_stepper = active_tick_stepper();
     options.autosave = config.autosave;
     options.autosave_tag = config.autosave_tag;

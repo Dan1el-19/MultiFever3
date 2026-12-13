@@ -1,4 +1,4 @@
-// TickStepper (D-159): the per-tick step budget between the session's pump and the game's
+// TickStepper (D-160): the per-tick step budget between the session's pump and the game's
 // Simulation Thread, and a two-peer model of the game's batch loop
 // (docs/re_notes/loop_state_ptr_40444.md §1.3) that checks that every command of tick T is applied
 // after exactly the updates of the ticks before T, whatever the interleaving of the threads.

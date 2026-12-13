@@ -105,7 +105,7 @@ thread_local bool t_awaiting_get_speed = false;
 thread_local const void* t_active_cgt = nullptr;
 
 // ===========================================================================
-// Hook 2b (D-159): per-tick stepping on top of hook 2
+// Hook 2b (D-160): per-tick stepping on top of hook 2
 // ===========================================================================
 //
 // The session's ticks queue their update budget in a TickStepper; the GetSpeed override of hook 2
@@ -616,7 +616,7 @@ void set_sim_step_override(SimStepOverrideFn fn) noexcept {
 }
 
 // ===========================================================================
-// Hook 2b public API (D-159)
+// Hook 2b public API (D-160)
 // ===========================================================================
 
 core::Result<void> activate_tick_step_hook(std::span<std::byte> image, LogFn log,

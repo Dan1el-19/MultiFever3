@@ -102,7 +102,7 @@ void GameClock::freeze() {
   base_ = env_.update_count();
   last_seen_ = base_;
   if (stepper_ != nullptr) {
-    // From here no update runs without a tick's budget (D-159); a resync drops what was queued
+    // From here no update runs without a tick's budget (D-160); a resync drops what was queued
     // for the world it replaces.
     stepper_->engage();
     stepper_->reset();

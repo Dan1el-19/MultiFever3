@@ -80,7 +80,7 @@ struct SyncOptions {
   mf3::sync::TimeMs speed_dedupe_ms = 1000;
   // Optional C++ <-> Lua command bridge (non-owning; must outlive SyncRuntime).
   LuaBridge* lua_bridge = nullptr;
-  // Per-tick stepping of the world (D-159, det_tick_step=1): the session's ticks hand their
+  // Per-tick stepping of the world (D-160, det_tick_step=1): the session's ticks hand their
   // update budget to the Simulation Thread through this stepper. Null: the game runs free.
   // Non-owning; must outlive SyncRuntime.
   mf3::sync::TickStepper* tick_stepper = nullptr;
