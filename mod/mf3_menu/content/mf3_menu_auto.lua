@@ -9,6 +9,16 @@
 --   MF3_AUTO_MENU_SAVE     name of the save the host selects
 --   MF3_AUTO_MENU_NAME / _ADDR / _PORT   player name, host address and port of the form
 --   MF3_AUTO_MENU_TIMEOUT  seconds one lobby stage may take (default 120)
+--   MF3_AUTO_MENU_DOWNLOAD 1 = the join presses "Download N missing mods" itself (the player's consent; a
+--                          player's game never subscribes to a mod without that click, D-152)
+--   MF3_AUTO_MENU_DROP     join only: `smallest` or a mod id of the host's manifest (kind modhub). Once the
+--                          join sees that all mods match, it makes that mod missing on this machine, so that
+--                          the download path runs on a PC that has every mod (two instances share the mods)
+--   MF3_AUTO_MENU_DROP_MODE  unsubscribe (default: really removes the mod and downloads it again) | hide (the
+--                          mod stays installed but ModRep is not asked about it until the subscribe call
+--                          returns; tests the subscribe path without touching the installation)
+--   MF3_AUTO_MENU_END      ready = the script ends when the lobby is ready (the join reported ready, the host
+--                          can start) and does not start the world
 --
 -- Every result is one line `MF3MENUAUTO <section> <text>` through env.log (the menu prefix sends it to
 -- bridge.log of the instance as `auto tid=N: ...`), so the runner checks it like any other log line. A probe
@@ -47,6 +57,15 @@ function M.settings(getenv)
   s.address = get("MF3_AUTO_MENU_ADDR")
   s.port = tonumber(get("MF3_AUTO_MENU_PORT") or "")
   s.timeout = tonumber(get("MF3_AUTO_MENU_TIMEOUT") or "") or 120
+  s.download = get("MF3_AUTO_MENU_DOWNLOAD") == "1"
+  s.drop = get("MF3_AUTO_MENU_DROP")
+  s.drop_mode = get("MF3_AUTO_MENU_DROP_MODE") or "unsubscribe"
+  if s.drop_mode ~= "unsubscribe" and s.drop_mode ~= "hide" then
+    s.unknown[#s.unknown + 1] = "drop_mode=" .. s.drop_mode
+    s.drop_mode = "unsubscribe"
+  end
+  local stop = get("MF3_AUTO_MENU_END")
+  if stop == "ready" then s.stop_at_ready = true elseif stop then s.unknown[#s.unknown + 1] = "end=" .. stop end
   return s
 end
 
@@ -382,7 +401,11 @@ function M.lobby_player(ctl, settings, env)
     if c and not c.pending then
       if c.ok then
         local manifest = c.manifest or {}
-        emit("lobby", sfmt("host check ok mods=%s dlcs=%s", tostring(manifest.mods and #manifest.mods or "-"), tostring(manifest.dlcs and #manifest.dlcs or "-")))
+        local hub_n = 0
+        for _, m in ipairs(manifest.mods or {}) do
+          if type(m) == "table" and m.kind == "modhub" then hub_n = hub_n + 1 end
+        end
+        emit("lobby", sfmt("host check ok mods=%s dlcs=%s modhub=%d", tostring(manifest.mods and #manifest.mods or "-"), tostring(manifest.dlcs and #manifest.dlcs or "-"), hub_n))
         return go("host")
       end
       return fail(sfmt("host_check code=%s detail=%s", tostring(c.code), clean(c.detail or "-")))
@@ -397,7 +420,10 @@ function M.lobby_player(ctl, settings, env)
   end
 
   function stages.wait_players()
-    if ctl:can_start() then return go("start") end
+    if ctl:can_start() then
+      if settings.stop_at_ready then return finish("lobby ready, start skipped") end
+      return go("start")
+    end
     if waiting_too_long() then fail("no_ready_player_timeout") end
   end
 
@@ -456,6 +482,8 @@ function M.lobby_player(ctl, settings, env)
       local codes = {}
       for _, e in ipairs(d.errors or {}) do codes[#codes + 1] = tostring(e.code) end
       emit("lobby", sfmt("diff ready=%s errors=%s downloadable=%d save_match=%s", tostring(d.ready), #codes > 0 and table.concat(codes, ",") or "-", #(d.downloadable or {}), tostring(s and s.save and s.save.match)))
+      if d.ready and settings.drop and not p.drop_done and not p.drop then return go("drop") end
+      if not d.ready and #(d.downloadable or {}) > 0 and settings.download then return go("download") end
       if not d.ready then return fail("diff_not_ready " .. table.concat(codes, ",")) end
       if s and s.save and s.save.match == "mismatch" then
         ctl:act("fetch_save")
@@ -475,9 +503,163 @@ function M.lobby_player(ctl, settings, env)
   function stages.ready()
     if ctl:can_ready() then
       ctl:act("ready")
+      if settings.stop_at_ready then
+        emit("lobby", "ready sent")
+        return finish("lobby ready, world skipped")
+      end
       return go("loading")
     end
     if waiting_too_long() then fail("cannot_ready") end
+  end
+
+  -- mod download (D-152) -----------------------------------------------------------------------------
+  -- The Mod Hub mod the script makes missing: the named one, or the smallest of the host's manifest that is
+  -- installed here (`size` is the package size the host measured).
+  local function pick_drop()
+    local manifest = ctl.snapshot and ctl.snapshot.manifest
+    local lp = ctl.deps.lp
+    local best, best_size
+    for _, m in ipairs(manifest and manifest.mods or {}) do
+      if m.kind == "modhub" and m.modhub_mod_id and m.modhub_mod_id ~= "" and lp.exists(m.mod_id)
+          and (settings.drop == "smallest" or settings.drop == m.mod_id) then
+        local size = tonumber(m.size) or math.huge
+        if best == nil or size < best_size then best, best_size = m, size end
+      end
+    end
+    return best
+  end
+
+  -- Brings the dropped mod back when the script ends without having downloaded it again.
+  local function restore_drop()
+    local d = p.drop
+    if not d or d.restored or settings.drop_mode ~= "unsubscribe" or not d.removed then return end
+    d.restored = true
+    local lp = ctl.deps.lp
+    local present = false
+    for _, name in ipairs(lp.installed and lp.installed() or {}) do
+      if name == d.id then present = true end
+    end
+    if present then return end
+    emit("lobby", sfmt("restore: %s is not installed, subscribing again", d.id))
+    ctl.deps.hub.subscribe(d.hub_id, function(ok, reason)
+      emit("lobby", sfmt("restore: subscribe %s ok=%s reason=%s", d.id, tostring(ok), clean(reason or "-")))
+    end)
+  end
+  local plain_fail, plain_finish = fail, finish
+  fail = function(reason) restore_drop() return plain_fail(reason) end
+  finish = function(text) restore_drop() return plain_finish(text) end
+
+  -- "hide" mode: the mod stays installed, ModRep is not asked about it until the subscribe call returns
+  local function hide_mod(id)
+    local lp, hub = ctl.deps.lp, ctl.deps.hub
+    local hidden = { [id] = true }
+    local exists, source, hash = lp.exists, lp.source, lp.content_hash
+    lp.exists = function(name) if hidden[name] then return false end return exists(name) end
+    lp.source = function(name) if hidden[name] then return nil end return source(name) end
+    lp.content_hash = function(name) if hidden[name] then return nil end return hash(name) end
+    local subscribe = hub.subscribe
+    hub.subscribe = function(hub_id, cb)
+      return subscribe(hub_id, function(ok, reason)
+        if ok then hidden[id] = nil end
+        return cb(ok, reason)
+      end)
+    end
+  end
+
+  function stages.drop()
+    local lp, hub = ctl.deps.lp, ctl.deps.hub
+    local d = p.drop
+    if not d then
+      local m = pick_drop()
+      if not m then return fail("drop_no_candidate " .. tostring(settings.drop)) end
+      d = { id = m.mod_id, hub_id = m.modhub_mod_id, t0 = elapsed(), mode = settings.drop_mode }
+      p.drop = d
+      emit("lobby", sfmt("drop mod=%s hub_id=%s size=%s mode=%s", d.id, d.hub_id, tostring(m.size), d.mode))
+      emit("lobby", "drop modhub logged_in=" .. tostring(hub.logged_in()) .. " management: " .. tostring(hub.management and hub.management() or "-"))
+      if d.mode == "hide" then
+        hide_mod(d.id)
+        d.removed = true
+        emit("lobby", "drop hidden from the mod check")
+        ctl:act("recheck")
+        return go("wait_missing")
+      end
+      hub.unsubscribe(d.hub_id, function(ok, reason)
+        d.unsub_done, d.unsub_ok = true, ok
+        emit("lobby", sfmt("drop unsubscribe ok=%s reason=%s after %.1f s", tostring(ok), clean(reason or "-"), elapsed() - d.t0))
+      end)
+      return
+    end
+    if d.unsub_done and not d.unsub_ok then return fail("drop_unsubscribe_failed") end
+    -- the engine lists the mod until the mods are refreshed
+    if elapsed() >= (d.next_refresh or 0) and (d.unsub_done or elapsed() - d.t0 > 5) then
+      d.next_refresh = elapsed() + 10
+      hub.refresh()
+      emit("lobby", "drop install state=" .. tostring(hub.install_state(d.hub_id)) .. " refreshMods called")
+    end
+    local present = false
+    for _, name in ipairs(lp.installed and lp.installed() or {}) do
+      if name == d.id then present = true end
+    end
+    if not present then
+      d.removed = true
+      emit("lobby", sfmt("drop done: %s is no longer installed after %.1f s", d.id, elapsed() - d.t0))
+      ctl:act("recheck")
+      return go("wait_missing")
+    end
+    if elapsed() - d.t0 > settings.timeout then
+      d.removed = true -- may be half removed: restore looks at the installed list
+      fail("drop_still_installed " .. d.id)
+    end
+  end
+
+  function stages.wait_missing()
+    local d = ctl.diff
+    if not d or d.pending then
+      if waiting_too_long() then fail("diff_after_drop_pending_timeout") end
+      return
+    end
+    local codes = {}
+    for _, e in ipairs(d.errors or {}) do codes[#codes + 1] = tostring(e.code) end
+    emit("lobby", sfmt("diff after drop ready=%s errors=%s downloadable=%d", tostring(d.ready), #codes > 0 and table.concat(codes, ",") or "-", #(d.downloadable or {})))
+    if #(d.downloadable or {}) == 0 then return fail("drop_not_seen_as_missing") end
+    if not settings.download then return fail("download_not_allowed (MF3_AUTO_MENU_DOWNLOAD is not 1)") end
+    go("download")
+  end
+
+  function stages.download()
+    if not p.dl_started then
+      p.dl_started = true
+      local d = ctl.diff
+      ctl:act("download")
+      emit("lobby", sfmt("download requested downloadable=%d downloader=%s", #(d and d.downloadable or {}), ctl.downloader and ctl.downloader.state or "none"))
+    end
+    local dl = ctl.downloader
+    if not dl then return fail("download_no_downloader") end
+    local sum = ctl.download_summary or dl:summary()
+    local key = sum.state .. "|" .. sum.done .. "|" .. tostring(sum.active)
+    if key ~= p.dl_key then
+      p.dl_key = key
+      emit("lobby", sfmt("download state=%s done=%d/%d active=%s hub: %s", sum.state, sum.done, sum.total, tostring(sum.active),
+        tostring(ctl.deps.hub.management and ctl.deps.hub.management() or "-")))
+    end
+    if dl.state == "failed" then
+      local errs = {}
+      for _, e in ipairs(sum.errors or {}) do errs[#errs + 1] = tostring(e.code) .. (e.detail and (":" .. clean(e.detail)) or "") end
+      return fail("download_failed " .. table.concat(errs, ","))
+    elseif dl.state == "restart_required" then
+      return fail("download_restart_required")
+    elseif dl.state == "done" then
+      local d = ctl.diff
+      if d and not d.pending then
+        local codes = {}
+        for _, e in ipairs(d.errors or {}) do codes[#codes + 1] = tostring(e.code) end
+        emit("lobby", sfmt("download done ready=%s errors=%s after %.1f s", tostring(d.ready), #codes > 0 and table.concat(codes, ",") or "-", elapsed() - p.t_stage))
+        if not d.ready then return fail("diff_after_download " .. table.concat(codes, ",")) end
+        p.drop_done = true
+        return go("ready")
+      end
+    end
+    if elapsed() - p.t_stage > settings.timeout * 4 then fail("download_timeout") end
   end
 
   -- both -----------------------------------------------------------------------------------------------

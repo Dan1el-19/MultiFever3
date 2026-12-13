@@ -379,10 +379,32 @@ end
 function M:_maybe_start_downloads()
   if not (self.allow_downloads and self.diff and #self.diff.downloadable > 0) then return end
   if self.downloader and self.downloader.state == "running" then return end
-  local dl = self.deps.modcheck.Downloader.new(self.deps.hub, self.deps.lp, self.deps.clock)
+  local dl = self.deps.modcheck.Downloader.new(self.deps.hub, self.deps.lp, self.deps.clock, {
+    log = function(text) self:_log(text) end,
+  })
   self.downloader = dl
-  dl:start(self.diff.downloadable)
+  local ids = {}
+  for i, e in ipairs(self.diff.downloadable) do ids[i] = tostring(e.mod_id) end
+  local logged = self.deps.hub and self.deps.hub.logged_in and self.deps.hub.logged_in()
+  self:_log(("downloads started: %d mod(s) %s, logged_in=%s, hub: %s"):format(#ids, table.concat(ids, ","), tostring(logged),
+    self.deps.hub and self.deps.hub.management and self.deps.hub.management() or "-"))
+  local started, why = dl:start(self.diff.downloadable)
+  if not started then self:_log("downloads not started: " .. tostring(why)) end
   self.download_summary = dl:summary()
+end
+
+-- Repeats the mod check from scratch: forgets the cached hashes (and the bridge's scan, so that mods installed
+-- or removed outside the lobby are seen) and diffs again. The join's "Check again" button; the test runner's
+-- automation after it removed a mod.
+function M:recheck()
+  local snap = self.snapshot
+  if not (self.in_session and snap and snap.role == "join" and snap.manifest) then return nil, "no_manifest" end
+  if self.deps.lp.forget then self.deps.lp.forget() end
+  self.verified = {}
+  if not (self.downloader and self.downloader.state == "running") then self.downloader, self.download_summary = nil, nil end
+  self.last_status_key = nil
+  self:_run_diff()
+  return true
 end
 
 -- Tells the host how the local check stands; sent only when it changed.
@@ -422,6 +444,10 @@ function M:_tick_downloads()
     if it.state == "visible" then self.verified[id] = true end
   end
   if dl.state ~= "running" then
+    local parts = {}
+    for id, it in pairs(sum.items) do parts[#parts + 1] = id .. "=" .. it.state .. (it.error and ("/" .. it.error .. (it.detail and (":" .. tostring(it.detail)) or "")) or "") end
+    table.sort(parts)
+    self:_log(("downloads finished: state=%s done=%d/%d %s"):format(dl.state, sum.done, sum.total, table.concat(parts, " ")))
     -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY); the bridge scanned its
     -- packages before the download, so it rescans first and the diff stays pending until then
     local installed = false
@@ -622,6 +648,7 @@ function M:act(id, arg)
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()
+  elseif id == "recheck" then self:recheck()
   elseif id == "go_mods" then self:show_mods()
   elseif id == "toggle_show_auto" then self.options.show_auto = not self.options.show_auto; self:refresh_saves()
   elseif id == "toggle_autosave" then self.options.autosave = not self.options.autosave

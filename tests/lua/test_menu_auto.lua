@@ -459,4 +459,335 @@ return function(t)
     local _, l2 = run_player(broken, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B" }, 8)
     t.truthy(has(l2, "FAIL stage=host reason=error"))
   end)
+
+  -- mod download through the real lobby controller (D-152) ------------------------------------------
+  local modcheck = load_module("mf3_menu_modcheck")
+  local lobby = load_module("mf3_menu_lobby")
+
+  -- A join whose machine has the host's three mods installed; the hub fakes Mod Hub (unsubscribe removes a mod
+  -- from the installed list after refreshMods, subscribe installs it again after a few polls).
+  local function join_rig(opts)
+    opts = opts or {}
+    local rig = { now = 0, installed = { h_1 = true, h_2 = true, mf3_ui_1 = true }, listed = { h_1 = true, h_2 = true, mf3_ui_1 = true },
+      pending_unsub = nil, installing = nil, calls = {}, lines = {} }
+    local manifest = { rev = 1, mp_self = { content_hash = "mp" }, dlcs = {}, mods = {
+      { mod_id = "mf3_ui_1", kind = "mp_self" },
+      { mod_id = "h_1", kind = "modhub", modhub_mod_id = "11", content_hash = "H1", size = 900 },
+      { mod_id = "h_2", kind = "modhub", modhub_mod_id = "12", content_hash = "H2", size = 40 } } }
+    local bridge = { calls = {} }
+    bridge.snap = { phase = "lobby", role = "join", manifest = manifest, save = { name = "S", match = "match" },
+      players = { { name = "Host", ready = true }, { name = "Join", self = true } } }
+    function bridge:join() return self.snap end
+    function bridge:snapshot() return self.snap end
+    function bridge:report_mod_status(arg) rig.calls[#rig.calls + 1] = "status:" .. arg.state end
+    function bridge:set_ready() rig.calls[#rig.calls + 1] = "ready" return self.snap end
+    local lp = {
+      exists = function(id) return rig.listed[id] == true end,
+      source = function(id) return rig.listed[id] and "mod.io" or nil end,
+      content_hash = function(id) return ({ h_1 = "H1", h_2 = "H2" })[id] end,
+      mp_hash = function() return "mp" end,
+      installed = function() local out = {} for id in pairs(rig.listed) do out[#out + 1] = id end table.sort(out) return out end,
+      forget = function() rig.forgets = (rig.forgets or 0) + 1 end,
+    }
+    local hub = { subs = {}, unsubs = {} }
+    function hub.logged_in() return true end
+    function hub.management() return "busy=false" end
+    function hub.unsubscribe(id, cb)
+      rig.calls[#rig.calls + 1] = "unsub:" .. id
+      if opts.unsub_fails then cb(false, "boom") return end
+      rig.pending_unsub = { id = id, cb = cb, at = rig.now + 1 }
+    end
+    function hub.subscribe(id, cb)
+      rig.calls[#rig.calls + 1] = "sub:" .. id
+      hub.subs[#hub.subs + 1] = id
+      if opts.sub_fails then cb(false, "no_network") return end
+      rig.installing = { id = id, at = rig.now + 2 }
+      cb(true)
+    end
+    function hub.install_state(id)
+      if rig.installing and rig.installing.id == id then return rig.now >= rig.installing.at and "Installed" or "Downloading" end
+      return rig.installed[({ ["11"] = "h_1", ["12"] = "h_2" })[id]] and "Installed" or "None"
+    end
+    function hub.refresh()
+      rig.calls[#rig.calls + 1] = "refresh"
+      rig.listed = {}
+      for id, v in pairs(rig.installed) do rig.listed[id] = v end
+    end
+    local ctl = lobby.new({ bridge = bridge, manifest = {}, modcheck = modcheck, loader = {}, saves = {}, lp = lp, hub = hub,
+      clock = function() return rig.now end, log = function(m) rig.lines[#rig.lines + 1] = "lobby: " .. m end,
+      mp_ids = { "mf3_ui_1" }, defaults = { name = "Join" } })
+    rig.ctl, rig.hub, rig.bridge, rig.lp = ctl, hub, bridge, lp
+    function rig.world_step()
+      -- the engine: an unsubscription removes the files; a subscription finishes after its delay
+      if rig.pending_unsub and rig.now >= rig.pending_unsub.at then
+        rig.installed[({ ["11"] = "h_1", ["12"] = "h_2" })[rig.pending_unsub.id]] = nil
+        local cb = rig.pending_unsub.cb
+        rig.pending_unsub = nil
+        cb(true)
+      end
+      if rig.installing and rig.now >= rig.installing.at then
+        rig.installed[({ ["11"] = "h_1", ["12"] = "h_2" })[rig.installing.id]] = true
+      end
+    end
+    return rig
+  end
+
+  local function drive(rig, vars, ticks)
+    local lines, log = recorder()
+    local s = auto.settings(env_of(vars))
+    local p = auto.lobby_player(rig.ctl, s, { log = log, clock = function() return rig.now end })
+    for _ = 1, ticks do
+      rig.now = rig.now + 0.5
+      rig.world_step()
+      rig.ctl:step()
+      p.tick()
+      if p.done then break end
+    end
+    return p, lines
+  end
+
+  local join_vars = { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1", MF3_AUTO_MENU_DOWNLOAD = "1",
+    MF3_AUTO_MENU_DROP = "smallest", MF3_AUTO_MENU_END = "ready", MF3_AUTO_MENU_TIMEOUT = "60" }
+
+  t.test("auto settings: download, drop, drop mode and end are read; a bad mode is reported and falls back", function()
+    local s = auto.settings(env_of(join_vars))
+    t.eq(s.download, true)
+    t.eq(s.drop, "smallest")
+    t.eq(s.drop_mode, "unsubscribe")
+    t.eq(s.stop_at_ready, true)
+    local s2 = auto.settings(env_of({ MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_DROP_MODE = "wipe", MF3_AUTO_MENU_END = "never" }))
+    t.eq(s2.download, false)
+    t.eq(s2.drop_mode, "unsubscribe")
+    t.deep_eq(s2.unknown, { "drop_mode=wipe", "end=never" })
+  end)
+
+  t.test("lobby script (join): the smallest Mod Hub mod is unsubscribed, seen missing, downloaded on the script's consent and ready is sent", function()
+    local rig = join_rig()
+    local p, lines = drive(rig, join_vars, 200)
+    t.eq(p.done and not p.failed, true, table.concat(lines, "\n"))
+    t.truthy(has(lines, "drop mod=h_2 hub_id=12 size=40 mode=unsubscribe"))
+    t.truthy(has(lines, "drop unsubscribe ok=true"))
+    t.truthy(has(lines, "drop done: h_2 is no longer installed"))
+    t.truthy(has(lines, "diff after drop ready=false errors=- downloadable=1"))
+    t.truthy(has(lines, "download requested downloadable=1"))
+    t.truthy(has(lines, "download done ready=true"))
+    t.truthy(has(lines, "ready sent"))
+    t.truthy(has(lines, "DONE lobby ready, world skipped"))
+    t.deep_eq(rig.hub.subs, { "12" }) -- only the dropped mod was subscribed, once
+    t.eq(rig.ctl.allow_downloads, true)
+    t.truthy(has(rig.lines, "downloads started: 1 mod(s) h_2"))
+    t.truthy(has(rig.lines, "downloads finished: state=done done=1/1 h_2=visible"))
+    t.truthy(has(rig.lines, "download h_2: subscribing"))
+  end)
+
+  t.test("lobby script (join): without the download flag the mod stays missing and the run fails with the reason", function()
+    local rig = join_rig()
+    local vars = {}
+    for k, v in pairs(join_vars) do vars[k] = v end
+    vars.MF3_AUTO_MENU_DOWNLOAD = nil
+    local p, lines = drive(rig, vars, 200)
+    t.eq(p.failed, true)
+    t.truthy(has(lines, "FAIL stage=wait_missing reason=download_not_allowed"))
+    t.eq(#rig.hub.subs, 1) -- the failed run subscribes again: the mod was removed by the script (restore)
+    t.truthy(has(lines, "restore: h_2 is not installed, subscribing again"))
+  end)
+
+  t.test("lobby script (join): a download that fails ends the run and puts the dropped mod back", function()
+    local rig = join_rig({ sub_fails = true })
+    local p, lines = drive(rig, join_vars, 200)
+    t.eq(p.failed, true)
+    t.truthy(has(lines, "FAIL stage=download reason=download_failed MODHUB_UNAVAILABLE:no_network"))
+    t.truthy(has(lines, "restore: h_2 is not installed, subscribing again"))
+    t.truthy(has(lines, "restore: subscribe h_2 ok=false reason=no_network"))
+  end)
+
+  t.test("lobby script (join): an unsubscription the game refuses fails the run and removes nothing", function()
+    local rig = join_rig({ unsub_fails = true })
+    local p, lines = drive(rig, join_vars, 60)
+    t.eq(p.failed, true)
+    t.truthy(has(lines, "FAIL stage=drop reason=drop_unsubscribe_failed"))
+    t.eq(#rig.hub.subs, 0)
+    t.truthy(rig.listed.h_2)
+  end)
+
+  t.test("lobby script (join): hide mode leaves the installation alone and still runs the subscribe path", function()
+    local rig = join_rig()
+    local vars = {}
+    for k, v in pairs(join_vars) do vars[k] = v end
+    vars.MF3_AUTO_MENU_DROP_MODE = "hide"
+    local p, lines = drive(rig, vars, 200)
+    t.eq(p.done and not p.failed, true, table.concat(lines, "\n"))
+    t.truthy(has(lines, "drop hidden from the mod check"))
+    t.truthy(has(lines, "download done ready=true"))
+    t.truthy(rig.installed.h_2 and rig.listed.h_2)
+    t.eq(#rig.hub.unsubs, 0)
+    t.deep_eq(rig.hub.subs, { "12" })
+  end)
+
+  t.test("lobby script (join): a host mod the join really lacks is downloaded without a drop step", function()
+    local rig = join_rig()
+    rig.installed.h_1, rig.listed.h_1 = nil, nil
+    local vars = { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "h", MF3_AUTO_MENU_DOWNLOAD = "1", MF3_AUTO_MENU_END = "ready", MF3_AUTO_MENU_TIMEOUT = "60" }
+    local p, lines = drive(rig, vars, 200)
+    t.eq(p.done and not p.failed, true, table.concat(lines, "\n"))
+    t.deep_eq(rig.hub.subs, { "11" })
+    t.eq(has(lines, "drop mod="), false)
+  end)
+
+  t.test("lobby script (host): the script ends once a player is ready when the end is `ready`", function()
+    local ctl = fake_ctl()
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_END = "ready" }, 30, function(i, c)
+      if i == 5 and c.snapshot then c.snapshot.players[2] = { name = "Join", ready = true } end
+    end)
+    t.eq(p.done and not p.failed, true)
+    t.truthy(has(lines, "DONE lobby ready, start skipped"))
+    t.eq(ctl.started, nil)
+    t.truthy(has(lines, "host check ok mods=2 dlcs=0 modhub=0"))
+  end)
+
+  t.test("lobby: recheck forgets the hashes and diffs again; the view offers it when the check is not ready", function()
+    local rig = join_rig()
+    local ctl = rig.ctl
+    ctl:act("go_join")
+    ctl.form.address = "h"
+    t.truthy(ctl:join())
+    rig.now = 1
+    ctl:step()
+    t.eq(ctl.diff.ready, true)
+    rig.listed.h_1 = nil -- a mod removed outside the lobby
+    t.truthy(ctl:act("recheck"))
+    t.eq(ctl.diff.ready, false)
+    t.eq(rig.forgets, 1)
+    t.eq(#ctl.diff.downloadable, 1)
+    local view = load_module("mf3_menu_view")
+    local found
+    for _, b in ipairs(view.build(ctl).buttons) do if b.id == "recheck" then found = true end end
+    t.truthy(found)
+    local idle = lobby.new({ bridge = {}, modcheck = modcheck, lp = {}, hub = {}, clock = function() return 0 end })
+    t.eq(select(2, idle:recheck()), "no_manifest")
+  end)
+
+  -- the Mod Hub port over api.modhub (D-152) -------------------------------------------------------
+  local function hub_api(opts)
+    opts = opts or {}
+    local seen = { requests = {} }
+    local ModId = {}
+    if opts.modid_style == "positional" then
+      ModId.new = function(v) return { value = v } end
+    elseif opts.modid_style == "blank" then
+      ModId.new = function(v) if v ~= nil then error("positional not accepted") end return {} end
+    end
+    local function request(name)
+      return { new = function(modid) seen.requests[#seen.requests + 1] = { name = name, modid = modid } return { name = name, modid = modid } end }
+    end
+    local modhub = {
+      getBackendIdForSource = function() return 7 end,
+      getUserInfo = function() if opts.logged_out then return nil end return { name = "u" } end,
+      subscribeModAsync = function(b, req, cb) seen.sub = { b = b, req = req } cb(opts.result or { }) end,
+      unsubscribeModAsync = function(b, req, cb) seen.unsub = { b = b, req = req } cb({}) end,
+      getModInstallState = function(b, modid) seen.state_for = modid return 3 end,
+      getModManagementState = function() return { busy = true, totalPending = 2, progress = 0.5 } end,
+    }
+    local at = { SubscribeModRequest = request("subscribe"), UnsubscribeModRequest = request("unsubscribe") }
+    if opts.modid_style then at.Modhub = { ModId = ModId } end
+    return { modhub = modhub, type = at }, seen
+  end
+
+  t.test("hub port: the ModId is built by the engine's constructor and handed to subscribe, unsubscribe and the state query", function()
+    local api, seen = hub_api({ modid_style = "positional" })
+    local lines, log = recorder()
+    local hub = ports.hub(api, {}, log)
+    local result
+    hub.subscribe("4242", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { true, nil })
+    t.eq(seen.sub.b, 7)
+    t.eq(seen.sub.req.name, "subscribe")
+    t.eq(seen.sub.req.modid.value, "4242")
+    hub.unsubscribe("4242", function(ok) result = ok end)
+    t.eq(result, true)
+    t.eq(seen.unsub.req.name, "unsubscribe")
+    t.eq(hub.install_state("4242"), "Installed")
+    t.eq(seen.state_for.value, "4242")
+    t.eq(hub.management(), "busy=true totalPending=2 progress=0.5")
+    t.eq(hub.logged_in(), true)
+    t.truthy(has(lines, "modhub ModId from Modhub.ModId new(value): value reads back"))
+    t.eq(select("#", ports.hub(api, nil, nil)), 1)
+  end)
+
+  t.test("hub port: a ModId constructor that takes no argument is filled field by field; a missing one is reported", function()
+    local api = hub_api({ modid_style = "blank" })
+    local hub = ports.hub(api, {}, function() end)
+    local result
+    hub.subscribe("9", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { true, nil })
+    local bare = hub_api()
+    local hub2 = ports.hub(bare, {}, function() end)
+    hub2.subscribe("9", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { false, "no_modid_ctor" })
+    t.eq(hub2.install_state("9"), "None")
+  end)
+
+  t.test("hub port: an error in the result of the call reaches the downloader as a failure with its text", function()
+    local api = hub_api({ modid_style = "positional", result = { error = "NETWORK" } })
+    local lines, log = recorder()
+    local hub = ports.hub(api, {}, log)
+    local result
+    hub.subscribe("5", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { false, "NETWORK" })
+    t.truthy(has(lines, "modhub subscribeModAsync result table{error=NETWORK} -> NETWORK"))
+    t.eq(ports.result_ok({ success = false }), false)
+    t.eq(ports.result_ok(nil), false)
+    t.eq(ports.result_ok({ error = 0 }), true)
+    local logged_out = ports.hub(hub_api({ logged_out = true }), {}, log)
+    t.eq(logged_out.logged_in(), false)
+  end)
+
+  -- [GRA] 2026-12-13: the shapes the game really has
+  t.test("hub port: the constructors live under api.type.modhub and ModId.new takes no argument", function()
+    local api, seen = hub_api()
+    api.type.modhub = { ModId = { new = function(v) if v ~= nil then error("no matching overload") end return {} end },
+      SubscribeModRequest = api.type.SubscribeModRequest }
+    api.type.SubscribeModRequest = nil
+    local lines, log = recorder()
+    local hub = ports.hub(api, {}, log)
+    local result
+    hub.subscribe("6421005", function(ok, why) result = { ok, why } end)
+    t.deep_eq(result, { true, nil })
+    t.eq(seen.sub.req.modid.value, "6421005")
+    t.truthy(has(lines, "modhub ModId from modhub.ModId new()+value: value reads back"))
+  end)
+
+  t.test("hub port: an AsyncResult is read through isSuccess and getError", function()
+    local good = { isSuccess = function() return true end, getError = function() return 0 end }
+    local bad = { isSuccess = function() return false end, getError = function() return 12 end }
+    t.eq(ports.result_ok(good), true)
+    local ok, why = ports.result_ok(bad)
+    t.eq(ok, false)
+    t.eq(why, "12")
+  end)
+
+  t.test("downloader: a subscribed mod whose install state stays None, or never finishes, fails with a reason", function()
+    local now = 0
+    local hub = { logged_in = function() return true end, subscribe = function(_, cb) cb(true) end,
+      install_state = function() return "None" end, refresh = function() end }
+    local lines, log = recorder()
+    local dl = modcheck.Downloader.new(hub, { exists = function() return false end }, function() return now end, { log = log, none_timeout_s = 20 })
+    dl:start({ { mod_id = "a", modhub_mod_id = "1" } })
+    now = 1; dl:step()
+    now = 10; t.eq(dl:step().state, "running")
+    now = 25
+    local sum = dl:step()
+    t.eq(sum.state, "failed")
+    t.deep_eq(sum.errors, { { code = "MODHUB_UNAVAILABLE", mod_id = "a", detail = "install_state_none" } })
+    t.truthy(has(lines, "download a: failed (install state stayed None for 24 s)"))
+    local hub2 = { logged_in = function() return true end, subscribe = function(_, cb) cb(true) end,
+      install_state = function() return "Downloading" end, refresh = function() end }
+    local dl2 = modcheck.Downloader.new(hub2, { exists = function() return false end }, function() return now end, { download_timeout_s = 100 })
+    now = 0
+    dl2:start({ { mod_id = "b", modhub_mod_id = "2" } })
+    now = 1; dl2:step()
+    now = 50; t.eq(dl2:step().state, "running")
+    now = 150
+    t.eq(dl2:step().errors[1].detail, "download_timeout")
+  end)
 end
