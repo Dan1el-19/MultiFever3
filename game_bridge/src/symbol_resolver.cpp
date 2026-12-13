@@ -1457,4 +1457,93 @@ core::Result<GetLocalTimeTargets> resolve_get_local_time_targets(std::span<const
   };
 }
 
+core::Result<LuaLoadTargets> resolve_lua_load_targets(std::span<const std::byte> bytes,
+                                                      const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  // 1. Unique read-only string "reader function must return a string".
+  constexpr std::string_view kReaderErr = "reader function must return a string";
+  const auto reader_str = only(find_strings(bytes, *layout, kReaderErr, equals_str(kReaderErr)));
+  if (!reader_str) return stop(reader_str.error(), "reader error string");
+
+  // 2. Unique function referencing that string (generic_reader).
+  const auto generic_reader = only(functions_taking(image, *layout, functions, {*reader_str}));
+  if (!generic_reader) return stop(generic_reader.error(), "generic_reader");
+
+  // 3. Unique function with a RIP-relative LEA of generic_reader's entry (luaB_load).
+  const auto lua_b_load = only(functions_taking(image, *layout, functions, {*generic_reader}));
+  if (!lua_b_load) return stop(lua_b_load.error(), "luaB_load");
+  if (*lua_b_load == *generic_reader) return stop(Errc::Ambiguous, "luaB_load aliases reader");
+
+  // Require exactly one LEA of generic_reader inside luaB_load.
+  std::vector<std::uint32_t> reader_leas;
+  for (const auto& [site, target] : leas_in_function(image, functions, *lua_b_load)) {
+    if (target == *generic_reader) reader_leas.push_back(site);
+  }
+  const auto lea_site = only(reader_leas);
+  if (!lea_site) return stop(lea_site.error(), "generic_reader LEA in luaB_load");
+
+  // Cross-check: luaB_load is also the unique function referencing "=(load)".
+  constexpr std::string_view kEqLoad = "=(load)";
+  const auto eq_load_str = only(find_strings(bytes, *layout, kEqLoad, equals_str(kEqLoad)));
+  if (!eq_load_str) return stop(eq_load_str.error(), "=(load) string");
+  const auto eq_load_fn = only(functions_taking(image, *layout, functions, {*eq_load_str}));
+  if (!eq_load_fn) return stop(eq_load_fn.error(), "=(load) reference");
+  if (*eq_load_fn != *lua_b_load) return stop(Errc::Ambiguous, "=(load) cross-check");
+
+  // 4. First `call rel32` after the LEA within a short distance inside the same range.
+  constexpr std::uint32_t kMaxCallDistance = 64;
+  std::uint32_t lea_range_end = 0;
+  for (const Range& r : functions.body(*lua_b_load)) {
+    if (*lea_site >= r.begin && *lea_site < r.end) {
+      lea_range_end = r.end;
+      break;
+    }
+  }
+  if (lea_range_end == 0) return stop(Errc::NotFound, "luaB_load LEA range");
+
+  std::uint32_t call_site = 0;
+  std::uint32_t lua_load = 0;
+  bool found_call = false;
+  for (const auto& [site, callee] : direct_callees_of(image, functions, *lua_b_load)) {
+    if (site < *lea_site + 7U || site >= lea_range_end) continue;
+    if (site - *lea_site > kMaxCallDistance) break;
+    call_site = site;
+    lua_load = callee;
+    found_call = true;
+    break;
+  }
+  if (!found_call) return stop(Errc::NotFound, "lua_load call after generic_reader LEA");
+  if (lua_load == *generic_reader || lua_load == *lua_b_load) {
+    return stop(Errc::Ambiguous, "lua_load target alias");
+  }
+
+  // 5. Sanity: lua_load has exactly four direct callers in .text.
+  const auto callers = callers_of(image, *layout, functions, lua_load);
+  if (!callers.contains(*lua_b_load)) {
+    return stop(Errc::NotFound, "lua_load caller set missing luaB_load");
+  }
+  if (callers.size() < LuaLoadTargets::kExpectedCallers) {
+    return stop(Errc::NotFound, "lua_load caller count");
+  }
+  if (callers.size() > LuaLoadTargets::kExpectedCallers) {
+    return stop(Errc::Ambiguous, "lua_load caller count");
+  }
+
+  return LuaLoadTargets{
+      .lua_load_rva = lua_load,
+      .lua_b_load_rva = *lua_b_load,
+      .generic_reader_rva = *generic_reader,
+      .lua_load_call_rva = call_site,
+      .callers = static_cast<std::uint32_t>(callers.size()),
+  };
+}
+
 }  // namespace mf3::bridge
