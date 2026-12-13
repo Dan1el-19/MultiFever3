@@ -1242,6 +1242,7 @@ core::Result<SimStepTargets> resolve_sim_step_targets(std::span<const std::byte>
       .replicate_rva = *replicate,
       .start_sim_rva = *start_sim,
       .stop_sim_rva = *stop_sim,
+      .cmd_swap_rva = *cmd_swap,
   };
 }
 

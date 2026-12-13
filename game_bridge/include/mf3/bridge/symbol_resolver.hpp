@@ -176,6 +176,7 @@ struct SimStepTargets {
   std::uint32_t replicate_rva = 0;         // GameState::Replicate
   std::uint32_t start_sim_rva = 0;         // CGame::StartGameSim
   std::uint32_t stop_sim_rva = 0;          // CGame::StopGameSim
+  std::uint32_t cmd_swap_rva = 0;          // CommandList::Swap (called by CGame::Sync)
 };
 
 // Resolves all simulation-step and world-lifecycle targets with exact

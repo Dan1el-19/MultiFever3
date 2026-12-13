@@ -315,6 +315,31 @@ TEST_CASE("autosave_tag is a short ASCII name or it is ignored", "[config][autos
   CHECK_FALSE(parse_config("autosave_tag=x").any());
 }
 
+TEST_CASE("det_tick_step is off by default and its batch cap is bounded", "[config][determinism]") {
+  const BridgeConfig none = parse_config("");
+  CHECK_FALSE(none.det_tick_step);
+  CHECK(none.tick_step_max_per_batch == 16);
+
+  const BridgeConfig on = parse_config("det_tick_step=1\n");
+  CHECK(on.det_tick_step);
+  CHECK(on.any());
+  CHECK_FALSE(on.det_sim_step);  // the dependency is checked at activation, not switched on
+
+  for (const char* bad : {"det_tick_step=0", "det_tick_step=true", "det_tick_step=2"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(parse_config(bad).det_tick_step);
+  }
+  CHECK(parse_config("tick_step_max_per_batch=4").tick_step_max_per_batch == 4);
+  CHECK(parse_config("tick_step_max_per_batch=64").tick_step_max_per_batch == 64);
+  for (const char* bad :
+       {"tick_step_max_per_batch=0", "tick_step_max_per_batch=65", "tick_step_max_per_batch=x"}) {
+    CAPTURE(bad);
+    CHECK(parse_config(bad).tick_step_max_per_batch == 16);
+  }
+  // The cap alone switches nothing on.
+  CHECK_FALSE(parse_config("tick_step_max_per_batch=4").any());
+}
+
 TEST_CASE("determinism hook switches are off by default and independent", "[config][determinism]") {
   const BridgeConfig none = parse_config("");
   CHECK_FALSE(none.det_script_pool);

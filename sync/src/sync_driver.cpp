@@ -390,7 +390,7 @@ void SyncDriver::run_steps(std::uint64_t steps) {
     finish_tick();
     return;
   }
-  if (const auto started = game_.begin_steps(steps); !started) {
+  if (const auto started = game_.begin_steps_at(current_tick_, steps); !started) {
     halt(HaltReason::StepFailure);
     return;
   }

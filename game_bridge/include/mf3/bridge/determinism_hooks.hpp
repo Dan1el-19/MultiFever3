@@ -10,6 +10,7 @@
 #include "mf3/bridge/activate.hpp"
 #include "mf3/bridge/determinism.hpp"
 #include "mf3/bridge/symbol_resolver.hpp"
+#include "mf3/sync/tick_stepper.hpp"
 
 namespace mf3::bridge {
 
@@ -73,6 +74,31 @@ void deactivate_sim_step_hook() noexcept;
 
 void set_sim_step_world_stopped_callback(WorldStoppedCallback cb) noexcept;
 void set_sim_step_override(SimStepOverrideFn fn) noexcept;
+
+// ---------------------------------------------------------------------------
+// Hook 2b (D-159): per-tick stepping on top of hook 2
+// ---------------------------------------------------------------------------
+
+struct TickStepHookStats {
+  std::uint64_t swaps = 0;      // CommandList::Swap entries seen
+  std::uint64_t overrides = 0;  // GameSim::Step batches whose step count came from the stepper
+};
+
+// Needs hook 2 (det_sim_step) active. Installs a MidHook at the entry of CommandList::Swap
+// (`cmd_swap_rva`, SimStepTargets::cmd_swap_rva) that counts swaps into a process-wide
+// TickStepper, and sets the GetSpeed override of hook 2 to TickStepper::grant. The stepper starts
+// disengaged, so the game runs as without the hook until a session engages it
+// (GameClock::freeze). A stopped world resets its queue. Errors: NotFound (hook 2 inactive, no
+// Swap target), BadValue (hook creation).
+[[nodiscard]] core::Result<void> activate_tick_step_hook(
+    std::span<std::byte> image, LogFn log, std::uint32_t cmd_swap_rva,
+    std::uint32_t max_steps_per_batch, const char** failed_step_out = nullptr) noexcept;
+
+void deactivate_tick_step_hook() noexcept;
+[[nodiscard]] bool tick_step_hook_active() noexcept;
+// The stepper the hook drives; null while the hook is inactive.
+[[nodiscard]] mf3::sync::TickStepper* active_tick_stepper() noexcept;
+[[nodiscard]] TickStepHookStats tick_step_hook_stats() noexcept;
 
 // ---------------------------------------------------------------------------
 // Hook 3: Sorted free entity ID insertion in ecs::Engine::EndModification

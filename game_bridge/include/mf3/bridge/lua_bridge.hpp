@@ -32,6 +32,7 @@
 #include "mf3/bridge/config.hpp"
 #include "mf3/core/types.hpp"
 #include "mf3/sync/lua_replay.hpp"
+#include "mf3/sync/tick_stepper.hpp"
 #include "mf3/sync/world_sums.hpp"
 
 namespace mf3::bridge {
@@ -164,6 +165,17 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
+  // Per-tick stepping (D-159, det_tick_step=1). With a stepper the "sim" role takes a job only
+  // when the stepper lets its tick run in the current script update (sim_replay_allowed), so a
+  // remote command never runs inside an update of an earlier tick. Non-owning; null: off.
+  void set_tick_stepper(const mf3::sync::TickStepper* stepper) noexcept {
+    tick_stepper_.store(stepper, std::memory_order_release);
+  }
+  // True when no replay of a tick <= `tick` still has to reach CommandList::Add: no job that the
+  // GUI role will take (builds, sim control, or any job while paused) is pending for such a tick
+  // and none dispatched to the GUI role awaits its ack. The stepper releases a tick only then.
+  [[nodiscard]] bool replays_settled(mf3::core::Tick tick) const;
+
   // Reports completion of a dispatched job_id, distinguishing late acks after timeout.
   [[nodiscard]] AckStatus ack_replay_status(std::uint64_t job_id, bool ok, std::string detail = {});
 
@@ -245,6 +257,8 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   struct InFlightEntry {
     mf3::sync::ReplayJob job;
     std::uint64_t dispatched_at_ms = 0;
+    // Dispatched to the GUI role, which replays through CommandList::Add (D-159 gate).
+    bool via_add = false;
   };
 
   [[nodiscard]] std::uint64_t now_ms() const noexcept;
@@ -256,6 +270,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   LuaBridgeConfig cfg_;
   ClockFn clock_;
   std::atomic<bool> paused_{false};
+  std::atomic<const mf3::sync::TickStepper*> tick_stepper_{nullptr};
   std::atomic<SessionGate> session_gate_{SessionGate::Inactive};
   std::atomic<std::uint64_t> gui_heartbeats_{0};
   std::atomic<bool> world_exit_requested_{false};

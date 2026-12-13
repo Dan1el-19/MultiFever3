@@ -393,6 +393,7 @@ TEST_CASE("resolve_sim_step_targets resolves all targets and fails closed on amb
     CHECK(res->replicate_rva == img.fn_replicate);
     CHECK(res->start_sim_rva == img.fn_start_sim);
     CHECK(res->stop_sim_rva == img.fn_stop_sim);
+    CHECK(res->cmd_swap_rva == img.fn_cmd_swap);
   }
 
   // Missing GameSim::Step string -> NotFound.

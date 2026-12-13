@@ -365,8 +365,11 @@ TEST_CASE(
   pe.lea(fn_sim_step + 0x40, s_step);
   pe.call(fn_sim_step + 0x4A, fn_assert);
 
+  // Callable for the tick-step MidHook (D-159): 16 NOPs and a ret before the resolver anchor.
   pe.function(fn_cmd_swap, fn_cmd_swap + 0x30);
-  pe.lea(fn_cmd_swap + 0x04, s_swap);
+  emit_nops(pe, fn_cmd_swap, 16);
+  pe.put8(fn_cmd_swap + 16, 0xC3);
+  pe.lea(fn_cmd_swap + 0x20, s_swap);
   pe.function(fn_assert, fn_assert + 0x20);
   pe.function(fn_step_helper, fn_step_helper + 0x20);
 
@@ -494,9 +497,59 @@ TEST_CASE(
   CHECK(st.get_speed_other_calls == 1);
   CHECK(st.read_failures == 0);
 
+  // Hook 2b (D-159): the stepper decides the step count once a session engages it.
+  REQUIRE(activate_tick_step_hook(image, record_log, res->cmd_swap_rva, 4).has_value());
+  CHECK(tick_step_hook_active());
+  auto* stepper = active_tick_stepper();
+  REQUIRE(stepper != nullptr);
+  using SwapFn = void (*)();
+  const auto cmd_swap = reinterpret_cast<SwapFn>(image.data() + res->cmd_swap_rva);
+
+  world2.speed = 1;
+  sim_step(&world2, 200'000);  // not engaged: the game's own speed
+  CHECK(sim_step_published_update_count() == 52);
+
+  stepper->engage();
+  sim_step(&world2, 200'000);  // engaged, nothing queued: pause path
+  CHECK(sim_step_published_update_count() == 52);
+
+  REQUIRE(stepper->enqueue(1, 3).has_value());
+  CHECK(stepper->release() == 1);
+  sim_step(&world2, 200'000);  // released, but no Swap has carried the tick's commands yet
+  CHECK(sim_step_published_update_count() == 52);
+  CHECK_FALSE(stepper->all_granted());
+
+  cmd_swap();
+  CHECK(tick_step_hook_stats().swaps == 1);
+  sim_step(&world2, 200'000);  // the tick's three updates, at 1x
+  CHECK(sim_step_published_update_count() == 55);
+  CHECK(stepper->all_granted());
+  CHECK(stepper->stats().completed_steps == 3);
+  CHECK(stepper->stats().short_batches == 0);
+  CHECK(g_sim_get_speed_entry(&world2) == 1);  // other callers still see the game's speed
+
+  deactivate_tick_step_hook();
+  CHECK_FALSE(tick_step_hook_active());
+  CHECK(active_tick_stepper() == nullptr);
+  sim_step(&world2, 200'000);  // free again
+  CHECK(sim_step_published_update_count() == 56);
+
   deactivate_sim_step_hook();
   g_sim_get_speed_entry = nullptr;
   free_exec(image);
+}
+
+TEST_CASE("Hook 2b (det_tick_step) refuses to activate without hook 2",
+          "[determinism_hooks][det_tick_step]") {
+  deactivate_tick_step_hook();
+  deactivate_sim_step_hook();
+  std::array<std::byte, 64> image{};
+  const char* step = nullptr;
+  const auto res = activate_tick_step_hook(image, record_log, 0x10, 16, &step);
+  REQUIRE_FALSE(res.has_value());
+  CHECK(res.error() == mf3::core::Errc::NotFound);
+  CHECK_FALSE(tick_step_hook_active());
+  CHECK(active_tick_stepper() == nullptr);
 }
 
 TEST_CASE("Hook 3 (det_free_id_sort): sorts EndModification bulk-insert range ascending and safely",

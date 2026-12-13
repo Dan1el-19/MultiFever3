@@ -101,6 +101,38 @@ mf3::core::Result<void> DeferredExecutor::execute(const mf3::core::BundleCmd& /*
 void GameClock::freeze() {
   base_ = env_.update_count();
   last_seen_ = base_;
+  if (stepper_ != nullptr) {
+    // From here no update runs without a tick's budget (D-159); a resync drops what was queued
+    // for the world it replaces.
+    stepper_->engage();
+    stepper_->reset();
+  }
+}
+
+mf3::core::Result<void> GameClock::begin_steps_at(mf3::core::Tick tick, std::uint64_t steps) {
+  if (auto measured = begin_steps(steps); !measured) return measured;
+  if (stepper_ == nullptr || !stepper_->engaged()) return {};
+  stepper_->note_alive();
+  if (auto queued = stepper_->enqueue(tick, steps); !queued) {
+    env_.log("sync: tick stepper refused tick " + std::to_string(tick) + " steps=" +
+             std::to_string(steps) + " error=" + std::string(mf3::core::to_string(queued.error())));
+    return queued;
+  }
+  static_cast<void>(stepper_->release(settled_fn()));
+  return {};
+}
+
+bool GameClock::steps_finished() const {
+  if (stepper_ == nullptr || !stepper_->engaged()) return true;
+  stepper_->note_alive();
+  static_cast<void>(stepper_->release(settled_fn()));
+  return stepper_->all_granted();
+}
+
+std::function<bool(mf3::core::Tick)> GameClock::settled_fn() const {
+  if (bridge_ == nullptr) return {};
+  LuaBridge* bridge = bridge_;
+  return [bridge](mf3::core::Tick tick) { return bridge->replays_settled(tick); };
 }
 
 mf3::core::Result<void> GameClock::begin_steps(std::uint64_t steps) {
@@ -171,6 +203,7 @@ void GameClock::clear_world_changed() noexcept {
 }
 
 void GameClock::reset() noexcept {
+  stop_stepping();
   clear_world_changed();
   apply_sim_state_ = false;
   expected_ = 0;

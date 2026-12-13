@@ -459,13 +459,32 @@ std::optional<mf3::sync::ReplayJob> LuaBridge::poll_replay(std::string_view role
     // Route WorldBuildProposal exclusively through GUI guiUpdate (Main Thread), keeping
     // later sim commands queued until it executes so entity/tick ordering holds.
     return std::nullopt;
+  } else if (const mf3::sync::TickStepper* stepper = tick_stepper_.load(std::memory_order_acquire);
+             !gui_role && stepper != nullptr &&
+             !stepper->sim_replay_allowed(pending_.front().job.tick)) {
+    // D-159: the script update that polls belongs to an earlier tick than the job's.
+    return std::nullopt;
   } else {
     picked = std::move(pending_.front().job);
     pending_.pop_front();
   }
-  in_flight_.emplace(picked->job_id, InFlightEntry{.job = *picked, .dispatched_at_ms = now});
+  in_flight_.emplace(picked->job_id,
+                     InFlightEntry{.job = *picked, .dispatched_at_ms = now, .via_add = gui_role});
   ++dispatched_;
   return picked;
+}
+
+bool LuaBridge::replays_settled(mf3::core::Tick tick) const {
+  const bool paused = paused_.load(std::memory_order_acquire);
+  const std::lock_guard lock(mutex_);
+  for (const auto& [id, entry] : in_flight_) {
+    if (entry.via_add && entry.job.tick <= tick) return false;
+  }
+  for (const PendingJob& pending : pending_) {
+    if (pending.job.tick > tick) continue;
+    if (paused || pending.gui_only || pending.allow_gui_anytime) return false;
+  }
+  return true;
 }
 
 AckStatus LuaBridge::ack_replay_status(std::uint64_t job_id, bool ok, std::string detail) {

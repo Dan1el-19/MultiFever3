@@ -170,6 +170,15 @@ struct BridgeConfig {
   bool det_sim_step = false;
   bool det_free_id_sort = false;
   bool det_getlocaltime = false;
+  // det_tick_step=1: EXPERIMENTAL (D-159). Steps the world per network tick: a session's tick
+  // hands `steps_per_tick_1x * speed` updates to the Simulation Thread through the GetSpeed
+  // override of det_sim_step, counted against CommandList::Swap so a tick's commands are applied
+  // before its updates. Needs det_sim_step=1 and a session (sync=host|join|loopback|menu);
+  // fail-closed when a target is missing. Default off.
+  bool det_tick_step = false;
+  // Most updates granted in one batch of the Simulation Thread (1..64, default 16); a tick with
+  // more steps spans several batches.
+  std::uint32_t tick_step_max_per_batch = 16;
   // menu_tile=1: EXPERIMENTAL (D-102, docs/research/menu_tile.md). Hooks Lua 5.2 `lua_load`
   // and prefixes `gui/menu/main_menu.tl` with a one-line loader for `mf3_menu_1::/mf3_menu.lua`.
   // Default off.
@@ -184,7 +193,7 @@ struct BridgeConfig {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
            resync_provider || autosave || world_sums || auto_jobs || probe_alloc ||
            probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
-           det_getlocaltime || menu_tile || probe_menu;
+           det_getlocaltime || det_tick_step || menu_tile || probe_menu;
   }
 };
 

@@ -24,6 +24,7 @@
 #include "mf3/bridge/build_gate.hpp"
 #include "mf3/bridge/command_log.hpp"
 #include "mf3/bridge/determinism.hpp"
+#include "mf3/bridge/determinism_hooks.hpp"
 #include "mf3/bridge/flight_dump.hpp"
 #include "mf3/bridge/handshake_hashes.hpp"
 #include "mf3/bridge/lua_ipc.hpp"
@@ -462,6 +463,8 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (config.lua_bridge) {
       options.lua_bridge = active_lua_bridge();
     }
+    // D-159: null unless det_tick_step=1 activated; then a session steps the world per tick.
+    options.tick_stepper = active_tick_stepper();
     options.autosave = config.autosave;
     options.autosave_tag = config.autosave_tag;
     options.autosave_save_dir = active_save_dir();
@@ -551,13 +554,15 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     std::array<char, 256> line{};
     std::snprintf(line.data(), line.size(),
                   "sync ACTIVE: mode=%s CommandList::Add rva=0x%x lua_bridge=%d resync=%d "
-                  "(EXPERIMENTAL, game stepping not controlled)",
+                  "tick_step=%d (EXPERIMENTAL%s)",
                   config.sync == SyncMode::Loopback ? "loopback"
                   : config.sync == SyncMode::Host   ? "host"
                   : config.sync == SyncMode::Menu   ? "menu"
                                                     : "join",
                   targets->add_rva, active_lua_bridge() != nullptr ? 1 : 0,
-                  active_save_provider() != nullptr ? 1 : 0);
+                  active_save_provider() != nullptr ? 1 : 0,
+                  active_tick_stepper() != nullptr ? 1 : 0,
+                  active_tick_stepper() != nullptr ? "" : ", game stepping not controlled");
     log(line.data());
     return {};
   } catch (...) {
