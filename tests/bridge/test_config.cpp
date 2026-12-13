@@ -244,8 +244,7 @@ TEST_CASE("build_costs is off by default and on only for a true value",
   CHECK_FALSE(parse_config("build_costs=1").any());
 }
 
-TEST_CASE("build_native_forms is off by default and on only for a true value",
-          "[bridge][config]") {
+TEST_CASE("build_native_forms is off by default and on only for a true value", "[bridge][config]") {
   CHECK_FALSE(parse_config("").build_native_forms);
   CHECK(parse_config("build_native_forms=1").build_native_forms);
   CHECK(parse_config(" build_native_forms = 1 \n").build_native_forms);
