@@ -83,6 +83,9 @@ struct SyncOptions {
   // How long a missing counter or silent heartbeat may persist before treating the world as
   // unloaded (0 = disabled).
   mf3::sync::TimeMs world_gone_timeout_ms = 3000;
+  // `unpause_to_start=1` (D-165): a world that waits for its start gate on a paused game gets one
+  // GameSetSpeed(1) (PausedStartAssist). Needs the Lua bridge; default off.
+  bool unpause_to_start = false;
   // Optional v1 full-save resync dependencies (non-owning; must outlive SyncRuntime).
   mf3::core::ISaveProvider* save_provider = nullptr;
   const mf3::core::ISha256* resync_sha256 = nullptr;
@@ -198,6 +201,7 @@ class SyncRuntime {
   void install_control_handlers() noexcept;
   void set_state(RuntimeState next) noexcept;
   void pump_world(mf3::sync::TimeMs now);
+  void assist_paused_start(mf3::sync::TimeMs now, bool waiting);
   void report_wait(mf3::sync::TimeMs now, WorldWaitReason reason, const WorldSnapshot& snap,
                    std::optional<std::int64_t> counter);
   void pump_connecting(mf3::sync::TimeMs now);
@@ -237,6 +241,7 @@ class SyncRuntime {
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
   WorldWaitLog wait_log_;
+  PausedStartAssist unpause_assist_;
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;
