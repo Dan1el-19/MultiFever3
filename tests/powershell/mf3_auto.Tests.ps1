@@ -1792,6 +1792,13 @@ Describe 'Measurement of the v1 criterion (D-159)' {
         }
         $stopped = @($session.checks | Where-Object { $_.id -eq 'V1.stopped' })[0]
         $stopped.pattern | Should -Not -Match 'connection lost'
+        # the host quits last: its hold after the last build outlasts the join's wait, so the join never logs 'host connection lost'
+        $slots = @($session.slots)
+        foreach ($slot in $slots) { @($slot.steps)[-1].op | Should -Be 'quit' }
+        $hostWaits = @(@($slots[0].steps) | Where-Object { $_.op -eq 'wait_sec' })
+        $joinWaits = @(@($slots[1].steps) | Where-Object { $_.op -eq 'wait_sec' })
+        [int]$hostWaits[-1].sec | Should -BeGreaterThan ([int]$joinWaits[-1].sec)
+        @($session.checks | Where-Object { $_.id -eq 'V1.host_alive' }).Count | Should -Be 1
     }
 
     It 'rejects unknown measurement settings' {
