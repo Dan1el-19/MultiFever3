@@ -165,7 +165,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   // Reaps timed-out in_flight_ entries first so lost acks cannot stall the queue.
   [[nodiscard]] std::optional<mf3::sync::ReplayJob> poll_replay(std::string_view role);
 
-  // Per-tick stepping (D-160, det_tick_step=1). With a stepper the "sim" role takes a job only
+  // Per-tick stepping (D-161, det_tick_step=1). With a stepper the "sim" role takes a job only
   // when the stepper lets its tick run in the current script update (sim_replay_allowed), so a
   // remote command never runs inside an update of an earlier tick. Non-owning; null: off.
   void set_tick_stepper(const mf3::sync::TickStepper* stepper) noexcept {
@@ -257,7 +257,7 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   struct InFlightEntry {
     mf3::sync::ReplayJob job;
     std::uint64_t dispatched_at_ms = 0;
-    // Dispatched to the GUI role, which replays through CommandList::Add (D-160 gate).
+    // Dispatched to the GUI role, which replays through CommandList::Add (D-161 gate).
     bool via_add = false;
   };
 

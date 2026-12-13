@@ -76,7 +76,7 @@ void set_sim_step_world_stopped_callback(WorldStoppedCallback cb) noexcept;
 void set_sim_step_override(SimStepOverrideFn fn) noexcept;
 
 // ---------------------------------------------------------------------------
-// Hook 2b (D-160): per-tick stepping on top of hook 2
+// Hook 2b (D-161): per-tick stepping on top of hook 2
 // ---------------------------------------------------------------------------
 
 struct TickStepHookStats {

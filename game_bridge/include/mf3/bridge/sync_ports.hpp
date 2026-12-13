@@ -149,7 +149,7 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
 
   void freeze() override;
   [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
-  // With a tick stepper (D-160) the tick's steps are queued for the Simulation Thread and the
+  // With a tick stepper (D-161) the tick's steps are queued for the Simulation Thread and the
   // next tick waits until they are granted; without one the game runs free (as before).
   [[nodiscard]] mf3::core::Result<void> begin_steps_at(mf3::core::Tick tick,
                                                        std::uint64_t steps) override;

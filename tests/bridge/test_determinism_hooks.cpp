@@ -365,7 +365,7 @@ TEST_CASE(
   pe.lea(fn_sim_step + 0x40, s_step);
   pe.call(fn_sim_step + 0x4A, fn_assert);
 
-  // Callable for the tick-step MidHook (D-160): 16 NOPs and a ret before the resolver anchor.
+  // Callable for the tick-step MidHook (D-161): 16 NOPs and a ret before the resolver anchor.
   pe.function(fn_cmd_swap, fn_cmd_swap + 0x30);
   emit_nops(pe, fn_cmd_swap, 16);
   pe.put8(fn_cmd_swap + 16, 0xC3);
@@ -497,7 +497,7 @@ TEST_CASE(
   CHECK(st.get_speed_other_calls == 1);
   CHECK(st.read_failures == 0);
 
-  // Hook 2b (D-160): the stepper decides the step count once a session engages it.
+  // Hook 2b (D-161): the stepper decides the step count once a session engages it.
   REQUIRE(activate_tick_step_hook(image, record_log, res->cmd_swap_rva, 4).has_value());
   CHECK(tick_step_hook_active());
   auto* stepper = active_tick_stepper();
