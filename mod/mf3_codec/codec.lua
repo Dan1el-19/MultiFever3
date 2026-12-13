@@ -613,6 +613,7 @@ local function format_prop_diag(tag, stage, info, err)
     .. " p=" .. tostring(info and info.ctx_player or "?")
     .. " var=" .. tostring(info and info.variant or "-")
     .. " ncs=" .. tostring(info and info.nc_sent or "-") .. "/" .. tostring(info and info.nc_dropped or "-")
+    .. " ncr_gone=" .. tostring(info and info.ncr_gone or 0)
     .. " conf=" .. tostring(info and info.con_filter or "-")
   if stage then base = base .. " st=" .. tostring(stage) end
   if err then base = base .. " err=" .. short_prop_err(err) end
@@ -714,6 +715,11 @@ local function script_variants(api, d, ctx, c, maker)
   local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
   emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
     .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+  if last_err == nil and attempt == 0 then
+    -- every variant was skipped as not applicable (e.g. a build that removes existing segments without a native
+    -- form available, D-156): nothing was sent
+    return nil, nil, c.name .. ": no replay variant applies to this proposal"
+  end
   return nil, nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
 end
 

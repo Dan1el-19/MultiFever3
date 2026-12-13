@@ -1564,10 +1564,18 @@ local function apply_node_config_guard(api, add_list, rm_list, gone_nodes)
     return ok and comp ~= nil
   end
   local filtered, seen = {}, {}
+  local gone_cfgs = 0
   for i = 1, #(rm_list or {}) do
     local ent = rm_list[i]
     if is_int(ent) and ent >= 0 and not seen[ent] and has_fn(ent) then
-      filtered[#filtered + 1] = ent
+      if gone_nodes and gone_nodes[ent] then
+        -- the node goes with its configuration, so listing the configuration as well would remove the component
+        -- of an entity that the same proposal removes [HYPOTHESIS, D-156: the order in which the engine removes the
+        -- two is not established, and a second removal is the assertion of `PostRemoveComponent`]
+        gone_cfgs = gone_cfgs + 1
+      else
+        filtered[#filtered + 1] = ent
+      end
       seen[ent] = true
     end
   end
@@ -1581,7 +1589,7 @@ local function apply_node_config_guard(api, add_list, rm_list, gone_nodes)
       end
     end
   end
-  return filtered
+  return filtered, gone_cfgs
 end
 
 function M.rebuild_context(api, c, opts)
@@ -1644,6 +1652,30 @@ local function make_proposal_summary(m, opts)
   }
 end
 
+
+-- ------------------------------------------------------------------ removals of existing street entities (D-156)
+
+--- True when the street part removes existing segments or nodes (a pure bulldozer build, a junction that
+--- splits a track, a crossover). Such a build is never replayed as a script `SimpleProposal` (D-156).
+function M.removes_existing(st)
+  if type(st) ~= "table" then return false end
+  return #(st.edgesToRemove or {}) > 0 or #(st.nodesToRemove or {}) > 0
+end
+
+--- True when a native `Proposal` can be made for this build in this game: the type exists, the engine's own
+--- removal proposal exists when segments are removed, and the build adds no construction or edge object (those
+--- keep the script or station routes).
+function M.native_form_possible(api, m, st)
+  if type(st) ~= "table" or type(m) ~= "table" then return false end
+  if #(m.constructionsToAdd or {}) > 0 or #(st.edgeObjectsToAdd or {}) > 0 then return false end
+  local pctor = resolve_path(api, "type.Proposal")
+  if pctor == nil or safe_get(pctor, "new") == nil then return false end
+  if #(st.edgesToRemove or {}) > 0 then
+    local mk = resolve_path(api, "engine.util.proposal.makeSegmentsRemoveProposal")
+    if type(mk) ~= "function" and type(mk) ~= "table" then return false end
+  end
+  return true
+end
 
 -- ------------------------------------------------------------------ engine removal and native form
 -- (D-121) Ported from MPFever (mpfever_bridge.script.lua `removalPlan` / `engineReplay` / `replayNativeStreet`,
@@ -1760,7 +1792,12 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
         ne.entity = e
         if type(get_comp) == "function" and bn ~= nil then
           local okc, comp = pcall(get_comp, e, bn)
-          if okc and comp ~= nil then pcall(function() ne.comp = comp end) end
+          if okc and comp ~= nil then
+            pcall(function() ne.comp = comp end)
+          else
+            -- a removed node without its component would reach the engine as an empty node (D-156)
+            return nil, "removed node " .. tostring(e) .. " does not exist in this world"
+          end
         end
         list[i] = ne
       end
@@ -1887,6 +1924,12 @@ function M.rebuild_args_staged(api, values, opts)
     and (M.last_con_filter.dropped .. "/" .. M.last_con_filter.kept_touch .. "/" .. M.last_con_filter.total) or "-"
   if variant.kind == "removal" then
     return build_removal_args(api, values, opts, summary, variant)
+  end
+  if not variant.native and M.removes_existing(effective_st) and M.native_form_possible(api, m, effective_st) then
+    -- D-156: a script SimpleProposal that replaces existing segments is accepted by the factory but the engine
+    -- asserts when it executes it (`PostRemoveComponent`, 2026-12-13, host crash); only the engine's own
+    -- removal and the native forms apply to such a build
+    return nil, M.NA, summary
   end
   if variant.native and variant.station then
     if opts.conv == nil or effective_st == nil or #(m.constructionsToAdd or {}) == 0
@@ -2202,8 +2245,9 @@ function M.rebuild_args_staged(api, values, opts)
       summary.nc_sent = #sent_nc
       summary.nc_dropped = dropped_nc
       local built_nc = rebuild_node_configs(api, sent_nc, node_map, edge_map)
-      local guarded_rm = apply_node_config_guard(
+      local guarded_rm, gone_cfgs = apply_node_config_guard(
         api, sent_nc, copy_plain(src_st.nodeConfigsToRemove) or {}, gone_nodes)
+      summary.ncr_gone = gone_cfgs
       pcall(function() ssp.nodeConfigsToAdd = built_nc end)
       pcall(function() ssp.nodeConfigsToRemove = guarded_rm end)
     end)

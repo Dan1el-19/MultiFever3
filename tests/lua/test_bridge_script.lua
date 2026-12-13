@@ -416,7 +416,8 @@ return function(t)
       replay = function() return nil, "refs_guard: refs guard: refused problems=1 [rmEdge absent 7]" end,
     }, { __index = codec })
     local jobs = { gui = { { job_id = 9, tick = 3, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = "x" } }, sim = {} }
-    local acks, resyncs, logs = {}, {}, {}
+    local acks, resyncs, logs, order = {}, {}, {}, {}
+    local resync_reply = { true, "queued" }
     local replayer = assert(mf3_replay.new({
       wire = wire, schema = schema, codec = fake_codec,
       native = {
@@ -426,10 +427,14 @@ return function(t)
           if q and #q > 0 then return table.remove(q, 1) end
           return nil
         end,
-        ack_replay = function(id, ok, detail) acks[#acks + 1] = { id = id, ok = ok, detail = detail }; return true end,
-        begin_replay_scope = function() return true end,
-        end_replay_scope = function() return true end,
-        trigger_resync = function(reason) resyncs[#resyncs + 1] = reason; return true, "queued" end,
+        ack_replay = function(id, ok, detail) order[#order + 1] = "ack"; acks[#acks + 1] = { id = id, ok = ok, detail = detail }; return true end,
+        begin_replay_scope = function() order[#order + 1] = "begin"; return true end,
+        end_replay_scope = function() order[#order + 1] = "end"; return true end,
+        trigger_resync = function(reason)
+          order[#order + 1] = "resync"
+          resyncs[#resyncs + 1] = reason
+          return resync_reply[1], resync_reply[2]
+        end,
       },
       log = function(l) logs[#logs + 1] = l end,
       diag = function() end,
@@ -439,14 +444,26 @@ return function(t)
     eq(acks[1].ok, false)
     t.truthy(tostring(acks[1].detail):find("refs_guard", 1, true))
     t.deep_eq(resyncs, { "refs_guard" })
+    -- the resync is no part of the replay: it comes after the scope has ended and the ack is sent
+    t.deep_eq(order, { "begin", "end", "ack", "resync" })
     local saw = false
     for _, l in ipairs(logs) do if l:find("replay refs_guard resync job=9 requested=true", 1, true) then saw = true end end
     t.truthy(saw, table.concat(logs, "\n"))
+    -- a join cannot start a resync: the refusal is logged as a difference that stays
+    jobs.gui[1] = { job_id = 11, tick = 5, client_id = 0, client_seq = 3, company_id = 1, type_id = 52, data = "x" }
+    resync_reply = { false, "not_host" }
+    eq(replayer.pump({}, "gui"), 1)
+    local warned = false
+    for _, l in ipairs(logs) do
+      if l:find("WARN replay refs_guard: a refused build is NOT repaired here job=11", 1, true) then warned = true end
+    end
+    t.truthy(warned, table.concat(logs, "\n"))
+    resync_reply = { true, "queued" }
     -- any other failure asks for nothing
     jobs.gui[1] = { job_id = 10, tick = 4, client_id = 0, client_seq = 2, company_id = 1, type_id = 52, data = "x" }
     fake_codec.replay = function() return nil, "factory: Unknown exception" end
     eq(replayer.pump({}, "gui"), 1)
-    eq(#resyncs, 1)
+    eq(#resyncs, 2)
   end)
 
   test("mf3_replay: the deferred step of a station build re-enters the replay scope (D-121)", function()

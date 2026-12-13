@@ -17,6 +17,8 @@ local function mock_world(world)
     elseif ct == "BASE_EDGE" and world.edges[e] then
       local d = world.edges[e]
       return { node0 = d.n0, node1 = d.n1, objects = d.objects or {} }
+    elseif ct == "BASE_NODE_CONFIG" and world.cfgs and world.cfgs[e] then
+      return { laneConnections = {}, crosswalks = {} }
     elseif ct == "CONSTRUCTION" and world.cons[e] then
       local c = world.cons[e]
       local m = {}
@@ -363,16 +365,75 @@ return function(t)
     t.truthy(has(line, "rmEdge twice 206"), line)
   end)
 
-  test("refs guard: a removed node that keeps a segment here is refused", function()
+  test("refs guard: a removed node that keeps a segment here is only reported", function()
+    -- the engine's own validation of a script proposal throws a recoverable error for this, and a segment that the
+    -- proposal replaces is not in edgesToRemove, so the guard does not refuse on it
     local b, h = junction_worlds(function(hw)
       hw.nodes[111] = { 50, -60, 0 }
       hw.edges[209] = { n0 = 109, n1 = 111 }
     end)
     local v = junction_values()
     local r = refs.apply(v, refs.collect(v, b), h)
+    local ok, line, info = refs.guard(v, h, r)
+    t.truthy(ok, line)
+    t.truthy(has(line, "rmNode 109 keeps edge 209"), line)
+    eq(info.notes, 1)
+  end)
+
+  test("refs guard: a node configuration to remove is checked against this world (D-156)", function()
+    -- PostRemoveComponent<BaseNodeConfig> asserts on a node that has none; the replay drops such an entry, so the
+    -- guard reports it. The configurations are the junction's endpoints 100 and 101 and the removed node 102.
+    local b, h = junction_worlds(function(hw) hw.cfgs = { [100] = true, [109] = true } end)
+    b = (function(bw) bw.cfgs = nil return bw end)(b)
+    local v = junction_values()
+    v.proposal.streetProposal.nodeConfigsToRemove = { 100, 101, 102 }
+    local r = refs.apply(v, refs.collect(v, b), h)
+    t.deep_eq(v.proposal.streetProposal.nodeConfigsToRemove, { 100, 108, 109 })
+    local ok, line, info = refs.guard(v, h, r)
+    t.truthy(ok, line)
+    t.truthy(has(line, "rmCfg absent 108"), line)
+    t.truthy(not has(line, "rmCfg absent 100"), line)
+    t.truthy(has(line, "rmCfg 109 of a removed node"), line)
+    eq(info.checked, 4 + 3, line)
+    -- an id twice or below 1 never reaches the engine
+    v.proposal.streetProposal.nodeConfigsToRemove = { 100, 100, 0 }
+    local ok2, line2 = refs.guard(v, h, r)
+    eq(ok2, false)
+    t.truthy(has(line2, "rmCfg twice 100") and has(line2, "rmCfg bad id 0"), line2)
+  end)
+
+  test("refs guard: an unresolved reference that only reads is reported, one that reaches the engine refuses", function()
+    -- node 103's twin is not on the host: the added segment 3 ends at it (reaches the engine), the preview map does not
+    local b, h = junction_worlds(function(hw)
+      hw.nodes[110] = nil
+      hw.edges[207] = nil
+    end)
+    local v = junction_values()
+    local r = refs.apply(v, refs.collect(v, b), h)
+    t.truthy(r.missing_ids[103] == "node", r.line)
     local ok, line = refs.guard(v, h, r)
     eq(ok, false)
-    t.truthy(has(line, "rmNode 109 keeps edge 209"), line)
+    t.truthy(has(line, "unresolved node 103"), line)
+    -- the same id outside any list that reaches the engine is only a note
+    v.proposal.streetProposal.edgesToAdd[3].comp.node1 = -4
+    v.proposal.streetProposal.edgesToRemove = { 205, 206 }
+    r.missing_ids = { [103] = "node" }
+    local ok2, line2 = refs.guard(v, h, r)
+    t.truthy(ok2, line2)
+    t.truthy(has(line2, "note[unresolved node 103]"), line2)
+  end)
+
+  test("refs guard: without descriptors the removal ids are marked unverified", function()
+    local _, h = junction_worlds()
+    local v = junction_values()
+    v.proposal.streetProposal.nodesToRemove = { 109 }
+    v.proposal.streetProposal.edgesToRemove = { 205, 206, 207 }
+    v.proposal.streetProposal.edgesToAdd = {}
+    local ok, line = refs.guard(v, h, nil)
+    t.truthy(ok, line)
+    t.truthy(has(line, "identity=unverified"), line)
+    local ok2, line2 = refs.guard(v, h, { missing_ids = {}, collisions = {} })
+    t.truthy(ok2 and not has(line2, "identity=unverified"), line2)
   end)
 
   test("refs guard: an added segment that ends at a removed node is refused", function()

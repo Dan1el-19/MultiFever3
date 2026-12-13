@@ -520,35 +520,42 @@ local function eo_exists(api, id)
   return edge > 0
 end
 
---- Checks the translated values against the local world before they reach the engine (D-156). The engine does
---- not check a removal itself: an id in a removal list that is not the expected entity here, or that is listed
---- twice, ends in the engine assertion `it != components.end()` of `PostRemoveComponent` (`Engine.h:323`), which killed
---- the host of the 2026-12-13 large-save run on the replay of a track edit built on the join [GRA]. A refused
---- build costs a divergence that a resync repairs; a crash costs the session.
---- Refuses when:
----   * a descriptor resolved to nothing here (`missing`) or two sender ids resolved to one local entity;
----   * a removal list (nodes, edges, edge objects, constructions) names an id twice, an id below 1, or an id that
----     does not carry the component the removal takes away here;
----   * a node to remove still has a segment here that the proposal does not remove;
+--- Checks the translated values against the local world before they reach the engine (D-156). This is the only
+--- existence check of a replayed build (the former second one, `proposal.missing_removals` of PR 131, was dropped
+--- when the two PRs were merged). The engine does not check a removal itself: a removal that does not match an
+--- entity or a component of this world ends in the engine assertion `it != components.end()` of
+--- `PostRemoveComponent` (`Engine.cpp:693`), which killed the host of the 2026-12-13 large-save run on the replay of a
+--- track edit built on the join [GRA]. [STAT, `docs/re_notes/build_script_form_40444.md` §2.2] the lists that reach
+--- that assertion are `nodeConfigsToRemove` (a node without `BASE_NODE_CONFIG`) and the removal lists; a refused build
+--- costs a divergence that a resync repairs, a crash costs the session.
+--- Refuses (hard problems) when:
+---   * a removal list (nodes, edges, edge objects, constructions, node configurations) names an id twice, an id below
+---     1, or (nodes, edges, edge objects, constructions) an id that does not carry the component the removal takes
+---     away here;
+---   * a descriptor that resolved to nothing here is used where it can reach the engine: in a removal list or as an
+---     end of an added segment;
 ---   * an added segment ends at an existing node that is absent here or is removed by the same proposal.
+--- Only reported (soft, `note[...]` in the line, never a refusal): an unresolved descriptor or a translation
+--- collision at another position (`M.apply` keeps the id there), a node configuration to remove that this world does
+--- not have (the replay drops it, `apply_node_config_guard`), one that belongs to a node the same proposal removes
+--- (the replay drops it), a removed node that keeps a segment (the engine's `ValidateProposal` throws a recoverable
+--- error for a script proposal). On the schema path (`rstats == nil`) the removal ids are the sender's raw ids, so a
+--- component that exists proves only that some such entity exists here; the line says `identity=unverified`.
 --- `rstats` is the result of M.apply (nil when the payload carried no descriptors). Checks the engine cannot
---- answer are skipped. Returns ok (boolean), line (one diagnostic line), info { checked, skipped, problems }.
+--- answer are skipped. Returns ok (boolean), line (one diagnostic line), info { checked, skipped, problems, notes }.
 function M.guard(norm, api, rstats)
   local p = type(norm) == "table" and norm.proposal or nil
-  if type(p) ~= "table" then return true, "refs guard: ok (no proposal)", { checked = 0, skipped = 0, problems = 0 } end
-  local problems, checked, skipped = {}, 0, 0
-  local function bad(s) if #problems < 12 then problems[#problems + 1] = s end end
-
-  if type(rstats) == "table" then
-    local ids = {}
-    for id in pairs(rstats.missing_ids or {}) do ids[#ids + 1] = id end
-    table.sort(ids)
-    for _, id in ipairs(ids) do bad("unresolved " .. tostring(rstats.missing_ids[id]) .. " " .. id) end
-    for _, c in ipairs(rstats.collisions or {}) do bad("collision " .. c) end
+  if type(p) ~= "table" then
+    return true, "refs guard: ok (no proposal)", { checked = 0, skipped = 0, problems = 0, notes = 0 }
   end
+  local problems, notes, checked, skipped = {}, {}, 0, 0
+  local function bad(s) if #problems < 12 then problems[#problems + 1] = s end end
+  local function note(s) if #notes < 12 then notes[#notes + 1] = s end end
 
   local st = type(p.streetProposal) == "table" and p.streetProposal or {}
-  local function removal(list, what, check)
+  -- ids that reach the engine as a removal or as an end of an added segment (the unresolved ones among them refuse)
+  local engine_ids = {}
+  local function removal(list, what, check, soft_absent)
     local seen = {}
     for _, id in ipairs(type(list) == "table" and list or {}) do
       if type(id) ~= "number" or id < 1 or id ~= math_floor(id) then
@@ -557,12 +564,15 @@ function M.guard(norm, api, rstats)
         bad(what .. " twice " .. id)
       else
         seen[id] = true
+        engine_ids[id] = true
         local here = check(id)
         if here == nil then
           skipped = skipped + 1
         else
           checked = checked + 1
-          if not here then bad(what .. " absent " .. id) end
+          if not here then
+            if soft_absent then note(what .. " absent " .. id) else bad(what .. " absent " .. id) end
+          end
         end
       end
     end
@@ -572,24 +582,12 @@ function M.guard(norm, api, rstats)
   local rm_edges = removal(st.edgesToRemove, "rmEdge", function(id) return has_comp(api, id, "BASE_EDGE") end)
   removal(st.edgeObjectsToRemove, "rmEo", function(id) return eo_exists(api, id) end)
   removal(p.constructionsToRemove, "rmCon", function(id) return has_comp(api, id, "CONSTRUCTION") end)
-
-  -- a removed node keeps no segment that stays (the tool of the building instance removed them together)
-  if next(rm_nodes) ~= nil then
-    local map = street_map(api)
-    if map ~= nil then
-      for n in pairs(rm_nodes) do
-        local segs = nil
-        pcall(function() segs = map[n] end)
-        local okn, cnt = pcall(function() return segs ~= nil and #segs or 0 end)
-        if okn then
-          for i = 1, cnt do
-            local e = nil
-            pcall(function() e = segs[i] end)
-            if type(e) == "number" and not rm_edges[e] then bad("rmNode " .. n .. " keeps edge " .. e) end
-          end
-        end
-      end
-    end
+  -- a node configuration to remove must exist here (`PostRemoveComponent<BaseNodeConfig>` asserts otherwise); the
+  -- replay drops the entries this world does not have, so an absent one is only reported
+  local rm_cfgs = removal(st.nodeConfigsToRemove, "rmCfg", function(id) return has_comp(api, id, "BASE_NODE_CONFIG") end,
+    true)
+  for id in pairs(rm_cfgs) do
+    if rm_nodes[id] then note("rmCfg " .. id .. " of a removed node") end
   end
 
   for i, e in ipairs(st.edgesToAdd or {}) do
@@ -598,6 +596,7 @@ function M.guard(norm, api, rstats)
       for _, key in ipairs({ "node0", "node1" }) do
         local n = c[key]
         if type(n) == "number" and n > 0 then
+          engine_ids[n] = true
           if rm_nodes[n] then
             bad("edgeAdd#" .. i .. "." .. key .. " " .. n .. " is removed")
           else
@@ -609,11 +608,46 @@ function M.guard(norm, api, rstats)
     end
   end
 
-  local info = { checked = checked, skipped = skipped, problems = #problems }
-  if #problems > 0 then
-    return false, "refs guard: refused problems=" .. #problems .. " [" .. table.concat(problems, "; ") .. "]", info
+  if type(rstats) == "table" then
+    local ids = {}
+    for id in pairs(rstats.missing_ids or {}) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+      local what = "unresolved " .. tostring(rstats.missing_ids[id]) .. " " .. id
+      if engine_ids[id] then bad(what) else note(what) end
+    end
+    for _, c in ipairs(rstats.collisions or {}) do note("collision " .. c) end
   end
-  return true, string.format("refs guard: ok checked=%d skipped=%d", checked, skipped), info
+
+  -- a removed node keeps no segment that stays (the tool of the building instance removed them together); a
+  -- segment that the proposal replaces or that a removed construction owns is not in `edgesToRemove`, so this is only
+  -- reported
+  if next(rm_nodes) ~= nil then
+    local map = street_map(api)
+    if map ~= nil then
+      for n in pairs(rm_nodes) do
+        local segs = nil
+        pcall(function() segs = map[n] end)
+        local okn, cnt = pcall(function() return segs ~= nil and #segs or 0 end)
+        if okn then
+          for i = 1, cnt do
+            local e = nil
+            pcall(function() e = segs[i] end)
+            if type(e) == "number" and not rm_edges[e] then note("rmNode " .. n .. " keeps edge " .. e) end
+          end
+        end
+      end
+    end
+  end
+
+  local unverified = rstats == nil and (next(rm_nodes) ~= nil or next(rm_edges) ~= nil or next(rm_cfgs) ~= nil)
+  local info = { checked = checked, skipped = skipped, problems = #problems, notes = #notes }
+  local tail = (#notes > 0 and (" note[" .. table.concat(notes, "; ") .. "]") or "")
+    .. (unverified and " identity=unverified" or "")
+  if #problems > 0 then
+    return false, "refs guard: refused problems=" .. #problems .. " [" .. table.concat(problems, "; ") .. "]" .. tail, info
+  end
+  return true, string.format("refs guard: ok checked=%d skipped=%d", checked, skipped) .. tail, info
 end
 
 --- Splits a long diagnostic text into lines of at most `width` characters, each prefixed with
