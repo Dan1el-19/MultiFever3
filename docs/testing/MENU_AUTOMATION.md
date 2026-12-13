@@ -111,3 +111,27 @@ Reading a failure:
 - `restore:` lines: the run failed after the removal and the script subscribed to the mod again; check in the game's Mod Hub page that the mod is back.
 
 Limits: the removal changes the owner's Mod Hub subscriptions for the time of the run (one small mod). Both instances share `C:\Users\Public\mod.io\10640`, so the host process sees the mod disappear and return; the host never loads the world in this scenario. Which Mod Hub calls work for a non-owner or an unsigned PC is not covered.
+
+## Removal and save change in the lobby (D-158, group `ML`)
+
+Status: implemented and unit-tested (Lua, Pester); **not run in the game**. Both scenarios run on two instances of one PC through the same autoplay as `M_lobby` and end with the world started, so the start after a removal or a save change is covered as well:
+
+```powershell
+.\tools\mf3_auto.ps1 run M_lobby_kick -Pr <N> -Save MF3_TEST_B -Comment                        # host removes the join once, the join comes back
+.\tools\mf3_auto.ps1 run M_lobby_save -Pr <N> -Save MF3_TEST_B -Save2 <second save> -Comment   # host switches to the second save in the open lobby
+.\tools\mf3_auto.ps1 run ML           -Pr <N> -Save MF3_TEST_B -Save2 <second save> -Comment   # both
+```
+
+Prerequisites: those of `M_lobby`; for `M_lobby_save` a second save copy with `mf3_bridge_1` and `mf3_resync_1` enabled, in the same save folder (both instances share it, so no download happens). Without `-Save2` the runner skips `M_lobby_save` (`brak: -Save2`).
+
+| Variable | Slot | Meaning |
+| :--- | :--- | :--- |
+| `MF3_AUTO_MENU_KICK=<name>` | host | the first time every player is ready, remove the player with this name once (`ctl:kick`, D-130), then wait until the player list no longer shows it |
+| `MF3_AUTO_MENU_SAVE2=<name>` | host | the first time every player is ready, select this save in the open lobby once (`begin_change_save`, the host check of the new save, `host`, D-131); `{SAVE2}` in a value is replaced by `-Save2` |
+| `MF3_AUTO_MENU_REJOIN=1` | join | after a removal join the same host once more; without it a removal ends the run with `FAIL ... reason=removed_by_host` |
+
+Host stages added after `wait_players`: `kick` → `wait_gone` (lines `kick sent player=<name> id=<n>`, `kick done: player <name> is no longer listed after <s> s, players=<n>`) and `change_save` → `check_save2` (lines `saves listed=...`, a second `host check ok mods=...`, `save changed to <name> rev=<rev> players=<name>+|-`, where `-` marks a player whose ready mark was cleared). The host then waits for every player to be ready again and starts the world. On the join, every ready mark is logged as `ready sent rev=<manifest rev> count=<n>`; the removal is logged as `removed by the host message=...` and is followed by a new `joined after ...`; a change of the host's manifest after the ready mark is logged as `host changed the save rev=<old>-><new> self_ready=<bool>` and sends the join back to the mod and save check (`wait_diff`, `wait_save`). The snapshot lines carry `rev=`.
+
+Checks: `K.kick`, `K.gone`, `K.reason`, `K.rejoin` (two `joined after` lines), `K.ready_twice`; `S.save2_check` (two host checks), `S.change`, `S.cleared` (warn: the join's ready mark was cleared at the change), `S.rev`, `S.ready_twice`; then the start, takeover and `DESYNC` checks of `M_lobby`.
+
+Limits: one PC shares the save folder, so the save transfer after a change (D-129) is not exercised; the "Remove" and "Change the save" buttons themselves are not pressed (the script calls the controller the buttons call), so their look and placement stay a manual check. Whether the game accepts a second host check of another save in the same menu session is [HYPOTHESIS] until the first run.

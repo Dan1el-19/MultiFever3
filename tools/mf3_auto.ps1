@@ -18,6 +18,9 @@
     Z DLL: -Pr <nr> | -CiRun <id> | -From <folder|zip> instaluje artefakt (jak mf3_dev install) i po
     testach przywraca oryginały. Bez źródła używa tego, co jest już zainstalowane.
 
+    -Save2 <nazwa>: drugi zapis dla scenariuszy lobby (znacznik {SAVE2} w polu 'env' slotu, np. zmiana
+    zapisu w otwartym lobby, M_lobby_save, D-131); bez niego takie scenariusze są pomijane (SKIP).
+
 .EXAMPLE
     .\tools\mf3_auto.ps1 list
 .EXAMPLE
@@ -39,6 +42,7 @@ param(
     [long]$CiRun,
     [string]$From,
     [string]$Save,
+    [string]$Save2,
     [string]$OutDir,
     [double]$TimeoutScale = 1.0,
     [int]$DelaySeconds = 5,
@@ -63,6 +67,7 @@ $script:AutoOption = @{
     CiRun = $CiRun
     From = $From
     Save = $Save
+    Save2 = $Save2
     OutDir = $OutDir
     TimeoutScale = $TimeoutScale
     DelaySeconds = $DelaySeconds
@@ -1155,18 +1160,34 @@ function Format-AutoReport {
 # Uruchomienie i pilnowanie gry
 # ----------------------------------------------------------------------------------------------
 
-# Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znacznik
-# {SAVE} w wartości = nazwa zapisu z -Save. Tylko nazwy MF3_*: skrypt nie dotyka cudzych zmiennych.
+# Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znaczniki
+# {SAVE} i {SAVE2} w wartości = nazwy zapisów z -Save i -Save2. Tylko nazwy MF3_*: skrypt nie dotyka cudzych
+# zmiennych.
 function Get-AutoSlotEnv {
-    param($Scenario, [int]$SlotNumber, [string]$Save = '')
+    param($Scenario, [int]$SlotNumber, [string]$Save = '', [string]$Save2 = '')
     $table = @{}
     $slot = @($Scenario.slots)[$SlotNumber - 1]
     $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
     if ($null -eq $spec) { return $table }
     foreach ($prop in $spec.PSObject.Properties) {
-        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE}', $Save)
+        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE2}', $Save2).Replace('{SAVE}', $Save)
     }
     return $table
+}
+
+# Opcje, których wymagają znaczniki w polu 'env' slotów, a których brak (np. {SAVE2} bez -Save2): scenariusz
+# jest wtedy pomijany, bo bez nazwy zapisu nie ma czego testować.
+function Get-AutoMissingSaveOption {
+    param($Scenario, [string]$Save2 = '')
+    $missing = @()
+    foreach ($slot in @($Scenario.slots)) {
+        $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
+        if ($null -eq $spec) { continue }
+        foreach ($prop in $spec.PSObject.Properties) {
+            if ([string]$prop.Value -like '*{SAVE2}*' -and -not $Save2 -and $missing -notcontains '-Save2') { $missing += '-Save2' }
+        }
+    }
+    return $missing
 }
 
 function Start-AutoInstance {
@@ -1557,6 +1578,13 @@ function Invoke-AutoScenario {
         return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
     }
 
+    $missingSave = @(Get-AutoMissingSaveOption -Scenario $Scenario -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default '')))
+    if ($missingSave.Count -gt 0) {
+        $hint = "brak: $($missingSave -join ', ') (nazwa drugiego zapisu w zmiennych środowiska scenariusza)"
+        Write-Warn "  POMINIĘTY: $hint"
+        return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
+    }
+
     $staging = Join-Path $RunDir "_staging_$id"
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale
@@ -1611,7 +1639,7 @@ function Invoke-AutoScenario {
         for ($n = 1; $n -le $instanceCount; $n++) {
             if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
             $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
-            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save)
+            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save) -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default ''))
             if ($slotEnv.Count -gt 0) {
                 $envText = (@($slotEnv.Keys | Sort-Object) | ForEach-Object { '{0}={1}' -f $_, $slotEnv[$_] }) -join ' '
                 Write-Info "  slot ${n}: env $envText"
