@@ -225,5 +225,18 @@ int wmain(int argc, wchar_t** argv) {
     print_error("det_getlocaltime", get_local_time.error(), elapsed_ms(begin));
     status = 1;
   }
+  begin = std::chrono::steady_clock::now();
+  const auto lua_load = mf3::bridge::resolve_lua_load_targets(mapped->image, &step);
+  if (lua_load) {
+    std::printf(
+        "menu_tile lua_load: lua_load=0x%x luaB_load=0x%x generic_reader=0x%x call=0x%x "
+        "callers=%u (%lld ms)\n",
+        lua_load->lua_load_rva, lua_load->lua_b_load_rva, lua_load->generic_reader_rva,
+        lua_load->lua_load_call_rva, lua_load->callers, elapsed_ms(begin));
+  } else {
+    std::printf("menu_tile lua_load failed at: %s\n", step);
+    print_error("menu_tile lua_load", lua_load.error(), elapsed_ms(begin));
+    status = 1;
+  }
   return status;
 }
