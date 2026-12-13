@@ -56,17 +56,20 @@ Ran for about 19 minutes with manual building on the joiner, until the host cras
 
 ## Lobby and mod check (`V_large_lobby`)
 
-Three runs with the 65 mods subscribed on the Mod Hub account.
+Four runs with the 65 mods subscribed on the Mod Hub account.
 
 1. **FAIL** (`HOST_UNSUPPORTED_LOCAL_MOD`): the test copy had been saved while the mods were local copies, and the host check takes each mod's source from the save's metadata, not from what is installed now. The error did not name a mod in the log. The copy was saved again with the Mod Hub versions active (65 `mod.io`, 2 DLC, 3 MF3 mods).
-2. **FAIL**: check, start and load passed, but neither instance took the session over. The save was made in pause and loads in pause, and the sync runtime reads the game's update counter only while the simulation runs (`waiting for the world reason=no_counter`). Unpausing only the host started the host's session; the joiner kept waiting. **[GRA]**
-3. **PASS** (24 of 24 checks, 1 warning on the ready-mark pattern), with each instance unpausing 30 s after its world was ready.
+2. **FAIL**: check, start and load passed, but neither instance took the session over. The save was made in pause and loads in pause, and the sync runtime reads the game's update counter only while the simulation runs (`waiting for the world reason=no_counter`). **[GRA]**
+3. **FAIL**: only the host unpaused, 30 s after its world was ready. The host's session started; the joiner kept waiting.
+4. **PASS** (24 of 24 checks, 1 warning on the ready-mark pattern), with each instance unpausing 30 s after its world was ready.
+
+Subscribing also updated 6 of the mods in the shared Mod Hub folder to newer versions, among them three station packs of the save; unsubscribing does not restore the earlier versions.
 
 | Measure | Value |
 | :--- | :--- |
 | Host check (68 mods, 2 DLC, 65 from the Mod Hub) | about 3 s |
-| Joiner let into the lobby, from its first attempt | 28 s and 75 s (7 and 17 attempts, runs 3 and 2); cause of the wait not examined |
-| Joiner's mod check, from being let in to `ready=true` | about 30 s (runs 2 and 3) |
+| Joiner let into the lobby, from its first attempt | 75 s in run 2 (17 attempts), about 28 s in runs 3 and 4 (7 attempts); cause of the wait not examined |
+| Joiner's mod check, from being let in to `ready=true` | about 30 s (runs 2 to 4) |
 | Start to world loaded, two instances | about 55 to 60 s |
 | Session after take-over | 750 ticks without stopping; world sums off, so no desync check |
 
