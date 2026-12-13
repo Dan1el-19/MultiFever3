@@ -1,6 +1,6 @@
 # Prompty dla lokalnej sesji z Ghidrą (build 40444)
 
-Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lokalnemu agentowi: Windows, Ghidra 12.2 + JDK 25, KOPIA `TransportFever3.exe`, tylko odczyt) i jeden plik wynikowy w `docs/re_notes/`. Prompty są niezależne, ale ich kolejność ma sens: pierwsze trzy to rdzeń determinizmu v1.
+Stan: 2026-12-13 (prompty 9-12 po angielsku, notatki też po angielsku). Każdy plik to jeden samodzielny prompt (blok do wklejenia lokalnemu agentowi: Windows, Ghidra 12.2 + JDK 25, KOPIA `TransportFever3.exe`, tylko odczyt) i jeden plik wynikowy w `docs/re_notes/`. Prompty są niezależne, ale ich kolejność ma sens: pierwsze trzy to rdzeń determinizmu v1.
 
 | # | Prompt | Pytanie w jednym zdaniu | Wynik (nowy plik) | Zależność |
 | :--- | :--- | :--- | :--- | :--- |
@@ -12,6 +12,10 @@ Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lok
 | 6 | [`ghidra_entity_exists.md`](ghidra_entity_exists.md) | `EntityExists`/`HasComponent` (asercja `ModuleBuilder.cpp:268`) i cienki getter `GameTime` | `entity_exists_40444.md` | niezależny, mały |
 | 7 | [`ghidra_getlocaltime.md`](ghidra_getlocaltime.md) | Źródło czasu w `api.util.getLocalTime` (nie objęte hookami PR 19) | `getlocaltime_40444.md` | niezależny, mały |
 | 8 | [`ghidra_game_autosave.md`](ghidra_game_autosave.md) | `UI::CGameUI::AutoSave`: stan zapisu `IsCurrentlySaving`, lambda ukończenia, cel hooka, który wyłącza autozapis gry (D-104) | `game_autosave_40444.md` | niezależny, mały; zastępuje timer hosta z D-104 |
+| 9 | [`ghidra_build_script_form.md`](ghidra_build_script_form.md) | Jakie reguły stosuje `scripting::Convert` do `SimpleProposal` (id, konfiguracje węzłów, `map_util.h:22`) | `build_script_form_40444.md` | zastępuje próbowanie wariantów odtwarzania (D-120, D-121) |
+| 10 | [`ghidra_build_native_forms.md`](ghidra_build_native_forms.md) | Konwersja konstrukcji na część uliczną, propozycja wyburzenia, kontrole komendy pomijane w `makeProposalData`, pola `context` | `build_native_forms_40444.md` | po 9 albo w tej samej sesji; zastępuje odmowny przebieg próbny i usuwanie duplikatów (D-121, D-140) |
+| 11 | [`ghidra_entity_id_sources.md`](ghidra_entity_id_sources.md) | Co zużywa id encji (symulacja, podgląd narzędzi, oktree) i czy po sortowaniu D-98 i krokowaniu ciąg id jest równy u obu graczy | `entity_id_sources_40444.md` | rozszerza `free_id_queue_40444.md`; rozstrzyga, czy D-119 i D-135 można cofnąć |
+| 12 | [`ghidra_build_cost.md`](ghidra_build_cost.md) | Jak silnik wycenia budowę i zwrot za wyburzenie, co z tego niesie komenda | `build_cost_40444.md` | zastępuje księgowanie różnicy kosztu (D-123, D-126, D-153) |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 
