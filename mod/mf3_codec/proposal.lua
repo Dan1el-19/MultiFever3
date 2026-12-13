@@ -1680,7 +1680,7 @@ end
 
 --- Removal targets (segments and nodes with a positive id) that do not exist in this game's world.
 --- Removing a component an entity does not have is a fatal engine assertion
---- (`ecs::Engine::PostRemoveComponent`, `Engine.cpp:693`), so such a build must never reach the engine.
+--- (the engine's `PostRemoveComponent`, `Engine.cpp:693`), so such a build must never reach the engine.
 --- Returns an array of "edge N" / "node N" strings; empty when everything exists or cannot be checked
 --- (no component API: mocks, a game without the types).
 function M.missing_removals(api, values)
