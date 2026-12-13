@@ -384,12 +384,10 @@ TEST_CASE(
   // Hook 2b targets (D-161); their resolution is tested in test_determinism_resolver.cpp.
   pe.function(fn_calc_gui, fn_calc_gui + 0x40);
   emit_nops(pe, fn_calc_gui, 16);
-  emit_abs_jmp(pe, fn_calc_gui + 16,
-               reinterpret_cast<std::uint64_t>(&fake_calc_gui_frame_time));
+  emit_abs_jmp(pe, fn_calc_gui + 16, reinterpret_cast<std::uint64_t>(&fake_calc_gui_frame_time));
   pe.function(fn_get_tick_count, fn_get_tick_count + 0x40);
   emit_nops(pe, fn_get_tick_count, 16);
-  emit_abs_jmp(pe, fn_get_tick_count + 16,
-               reinterpret_cast<std::uint64_t>(&fake_get_tick_count));
+  emit_abs_jmp(pe, fn_get_tick_count + 16, reinterpret_cast<std::uint64_t>(&fake_get_tick_count));
 
   // Callable for the tick-step hook (D-161): 16 NOPs and a ret before the resolver anchor.
   pe.function(fn_cmd_swap, fn_cmd_swap + 0x30);
@@ -531,8 +529,7 @@ TEST_CASE(
   CHECK(tick_step_hook_active());
   auto* stepper = active_tick_stepper();
   REQUIRE(stepper != nullptr);
-  using SwapFn = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t,
-                                    std::uintptr_t);
+  using SwapFn = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
   using TickCountFn = std::int32_t (*)(const void*);
   using GuiFrameFn = std::uint32_t (*)(std::uint32_t, std::uint32_t, bool);
   const auto cmd_swap = reinterpret_cast<SwapFn>(image.data() + res->cmd_swap_rva);
@@ -567,7 +564,7 @@ TEST_CASE(
   CHECK(tick_step_hook_stats().swaps == 1);
   sim_step(&world2, 200'000);
   CHECK(world2.step_runs == runs + 1);
-  CHECK(world2.tick_count == 1003);   // the game's own counter moved
+  CHECK(world2.tick_count == 1003);    // the game's own counter moved
   CHECK(tick_count(&world2) == 1002);  // what the game reads did not: no update happened
   CHECK(stepper->stats().idle_grants == 1);
   sim_step(&world2, 200'000);  // one pause step per tick, never more
@@ -630,8 +627,8 @@ TEST_CASE("Hook 2b (det_tick_step) refuses to activate without hook 2",
   const char* step = nullptr;
   const auto res = activate_tick_step_hook(
       image, record_log,
-      TickStepTargets{.cmd_swap_rva = 0x10, .calc_gui_frame_time_rva = 0x20,
-                      .get_tick_count_rva = 0x30},
+      TickStepTargets{
+          .cmd_swap_rva = 0x10, .calc_gui_frame_time_rva = 0x20, .get_tick_count_rva = 0x30},
       16, &step);
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error() == mf3::core::Errc::NotFound);

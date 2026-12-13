@@ -125,9 +125,7 @@ mf3::core::Result<void> GameClock::begin_steps_at(mf3::core::Tick tick, std::uin
   return {};
 }
 
-bool GameClock::steps_idle_ticks() const {
-  return stepper_ != nullptr && stepper_->engaged();
-}
+bool GameClock::steps_idle_ticks() const { return stepper_ != nullptr && stepper_->engaged(); }
 
 bool GameClock::steps_finished() const {
   if (stepper_ == nullptr || !stepper_->engaged()) return true;

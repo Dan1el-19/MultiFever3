@@ -1284,9 +1284,8 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
         if (!tick_targets) {
           fail_det("det_tick_step", tick_step, tick_targets.error());
           det_failed = true;
-        } else if (const auto tick_res =
-                       activate_tick_step_hook(image, log, *tick_targets,
-                                               config.tick_step_max_per_batch, &tick_step)) {
+        } else if (const auto tick_res = activate_tick_step_hook(
+                       image, log, *tick_targets, config.tick_step_max_per_batch, &tick_step)) {
           det_tick_step_ok = true;
         } else {
           fail_det("det_tick_step", tick_step, tick_res.error());

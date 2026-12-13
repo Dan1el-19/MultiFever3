@@ -872,8 +872,7 @@ void tick_step_note_add_thread() noexcept {
   const auto tid = static_cast<std::uint32_t>(GetCurrentThreadId());
   if (swap_tid == 0 || tid == swap_tid) return;
   g_tick.adds_off_thread.fetch_add(1, std::memory_order_relaxed);
-  if (!g_tick.add_thread_logged.exchange(true, std::memory_order_acq_rel) &&
-      g_sim.log != nullptr) {
+  if (!g_tick.add_thread_logged.exchange(true, std::memory_order_acq_rel) && g_sim.log != nullptr) {
     const DWORD last_error = GetLastError();
     logf(g_sim.log,
          "tick_step: CommandList::Add on thread %u, Swap runs on thread %u (no lock in "

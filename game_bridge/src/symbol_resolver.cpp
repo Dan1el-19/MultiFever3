@@ -1272,7 +1272,8 @@ core::Result<TickStepTargets> resolve_tick_step_targets(std::span<const std::byt
       resolve_game_time_targets_impl(bytes, image, *layout, functions, failed_step);
   if (!gt_targets) return fail(gt_targets.error());
   std::optional<std::set<std::uint32_t>> common;
-  for (const char* anchor : {"ecs::LandVehicleMoveSystem::Update2", "ecs::AccountSystem::Update2"}) {
+  for (const char* anchor :
+       {"ecs::LandVehicleMoveSystem::Update2", "ecs::AccountSystem::Update2"}) {
     const auto fn = resolve_unique_string_fn(bytes, image, *layout, functions, anchor);
     if (!fn) {
       if (fn.error() == Errc::NotFound) continue;  // an anchor the build does not carry

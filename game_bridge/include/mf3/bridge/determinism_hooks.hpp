@@ -80,13 +80,13 @@ void set_sim_step_override(SimStepOverrideFn fn) noexcept;
 // ---------------------------------------------------------------------------
 
 struct TickStepHookStats {
-  std::uint64_t swaps = 0;            // CommandList::Swap calls that returned
-  std::uint64_t overrides = 0;        // batches the stepper decided (engaged or not)
-  std::uint64_t skipped_batches = 0;  // batches that did not run GameSim::Step
-  std::uint64_t first_batches = 0;    // first batch of a world, run as the pause path
-  std::uint64_t tick_count_reads = 0;   // CGameTime::GetTickCount answered from updateCount
-  std::uint64_t gui_frame_pins = 0;     // CalcGuiFrameTime calls pinned to its fixed 200 ms
-  std::uint64_t adds_off_thread = 0;    // CommandList::Add from a thread other than Swap's
+  std::uint64_t swaps = 0;             // CommandList::Swap calls that returned
+  std::uint64_t overrides = 0;         // batches the stepper decided (engaged or not)
+  std::uint64_t skipped_batches = 0;   // batches that did not run GameSim::Step
+  std::uint64_t first_batches = 0;     // first batch of a world, run as the pause path
+  std::uint64_t tick_count_reads = 0;  // CGameTime::GetTickCount answered from updateCount
+  std::uint64_t gui_frame_pins = 0;    // CalcGuiFrameTime calls pinned to its fixed 200 ms
+  std::uint64_t adds_off_thread = 0;   // CommandList::Add from a thread other than Swap's
 };
 
 // Needs hook 2 (det_sim_step) active (docs/re_notes/tick_step_40444.md, all [STAT] unless said):

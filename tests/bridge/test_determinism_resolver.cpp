@@ -646,6 +646,6 @@ TEST_CASE("synthetic_tick_count follows the world's updates from the anchor",
   CHECK(synthetic_tick_count(1001, 51, 51) == 1001);
   CHECK(synthetic_tick_count(1001, 51, 55) == 1005);
   CHECK(synthetic_tick_count(1001, 51, 40) == 990);  // a counter behind the anchor
-  CHECK(synthetic_tick_count(5, 100, 10) == 0);       // clamped at zero
+  CHECK(synthetic_tick_count(5, 100, 10) == 0);      // clamped at zero
   CHECK(synthetic_tick_count(2'147'483'600, 0, 1000) == 2'147'483'647);  // clamped at INT32_MAX
 }
