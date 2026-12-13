@@ -261,4 +261,141 @@ return function(t)
     local d2 = receiver:decode(b2)
     t.truthy(d2 and d2.refs == nil)
   end)
+
+  -- ------------------------------------------------------------------ guard (D-154)
+  -- Regression of the 2026-12-13 large-save run: a track edit built on the join (a junction that removes one node
+  -- and three segments) killed the host in ecs::Engine::PostRemoveComponent when it was replayed, with five of its
+  -- nine references at other ids on the host. The builder (`b`) has nodes 100..104 and segments 200..203; the
+  -- replaying world has the same things under other ids. The edit removes node 102 and segments 200, 201, 202.
+  local function junction_worlds(host_extra)
+    local b = mock_world({
+      nodes = { [100] = { 0, 0, 0 }, [101] = { 100, 0, 0 }, [102] = { 50, 0, 0 }, [103] = { 50, 60, 0 }, [104] = { 150, 0, 0 } },
+      edges = { [200] = { n0 = 100, n1 = 102 }, [201] = { n0 = 102, n1 = 101 }, [202] = { n0 = 102, n1 = 103 },
+        [203] = { n0 = 101, n1 = 104 } },
+      cons = {},
+    })
+    local hw = {
+      nodes = { [100] = { 0, 0, 0 }, [108] = { 100, 0, 0 }, [109] = { 50, 0, 0 }, [110] = { 50, 60, 0 }, [104] = { 150, 0, 0 } },
+      edges = { [205] = { n0 = 100, n1 = 109 }, [206] = { n0 = 109, n1 = 108 }, [207] = { n0 = 109, n1 = 110 },
+        [208] = { n0 = 108, n1 = 104 } },
+      cons = {},
+    }
+    if host_extra then host_extra(hw) end
+    return b, mock_world(hw)
+  end
+
+  local function junction_values()
+    return {
+      proposal = {
+        constructionsToAdd = {}, constructionsToRemove = {}, old2new = {}, old2newByRank = {},
+        streetProposal = {
+          nodesToAdd = { { entity = -4, comp = { position = { x = 55, y = 0, z = 0 } } } },
+          edgesToAdd = {
+            { entity = -1, comp = { node0 = 100, node1 = -4, objects = {} } },
+            { entity = -2, comp = { node0 = -4, node1 = 101, objects = {} } },
+            { entity = -3, comp = { node0 = -4, node1 = 103, objects = {} } },
+          },
+          nodesToRemove = { 102 }, edgesToRemove = { 200, 201, 202 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {}, nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          new2oldSegments = {}, old2newSegments = {}, new2oldNodes = {}, old2newNodes = {}, frozenNodes = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }
+  end
+
+  local function has(line, s) return line:find(s, 1, true) ~= nil end
+
+  test("refs guard: a junction whose references moved is translated and passes", function()
+    local b, h = junction_worlds()
+    local v = junction_values()
+    local descs = refs.collect(v, b)
+    local r = refs.apply(v, descs, h)
+    eq(r.missing, 0, r.line)
+    eq(#r.collisions, 0, r.line)
+    local st = v.proposal.streetProposal
+    t.deep_eq(st.edgesToRemove, { 205, 206, 207 })
+    eq(st.nodesToRemove[1], 109)
+    eq(st.edgesToAdd[2].comp.node1, 108)
+    eq(st.edgesToAdd[3].comp.node1, 110)
+    local ok, line, info = refs.guard(v, h, r)
+    t.truthy(ok, line)
+    eq(info.checked, 4, line)
+  end)
+
+  test("refs guard: a removed segment that is not on this instance is refused, not handed to the engine", function()
+    -- drift: the branch 102-103 is not on the host, and its sender id 202 is a node here (the raw id of an unresolved
+    -- reference is kept, so before D-154 the engine was asked to remove a segment component of a node)
+    local b, h = junction_worlds(function(hw)
+      hw.edges[207] = nil
+      hw.nodes[110] = nil
+      hw.nodes[202] = { 900, 900, 0 }
+    end)
+    local v = junction_values()
+    local r = refs.apply(v, refs.collect(v, b), h)
+    t.truthy(r.missing_ids[202] == "edge", r.line)
+    eq(v.proposal.streetProposal.edgesToRemove[3], 202)
+    local ok, line = refs.guard(v, h, r)
+    eq(ok, false)
+    t.truthy(has(line, "unresolved edge 202"), line)
+    t.truthy(has(line, "rmEdge absent 202"), line)
+    t.truthy(has(line, "absent 103"), line)
+  end)
+
+  test("refs guard: two references that resolve to one entity here are refused (removal listed twice)", function()
+    -- the builder has a second segment 204 between the same two nodes as 201; the host has only one of them
+    local b, h = junction_worlds()
+    b.engine.getComponent = (function(orig)
+      return function(e, ct)
+        if ct == "BASE_EDGE" and e == 204 then return { node0 = 102, node1 = 101, objects = {} } end
+        return orig(e, ct)
+      end
+    end)(b.engine.getComponent)
+    local exists = b.engine.entityExists
+    b.engine.entityExists = function(e) return e == 204 or exists(e) end
+    local v = junction_values()
+    v.proposal.streetProposal.edgesToRemove = { 200, 201, 202, 204 }
+    local r = refs.apply(v, refs.collect(v, b), h)
+    eq(#r.collisions, 1, r.line)
+    local ok, line = refs.guard(v, h, r)
+    eq(ok, false)
+    t.truthy(has(line, "collision edge 201+204->206"), line)
+    t.truthy(has(line, "rmEdge twice 206"), line)
+  end)
+
+  test("refs guard: a removed node that keeps a segment here is refused", function()
+    local b, h = junction_worlds(function(hw)
+      hw.nodes[111] = { 50, -60, 0 }
+      hw.edges[209] = { n0 = 109, n1 = 111 }
+    end)
+    local v = junction_values()
+    local r = refs.apply(v, refs.collect(v, b), h)
+    local ok, line = refs.guard(v, h, r)
+    eq(ok, false)
+    t.truthy(has(line, "rmNode 109 keeps edge 209"), line)
+  end)
+
+  test("refs guard: an added segment that ends at a removed node is refused", function()
+    local b, h = junction_worlds()
+    local v = junction_values()
+    v.proposal.streetProposal.edgesToAdd[1].comp.node0 = 102
+    local r = refs.apply(v, refs.collect(v, b), h)
+    local ok, line = refs.guard(v, h, r)
+    eq(ok, false)
+    t.truthy(has(line, "edgeAdd#1.node0 109 is removed"), line)
+  end)
+
+  test("refs guard: without engine answers nothing is checked and nothing is refused", function()
+    local v = junction_values()
+    local ok, line, info = refs.guard(v, { type = {}, engine = {} }, nil)
+    t.truthy(ok, line)
+    eq(info.checked, 0)
+    local ok2, line2 = refs.guard(v, nil, nil)
+    t.truthy(ok2, line2)
+    -- the shape of the lists is still checked
+    v.proposal.streetProposal.edgesToRemove = { 200, 200, -5 }
+    local ok3, line3 = refs.guard(v, nil, nil)
+    eq(ok3, false)
+    t.truthy(has(line3, "rmEdge twice 200") and has(line3, "rmEdge bad id -5"), line3)
+  end)
 end

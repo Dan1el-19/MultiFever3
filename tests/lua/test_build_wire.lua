@@ -446,6 +446,41 @@ return function(t)
     t.truthy(saw, "replay logs the size and cost of a tree-mode build")
   end)
 
+  test("build_wire: a replay whose removal is not in this world is refused before the factory (D-154)", function()
+    -- regression of the 2026-12-13 large-save run: the host replayed a join's track edit whose removal named an entity
+    -- that is not a segment there, and the engine asserted in PostRemoveComponent instead of failing the command
+    local api = mock.new({ strict_tf3_userdata = true })
+    local data = road_data()
+    data.proposal.proposal.removedSegments = { { entity = 7777 } }
+    local bytes, info = codec.encode(52, data, { api = api, build_wire = build_wire.new() })
+    t.truthy(bytes, info)
+    api.type.ComponentType.BASE_EDGE = 3
+    api.engine.entityExists = function(e) return e == 7777 end
+    local diags = {}
+    local ok, why = codec.replay(api, bytes, { api = api, build_wire = build_wire.new(),
+      diag = function(m) diags[#diags + 1] = m end })
+    eq(ok, nil)
+    t.truthy(tostring(why):find(codec.REFS_GUARD .. ": refs guard: refused", 1, true), tostring(why))
+    t.truthy(tostring(why):find("rmEdge absent 7777", 1, true), tostring(why))
+    eq(#api.made, 0, "the factory is not called")
+    eq(#api.sent, 0, "nothing reaches the engine")
+    local saw = false
+    for _, m in ipairs(diags) do if m:find("MF3BRIDGE refs guard", 1, true) then saw = true end end
+    t.truthy(saw, "the refusal is logged")
+    -- the same payload where 7777 is a segment of this world is replayed
+    local api2 = mock.new({ strict_tf3_userdata = true })
+    api2.type.ComponentType.BASE_EDGE = 3
+    api2.engine.entityExists = function(e) return e == 7777 end
+    local get = api2.engine.getComponent
+    api2.engine.getComponent = function(e, ct)
+      if e == 7777 and ct == 3 then return { node0 = 1, node1 = 2 } end
+      return get(e, ct)
+    end
+    local ok2, why2 = codec.replay(api2, bytes, { api = api2, build_wire = build_wire.new() })
+    t.truthy(ok2, why2)
+    eq(#api2.sent, 1)
+  end)
+
   test("build_wire: schema payloads still decode with the tree mode available", function()
     local bytes = codec.encode(52, road_data())
     local d, err = codec.decode(bytes, { build_wire = build_wire.new() })

@@ -30,7 +30,7 @@ M.POS_TOL = 0.5       -- metres: "the same id still describes the same thing"
 M.NEAR_TOL = 1.0      -- metres: how far a search for a node or an edge end may reach
 M.CON_TOL = 3.0       -- metres: construction position tolerance when searching by file
 
-local type, pairs, ipairs, pcall, tostring, tonumber = type, pairs, ipairs, pcall, tostring, tonumber
+local type, pairs, ipairs, pcall, tostring, tonumber, next = type, pairs, ipairs, pcall, tostring, tonumber, next
 local math_floor, math_sqrt, math_huge = math.floor, math.sqrt, math.huge
 
 local KINDS = { node = true, edge = true, eo = true, con = true }
@@ -439,7 +439,10 @@ end
 --- Ids without a descriptor, and descriptors that resolve to nothing, keep their id (reported).
 --- Returns stats { refs, same, moved, missing, unlisted, map = {host id -> local id}, line }.
 function M.apply(norm, descs, api, opts)
-  local stats = { refs = 0, same = 0, moved = 0, missing = 0, unlisted = 0, map = {} }
+  -- missing_ids: sender id -> kind of every descriptor that resolved to nothing; collisions: one line per local
+  -- id that two different sender ids of the same kind resolved to (both are read by M.guard, D-154)
+  local stats = { refs = 0, same = 0, moved = 0, missing = 0, unlisted = 0, map = {}, missing_ids = {}, collisions = {} }
+  local taken = {}
   local by_id = {}
   for _, d in ipairs(descs or {}) do by_id[d.id] = d end
   local pass = new_pass(api)
@@ -466,10 +469,17 @@ function M.apply(norm, descs, api, opts)
           if #moved_lines < 12 then moved_lines[#moved_lines + 1] = fmt_desc(d) .. " -> " .. local_id end
         end
         if kind == "con" then avoid[local_id] = true end
+        local tk = d.k .. ":" .. local_id
+        if taken[tk] ~= nil and taken[tk] ~= id then
+          stats.collisions[#stats.collisions + 1] = string.format("%s %d+%d->%d", d.k, taken[tk], id, local_id)
+        else
+          taken[tk] = id
+        end
       else
         resolved[id] = false
         stats.refs = stats.refs + 1
         stats.missing = stats.missing + 1
+        stats.missing_ids[id] = d.k
         if #missing_lines < 12 then missing_lines[#missing_lines + 1] = fmt_desc(d) end
       end
       r = resolved[id]
@@ -477,10 +487,133 @@ function M.apply(norm, descs, api, opts)
     if r == false then return nil end
     return r
   end)
-  stats.line = string.format("refs resolve: n=%d same=%d moved=%d missing=%d unlisted=%d moved[%s] missing[%s]",
-    stats.refs, stats.same, stats.moved, stats.missing, stats.unlisted,
-    table.concat(moved_lines, "; "), table.concat(missing_lines, "; "))
+  stats.line = string.format("refs resolve: n=%d same=%d moved=%d missing=%d unlisted=%d collisions=%d moved[%s] missing[%s] collide[%s]",
+    stats.refs, stats.same, stats.moved, stats.missing, stats.unlisted, #stats.collisions,
+    table.concat(moved_lines, "; "), table.concat(missing_lines, "; "), table.concat(stats.collisions, "; ", 1, math.min(#stats.collisions, 12)))
   return stats
+end
+
+-- ---------------------------------------------------------------------------- receiver: guard
+
+-- true / false when the local engine can say whether entity `id` carries component `name`; nil when it cannot
+-- (no `entityExists`, no `getComponent`, component type unknown: a mock or another engine build), so the check
+-- is skipped instead of refusing a build on a guess.
+local function has_comp(api, id, name)
+  local engine = type(api) == "table" and api.engine or nil
+  if type(engine) ~= "table" then return nil end
+  local okt, ct = pcall(function() return api.type.ComponentType[name] end)
+  if not okt or ct == nil then return nil end
+  local okx, exists = pcall(function() return engine.entityExists(id) end)
+  if not okx then return nil end
+  if not exists then return false end
+  local okc, c = pcall(function() return engine.getComponent(id, ct) end)
+  if not okc then return nil end
+  return c ~= nil
+end
+
+local function eo_exists(api, id)
+  local edge = nil
+  local ok = pcall(function() edge = api.engine.system.streetSystem.getEdgeForEdgeObject(id) end)
+  if not ok then return nil end
+  if edge == nil then return false end
+  if type(edge) ~= "number" then return nil end
+  return edge > 0
+end
+
+--- Checks the translated values against the local world before they reach the engine (D-154). The engine does
+--- not check a removal itself: an id in a removal list that is not the expected entity here, or that is listed
+--- twice, ends in `ecs::Engine::PostRemoveComponent` (`Engine.h:323`, `it != components.end()`), which killed
+--- the host of the 2026-12-13 large-save run on the replay of a track edit built on the join [GRA]. A refused
+--- build costs a divergence that a resync repairs; a crash costs the session.
+--- Refuses when:
+---   * a descriptor resolved to nothing here (`missing`) or two sender ids resolved to one local entity;
+---   * a removal list (nodes, edges, edge objects, constructions) names an id twice, an id below 1, or an id that
+---     does not carry the component the removal takes away here;
+---   * a node to remove still has a segment here that the proposal does not remove;
+---   * an added segment ends at an existing node that is absent here or is removed by the same proposal.
+--- `rstats` is the result of M.apply (nil when the payload carried no descriptors). Checks the engine cannot
+--- answer are skipped. Returns ok (boolean), line (one diagnostic line), info { checked, skipped, problems }.
+function M.guard(norm, api, rstats)
+  local p = type(norm) == "table" and norm.proposal or nil
+  if type(p) ~= "table" then return true, "refs guard: ok (no proposal)", { checked = 0, skipped = 0, problems = 0 } end
+  local problems, checked, skipped = {}, 0, 0
+  local function bad(s) if #problems < 12 then problems[#problems + 1] = s end end
+
+  if type(rstats) == "table" then
+    local ids = {}
+    for id in pairs(rstats.missing_ids or {}) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do bad("unresolved " .. tostring(rstats.missing_ids[id]) .. " " .. id) end
+    for _, c in ipairs(rstats.collisions or {}) do bad("collision " .. c) end
+  end
+
+  local st = type(p.streetProposal) == "table" and p.streetProposal or {}
+  local function removal(list, what, check)
+    local seen = {}
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+      if type(id) ~= "number" or id < 1 or id ~= math_floor(id) then
+        bad(what .. " bad id " .. tostring(id))
+      elseif seen[id] then
+        bad(what .. " twice " .. id)
+      else
+        seen[id] = true
+        local here = check(id)
+        if here == nil then
+          skipped = skipped + 1
+        else
+          checked = checked + 1
+          if not here then bad(what .. " absent " .. id) end
+        end
+      end
+    end
+    return seen
+  end
+  local rm_nodes = removal(st.nodesToRemove, "rmNode", function(id) return has_comp(api, id, "BASE_NODE") end)
+  local rm_edges = removal(st.edgesToRemove, "rmEdge", function(id) return has_comp(api, id, "BASE_EDGE") end)
+  removal(st.edgeObjectsToRemove, "rmEo", function(id) return eo_exists(api, id) end)
+  removal(p.constructionsToRemove, "rmCon", function(id) return has_comp(api, id, "CONSTRUCTION") end)
+
+  -- a removed node keeps no segment that stays (the tool of the building instance removed them together)
+  if next(rm_nodes) ~= nil then
+    local map = street_map(api)
+    if map ~= nil then
+      for n in pairs(rm_nodes) do
+        local segs = nil
+        pcall(function() segs = map[n] end)
+        local okn, cnt = pcall(function() return segs ~= nil and #segs or 0 end)
+        if okn then
+          for i = 1, cnt do
+            local e = nil
+            pcall(function() e = segs[i] end)
+            if type(e) == "number" and not rm_edges[e] then bad("rmNode " .. n .. " keeps edge " .. e) end
+          end
+        end
+      end
+    end
+  end
+
+  for i, e in ipairs(st.edgesToAdd or {}) do
+    local c = type(e) == "table" and e.comp or nil
+    if type(c) == "table" then
+      for _, key in ipairs({ "node0", "node1" }) do
+        local n = c[key]
+        if type(n) == "number" and n > 0 then
+          if rm_nodes[n] then
+            bad("edgeAdd#" .. i .. "." .. key .. " " .. n .. " is removed")
+          else
+            local here = has_comp(api, n, "BASE_NODE")
+            if here == false then bad("edgeAdd#" .. i .. "." .. key .. " absent " .. n) end
+          end
+        end
+      end
+    end
+  end
+
+  local info = { checked = checked, skipped = skipped, problems = #problems }
+  if #problems > 0 then
+    return false, "refs guard: refused problems=" .. #problems .. " [" .. table.concat(problems, "; ") .. "]", info
+  end
+  return true, string.format("refs guard: ok checked=%d skipped=%d", checked, skipped), info
 end
 
 --- Splits a long diagnostic text into lines of at most `width` characters, each prefixed with

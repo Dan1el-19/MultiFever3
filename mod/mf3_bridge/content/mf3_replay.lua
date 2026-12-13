@@ -233,6 +233,14 @@ function M.new(deps)
           detail = "exception:" .. tostring(res_or_err)
         elseif not res_or_err then
           detail = tostring(replay_err or "replay_failed")
+          -- the reference guard refused the build because this world no longer matches the builder's (D-154): the
+          -- build is skipped and the worlds differ from now on, so a resync is requested (only the host can start one:
+          -- the bridge answers a join's request with `not_host`, and the desync check has to find that difference)
+          if detail:sub(1, #"refs_guard") == "refs_guard" and type(native.trigger_resync) == "function" then
+            local call_t, ok_t, info_t = pcall(native.trigger_resync, "refs_guard")
+            log_fn("MF3BRIDGE replay refs_guard resync job=" .. tostring(job.job_id) .. " requested="
+              .. tostring(call_t and ok_t == true) .. " reply=" .. tostring(call_t and info_t or ok_t))
+          end
         else
           ok_replay = true
         end

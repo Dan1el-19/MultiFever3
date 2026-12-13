@@ -408,6 +408,47 @@ return function(t)
     t.truthy(has_pre_log, "missing MF3BRIDGE prop pre diagnostic")
   end)
 
+  test("mf3_replay: a build refused by the reference guard is acked as failed and asks for a resync (D-154)", function()
+    local wire = require("mf3_codec.wire")
+    local schema = require("mf3_codec.schema")
+    local mf3_replay = require("mf3_bridge.content.mf3_replay")
+    local fake_codec = setmetatable({
+      replay = function() return nil, "refs_guard: refs guard: refused problems=1 [rmEdge absent 7]" end,
+    }, { __index = codec })
+    local jobs = { gui = { { job_id = 9, tick = 3, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = "x" } }, sim = {} }
+    local acks, resyncs, logs = {}, {}, {}
+    local replayer = assert(mf3_replay.new({
+      wire = wire, schema = schema, codec = fake_codec,
+      native = {
+        ping = function() return { protocol = "bridge_v1" } end,
+        poll_replay = function(role)
+          local q = jobs[role]
+          if q and #q > 0 then return table.remove(q, 1) end
+          return nil
+        end,
+        ack_replay = function(id, ok, detail) acks[#acks + 1] = { id = id, ok = ok, detail = detail }; return true end,
+        begin_replay_scope = function() return true end,
+        end_replay_scope = function() return true end,
+        trigger_resync = function(reason) resyncs[#resyncs + 1] = reason; return true, "queued" end,
+      },
+      log = function(l) logs[#logs + 1] = l end,
+      diag = function() end,
+    }))
+    eq(replayer.pump({}, "gui"), 1)
+    eq(#acks, 1)
+    eq(acks[1].ok, false)
+    t.truthy(tostring(acks[1].detail):find("refs_guard", 1, true))
+    t.deep_eq(resyncs, { "refs_guard" })
+    local saw = false
+    for _, l in ipairs(logs) do if l:find("replay refs_guard resync job=9 requested=true", 1, true) then saw = true end end
+    t.truthy(saw, table.concat(logs, "\n"))
+    -- any other failure asks for nothing
+    jobs.gui[1] = { job_id = 10, tick = 4, client_id = 0, client_seq = 2, company_id = 1, type_id = 52, data = "x" }
+    fake_codec.replay = function() return nil, "factory: Unknown exception" end
+    eq(replayer.pump({}, "gui"), 1)
+    eq(#resyncs, 1)
+  end)
+
   test("mf3_replay: the deferred step of a station build re-enters the replay scope (D-121)", function()
     local mock = require("mock_api")
     local wire = require("mf3_codec.wire")

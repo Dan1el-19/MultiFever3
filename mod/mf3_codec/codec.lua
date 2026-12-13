@@ -871,6 +871,10 @@ function M.replay_station_native(api, d, ctx, c, maker)
   return true
 end
 
+-- Prefix of the error of a replay that the reference guard refused (D-154); the replay loop asks the host for a
+-- resync when it sees it, because the two worlds no longer describe the same network.
+M.REFS_GUARD = "refs_guard"
+
 --- Dekoduje ładunek, tworzy komendę fabryką make*Cmd i wysyła ją api.cmd.sendCommand
 --- (stan silnika wykonuje komendę natychmiast; callbacków nie używamy: w grze 40444
 --- sendCommand z callbackiem w stanie silnika kończy się błędem, docs/spike_40444.md).
@@ -895,6 +899,7 @@ function M.replay(api, bytes, ctx)
   end
   local c = schema.by_id[d.id]
   local args, e2, prop_summary
+  local rstats = nil
   if c.custom_proposal and d.tree ~= nil then
     -- entity references of the host are translated into this instance's ids (D-119); the ids of the
     -- host and of this instance are logged before and after, for the next in-game comparison
@@ -911,12 +916,29 @@ function M.replay(api, bytes, ctx)
       for _, l in ipairs(refs.chunks("MF3BRIDGE refs resolve", okr and st.line or ("failed: " .. tostring(st)))) do
         emit_prop_diag(ctx, l)
       end
+      if okr then rstats = st end
       local oka, after = pcall(refs.id_summary, d.values)
       if oka then
         for _, l in ipairs(refs.chunks("MF3BRIDGE refs ids join", after)) do emit_prop_diag(ctx, l) end
       end
     else
       emit_prop_diag(ctx, "MF3BRIDGE refs resolve: no descriptors in the payload")
+    end
+  end
+  if c.custom_proposal then
+    -- the translated proposal must describe this world before the engine sees it: a removal of an entity that is not
+    -- here, or not what the other instance removed, asserts in the engine instead of failing the command (D-154)
+    local okg, gok, gline, ginfo = pcall(refs.guard, d.values, api, rstats)
+    if not okg then
+      gok, gline, ginfo = false, "refs guard: failed " .. tostring(gok), nil
+    end
+    -- a build that names no existing entity and carried no descriptors has nothing to report
+    local quiet = gok and rstats == nil and type(ginfo) == "table" and ginfo.checked + ginfo.skipped == 0
+    if not quiet then
+      for _, l in ipairs(refs.chunks("MF3BRIDGE refs guard", gline)) do emit_prop_diag(ctx, l) end
+    end
+    if not gok then
+      return nil, M.REFS_GUARD .. ": " .. tostring(gline)
     end
   end
   local holder = c.debug and api.cmd.debug or api.cmd
