@@ -83,13 +83,13 @@ struct SyncOptions {
   // How long a missing counter or silent heartbeat may persist before treating the world as
   // unloaded (0 = disabled).
   mf3::sync::TimeMs world_gone_timeout_ms = 3000;
-  // `unpause_to_start=1` (D-165): a world that waits for its start gate on a paused game gets one
-  // GameSetSpeed(1) (PausedStartAssist). Needs the Lua bridge; default off.
-  bool unpause_to_start = false;
   // Optional v1 full-save resync dependencies (non-owning; must outlive SyncRuntime).
   mf3::core::ISaveProvider* save_provider = nullptr;
   const mf3::core::ISha256* resync_sha256 = nullptr;
   SaveBridgeChannel* save_bridge_channel = nullptr;
+  // `unpause_to_start=1` (D-165): a world that waits for its start gate on a paused game gets one
+  // GameSetSpeed(1) (PausedStartAssist). Needs the Lua bridge; default off.
+  bool unpause_to_start = false;
   bool auto_resync_on_desync = true;
   // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
   bool allow_force_desync = false;
