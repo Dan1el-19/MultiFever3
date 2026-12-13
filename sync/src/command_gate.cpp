@@ -40,7 +40,7 @@ bool CommandGate::take_game_autosave() noexcept {
     return false;
   }
   // Taken even when the queue is full: the game's own autosave would be a local, unsynchronised
-  // save whose completion shares the saving flag with app.saveGame (D-104, D-160).
+  // save whose completion shares the saving flag with app.saveGame (D-104, D-161).
   if (push(OutboundSave{.is_auto = true, .local_token = 0})) {
     const std::lock_guard lock(mutex_);
     ++stats_.game_autosaves_taken;

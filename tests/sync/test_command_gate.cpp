@@ -92,7 +92,7 @@ TEST_CASE("saving the game passes locally and is neither encoded nor sent", "[sy
   CHECK(gate.stats().dropped == 0);
 }
 
-TEST_CASE("the game's own autosave is taken only by a synced intercepting gate (D-160)",
+TEST_CASE("the game's own autosave is taken only by a synced intercepting gate (D-161)",
           "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);
@@ -117,7 +117,7 @@ TEST_CASE("the game's own autosave is taken only by a synced intercepting gate (
   CHECK(gate.take_drops().empty());
 }
 
-TEST_CASE("a taken autosave on a full queue is dropped and still not left to the game (D-160)",
+TEST_CASE("a taken autosave on a full queue is dropped and still not left to the game (D-161)",
           "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr, 1);

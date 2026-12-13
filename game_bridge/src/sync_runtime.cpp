@@ -574,7 +574,7 @@ void SyncRuntime::attach_autosave() {
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
       number(opt_.autosave_config.min_gap_ms / 1000) + " s, game " +
-      (opt_.game_autosave_hooked ? std::string("autosave stopped before it starts (D-160)")
+      (opt_.game_autosave_hooked ? std::string("autosave stopped before it starts (D-161)")
        : opt_.autosave_config.release_game_command ? std::string("command RELEASED (experimental)")
                                                    : std::string("command dropped")) +
       ", own timer " +
@@ -958,7 +958,7 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
   // By default the game's own command is dropped and the game stops ordering (D-104): silence is
-  // expected and the host's timer orders the saves. With the AutoSave hook (D-160) and in the
+  // expected and the host's timer orders the saves. With the AutoSave hook (D-161) and in the
   // experimental release mode (D-103) the game keeps asking, so a silent game is a finding: say
   // so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;

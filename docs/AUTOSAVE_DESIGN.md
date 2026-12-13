@@ -131,7 +131,7 @@ Consequences for the design:
 
 **Game result 2026-12-09 (`8bfc645`) [GRA]:** the default (drop plus host timer) passed `B_autosave`: 9 consecutive synchronised saves on both peers over about 10 minutes, slots alternating, manual and quick save unaffected, no assertion. Risks (1) and (2) above did not materialise in this run. Details: `docs/testing/autosave_p1.md`.
 
-## 10. The joiner's dialog on a large save; the game's autosave stopped at its entry (2026-12-13, D-160)
+## 10. The joiner's dialog on a large save; the game's autosave stopped at its entry (2026-12-13, D-161)
 
 Evidence [GRA]: the large-save run of 2026-12-13 (65 mods, results file of PR 122, branch `claude/project-thread-optr8b`): two synchronised autosaves worked (8.7 s and 9.4 s), but the joiner's autosave dialog stayed on screen with `game_saves_dropped=1`.
 
