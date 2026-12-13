@@ -616,6 +616,7 @@ local function format_prop_diag(tag, stage, info, err)
     .. " conf=" .. tostring(info and info.con_filter or "-")
   if stage then base = base .. " st=" .. tostring(stage) end
   if err then base = base .. " err=" .. short_prop_err(err) end
+  if info and info.rm_tool ~= nil then base = base .. " rm_tool=" .. tostring(info.rm_tool) end
   return base
 end
 
@@ -631,7 +632,7 @@ local function player_balance(api)
   return nil
 end
 
-function M.describe_result(res, success, extra)
+function M.describe_result(res, success, extra, opts)
   local parts = { "success=" .. tostring(success) }
   if extra ~= nil then parts[#parts + 1] = extra end
   local function get(o, k)
@@ -656,6 +657,18 @@ function M.describe_result(res, success, extra)
   end
   parts[#parts + 1] = "messages=" .. n
   if #texts > 0 then parts[#parts + 1] = "msg=" .. table.concat(texts, "|") end
+  if opts and opts.build_native_forms == true then
+    local infos = get(es, "infos")
+    local n_infos = 0
+    local info_texts = {}
+    if infos ~= nil then
+      local okn, len = pcall(function() return #infos end)
+      n_infos = (okn and type(len) == "number") and len or 0
+      for i = 1, math.min(n_infos, 6) do info_texts[#info_texts + 1] = tostring(get(infos, i)) end
+    end
+    parts[#parts + 1] = "infos=" .. n_infos
+    if #info_texts > 0 then parts[#parts + 1] = "info=" .. table.concat(info_texts, "|") end
+  end
   local ents = get(rpd, "entities")
   if ents ~= nil then
     local okn, len = pcall(function() return #ents end)
@@ -776,7 +789,8 @@ local function send_built(api, c, ctx, cmdobj, prop_summary, mny, where, kind)
   local function on_result(res, success)
     local after = player_balance(api)
     local extra = "balance=" .. tostring(before) .. ">" .. tostring(after)
-    local okr, line = pcall(M.describe_result, res, success, extra)
+    local okr, line = pcall(M.describe_result, res, success, extra,
+      { build_native_forms = ctx ~= nil and ctx.build_native_forms == true })
     local rcosts = nil
     pcall(function() rcosts = res.resultProposalData.costs end)
     local okm, mline = pcall(settle_money, api, ctx, mny, success == true, tonumber(rcosts), before, after, where, kind)

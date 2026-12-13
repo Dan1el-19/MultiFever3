@@ -231,4 +231,74 @@ return function(t)
     t.truthy(ok, err)
     t.truthy(assigned >= 4, "assign wywołane dla pól Line i LineVehicleInfo")
   end)
+
+  test("replay: end-to-end mf3_replay with build_native_forms=true executes construction removal", function()
+    local wire = require("mf3_codec.wire")
+    local mf3_replay = require("mf3_bridge.content.mf3_replay")
+    local api = mock.new({ native_api = true })
+    local rm_calls = {}
+    api.engine.util.proposal.createProposalRemove = function(entity, ctx)
+      rm_calls[#rm_calls + 1] = { entity = entity, cleanupStreetGraph = ctx.cleanupStreetGraph }
+      return { __struct = "Proposal", removed_entity = entity }
+    end
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {},
+        toRemove = { 77 },
+        proposal = {
+          addedNodes = {}, addedSegments = {},
+          removedNodes = {}, removedSegments = {},
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil,
+      ignoreErrors = false,
+      playerInitiated = true,
+    }, { api = api }))
+    local job_sent = false
+    local diags, logs = {}, {}
+    local native_stub = {
+      ping = function() return { protocol = "bridge_v1" } end,
+      poll_replay = function(role)
+        if role == "gui" and not job_sent then
+          job_sent = true
+          return { job_id = 1, tick = 10, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = bytes }
+        end
+        return nil
+      end,
+      ack_replay = function() return true end,
+      begin_replay_scope = function() return true end,
+      end_replay_scope = function() return true end,
+      build_native_forms_enabled = function() return true end,
+    }
+    local replayer = assert(mf3_replay.new({
+      wire = wire,
+      schema = schema,
+      codec = codec,
+      native = native_stub,
+      log = function(line) logs[#logs + 1] = line end,
+      diag = function(line) diags[#diags + 1] = line end,
+    }))
+    local n, err = replayer.pump(api, "gui")
+    eq(err, nil)
+    eq(n, 1)
+    eq(#rm_calls, 1)
+    eq(rm_calls[1].entity, 77)
+    eq(rm_calls[1].cleanupStreetGraph, false)
+    eq(#api.sent, 1)
+    eq(api.made[1].args[1].removed_entity, 77)
+    local joined = table.concat(diags, "\n")
+    t.truthy(joined:find("rm_tool=building_remove", 1, true), joined)
+
+    -- Result callback also formats infos= when build_native_forms=true
+    api.callbacks[1]({
+      resultProposalData = {
+        errorState = { critical = false, messages = {}, infos = { "Place on Land" } },
+        entities = {},
+      },
+    }, false)
+    joined = table.concat(diags, "\n")
+    t.truthy(joined:find("infos=1 info=Place on Land", 1, true), joined)
+  end)
 end

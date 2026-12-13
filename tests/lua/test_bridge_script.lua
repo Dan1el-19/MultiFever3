@@ -482,4 +482,65 @@ return function(t)
     eq(#api.made, 2)
     eq(api.made[2].args[1].__struct, "Proposal")
   end)
+
+  test("mf3_replay: passes build_native_forms into codec.replay ctx for type 52", function()
+    local wire = require("mf3_codec.wire")
+    local schema = require("mf3_codec.schema")
+    local mf3_replay = require("mf3_bridge.content.mf3_replay")
+
+    local function run_case(enabled_fn)
+      local seen_ctx = nil
+      local logs = {}
+      local job_sent = false
+      local native_stub = {
+        ping = function() return { protocol = "bridge_v1" } end,
+        poll_replay = function(role)
+          if role == "gui" and not job_sent then
+            job_sent = true
+            return { job_id = 11, tick = 20, client_id = 0, client_seq = 1, company_id = 1, type_id = 52, data = "payload" }
+          end
+          return nil
+        end,
+        ack_replay = function() return true end,
+        begin_replay_scope = function() return true end,
+        end_replay_scope = function() return true end,
+        build_native_forms_enabled = enabled_fn,
+      }
+      local replayer = assert(mf3_replay.new({
+        wire = wire,
+        schema = schema,
+        codec = {
+          replay = function(_api, _data, ctx)
+            seen_ctx = ctx
+            return true
+          end,
+        },
+        native = native_stub,
+        log = function(line) logs[#logs + 1] = line end,
+      }))
+      local n, err = replayer.pump({}, "gui")
+      eq(err, nil)
+      eq(n, 1)
+      return seen_ctx, logs
+    end
+
+    local ctx_on, logs_on = run_case(function() return true, nil end)
+    eq(ctx_on.build_native_forms, true)
+    local found_on = false
+    for _, line in ipairs(logs_on) do
+      if line == "MF3BRIDGE build native forms=on" then found_on = true end
+    end
+    t.truthy(found_on, "expected MF3BRIDGE build native forms=on log")
+
+    local ctx_off, logs_off = run_case(function() return false, nil end)
+    eq(ctx_off.build_native_forms, false)
+    local found_off = false
+    for _, line in ipairs(logs_off) do
+      if line == "MF3BRIDGE build native forms=off" then found_off = true end
+    end
+    t.truthy(found_off, "expected MF3BRIDGE build native forms=off log")
+
+    local ctx_absent = run_case(nil)
+    eq(ctx_absent.build_native_forms, false)
+  end)
 end

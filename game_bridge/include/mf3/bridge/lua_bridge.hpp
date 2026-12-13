@@ -56,6 +56,8 @@ struct LuaBridgeConfig {
   bool build_wire = false;
   // `build_costs` of config.txt: reported to the Lua side by `cmd.build_costs` (D-123).
   bool build_costs = false;
+  // `build_native_forms` of config.txt: reported to the Lua side by `cmd.build_native_forms` (D-166).
+  bool build_native_forms = false;
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
@@ -75,6 +77,7 @@ struct LuaBridgeConfig {
   out.build_preview_refuse = config.build_preview_refuse;
   out.build_wire = config.build_wire;
   out.build_costs = config.build_costs;
+  out.build_native_forms = config.build_native_forms;
   out.world_sums = config.world_sums;
   out.auto_jobs = config.auto_jobs;
   return out;

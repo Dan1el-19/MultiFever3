@@ -317,6 +317,20 @@ local function make_client(transport)
     return en == "1", nil
   end
 
+  -- cmd.build_native_forms -> OK:<0|1>. Returns true/false (config `build_native_forms=1`, D-166)
+  -- or (nil, err) when the bridge does not answer or does not know the route.
+  function client.build_native_forms_enabled()
+    local reply, err = send("cmd.build_native_forms")
+    if not reply then
+      return nil, err
+    end
+    local en = reply:match("^OK:([01])$")
+    if not en then
+      return nil, reply
+    end
+    return en == "1", nil
+  end
+
   -- Test automation mailbox (config `auto_jobs=1`, D-122). cmd.auto_enabled -> OK:<0|1>: true/false,
   -- or (nil, err) when the bridge does not answer or does not know the route.
   function client.auto_enabled()

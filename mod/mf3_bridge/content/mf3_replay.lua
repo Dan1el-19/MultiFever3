@@ -149,6 +149,22 @@ function M.new(deps)
     return build_costs_cached
   end
 
+  -- `build_native_forms=1` (D-166): whether demolition replay uses exact native removal forms.
+  -- Asked once; a bridge that does not know the route (older build) or does not answer leaves it off.
+  local build_native_forms_cached = nil
+  local function build_native_forms_on()
+    if build_native_forms_cached == nil then
+      local en = false
+      if type(native.build_native_forms_enabled) == "function" then
+        local ok, v = pcall(native.build_native_forms_enabled)
+        en = ok and v == true
+      end
+      build_native_forms_cached = en
+      log_fn("MF3BRIDGE build native forms=" .. (en and "on" or "off"))
+    end
+    return build_native_forms_cached
+  end
+
   -- Connects to the bridge without pumping (the build capture of the GUI game script can see a
   -- builder event before, or in another script instance than, the pump that connects).
   self.ensure_ready = ensure_ready
@@ -197,7 +213,10 @@ function M.new(deps)
           job_id = job.job_id,
           diag = deps.diag,
         }
-        if job.type_id == 52 then replay_ctx.build_costs = build_costs_on() end
+        if job.type_id == 52 then
+          replay_ctx.build_costs = build_costs_on()
+          replay_ctx.build_native_forms = build_native_forms_on()
+        end
         if role == "gui" then
           -- A construction attached to the network is built in two steps (D-121): the engine converts it in a dry
           -- run and the build is sent from that command's callback, which arrives after this scope has ended.

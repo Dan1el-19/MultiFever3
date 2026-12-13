@@ -1665,24 +1665,105 @@ local function make_removal_proposal(api, ids)
   return rm
 end
 
--- A bulldozer build: nothing added, only segments removed. Replayed with the engine's own removal proposal.
+local function make_construction_remove_proposal(api, entity, ctx)
+  local mk = resolve_path(api, "engine.util.proposal.createProposalRemove")
+  if mk == nil or (type(mk) ~= "function" and type(mk) ~= "table" and type(mk) ~= "userdata") then
+    return nil, "no createProposalRemove"
+  end
+  local ok, rm = pcall(mk, entity, ctx)
+  if not ok or rm == nil then return nil, "construction removal proposal: " .. tostring(rm) end
+  return rm
+end
+
+-- A bulldozer build: nothing added, only segments or a construction removed. Replayed with the engine's own removal proposal.
 local function build_removal_args(api, values, opts, summary, variant)
   local m = values.proposal
   local st = m and m.streetProposal
+  local native_forms = opts and opts.build_native_forms == true
+  if not native_forms then
+    if st == nil or #(st.nodesToAdd or {}) > 0 or #(st.edgesToAdd or {}) > 0
+       or #(m.constructionsToAdd or {}) > 0 or #(st.edgeObjectsToAdd or {}) > 0
+       or #(st.edgesToRemove or {}) == 0 then
+      return nil, M.NA, summary
+    end
+    local ids = id_list(st.edgesToRemove)
+    for _, e in ipairs(ids) do
+      if e < 0 then return nil, M.NA, summary end
+    end
+    summary.variant = variant.name
+    local rm, rerr = make_removal_proposal(api, ids)
+    if rm == nil then return nil, rerr, summary end
+    -- Constructions the tool removed with the segments (town buildings, a station) are removed too.
+    local cons = id_list(m.constructionsToRemove)
+    if #cons > 0 then
+      local ok_c, err_c = pcall(function()
+        local have, list = {}, {}
+        local cur = safe_get(rm, "toRemove")
+        for i = 1, list_len(cur) do
+          local e = cur[i]
+          list[#list + 1] = e
+          have[e] = true
+        end
+        for _, e in ipairs(cons) do
+          if not have[e] then list[#list + 1] = e end
+        end
+        rm.toRemove = list
+      end)
+      if not ok_c then return nil, "toRemove: " .. tostring(err_c), summary end
+    end
+    local ctx = M.rebuild_context(api, values.context, opts)
+    if ctx == nil then return nil, "no Context constructor", summary end
+    if values.context == nil then
+      -- the bulldozer's defaults when no context travelled
+      ctx.checkTerrainAlignment = false
+      ctx.cleanupStreetGraph = true
+      ctx.gatherBuildings = false
+    end
+    return { n = 4, rm, ctx, false, true }, nil, summary
+  end
+
   if st == nil or #(st.nodesToAdd or {}) > 0 or #(st.edgesToAdd or {}) > 0
      or #(m.constructionsToAdd or {}) > 0 or #(st.edgeObjectsToAdd or {}) > 0
-     or #(st.edgesToRemove or {}) == 0 then
+     or #(st.edgeObjectsToRemove or {}) > 0 then
+    return nil, M.NA, summary
+  end
+  if #(st.edgesToRemove or {}) == 0 and #(m.constructionsToRemove or {}) ~= 1 then
     return nil, M.NA, summary
   end
   local ids = id_list(st.edgesToRemove)
   for _, e in ipairs(ids) do
     if e < 0 then return nil, M.NA, summary end
   end
+  local cons = id_list(m.constructionsToRemove)
+  if #ids == 0 and #cons ~= 1 then
+    return nil, M.NA, summary
+  end
+
+  local is_building_rm = #cons == 1
+    and (#ids == 0 or (values.context ~= nil and values.context.cleanupStreetGraph == false))
+  if is_building_rm then
+    local ctx = M.rebuild_context(api, values.context, opts)
+    if ctx == nil then return nil, "no Context constructor", summary end
+    if values.context == nil then
+      ctx.checkTerrainAlignment = false
+      ctx.cleanupStreetGraph = false
+      ctx.gatherBuildings = false
+      ctx.gatherFields = true
+    end
+    local rm = make_construction_remove_proposal(api, cons[1], ctx)
+    if rm ~= nil then
+      summary.variant = variant.name
+      summary.rm_tool = "building_remove"
+      return { n = 4, rm, ctx, false, true }, nil, summary
+    end
+    if #ids == 0 then
+      return nil, M.NA, summary
+    end
+  end
+
   summary.variant = variant.name
   local rm, rerr = make_removal_proposal(api, ids)
   if rm == nil then return nil, rerr, summary end
-  -- Constructions the tool removed with the segments (town buildings, a station) are removed too.
-  local cons = id_list(m.constructionsToRemove)
   if #cons > 0 then
     local ok_c, err_c = pcall(function()
       local have, list = {}, {}
@@ -1702,16 +1783,17 @@ local function build_removal_args(api, values, opts, summary, variant)
   local ctx = M.rebuild_context(api, values.context, opts)
   if ctx == nil then return nil, "no Context constructor", summary end
   if values.context == nil then
-    -- the bulldozer's defaults when no context travelled
     ctx.checkTerrainAlignment = false
     ctx.cleanupStreetGraph = true
     ctx.gatherBuildings = false
+    ctx.gatherFields = true
   end
+  summary.rm_tool = "street_remove"
   return { n = 4, rm, ctx, false, true }, nil, summary
 end
 
 -- The street part of `sp` (a rebuilt SimpleProposal) as a native Proposal, MPFever's form for streets.
-local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
+local function native_from_simple(api, sp, variant, src_st, m, summary, conv, opts)
   local pctor = resolve_path(api.type, "Proposal")
   if pctor == nil or safe_get(pctor, "new") == nil then return nil, "no api.type.Proposal" end
   local P = pctor.new()
@@ -1749,8 +1831,9 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
     elseif n_seg ~= #rm_ids then
       return nil, "the engine's removal (" .. n_seg .. " segments) differs from the tool's (" .. #rm_ids .. ")"
     end
+    local native_forms = opts and opts.build_native_forms == true
     local cap_nodes = id_list(src_st.nodesToRemove)
-    if only or n_nodes ~= #cap_nodes then
+    if native_forms or only or n_nodes ~= #cap_nodes then
       -- the tool's own removed nodes, with this game's current components
       local get_comp = resolve_path(api, "engine.getComponent")
       local bn = resolve_path(api, "type.ComponentType.BASE_NODE")
@@ -1758,7 +1841,7 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
       for i, e in ipairs(cap_nodes) do
         local ne = new_struct(api, { "NodeAndEntity", "Proposal.NodeAndEntity" })
         ne.entity = e
-        if type(get_comp) == "function" and bn ~= nil then
+        if (type(get_comp) == "function" or type(get_comp) == "table") and bn ~= nil then
           local okc, comp = pcall(get_comp, e, bn)
           if okc and comp ~= nil then pcall(function() ne.comp = comp end) end
         end
@@ -1769,6 +1852,7 @@ local function native_from_simple(api, sp, variant, src_st, m, summary, conv)
     nsp.removedSegments = rsegs
     nsp.removedNodes = rnodes
     summary.rm_seg = #rm_ids
+    if native_forms then summary.rm_tool = "native_seg" end
   end
 
   if variant.nc ~= "none" then
@@ -2261,7 +2345,7 @@ function M.rebuild_args_staged(api, values, opts)
   end
 
   if variant.native then
-    local nat, nerr = native_from_simple(api, sp, variant, effective_st, m, summary, opts.conv)
+    local nat, nerr = native_from_simple(api, sp, variant, effective_st, m, summary, opts.conv, opts)
     if nat == nil then return nil, "native: " .. tostring(nerr), summary end
     -- MPFever builds the native street proposal with the cleanup of the street graph switched off.
     if bctx ~= nil then pcall(function() bctx.cleanupStreetGraph = false end) end
