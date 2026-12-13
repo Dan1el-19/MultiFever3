@@ -103,8 +103,27 @@ local function lobby_page(c, vm, kit)
   kit_data(c, vm, kit, true)
   if snap.save then
     vm.lines[#vm.lines + 1] = { text = "Save: " .. tostring(snap.save.name or "?"), tone = "normal" }
-    if snap.save.match == "mismatch" then
+    local t = type(snap.save.transfer) == "table" and snap.save.transfer or nil
+    if t and (t.state == "requested" or t.state == "receiving") then
+      local pct = (t.total or 0) > 0 and math.floor((t.received or 0) * 100 / t.total) or 0
+      vm.lines[#vm.lines + 1] = { text = "Downloading the host's save: " .. pct .. "%", tone = "normal" }
+    elseif t and t.state == "failed" then
+      vm.lines[#vm.lines + 1] = { text = "The host's save could not be downloaded (" .. tostring(t.error or "?") .. ").", tone = "error" }
+      vm.buttons[#vm.buttons + 1] = btn("fetch_save", "Download the save again")
+    elseif snap.save.match == "mismatch" then
       vm.lines[#vm.lines + 1] = { text = "Your copy of the save differs from the host's.", tone = "error" }
+    end
+    if snap.save.stored and snap.save.match == "match" then
+      vm.lines[#vm.lines + 1] = { text = "Downloaded as: " .. tostring(snap.save.stored), tone = "normal" }
+    end
+    if snap.save.changing then
+      vm.lines[#vm.lines + 1] = { text = "Checking the selected save...", tone = "normal" }
+    elseif type(snap.save.change_error) == "table" then
+      local e = snap.save.change_error
+      vm.lines[#vm.lines + 1] = {
+        text = "The save could not be changed (" .. tostring(e.code) .. (e.detail and (": " .. tostring(e.detail)) or "") .. ").",
+        tone = "error",
+      }
     end
   end
   if c.diff then
@@ -134,13 +153,27 @@ local function lobby_page(c, vm, kit)
     if missing > 0 and not c.allow_downloads then
       vm.buttons[#vm.buttons + 1] = btn("download", "Download " .. missing .. " missing mods")
     end
+    local running = c.download_summary and c.download_summary.state == "running"
+    if c.diff and not c.diff.ready and not c.diff.pending and not running then
+      vm.buttons[#vm.buttons + 1] = btn("recheck", "Check mods again")
+    end
     if c:self_ready() then
       vm.buttons[#vm.buttons + 1] = btn("unready", "Not ready")
     else
       vm.buttons[#vm.buttons + 1] = btn("ready", "Ready", c:can_ready())
     end
   else
-    vm.buttons[#vm.buttons + 1] = btn("start", "Start", c:can_start())
+    vm.buttons[#vm.buttons + 1] = btn("start", "Start", c:can_start() and not (snap.save and snap.save.changing))
+    if c.can_change_save and c:can_change_save() then
+      vm.buttons[#vm.buttons + 1] = btn("change_save", "Change the save", not (snap.save and snap.save.changing))
+    end
+    if c.can_kick and c:can_kick() then
+      for _, p in ipairs(snap.players or {}) do
+        if not p.self and type(p.id) == "number" then
+          vm.buttons[#vm.buttons + 1] = btn("kick", "Remove " .. tostring(p.name or "?"), true, p.id)
+        end
+      end
+    end
   end
   vm.buttons[#vm.buttons + 1] = btn("leave", "Leave")
 end
@@ -180,7 +213,12 @@ function M.build(c, kit)
       vm.lines[#vm.lines + 1] = { text = #chk.manifest.mods .. " mods, " .. #chk.manifest.dlcs .. " DLCs", tone = "normal" }
     end
     multiplayer_line(c, vm)
-    vm.buttons = { btn("host", "Open lobby", c:can_host()), btn("back", "Back") }
+    if c.changing_save then
+      vm.title = "Change the save"
+      vm.buttons = { btn("host", "Use this save", c:can_host()), btn("back", "Back to the lobby") }
+    else
+      vm.buttons = { btn("host", "Open lobby", c:can_host()), btn("back", "Back") }
+    end
     if c.deps.compat and chk and chk.ok then table.insert(vm.buttons, 2, btn("go_mods", "Detected mods")) end
   elseif c.page == "join" then
     vm.title = "Join a game"

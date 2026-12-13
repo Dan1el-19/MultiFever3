@@ -10,6 +10,20 @@
 local M = {}
 M.__index = M
 
+-- The game's functions may be callable tables (mf3_menu_page, probe M4): accept a __call metatable.
+local function callable(x)
+  local t = type(x)
+  if t == "function" then return true end
+  if t ~= "table" and t ~= "userdata" then return false end
+  -- a metatable the script cannot read (protected, or no getmetatable in this state) says nothing about
+  -- __call: such a value is accepted and the call itself, under pcall, decides
+  local ok, mt = pcall(getmetatable, x)
+  if not ok then return true end
+  if mt == nil then return false end
+  if type(mt) ~= "table" then return true end
+  return mt.__call ~= nil
+end
+
 function M.new(app, log)
   return setmetatable({ app = app, log = log or function() end, is_open = false, installed = false, released = false }, M)
 end
@@ -17,12 +31,25 @@ end
 function M:install()
   if self.installed then return true end
   local orig = self.app.startReadyGame
-  if type(orig) ~= "function" then return nil, "no_startReadyGame" end
+  if not callable(orig) then return nil, "no_startReadyGame" end
   local gate = self
   local ok = pcall(function()
     self.app.startReadyGame = function(...)
       if gate.is_open then return orig(...) end
       gate.log("blocked early startReadyGame")
+      -- [GRA] 2026-12-12: once the world waits for the start, the page's step timer no longer runs, but
+      -- a click still runs Lua. The page's frame hook is meant to release the world without a click
+      -- (D-151); the click stays as the fallback: its handler reports "loaded" and, when the pump is dead,
+      -- waits for the start (gate.on_click, set by the lobby controller).
+      local handler = gate.on_click
+      if type(handler) == "function" then
+        local hok, herr = pcall(handler)
+        if not hok then gate.log("start click handler failed: " .. tostring(herr)) end
+        if gate.is_open then
+          gate.released = true
+          return orig(...)
+        end
+      end
     end
   end)
   if not ok then return nil, "app_readonly" end
@@ -38,7 +65,7 @@ function M:set_open(open) self.is_open = open and true or false end
 function M:release()
   if self.released then return false end
   local fn = self.orig or self.app.startReadyGame
-  if type(fn) ~= "function" then return nil, "no_startReadyGame" end
+  if not callable(fn) then return nil, "no_startReadyGame" end
   self.is_open, self.released = true, true
   local ok, err = pcall(fn)
   if not ok then

@@ -294,6 +294,83 @@ Result<LobbyStart> LobbyStart::decode(std::span<const std::uint8_t> payload) {
   return done(r, m);
 }
 
+// ---- LobbyState / LobbyReady -------------------------------------------------
+
+namespace {
+// Upper bound of one encoded status inside LOBBY_STATE (kMaxLobbyIssuesPerPlayer issues).
+constexpr std::size_t kMaxLobbyStatusBytes = std::size_t{64} * 1024;
+// client_id(4) + name_len(2) + ready(1) + issue_count(4) + status_len(4)
+constexpr std::size_t kMinLobbyPlayerBytes = 15;
+}  // namespace
+
+void LobbyStateMsg::encode(ByteWriter& w) const {
+  if (save_name.size() > kMaxLobbySaveName || players.size() > kMaxLobbyPlayers) {
+    w.mark_failed();
+    return;
+  }
+  w.string(save_name);
+  w.hash(save_sha256);
+  w.u32(static_cast<std::uint32_t>(players.size()));
+  for (const LobbyPlayer& p : players) {
+    if (p.player_name.size() > kMaxPlayerName ||
+        p.status.issues.size() > kMaxLobbyIssuesPerPlayer) {
+      w.mark_failed();
+      return;
+    }
+    w.u32(p.client_id);
+    w.string(p.player_name);
+    w.u8(p.ready ? 1 : 0);
+    w.u32(p.issue_count);
+    const auto status = encode_status(p.status);
+    if (!status || status->size() > kMaxLobbyStatusBytes) {
+      w.mark_failed();
+      return;
+    }
+    w.blob(*status);
+  }
+}
+
+Result<LobbyStateMsg> LobbyStateMsg::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbyStateMsg m;
+  m.save_name = r.string(kMaxLobbySaveName);
+  m.save_sha256 = r.hash();
+  const std::uint32_t n = r.count(kMinLobbyPlayerBytes, kMaxLobbyPlayers);
+  m.players.reserve(n);
+  for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+    LobbyPlayer p;
+    p.client_id = r.u32();
+    p.player_name = r.string(kMaxPlayerName);
+    p.ready = read_bool(r);
+    p.issue_count = r.u32();
+    const auto bytes = r.blob(kMaxLobbyStatusBytes);
+    if (!r.ok()) {
+      break;
+    }
+    auto status = decode_status(bytes);
+    if (!status) {
+      r.set_error(status.error());
+      break;
+    }
+    if (status->issues.size() > kMaxLobbyIssuesPerPlayer || status->issues.size() > p.issue_count) {
+      r.set_error(Errc::BadValue);
+      break;
+    }
+    p.status = std::move(*status);
+    m.players.push_back(std::move(p));
+  }
+  return done(r, m);
+}
+
+void LobbyReady::encode(ByteWriter& w) const { w.u8(ready ? 1 : 0); }
+
+Result<LobbyReady> LobbyReady::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbyReady m;
+  m.ready = read_bool(r);
+  return done(r, m);
+}
+
 // ---- CmdSubmit -------------------------------------------------------------
 
 void CmdSubmit::encode(ByteWriter& w) const {
@@ -590,6 +667,111 @@ Result<ResyncAbort> ResyncAbort::decode(std::span<const std::uint8_t> payload) {
     r.set_error(Errc::BadValue);
   }
   m.reason = static_cast<DisconnectReason>(reason);
+  return done(r, m);
+}
+
+// ---- Lobby save transfer ---------------------------------------------------
+
+std::string_view lobby_save_error_name(LobbySaveError error) noexcept {
+  switch (error) {
+    case LobbySaveError::Unavailable:
+      return "unavailable";
+    case LobbySaveError::TooLarge:
+      return "too_large";
+    case LobbySaveError::ReadFailed:
+      return "read_failed";
+    case LobbySaveError::HashMismatch:
+      return "hash_mismatch";
+    case LobbySaveError::WriteFailed:
+      return "write_failed";
+    case LobbySaveError::Timeout:
+      return "timeout";
+    case LobbySaveError::Cancelled:
+      return "cancelled";
+    case LobbySaveError::BadStream:
+      return "bad_stream";
+  }
+  return "unknown";
+}
+
+void LobbySaveReq::encode(ByteWriter& w) const { w.hash(save_sha256); }
+
+Result<LobbySaveReq> LobbySaveReq::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveReq m;
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveStart::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u8(static_cast<std::uint8_t>(codec));
+  w.u64(uncompressed_bytes);
+  w.hash(save_sha256);
+}
+
+Result<LobbySaveStart> LobbySaveStart::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveStart m;
+  m.transfer_id = r.u64();
+  const std::uint8_t codec = r.u8();
+  if (r.ok() && codec != static_cast<std::uint8_t>(ResyncCodec::ZstdFrame)) {
+    r.set_error(Errc::BadValue);
+  }
+  m.codec = static_cast<ResyncCodec>(codec);
+  m.uncompressed_bytes = r.u64();
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveChunk::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u64(byte_offset);
+  w.blob(data);
+}
+
+Result<LobbySaveChunk> LobbySaveChunk::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveChunk m;
+  m.transfer_id = r.u64();
+  m.byte_offset = r.u64();
+  const auto data = r.blob(kMaxResyncChunk);
+  if (r.ok() && data.empty()) {
+    r.set_error(Errc::BadValue);
+  }
+  m.data.assign(data.begin(), data.end());
+  return done(r, m);
+}
+
+void LobbySaveEnd::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u64(compressed_bytes);
+  w.hash(save_sha256);
+}
+
+Result<LobbySaveEnd> LobbySaveEnd::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveEnd m;
+  m.transfer_id = r.u64();
+  m.compressed_bytes = r.u64();
+  m.save_sha256 = r.hash();
+  return done(r, m);
+}
+
+void LobbySaveAbort::encode(ByteWriter& w) const {
+  w.u64(transfer_id);
+  w.u8(static_cast<std::uint8_t>(error));
+}
+
+Result<LobbySaveAbort> LobbySaveAbort::decode(std::span<const std::uint8_t> payload) {
+  ByteReader r(payload);
+  LobbySaveAbort m;
+  m.transfer_id = r.u64();
+  const std::uint8_t error = r.u8();
+  if (r.ok() && (error == 0 || error > kMaxLobbySaveError)) {
+    r.set_error(Errc::BadValue);
+  }
+  m.error = static_cast<LobbySaveError>(error);
   return done(r, m);
 }
 

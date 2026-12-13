@@ -74,6 +74,7 @@ TEST_CASE("sync modes", "[config][sync]") {
   CHECK(parse_config("sync=loopback").sync == SyncMode::Loopback);
   CHECK(parse_config("sync=host").sync == SyncMode::Host);
   CHECK(parse_config("sync = join \r\n").sync == SyncMode::Join);
+  CHECK(parse_config("sync=menu\n").sync == SyncMode::Menu);
   CHECK(parse_config("sync=loopback").any());
 
   // Anything else is off, "1" included: a mode is a name, not a switch.

@@ -7,8 +7,11 @@
 --
 -- Bridge snapshot (reply of every lobby.* route; docs/research/menu_lobby_lua.md §3):
 --   rev, phase = idle|hosting|connecting|lobby|loading|started|closed, role = host|join,
---   error{code,detail}, players{ {name, ready, loaded, self} }, save{id,name,match}, manifest{rev,...},
+--   error{code,detail}, players{ {name, ready, loaded, self, id} } (id: host only, for lobby.kick), save{id,name,match,stored,transfer}, manifest{rev,...},
 --   start_requested (LOBBY_START seen), session_start (SESSION_START seen: the barrier is open).
+--   save.stored: the name a join stored the host's save under when its own save of that name differs;
+--   save.transfer{state=requested|receiving|done|failed, received, total, error}: the download of the
+--   host's save (D-129).
 
 local M = {}
 M.__index = M
@@ -76,6 +79,10 @@ function M:back()
     self.page, self.message = self.mods_from or "home", nil
     return
   end
+  if self.changing_save then -- back to the lobby, the selected save stays
+    self.changing_save, self.page, self.message = false, "lobby", nil
+    return
+  end
   if self.in_session then return self:leave() end
   if self.page == "home" then self.page = "none" else self.page = "home" end
   self.message = nil
@@ -120,8 +127,24 @@ end
 function M:host()
   if not self:can_host() then return nil, "not_ready" end
   local s = self.saves[self.selected]
+  if self.changing_save then
+    local snap, err, detail = self.deps.bridge:change_save({ save = { name = s.name }, manifest = self.host_check.manifest })
+    if not snap then
+      self.message = "Could not change the save: " .. tostring(detail and detail.detail or err)
+      return nil, err
+    end
+    self.snapshot, self.changing_save, self.page, self.message = snap, false, "lobby", nil
+    return true
+  end
+  -- the form keeps what the text field gave (a string): the bridge's route wants an integer
+  -- ([GRA] 2026-12-12: `bad_request port` for the string "27150")
+  local port = tonumber(self.form.port)
+  if not port or port < 1 or port > 65535 or port % 1 ~= 0 then
+    self.message = "Enter a port between 1 and 65535."
+    return nil, "bad_port"
+  end
   local snap, err, detail = self.deps.bridge:host({
-    name = self.form.name, port = self.form.port,
+    name = self.form.name, port = port,
     save = { name = s.name }, manifest = self.host_check.manifest,
     options = { autosave = self.options.autosave, auto_resync = self.options.auto_resync },
   })
@@ -171,7 +194,40 @@ function M:self_ready()
 end
 
 function M:can_ready()
-  return self.snapshot ~= nil and self.snapshot.role == "join" and self.diff ~= nil and self.diff.ready == true
+  local s = self.snapshot
+  if s == nil or s.role ~= "join" or self.diff == nil or self.diff.ready ~= true then return false end
+  -- a differing save desyncs the first tick: wait for the host's copy (D-129)
+  return not (type(s.save) == "table" and s.save.match == "mismatch")
+end
+
+function M:can_kick()
+  local s = self.snapshot
+  return s ~= nil and s.role == "host" and s.phase == "lobby" and not s.start_requested
+end
+
+function M:kick(id)
+  if not self:can_kick() or type(id) ~= "number" then return nil, "not_allowed" end
+  local snap, err = self.deps.bridge:kick(id)
+  if snap then self.snapshot = snap else self.message = "Could not remove the player: " .. tostring(err) end
+  return snap ~= nil
+end
+
+-- Host: pick another save while the lobby is open (D-131). Every player is marked not ready again
+-- and the joins check their mods and save against the new one.
+function M:can_change_save()
+  return self:can_kick()
+end
+
+function M:begin_change_save()
+  if not self:can_change_save() then return nil, "not_allowed" end
+  self:refresh_saves()
+  self.changing_save, self.page, self.message = true, "host", nil
+  return true
+end
+
+function M:fetch_save()
+  local snap, err = self.deps.bridge:fetch_save()
+  if snap then self.snapshot = snap else self.message = "Could not download the host's save: " .. tostring(err) end
 end
 
 function M:can_start()
@@ -200,7 +256,7 @@ function M:_end_session(message)
   if self.deps.gate then self.deps.gate:uninstall() end
   self.in_session, self.snapshot, self.diff, self.downloader, self.download_summary = false, nil, nil, nil, nil
   self.load_state, self.manifest_rev, self.last_status_key, self.allow_downloads = "idle", nil, nil, false
-  self.verified = {}
+  self.verified, self.changing_save = {}, false
   self.page, self.message = "home", message
 end
 
@@ -306,6 +362,12 @@ function M:_poll()
   return true
 end
 
+-- One snapshot at once, whatever the poll interval.
+function M:_poll_now()
+  self.last_poll = nil
+  return self:_poll()
+end
+
 function M:_run_diff()
   local snap = self.snapshot
   self.diff = self.deps.modcheck.diff(snap.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
@@ -317,10 +379,32 @@ end
 function M:_maybe_start_downloads()
   if not (self.allow_downloads and self.diff and #self.diff.downloadable > 0) then return end
   if self.downloader and self.downloader.state == "running" then return end
-  local dl = self.deps.modcheck.Downloader.new(self.deps.hub, self.deps.lp, self.deps.clock)
+  local dl = self.deps.modcheck.Downloader.new(self.deps.hub, self.deps.lp, self.deps.clock, {
+    log = function(text) self:_log(text) end,
+  })
   self.downloader = dl
-  dl:start(self.diff.downloadable)
+  local ids = {}
+  for i, e in ipairs(self.diff.downloadable) do ids[i] = tostring(e.mod_id) end
+  local logged = self.deps.hub and self.deps.hub.logged_in and self.deps.hub.logged_in()
+  self:_log(("downloads started: %d mod(s) %s, logged_in=%s, hub: %s"):format(#ids, table.concat(ids, ","), tostring(logged),
+    self.deps.hub and self.deps.hub.management and self.deps.hub.management() or "-"))
+  local started, why = dl:start(self.diff.downloadable)
+  if not started then self:_log("downloads not started: " .. tostring(why)) end
   self.download_summary = dl:summary()
+end
+
+-- Repeats the mod check from scratch: forgets the cached hashes (and the bridge's scan, so that mods installed
+-- or removed outside the lobby are seen) and diffs again. The join's "Check again" button; the test runner's
+-- automation after it removed a mod.
+function M:recheck()
+  local snap = self.snapshot
+  if not (self.in_session and snap and snap.role == "join" and snap.manifest) then return nil, "no_manifest" end
+  if self.deps.lp.forget then self.deps.lp.forget() end
+  self.verified = {}
+  if not (self.downloader and self.downloader.state == "running") then self.downloader, self.download_summary = nil, nil end
+  self.last_status_key = nil
+  self:_run_diff()
+  return true
 end
 
 -- Tells the host how the local check stands; sent only when it changed.
@@ -360,7 +444,17 @@ function M:_tick_downloads()
     if it.state == "visible" then self.verified[id] = true end
   end
   if dl.state ~= "running" then
-    -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY)
+    local parts = {}
+    for id, it in pairs(sum.items) do parts[#parts + 1] = id .. "=" .. it.state .. (it.error and ("/" .. it.error .. (it.detail and (":" .. tostring(it.detail)) or "")) or "") end
+    table.sort(parts)
+    self:_log(("downloads finished: state=%s done=%d/%d %s"):format(dl.state, sum.done, sum.total, table.concat(parts, " ")))
+    -- re-diff so hashes of the new installs are checked (POST_INSTALL_VERIFY); the bridge scanned its
+    -- packages before the download, so it rescans first and the diff stays pending until then
+    local installed = false
+    for _, it in pairs(sum.items) do
+      if it.state == "visible" then installed = true end
+    end
+    if installed and self.deps.lp.forget then self.deps.lp.forget() end
     self.diff = self.deps.modcheck.diff(self.snapshot.manifest, self.deps.lp, { verified = self.verified, mp_version = self.deps.mp_version })
     if dl.state == "restart_required" then self.restart_required = true end
   end
@@ -371,13 +465,25 @@ function M:_begin_load()
   local snap = self.snapshot
   local save
   if snap.role == "host" then
-    local s = self.saves[self.selected or 0]
-    save = s and { id = s.id, name = s.name } or { name = snap.save and snap.save.name }
+    -- the save the bridge has selected: a change of save may have been refused (D-131)
+    local name = snap.save and snap.save.name
+    for _, s in ipairs(self.saves) do
+      if s.name == name then save = { id = s.id, name = s.name } break end
+    end
+    save = save or { name = name }
   else
-    save = { name = snap.save and snap.save.name }
+    -- a downloaded copy is stored next to a differing save of the same name (D-129)
+    save = { name = snap.save and (snap.save.stored or snap.save.name) }
   end
-  if self.deps.gate then self.deps.gate:install() end
+  local gok, gerr
+  if self.deps.gate then
+    gok, gerr = self.deps.gate:install()
+    self.deps.gate.on_click = function() self:_on_start_click() end
+  end
   local ok, err = self.deps.loader:begin(save, snap.manifest, self.deps.mp_ids)
+  self:_log(("start requested: role=%s save=%s gate=%s loader=%s"):format(
+    tostring(snap.role), tostring(save.name), self.deps.gate and (gok and "installed" or tostring(gerr)) or "none",
+    ok and "begun" or tostring(err)))
   if ok then
     self.load_state, self.page = "begun", "loading"
   else
@@ -387,16 +493,93 @@ function M:_begin_load()
   end
 end
 
-function M:step()
+-- The game's Start button was clicked while the barrier is closed. The step timer of the page stops once the
+-- world waits for the start ([GRA] 2026-12-12), so this click is where the lobby reports "loaded" and waits
+-- for the other players: it asks the bridge for the snapshot in a loop (this blocks the window for up to
+-- CLICK_WAIT_S; a click after that waits again) and opens the gate when SESSION_START has arrived.
+M.CLICK_WAIT_S = 60
+M.CLICK_MAX_SPINS = 20000
+-- A step that ran within this many seconds says the page's pump is alive (D-151).
+M.PUMP_ALIVE_S = 2
+function M:pump_alive()
+  local at = self.last_step_at
+  if at == nil then return false end
+  local now = self.deps.clock()
+  return now >= at and now - at <= M.PUMP_ALIVE_S
+end
+
+function M:_on_start_click()
+  if not self.in_session or (self.load_state ~= "begun" and self.load_state ~= "loaded") then return end
+  if self.load_state == "begun" then
+    self.load_state = "loaded"
+    local rok, rerr = self.deps.bridge:report_loaded()
+    self:_log("start clicked: world loaded, reported to the bridge: " .. tostring(rok ~= nil) .. (rerr and (" " .. tostring(rerr)) or ""))
+  end
+  -- D-151: while the page's pump runs (it is stepped per frame), the pump releases the world on SESSION_START
+  -- and a click must not block the window; the blocking wait below is the fallback for a stalled pump
+  if self:pump_alive() then
+    self:_poll_now()
+    local snap = self.snapshot
+    if snap and snap.session_start then
+      self.deps.gate:set_open(true)
+      self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("start clicked: session start seen, releasing the world")
+    else
+      self:_log("start clicked: the pump is running, no wait in the click")
+    end
+    return
+  end
+  local t0, spins = self.deps.clock(), 0
+  repeat
+    self.last_poll = nil
+    self:_poll()
+    local snap = self.snapshot
+    if snap and snap.session_start then
+      self.deps.gate:set_open(true)
+      self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("start clicked: session start seen, releasing the world")
+      return
+    end
+    if snap and (snap.phase == "idle" or snap.phase == "closed") then
+      self:_log("start clicked: the session ended while waiting")
+      return
+    end
+    spins = spins + 1
+  until self.deps.clock() - t0 >= M.CLICK_WAIT_S or spins >= M.CLICK_MAX_SPINS
+  self:_log("start clicked: still waiting for the other players")
+end
+
+-- source: "frame" (react.onStep, main thread) or "timer" (react.onStepTimer, worker thread) when the page's
+-- pump says so (mf3_menu_ui_game, D-151); nil in tests and without the adapter.
+function M:step(source)
+  self.last_step_at = self.deps.clock()
+  if source ~= nil then
+    self.step_sources = self.step_sources or {}
+    self.step_sources[source] = (self.step_sources[source] or 0) + 1
+  end
   local polled = self:_poll()
   local snap = self.snapshot
   if not snap then return end
+  -- heartbeat while a world loads: tells a stalled load from a step timer that no longer runs
+  if self.load_state ~= "idle" and self.load_state ~= "released" then
+    self.beat = (self.beat or 0) + 1
+    if self.beat % 20 == 1 then
+      local src = self.step_sources or {}
+      self:_log(("step alive: n=%d load_state=%s phase=%s session_start=%s src=frame:%d,timer:%d"):format(
+        self.beat, tostring(self.load_state), tostring(snap.phase), tostring(snap.session_start),
+        src.frame or 0, src.timer or 0))
+    end
+  end
 
   -- the menu state was rebuilt (language change, return from a world) while the bridge kept its session
   if not self.in_session and ACTIVE[snap.phase] then self.in_session = true end
 
   if self.in_session and (snap.phase == "idle" or snap.phase == "closed") then
     local e = snap.error
+    if e and type(e.detail) == "string" and e.detail:sub(1, 6) == "KICKED" then
+      self:_end_session("The host removed you from the lobby.")
+      return
+    end
     self:_end_session(e and ("Session ended: " .. tostring(e.code) .. (e.detail and (" (" .. tostring(e.detail) .. ")") or ""))
       or "The session ended.")
     return
@@ -404,6 +587,11 @@ function M:step()
   if not self.in_session then return end
 
   if snap.role == "join" and snap.manifest and snap.manifest.rev ~= self.manifest_rev then
+    if self.manifest_rev ~= nil then
+      -- the host selected another save (D-131): it cleared every status, so report again
+      self.last_status_key, self.downloader, self.download_summary = nil, nil, nil
+      self.message = "The host selected another save."
+    end
     self:_run_diff()
   elseif polled and self.diff and self.diff.pending then
     self:_run_diff() -- hashes arrive from the bridge's worker thread
@@ -420,14 +608,20 @@ function M:step()
       self.deps.bridge:report_mod_status({ state = "FAILED", completed = 0, total = 0, active = "", errors = { "LOAD_FAILED" } })
     elseif status == "ready" then
       self.load_state = "loaded"
-      self.deps.bridge:report_loaded()
+      local rok, rerr = self.deps.bridge:report_loaded()
+      self:_log("world loaded, reported to the bridge: " .. tostring(rok) .. (rerr and (" " .. tostring(rerr)) or ""))
     end
   end
   if self.deps.gate then self.deps.gate:set_open(snap.session_start == true) end
+  if snap.session_start and not self.logged_session_start then
+    self.logged_session_start = true
+    self:_log("session start seen, load_state=" .. tostring(self.load_state))
+  end
   if self.load_state == "loaded" and snap.session_start then
     local ok, err = self.deps.gate:release()
     if ok then
       self.load_state, self.page, self.in_session = "released", "none", false
+      self:_log("session start seen, world released by the step" .. (source and (" source=" .. source) or ""))
     else
       self:_log("startReadyGame failed: " .. tostring(err))
       self.message = "Could not start the world: " .. tostring(err)
@@ -448,9 +642,13 @@ function M:act(id, arg)
   elseif id == "join" then self:join()
   elseif id == "ready" then self:set_ready(true)
   elseif id == "unready" then self:set_ready(false)
+  elseif id == "fetch_save" then self:fetch_save()
+  elseif id == "kick" then self:kick(arg)
+  elseif id == "change_save" then self:begin_change_save()
   elseif id == "start" then self:start()
   elseif id == "leave" then self:leave()
   elseif id == "download" then self:allow_download()
+  elseif id == "recheck" then self:recheck()
   elseif id == "go_mods" then self:show_mods()
   elseif id == "toggle_show_auto" then self.options.show_auto = not self.options.show_auto; self:refresh_saves()
   elseif id == "toggle_autosave" then self.options.autosave = not self.options.autosave

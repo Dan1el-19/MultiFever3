@@ -87,13 +87,23 @@ function M:begin(save, manifest, mp_ids)
 end
 
 -- "idle" | "resolving" | "loading" | "ready" | "error"
+-- While loading, what the poll reads is logged when it changes (waiting flag, progress in steps of 5 %,
+-- an error of the call), so that a load that never reports ready can be told from one that was never polled.
 function M:poll()
   if self.status == "loading" then
     local env = self.env
-    local ok, ready = pcall(function()
-      return env.app.isWaitForStartReadyGame() and env.app.getProgressMonitor():getProgress() >= 1
-    end)
-    if ok and ready then self.status = "ready" end
+    local log = env.log or function() end
+    local wok, waiting, pok, progress
+    wok, waiting = pcall(function() return env.app.isWaitForStartReadyGame() end)
+    pok, progress = pcall(function() return env.app.getProgressMonitor():getProgress() end)
+    local key = tostring(wok and waiting) .. "|" .. tostring(pok and type(progress) == "number" and math.floor(progress * 20) or progress)
+    if key ~= self.poll_key then
+      self.poll_key = key
+      log(("load poll: waiting=%s progress=%s"):format(
+        wok and tostring(waiting) or ("error " .. tostring(waiting)),
+        pok and tostring(progress) or ("error " .. tostring(progress))))
+    end
+    if wok and pok and waiting and type(progress) == "number" and progress >= 1 then self.status = "ready" end
   end
   return self.status, self.error
 end
