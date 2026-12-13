@@ -38,7 +38,7 @@ constexpr std::string_view kGameTimeChanged = "CGameTime::GameTimeChanged";
 constexpr std::string_view kGameTimeGetDate = "CGameTime::GetDate";
 constexpr std::string_view kScriptCallbackMarker = "UseFunctionAndCallScriptCreateParamFn";
 constexpr std::string_view kScriptRepFile = "ScriptRep.cpp";
-// UI::CGameUI::AutoSave (docs/re_notes/game_autosave_40444.md, D-161).
+// UI::CGameUI::AutoSave (docs/re_notes/game_autosave_40444.md, D-160).
 constexpr std::string_view kAutoSaveName = "UI::CGameUI::AutoSave";
 constexpr std::string_view kAutoSaveAssertion = "!IsCurrentlySaving()";
 constexpr std::string_view kAutoSaveOverlay = "Autosave...";

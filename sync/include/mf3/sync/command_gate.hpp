@@ -82,7 +82,7 @@ struct GateStats {
   std::uint64_t passed_replay = 0;      // our own replay going through the hook again
   std::uint64_t passed_local = 0;       // saving the game: local, not synchronised
   std::uint64_t intercepted_saves = 0;  // autosaves handed to the autosave controller
-  // The game's autosave stopped before it started (UI::CGameUI::AutoSave hook, D-161) and handed
+  // The game's autosave stopped before it started (UI::CGameUI::AutoSave hook, D-160) and handed
   // to the autosave controller as a request without a game command.
   std::uint64_t game_autosaves_taken = 0;
   std::uint64_t intercepted = 0;
@@ -127,7 +127,7 @@ class CommandGate {
   [[nodiscard]] Verdict intercept(EntryPoint entry, const mf3::bridge::AddCall& call,
                                   std::uint8_t type) noexcept;
 
-  // Hook on UI::CGameUI::AutoSave (D-161), game UI thread, before the game starts its autosave
+  // Hook on UI::CGameUI::AutoSave (D-160), game UI thread, before the game starts its autosave
   // (overlay, screenshot, saving flag, GameSave command). True: the session saves instead and the
   // game's autosave must not run; the request goes to the autosave controller without a game
   // command (OutboundSave with local_token 0). False (no session, or saves not synchronised):

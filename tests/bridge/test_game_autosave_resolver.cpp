@@ -6,7 +6,7 @@
 #include "pe_builder.hpp"
 
 // A synthetic image with the shape that docs/re_notes/game_autosave_40444.md describes for
-// UI::CGameUI::AutoSave (D-161): AutoSave with its name, assertion and overlay strings, its
+// UI::CGameUI::AutoSave (D-160): AutoSave with its name, assertion and overlay strings, its
 // completion lambda and that lambda's std::function vtable, AutoSave2 calling CommandList::Add,
 // and DoStep, the only caller of AutoSave.
 

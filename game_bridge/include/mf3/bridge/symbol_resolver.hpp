@@ -236,7 +236,7 @@ struct LuaLoadTargets {
     std::span<const std::byte> image, const char** failed_step = nullptr);
 
 // `UI::CGameUI::AutoSave` of the game (docs/re_notes/game_autosave_40444.md, PR 129, [STAT] on
-// build 40444; D-161). Every step must give exactly one result:
+// build 40444; D-160). Every step must give exactly one result:
 // 1. "UI::CGameUI::AutoSave" (one string, one RIP-relative `lea`) -> its `.pdata` function;
 //    "!IsCurrentlySaving()" and "Autosave..." (one string, one `lea` each) -> the same function.
 // 2. "UI::CGameUI::AutoSave::<lambda_1>::operator ()" and "IsCurrentlySaving()" (one string, one

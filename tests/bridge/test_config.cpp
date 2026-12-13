@@ -388,7 +388,7 @@ TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[conf
   CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
 }
 
-TEST_CASE("game_autosave_hook is opt-in (D-161)", "[config][autosave]") {
+TEST_CASE("game_autosave_hook is opt-in (D-160)", "[config][autosave]") {
   CHECK_FALSE(parse_config("").game_autosave_hook);
   CHECK_FALSE(parse_config("autosave=1").game_autosave_hook);
   CHECK(parse_config("game_autosave_hook=1").game_autosave_hook);

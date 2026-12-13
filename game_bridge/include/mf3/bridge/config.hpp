@@ -146,7 +146,7 @@ struct BridgeConfig {
   // game asserts `IsCurrentlySaving()` in its autosave completion ([GRA] 2026-12-07). Default off:
   // the command is dropped and the host's own timer orders the saves.
   bool autosave_release_game_save = false;
-  // game_autosave_hook=1 (D-161): with autosave=1, an inline hook on the entry of the game's
+  // game_autosave_hook=1 (D-160): with autosave=1, an inline hook on the entry of the game's
   // UI::CGameUI::AutoSave stops the game's own autosave before it starts (no "Autosave..."
   // dialog, no saving flag, no GameSave command) while saves are synchronised, and hands the
   // request to the autosave controller. Resolved at run time, fail-closed: no session when it
