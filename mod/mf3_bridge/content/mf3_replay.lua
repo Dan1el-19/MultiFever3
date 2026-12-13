@@ -205,6 +205,7 @@ function M.new(deps)
         end
       end
 
+      local want_resync = false
       if detail == nil then
         local replay_ctx = {
           api = api,
@@ -252,6 +253,9 @@ function M.new(deps)
           detail = "exception:" .. tostring(res_or_err)
         elseif not res_or_err then
           detail = tostring(replay_err or "replay_failed")
+          -- the reference guard refused the build because this world no longer matches the builder's (D-156): the
+          -- build is skipped and the worlds differ from now on; the resync is requested after the scope has ended
+          if detail:sub(1, #"refs_guard") == "refs_guard" then want_resync = true end
         else
           ok_replay = true
         end
@@ -295,6 +299,21 @@ function M.new(deps)
       local ack_sent, ack_err, terminal = send_ack(job.job_id, ack_ok_flag, ack_detail)
       if not ack_sent and not terminal then
         queue_ack_retry(job.job_id, ack_ok_flag, ack_detail, ack_err)
+      end
+
+      -- D-156: a refused build leaves this world different from the builder's. The scope is closed and the ack is
+      -- sent, so the resync request is no part of the replay. Only the host can start a resync (the bridge answers a
+      -- join's request with `not_host`); a join keeps the difference until the host's desync check or the world sums
+      -- find it, which the warning line names.
+      if want_resync and scope_fault == nil and type(native.trigger_resync) == "function" then
+        local call_t, ok_t, info_t = pcall(native.trigger_resync, "refs_guard")
+        local requested = call_t and ok_t == true
+        log_fn("MF3BRIDGE replay refs_guard resync job=" .. tostring(job.job_id) .. " requested=" .. tostring(requested)
+          .. " reply=" .. tostring(call_t and info_t or ok_t))
+        if not requested then
+          log_fn("MF3BRIDGE WARN replay refs_guard: a refused build is NOT repaired here job=" .. tostring(job.job_id)
+            .. " (only the host starts a resync); this world differs from the builder's until a resync")
+        end
       end
 
       processed = processed + 1

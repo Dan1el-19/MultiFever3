@@ -1361,7 +1361,7 @@ return function(t)
     eq(api.made[1].args[1].streetProposal.edgesToRemove[1], 7)
   end)
 
-  test("proposal: a road from an existing node falls back to the native form (D-121)", function()
+  test("proposal: a build that replaces existing segments goes straight to the native form (D-121, D-156)", function()
     local api = mock.new({
       native_api = true,
       engine_extra_segments = { 8 },
@@ -1395,17 +1395,16 @@ return function(t)
                   gatherFields = true, player = 27060 },
       ignoreErrors = false, playerInitiated = true,
     }, { api = api }))
-    local calls, diags = 0, {}
-    local orig = api.cmd.makeWorldBuildProposalCmd
-    api.cmd.makeWorldBuildProposalCmd = function(p, c, ign, pi)
-      calls = calls + 1
-      if calls <= 3 then error("Unknown exception") end -- the three script variants
-      return orig(p, c, ign, pi)
-    end
+    local diags = {}
     local ok, err = codec.replay(api, bytes, { tick = 702, diag = function(l) diags[#diags + 1] = l end })
     t.truthy(ok, err)
     local joined = table.concat(diags, "\n")
-    t.truthy(joined:find("prop variant_ok var=native_full attempt=4", 1, true), joined)
+    -- D-156: the script variants never reach the factory for a build that removes existing segments
+    eq(#api.made, 1)
+    for _, name in ipairs({ "dropnew_renum", "full_native", "dropnew_native" }) do
+      t.truthy(joined:find("prop skip var=" .. name, 1, true), name .. ": " .. joined)
+    end
+    t.truthy(joined:find("prop pre", 1, true) and joined:find("var=native_full", 1, true), joined)
     local args = api.made[1].args
     eq(args[1].__struct, "Proposal")
     local np = args[1].proposal
@@ -1420,6 +1419,89 @@ return function(t)
     eq(args[2].cleanupStreetGraph, false)
     eq(args[3], false)
     eq(args[4], true)
+  end)
+
+  test("proposal: a removal target that does not exist here is refused by the reference guard (D-156)", function()
+    -- the one existence check of a replayed build lives in refs.guard (PR 131's `missing_removals` was merged into it)
+    local api = mock.new({ native_api = true })
+    api.type.ComponentType.BASE_EDGE = 1
+    api.type.ComponentType.BASE_NODE = 2
+    local present = { [7] = true, [70] = true }
+    api.engine.entityExists = function(e) return present[e] == true end
+    api.engine.getComponent = function(ent, ctype)
+      if (ctype == 1 or ctype == 2) and present[ent] then return { entity = ent } end
+      return nil
+    end
+    local function cmd(edge, node)
+      return {
+        proposal = {
+          toAdd = {}, toRemove = {},
+          proposal = {
+            addedNodes = {}, addedSegments = {},
+            removedNodes = { node }, removedSegments = { edge },
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = nil, ignoreErrors = false, playerInitiated = true,
+      }
+    end
+    local diags = {}
+    local bytes = assert(codec.encode(52, cmd(7, 99), { api = api }))
+    local ok, err = codec.replay(api, bytes, { tick = 710, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(not ok)
+    t.truthy(tostring(err):find(codec.REFS_GUARD, 1, true), tostring(err))
+    t.truthy(tostring(err):find("rmNode absent 99", 1, true), tostring(err))
+    t.truthy(table.concat(diags, "\n"):find("refs guard", 1, true), table.concat(diags, "\n"))
+    eq(#api.made, 0)
+    bytes = assert(codec.encode(52, cmd(8, 70), { api = api }))
+    ok, err = codec.replay(api, bytes, { tick = 711, diag = function() end })
+    t.truthy(not ok)
+    t.truthy(tostring(err):find("rmEdge absent 8", 1, true), tostring(err))
+    eq(#api.made, 0)
+    -- everything present: the build goes through
+    bytes = assert(codec.encode(52, cmd(7, 70), { api = api }))
+    ok, err = codec.replay(api, bytes, { tick = 712, diag = function() end })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+  end)
+
+  test("proposal: a removed node without a readable component fails the native variant, no script variant is tried (D-156)", function()
+    -- the guard cannot answer here (no entityExists), so the native variant is the last line: it must not hand the
+    -- engine an empty node, and the script variants are not applicable to a build that removes existing entities
+    local api = mock.new({ native_api = true })
+    api.type.ComponentType.BASE_NODE = 2
+    api.engine.getComponent = function() return nil end -- the removed node is not there
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = {},
+        proposal = {
+          addedNodes = { { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+                         { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } } },
+          addedSegments = { {
+            entity = -3, type = 0,
+            comp = {
+              node0 = -1, node1 = -2,
+              tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+              type = 0, typeIndex = -1, roadType = api.type.enum.RoadType.STREET,
+              roadTemplate = "standard/town_small_new.lua", objects = {},
+            },
+          } },
+          removedNodes = { 70 }, removedSegments = { 7 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, { tick = 713, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(not ok)
+    local log = table.concat(diags, "\n")
+    t.truthy(log:find("removed node 70 does not exist in this world", 1, true), log)
+    t.truthy(not log:find("prop pre ", 1, true), log)
+    t.truthy(log:find("prop skip var=dropnew_renum", 1, true), log)
+    t.truthy(tostring(err):find("removed node 70 does not exist in this world", 1, true), tostring(err))
   end)
 
   test("proposal: construction proposals have no native street variant", function()
