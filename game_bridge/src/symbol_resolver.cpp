@@ -1246,6 +1246,64 @@ core::Result<SimStepTargets> resolve_sim_step_targets(std::span<const std::byte>
   };
 }
 
+core::Result<TickStepTargets> resolve_tick_step_targets(std::span<const std::byte> bytes,
+                                                        const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const auto sim = resolve_sim_step_targets(bytes, failed_step);
+  if (!sim) return fail(sim.error());
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+
+  // CalcGuiFrameTime [STAT, tick_step_40444.md §6.3]: own string, unique caller CGame::Sync.
+  const auto calc = resolve_unique_string_fn(bytes, image, *layout, functions,
+                                             "`anonymous-namespace'::CalcGuiFrameTime");
+  if (!calc) return stop(calc.error(), "CalcGuiFrameTime");
+  if (!function_calls_target(image, functions, sim->sync_rva, *calc)) {
+    return stop(Errc::NotFound, "CGame::Sync -> CalcGuiFrameTime cross-check");
+  }
+
+  // CGameTime::GetTickCount [STAT callers, HYPOTHESIS anchors, tick_step_40444.md §5.2].
+  const auto gt_targets =
+      resolve_game_time_targets_impl(bytes, image, *layout, functions, failed_step);
+  if (!gt_targets) return fail(gt_targets.error());
+  std::optional<std::set<std::uint32_t>> common;
+  for (const char* anchor : {"ecs::LandVehicleMoveSystem::Update2", "ecs::AccountSystem::Update2"}) {
+    const auto fn = resolve_unique_string_fn(bytes, image, *layout, functions, anchor);
+    if (!fn) {
+      if (fn.error() == Errc::NotFound) continue;  // an anchor the build does not carry
+      return stop(fn.error(), "CGameTime::GetTickCount anchor");
+    }
+    std::set<std::uint32_t> cands;
+    for (const auto& [site, callee] : direct_callees_of(image, functions, *fn)) {
+      if (callee == sim->get_update_count_rva || callee == sim->get_game_time_rva) continue;
+      if (function_calls_target(image, functions, callee, gt_targets->getter_rva)) {
+        cands.insert(callee);
+      }
+    }
+    if (!common) {
+      common = std::move(cands);
+    } else {
+      std::set<std::uint32_t> both;
+      std::ranges::set_intersection(*common, cands, std::inserter(both, both.end()));
+      common = std::move(both);
+    }
+  }
+  if (!common) return stop(Errc::NotFound, "CGameTime::GetTickCount anchors");
+  const auto get_tick_count = only(*common);
+  if (!get_tick_count) return stop(get_tick_count.error(), "CGameTime::GetTickCount");
+
+  return TickStepTargets{
+      .cmd_swap_rva = sim->cmd_swap_rva,
+      .calc_gui_frame_time_rva = *calc,
+      .get_tick_count_rva = *get_tick_count,
+  };
+}
+
 core::Result<FreeIdSortTargets> resolve_free_id_sort_targets(std::span<const std::byte> bytes,
                                                              const char** failed_step) {
   const auto stop = [&](Errc error, const char* step) {

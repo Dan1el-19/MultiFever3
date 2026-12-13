@@ -154,6 +154,7 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
   [[nodiscard]] mf3::core::Result<void> begin_steps_at(mf3::core::Tick tick,
                                                        std::uint64_t steps) override;
   [[nodiscard]] bool steps_finished() const override;
+  [[nodiscard]] bool steps_idle_ticks() const override;
   // Per-tick stepping (det_tick_step=1). Non-owning; must outlive the clock. The clock engages
   // the stepper at freeze() (session start, resync) and disengages it at reset().
   void set_tick_stepper(mf3::sync::TickStepper* stepper) noexcept { stepper_ = stepper; }

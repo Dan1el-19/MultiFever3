@@ -74,15 +74,12 @@ core::Result<void> TickStepper::enqueue(core::Tick tick, std::uint64_t steps) {
     return fail(Errc::BadValue);
   }
   if (last_enqueued_ && tick <= *last_enqueued_) return fail(Errc::OutOfOrder);
-  if (steps == 0) {
-    last_enqueued_ = tick;
-    return {};
-  }
   if (queue_.size() >= cfg_.max_queued) return fail(Errc::TooLarge);
   queue_.push_back(Entry{.tick = tick, .remaining = steps, .min_swap = std::nullopt});
   last_enqueued_ = tick;
   ++stats_.enqueued_ticks;
   stats_.enqueued_steps += steps;
+  if (steps == 0) ++stats_.idle_ticks;
   return {};
 }
 
@@ -144,7 +141,7 @@ StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
     const std::lock_guard lock(mutex_);
     if (!engaged_) {
       ++stats_.passthrough_batches;
-      return StepGrant{.steps = game_speed, .from_budget = false, .tick = 0};
+      return StepGrant{.steps = game_speed, .from_budget = false, .run = true, .tick = 0};
     }
     if (alive_since_batch_) {
       alive_since_batch_ = false;
@@ -155,13 +152,23 @@ StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
       clear_locked();
       ++stats_.orphaned;
       ++stats_.passthrough_batches;
-      return StepGrant{.steps = game_speed, .from_budget = false, .tick = 0};
+      return StepGrant{.steps = game_speed, .from_budget = false, .run = true, .tick = 0};
     }
     if (queue_.empty() || queue_.front().min_swap.value_or(swaps_ + 1) > swaps_) {
-      ++stats_.idle_batches;
-      return StepGrant{.steps = 0, .from_budget = true, .tick = 0};
+      ++stats_.skipped_batches;
+      return StepGrant{.steps = 0, .from_budget = true, .run = false, .tick = 0};
     }
     Entry& front = queue_.front();
+    if (front.remaining == 0) {
+      // A tick without steps: one pause step, so its dt = 0 script update and its tickCount
+      // increment happen once per tick on every peer, after the tick's commands.
+      const core::Tick tick = front.tick;
+      queue_.pop_front();
+      has_granted_ = true;
+      granted_tick_ = tick;
+      ++stats_.idle_grants;
+      return StepGrant{.steps = 0, .from_budget = true, .run = true, .tick = tick};
+    }
     const std::uint64_t take = std::min<std::uint64_t>(front.remaining, cfg_.max_steps_per_batch);
     front.remaining -= take;
     const core::Tick tick = front.tick;
@@ -170,10 +177,11 @@ StepGrant TickStepper::grant(std::int32_t game_speed) noexcept {
     granted_tick_ = tick;
     stats_.granted_steps += take;
     ++stats_.granting_batches;
-    return StepGrant{.steps = static_cast<std::int32_t>(take), .from_budget = true, .tick = tick};
+    return StepGrant{
+        .steps = static_cast<std::int32_t>(take), .from_budget = true, .run = true, .tick = tick};
   } catch (...) {
-    // Without the lock nothing is known: run no update (the pause path is always safe).
-    return StepGrant{.steps = 0, .from_budget = true, .tick = 0};
+    // Without the lock nothing is known: skip the batch (no update, no pause step).
+    return StepGrant{.steps = 0, .from_budget = true, .run = false, .tick = 0};
   }
 }
 

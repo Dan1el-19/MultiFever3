@@ -80,19 +80,36 @@ void set_sim_step_override(SimStepOverrideFn fn) noexcept;
 // ---------------------------------------------------------------------------
 
 struct TickStepHookStats {
-  std::uint64_t swaps = 0;      // CommandList::Swap entries seen
-  std::uint64_t overrides = 0;  // GameSim::Step batches whose step count came from the stepper
+  std::uint64_t swaps = 0;            // CommandList::Swap calls that returned
+  std::uint64_t overrides = 0;        // batches the stepper decided (engaged or not)
+  std::uint64_t skipped_batches = 0;  // batches that did not run GameSim::Step
+  std::uint64_t first_batches = 0;    // first batch of a world, run as the pause path
+  std::uint64_t tick_count_reads = 0;   // CGameTime::GetTickCount answered from updateCount
+  std::uint64_t gui_frame_pins = 0;     // CalcGuiFrameTime calls pinned to its fixed 200 ms
+  std::uint64_t adds_off_thread = 0;    // CommandList::Add from a thread other than Swap's
 };
 
-// Needs hook 2 (det_sim_step) active. Installs a MidHook at the entry of CommandList::Swap
-// (`cmd_swap_rva`, SimStepTargets::cmd_swap_rva) that counts swaps into a process-wide
-// TickStepper, and sets the GetSpeed override of hook 2 to TickStepper::grant. The stepper starts
-// disengaged, so the game runs as without the hook until a session engages it
-// (GameClock::freeze). A stopped world resets its queue. Errors: NotFound (hook 2 inactive, no
-// Swap target), BadValue (hook creation).
+// Needs hook 2 (det_sim_step) active (docs/re_notes/tick_step_40444.md, all [STAT] unless said):
+// - CommandList::Swap, post-call InlineHook: counts the swaps that returned into a process-wide
+//   TickStepper (the swapped vector is in place and the previous batch's callbacks have run).
+// - GameSim::Step (hook 2's detour): asks TickStepper::grant before the batch; `run == false`
+//   skips GameSim::Step, so pause batches (tickCount + 1, scripts with dt = 0) happen once per
+//   paused tick on every peer. The first batch of every world runs as the pause path.
+// - CGameTime::GetTickCount, InlineHook on every thread: T0 + (updateCount - U0), where T0 and U0
+//   are the world's tickCount and updateCount at its first GameSim::Step (equal on peers that
+//   loaded the same save), so tickCount no longer counts the batches of each game.
+// - CalcGuiFrameTime, MidHook while the stepper is engaged: its fixed 200 ms (forceFixed = 1),
+//   so batches with several steps do not stretch the GUI frame time.
+// The stepper starts disengaged, so the game runs as without the hook (but for GetTickCount)
+// until a session engages it (GameClock::freeze). A stopped world resets its queue.
+// Errors: NotFound (hook 2 inactive, a target missing), BadValue (hook creation).
 [[nodiscard]] core::Result<void> activate_tick_step_hook(
-    std::span<std::byte> image, LogFn log, std::uint32_t cmd_swap_rva,
+    std::span<std::byte> image, LogFn log, const TickStepTargets& targets,
     std::uint32_t max_steps_per_batch, const char** failed_step_out = nullptr) noexcept;
+
+// Called by the CommandList::Add detour: counts (and logs once) an Add on a thread other than
+// the one that ran the last Swap while the stepper is engaged. CommandList has no lock [STAT].
+void tick_step_note_add_thread() noexcept;
 
 void deactivate_tick_step_hook() noexcept;
 [[nodiscard]] bool tick_step_hook_active() noexcept;

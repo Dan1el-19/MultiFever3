@@ -36,14 +36,40 @@ TEST_CASE("TickStepper: not engaged passes the game's speed through", "[tick_ste
   CHECK(stepper.stats().passthrough_batches == 1);
 }
 
-TEST_CASE("TickStepper: engaged without budget runs the pause path", "[tick_stepper]") {
+TEST_CASE("TickStepper: engaged without an eligible tick skips GameSim::Step", "[tick_stepper]") {
   TickStepper stepper;
   stepper.engage();
   const StepGrant g = stepper.grant(2);
   CHECK(g.steps == 0);
   CHECK(g.from_budget);
+  CHECK_FALSE(g.run);
   CHECK(stepper.all_granted());
   CHECK_FALSE(stepper.sim_replay_allowed(0));
+  CHECK(stepper.stats().skipped_batches == 1);
+}
+
+TEST_CASE("TickStepper: a tick without steps runs exactly one pause step", "[tick_stepper]") {
+  TickStepper stepper;
+  stepper.engage();
+  REQUIRE(stepper.enqueue(4, 0));
+  CHECK_FALSE(stepper.all_granted());
+  stepper.note_swap();
+  CHECK_FALSE(stepper.grant(1).run);  // held until released
+  CHECK(stepper.release() == 1);
+  CHECK_FALSE(stepper.grant(1).run);  // the running batch is older than the tick's commands
+  stepper.note_swap();
+  const StepGrant g = stepper.grant(1);
+  CHECK(g.run);
+  CHECK(g.from_budget);
+  CHECK(g.steps == 0);
+  CHECK(g.tick == 4);
+  CHECK(stepper.all_granted());
+  CHECK(stepper.sim_replay_allowed(4));
+  CHECK_FALSE(stepper.grant(1).run);  // one pause step per tick, never more
+  const auto stats = stepper.stats();
+  CHECK(stats.idle_ticks == 1);
+  CHECK(stats.idle_grants == 1);
+  CHECK(stats.granted_steps == 0);
 }
 
 TEST_CASE("TickStepper: a tick is granted only after a swap that follows its release",
@@ -106,12 +132,12 @@ TEST_CASE("TickStepper: the gate holds a tick until its replays are added", "[ti
 }
 
 TEST_CASE("TickStepper: enqueue checks order, size and range", "[tick_stepper]") {
-  TickStepper stepper(TickStepperConfig{.max_queued = 2});
+  TickStepper stepper(TickStepperConfig{.max_queued = 3});
   stepper.engage();
   REQUIRE(stepper.enqueue(1, 1));
   CHECK(stepper.enqueue(1, 1).error() == Errc::OutOfOrder);
-  REQUIRE(stepper.enqueue(2, 0));  // a paused tick queues nothing
-  CHECK(stepper.stats().queued == 1);
+  REQUIRE(stepper.enqueue(2, 0));  // a paused tick queues its pause step
+  CHECK(stepper.stats().queued == 2);
   REQUIRE(stepper.enqueue(3, 1));
   CHECK(stepper.enqueue(4, 1).error() == Errc::TooLarge);
   CHECK(stepper.enqueue(5, std::uint64_t{1} << 40).error() == Errc::BadValue);
@@ -220,6 +246,9 @@ class ModelPeer {
   }
   [[nodiscard]] const std::map<int, std::int64_t>& applied() const { return applied_; }
   [[nodiscard]] std::int64_t updates() const { return updates_; }
+  // GameTime.tickCount of the model: +1 per pause step and per update, as GameSim::Step does.
+  [[nodiscard]] std::int64_t tick_count() const { return tick_count_; }
+  [[nodiscard]] std::int64_t pause_steps() const { return pause_steps_; }
 
  private:
   struct Job {
@@ -243,8 +272,8 @@ class ModelPeer {
     // (CommandList::Add), as LuaBridge::poll_replay does.
     auto& remote = t.paused ? gui_queue_ : sim_queue_;
     for (int c : t.sim_cmds) remote.push_back(Job{.tick = tick, .cmd = c});
+    // Every tick is queued, a paused one as its single pause step.
     const std::uint64_t steps = mf3::sync::steps_for_tick(map_, t.paused, t.speed);
-    if (steps == 0) return;
     REQUIRE(stepper_.enqueue(tick, steps));
     stepper_.release(gate());
     stepping_ = true;
@@ -290,13 +319,20 @@ class ModelPeer {
     for (int c : swapped_) applied_[c] = updates_;
     swapped_.clear();
     const StepGrant g = stepper_.grant(1);
+    if (!g.run) {  // no eligible tick: GameSim::Step is skipped
+      sim_ready_ = false;
+      return;
+    }
     if (g.steps == 0) {
-      script_update();  // pause path: GameScriptSystem::Update(0, 0.0f)
+      script_update();  // pause path: tickCount + 1, GameScriptSystem::Update(0, 0.0f)
+      ++tick_count_;
+      ++pause_steps_;
     }
     const std::int64_t before = updates_;
     for (std::int32_t i = 0; i < g.steps; ++i) {
       script_update();
       ++updates_;
+      ++tick_count_;
     }
     stepper_.complete(g.steps, before, updates_);
     sim_ready_ = false;
@@ -315,6 +351,8 @@ class ModelPeer {
   std::vector<Job> sim_queue_;
   bool sim_ready_ = false;
   std::int64_t updates_ = 0;
+  std::int64_t tick_count_ = 0;
+  std::int64_t pause_steps_ = 0;
   std::map<int, std::int64_t> applied_;
 };
 
@@ -366,6 +404,12 @@ TEST_CASE("TickStepper two-peer model: commands land at the same update on every
     CHECK(host.applied() == expected);
     CHECK(join.applied() == expected);
     CHECK(host.updates() == join.updates());
+    // The pause path ran once per paused tick on both peers, so tickCount agrees as well.
+    std::int64_t paused = 0;
+    for (const ScriptTick& t : script) paused += t.paused ? 1 : 0;
+    CHECK(host.pause_steps() == paused);
+    CHECK(join.pause_steps() == paused);
+    CHECK(host.tick_count() == join.tick_count());
   }
 }
 

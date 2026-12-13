@@ -385,7 +385,7 @@ void SyncDriver::start_tick(const mf3::core::TickBundle& bundle) {
 }
 
 void SyncDriver::run_steps(std::uint64_t steps) {
-  if (steps == 0) {
+  if (steps == 0 && !game_.steps_idle_ticks()) {
     stepping_ = true;  // finish_tick() below runs without waiting
     finish_tick();
     return;

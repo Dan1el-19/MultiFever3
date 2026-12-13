@@ -110,7 +110,10 @@ void GameClock::freeze() {
 }
 
 mf3::core::Result<void> GameClock::begin_steps_at(mf3::core::Tick tick, std::uint64_t steps) {
-  if (auto measured = begin_steps(steps); !measured) return measured;
+  // A tick without steps (paused) is measured by nobody: it only queues its pause step.
+  if (steps > 0) {
+    if (auto measured = begin_steps(steps); !measured) return measured;
+  }
   if (stepper_ == nullptr || !stepper_->engaged()) return {};
   stepper_->note_alive();
   if (auto queued = stepper_->enqueue(tick, steps); !queued) {
@@ -120,6 +123,10 @@ mf3::core::Result<void> GameClock::begin_steps_at(mf3::core::Tick tick, std::uin
   }
   static_cast<void>(stepper_->release(settled_fn()));
   return {};
+}
+
+bool GameClock::steps_idle_ticks() const {
+  return stepper_ != nullptr && stepper_->engaged();
 }
 
 bool GameClock::steps_finished() const {

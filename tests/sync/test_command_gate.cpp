@@ -166,6 +166,25 @@ TEST_CASE("GameSetSpeed becomes a pause / speed target, odd speeds are dropped",
   CHECK(drops[0].reason == DropReason::UnsupportedSpeed);
 }
 
+TEST_CASE("GamePerformSimulationSteps is refused in a session, never sent", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kA, mf3::bridge::kPerformSimulationStepsType);
+  enc.prepared[kA] = build(1, 1);
+
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  CHECK(gate.drain().empty());
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 1);
+  CHECK(drops[0].reason == DropReason::Refused);
+  CHECK(drops[0].type == mf3::bridge::kPerformSimulationStepsType);
+
+  // Outside a session the game runs it as always.
+  gate.set_mode(GateMode::Passthrough);
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::PassToGame);
+}
+
 TEST_CASE("full queue: command is suppressed and counted, never executed", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr, 2);

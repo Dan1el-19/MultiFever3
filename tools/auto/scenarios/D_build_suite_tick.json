@@ -561,6 +561,32 @@
       "title": "the orphan guard never freed the world while a session was running"
     },
     {
+      "id": "K.add_thread",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "tick_step: CommandList::Add on thread",
+      "max": 0,
+      "title": "every CommandList::Add ran on the thread of CommandList::Swap [STAT tick_step_40444.md: neither takes a lock]"
+    },
+    {
+      "id": "K.tick_count",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "det_tick_step hooks tick_count_reads=[1-9]",
+      "slot": "all",
+      "level": "warn",
+      "title": "the game read the synthetic tickCount (GetTickCount hook reached) [HYPOTHESIS: anchors of the resolver]"
+    },
+    {
+      "id": "K.gui_pin",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "det_tick_step hooks .*gui_frame_pins=[1-9]",
+      "slot": "all",
+      "level": "warn",
+      "title": "the GUI frame time was pinned while engaged (CalcGuiFrameTime hook reached)"
+    },
+    {
       "id": "S.running",
       "type": "log",
       "file": "bridge.log",

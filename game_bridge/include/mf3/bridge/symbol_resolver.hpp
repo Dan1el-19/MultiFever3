@@ -184,6 +184,23 @@ struct SimStepTargets {
 [[nodiscard]] core::Result<SimStepTargets> resolve_sim_step_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
 
+// Hook 2b (D-161, docs/re_notes/tick_step_40444.md): per-tick stepping on top of hook 2.
+struct TickStepTargets {
+  std::uint32_t cmd_swap_rva = 0;             // CommandList::Swap (post-call hook)
+  std::uint32_t calc_gui_frame_time_rva = 0;  // `anonymous-namespace'::CalcGuiFrameTime
+  std::uint32_t get_tick_count_rva = 0;       // CGameTime::GetTickCount
+};
+
+// Resolves the hook 2 targets first (resolve_sim_step_targets), then:
+// - CalcGuiFrameTime: its own string (count == 1), a direct callee of CGame::Sync [STAT];
+// - CGameTime::GetTickCount: the unique callee of every anchor among
+//   kTickCountAnchors (string count == 1 each, at least one present) that calls the
+//   GetComponent<GameTime> getter, other than GetUpdateCount and GetGameTime. The anchor
+//   strings are [HYPOTHESIS] (the callers are [STAT], their strings are not verified).
+// Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<TickStepTargets> resolve_tick_step_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr);
+
 // Hook 3 (free_id_queue_40444.md): ecs::Engine free-ID queue bulk insert inside
 // EndModification (`std::deque<int32_t>::insert`, binary-wide caller count == 1).
 struct FreeIdSortTargets {

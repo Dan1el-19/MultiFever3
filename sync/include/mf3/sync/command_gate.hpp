@@ -57,6 +57,7 @@ enum class DropReason : std::uint8_t {
   UnsupportedSpeed,  // GameSetSpeed value without a protocol mapping
   QueueFull,         // the session thread does not keep up
   Exception,         // exception in the encoder (suppressed, fail-closed)
+  Refused,           // a type that a session never runs (GamePerformSimulationSteps, D-161)
 };
 
 struct GateDrop {

@@ -68,6 +68,8 @@ const char* drop_name(mf3::sync::DropReason reason) noexcept {
       return "queue_full";
     case mf3::sync::DropReason::Exception:
       return "exception";
+    case mf3::sync::DropReason::Refused:
+      return "refused";
   }
   return "?";
 }

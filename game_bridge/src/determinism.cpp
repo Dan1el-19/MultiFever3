@@ -1,6 +1,7 @@
 #include "mf3/bridge/determinism.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <string>
 
@@ -76,6 +77,14 @@ std::uint64_t game_xtime_ticks(std::uint64_t update_count) noexcept {
   const std::int64_t unix_sec = game_unix_time(update_count);
   if (unix_sec <= 0) return 0;
   return static_cast<std::uint64_t>(unix_sec) * kXtimeTicksPerSecond;
+}
+
+std::int32_t synthetic_tick_count(std::int64_t anchor_ticks, std::int64_t anchor_updates,
+                                  std::int64_t update_count) noexcept {
+  constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+  // Each operand is a 32-bit game counter widened to 64 bits, so the sum cannot overflow.
+  const std::int64_t value = anchor_ticks + (update_count - anchor_updates);
+  return static_cast<std::int32_t>(std::clamp<std::int64_t>(value, 0, kMax));
 }
 
 }  // namespace mf3::bridge

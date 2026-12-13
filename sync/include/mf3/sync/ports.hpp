@@ -100,6 +100,10 @@ class IGameControl {
     return begin_steps(steps);
   }
   [[nodiscard]] virtual bool steps_finished() const = 0;
+  // True when a tick without steps (a paused session) must still be handed to the game with
+  // begin_steps_at(tick, 0) and waited for: a game stepped per tick runs one pause step per such
+  // tick (D-161). False (default): a tick without steps finishes at once.
+  [[nodiscard]] virtual bool steps_idle_ticks() const { return false; }
   // Shows the session's pause and speed in the game UI.
   virtual void show_sim_state(bool paused, std::uint8_t speed) = 0;
   // Same, tagged with the bundle's lockstep tick so a bridge can schedule replay on that tick.

@@ -93,6 +93,8 @@ struct FakeGame {
   std::int32_t speed = 1;
   std::int32_t update_count = 100;
   std::int64_t game_time = 20000;
+  std::int32_t tick_count = 1000;  // GameTime.tickCount: +1 per pause step and per update
+  int step_runs = 0;               // GameSim::Step bodies that ran
 };
 
 using RawGetSpeedFn = std::int32_t (*)(const void* cgt);
@@ -117,14 +119,26 @@ void fake_stop_sim(void* /*game*/) noexcept {}
 void fake_sim_loop(void* /*game*/) noexcept {}
 void fake_sim_step(void* sim, std::uint64_t /*frame_time_us*/) noexcept {
   auto* game = static_cast<FakeGame*>(sim);
+  ++game->step_runs;
   // Calls the hooked CGameTime::GetSpeed entry with CGameTime* = game.
   const std::int32_t steps = g_sim_get_speed_entry(game);
+  if (steps == 0) ++game->tick_count;  // the pause path
   for (std::int32_t i = 0; i < steps; ++i) {
+    ++game->tick_count;
     ++game->update_count;
     game->game_time += 200;
     const auto live = sim_step_live_update_count();
     if (live) g_step_live_counts.push_back(*live);
   }
+}
+
+std::int32_t fake_get_tick_count(const void* cgt) noexcept {
+  return static_cast<const FakeGame*>(cgt)->tick_count;
+}
+// CalcGuiFrameTime(bucket, sampleUs, forceFixed): the fixed frame time when forced [STAT].
+std::uint32_t fake_calc_gui_frame_time(std::uint32_t /*bucket*/, std::uint32_t sample_us,
+                                       bool force_fixed) noexcept {
+  return force_fixed ? 200'000U : sample_us;
 }
 
 std::int32_t step_override_to_two(std::int32_t /*game_speed*/, const void* /*cgt*/) noexcept {
@@ -328,6 +342,8 @@ TEST_CASE(
   constexpr std::uint32_t fn_stop_sim = kText + 0x0A80;
   constexpr std::uint32_t fn_step_helper = kText + 0x0B00;
   constexpr std::uint32_t fn_tj_thunk = kText + 0x0B80;
+  constexpr std::uint32_t fn_calc_gui = kText + 0x0C00;
+  constexpr std::uint32_t fn_get_tick_count = kText + 0x0C80;
 
   pe.text(s_loop, "CGame::RunGameSimLoop");
   pe.text(s_sync, "CGame::Sync");
@@ -365,7 +381,17 @@ TEST_CASE(
   pe.lea(fn_sim_step + 0x40, s_step);
   pe.call(fn_sim_step + 0x4A, fn_assert);
 
-  // Callable for the tick-step MidHook (D-161): 16 NOPs and a ret before the resolver anchor.
+  // Hook 2b targets (D-161); their resolution is tested in test_determinism_resolver.cpp.
+  pe.function(fn_calc_gui, fn_calc_gui + 0x40);
+  emit_nops(pe, fn_calc_gui, 16);
+  emit_abs_jmp(pe, fn_calc_gui + 16,
+               reinterpret_cast<std::uint64_t>(&fake_calc_gui_frame_time));
+  pe.function(fn_get_tick_count, fn_get_tick_count + 0x40);
+  emit_nops(pe, fn_get_tick_count, 16);
+  emit_abs_jmp(pe, fn_get_tick_count + 16,
+               reinterpret_cast<std::uint64_t>(&fake_get_tick_count));
+
+  // Callable for the tick-step hook (D-161): 16 NOPs and a ret before the resolver anchor.
   pe.function(fn_cmd_swap, fn_cmd_swap + 0x30);
   emit_nops(pe, fn_cmd_swap, 16);
   pe.put8(fn_cmd_swap + 16, 0xC3);
@@ -497,42 +523,99 @@ TEST_CASE(
   CHECK(st.get_speed_other_calls == 1);
   CHECK(st.read_failures == 0);
 
-  // Hook 2b (D-161): the stepper decides the step count once a session engages it.
-  REQUIRE(activate_tick_step_hook(image, record_log, res->cmd_swap_rva, 4).has_value());
+  // Hook 2b (D-161): the stepper decides each batch once a session engages it.
+  const TickStepTargets tick_targets{.cmd_swap_rva = res->cmd_swap_rva,
+                                     .calc_gui_frame_time_rva = fn_calc_gui,
+                                     .get_tick_count_rva = fn_get_tick_count};
+  REQUIRE(activate_tick_step_hook(image, record_log, tick_targets, 4).has_value());
   CHECK(tick_step_hook_active());
   auto* stepper = active_tick_stepper();
   REQUIRE(stepper != nullptr);
-  using SwapFn = void (*)();
+  using SwapFn = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t,
+                                    std::uintptr_t);
+  using TickCountFn = std::int32_t (*)(const void*);
+  using GuiFrameFn = std::uint32_t (*)(std::uint32_t, std::uint32_t, bool);
   const auto cmd_swap = reinterpret_cast<SwapFn>(image.data() + res->cmd_swap_rva);
+  const auto tick_count = reinterpret_cast<TickCountFn>(image.data() + fn_get_tick_count);
+  const auto calc_gui = reinterpret_cast<GuiFrameFn>(image.data() + fn_calc_gui);
 
+  // Not engaged: the game's own speed. The first batch of the world anchors tickCount
+  // (T0 = 1001, U0 = 51), which from then on follows updateCount on every thread.
   world2.speed = 1;
-  sim_step(&world2, 200'000);  // not engaged: the game's own speed
+  REQUIRE(world2.tick_count == 1001);
+  sim_step(&world2, 200'000);
   CHECK(sim_step_published_update_count() == 52);
+  CHECK(world2.tick_count == 1002);
+  CHECK(tick_count(&world2) == 1002);
+  CHECK(calc_gui(7, 123'456, false) == 123'456);  // not engaged: no pin
 
   stepper->engage();
-  sim_step(&world2, 200'000);  // engaged, nothing queued: pause path
-  CHECK(sim_step_published_update_count() == 52);
+  const int runs = world2.step_runs;
+  sim_step(&world2, 200'000);  // engaged, no tick: GameSim::Step does not run at all
+  CHECK(world2.step_runs == runs);
+  CHECK(world2.tick_count == 1002);
+  CHECK(tick_step_hook_stats().skipped_batches == 1);
+  CHECK(calc_gui(7, 123'456, false) == 200'000);  // engaged: the fixed frame time
+  CHECK(tick_step_hook_stats().gui_frame_pins == 1);
 
-  REQUIRE(stepper->enqueue(1, 3).has_value());
+  // A paused tick: exactly one pause step, after the swap that carries its commands.
+  REQUIRE(stepper->enqueue(1, 0).has_value());
   CHECK(stepper->release() == 1);
-  sim_step(&world2, 200'000);  // released, but no Swap has carried the tick's commands yet
-  CHECK(sim_step_published_update_count() == 52);
-  CHECK_FALSE(stepper->all_granted());
-
-  cmd_swap();
+  sim_step(&world2, 200'000);
+  CHECK(world2.step_runs == runs);
+  static_cast<void>(cmd_swap(0, 0, 0, 0));
   CHECK(tick_step_hook_stats().swaps == 1);
+  sim_step(&world2, 200'000);
+  CHECK(world2.step_runs == runs + 1);
+  CHECK(world2.tick_count == 1003);   // the game's own counter moved
+  CHECK(tick_count(&world2) == 1002);  // what the game reads did not: no update happened
+  CHECK(stepper->stats().idle_grants == 1);
+  sim_step(&world2, 200'000);  // one pause step per tick, never more
+  CHECK(world2.step_runs == runs + 1);
+
+  REQUIRE(stepper->enqueue(2, 3).has_value());
+  CHECK(stepper->release() == 1);
+  static_cast<void>(cmd_swap(0, 0, 0, 0));
   sim_step(&world2, 200'000);  // the tick's three updates, at 1x
   CHECK(sim_step_published_update_count() == 55);
+  CHECK(tick_count(&world2) == 1005);
   CHECK(stepper->all_granted());
   CHECK(stepper->stats().completed_steps == 3);
   CHECK(stepper->stats().short_batches == 0);
   CHECK(g_sim_get_speed_entry(&world2) == 1);  // other callers still see the game's speed
 
+  // An Add on a thread other than Swap's is counted (Swap ran on this thread).
+  tick_step_note_add_thread();
+  CHECK(tick_step_hook_stats().adds_off_thread == 0);
+  std::thread other([] { tick_step_note_add_thread(); });
+  other.join();
+  CHECK(tick_step_hook_stats().adds_off_thread == 1);
+
+  // A new world (a resync's reload): the queue is dropped, the first batch runs the pause path
+  // and anchors tickCount again, later batches without a tick do not run.
+  sim_loop(&world2);
+  FakeGame world3;
+  world3.update_count = 10;
+  world3.tick_count = 5000;
+  start_sim(&world3);
+  CHECK(stepper->engaged());
+  CHECK(stepper->all_granted());
+  sim_step(&world3, 200'000);
+  CHECK(world3.step_runs == 1);
+  CHECK(world3.tick_count == 5001);
+  CHECK(tick_count(&world3) == 5000);
+  CHECK(tick_step_hook_stats().first_batches == 1);
+  sim_step(&world3, 200'000);
+  CHECK(world3.step_runs == 1);
+
   deactivate_tick_step_hook();
   CHECK_FALSE(tick_step_hook_active());
   CHECK(active_tick_stepper() == nullptr);
-  sim_step(&world2, 200'000);  // free again
-  CHECK(sim_step_published_update_count() == 56);
+  sim_step(&world3, 200'000);  // free again
+  CHECK(world3.step_runs == 2);
+  CHECK(sim_step_published_update_count() == 11);
+  CHECK(tick_count(&world3) == world3.tick_count);  // the game's own counter again
+  CHECK(calc_gui(7, 123'456, false) == 123'456);
 
   deactivate_sim_step_hook();
   g_sim_get_speed_entry = nullptr;
@@ -545,7 +628,11 @@ TEST_CASE("Hook 2b (det_tick_step) refuses to activate without hook 2",
   deactivate_sim_step_hook();
   std::array<std::byte, 64> image{};
   const char* step = nullptr;
-  const auto res = activate_tick_step_hook(image, record_log, 0x10, 16, &step);
+  const auto res = activate_tick_step_hook(
+      image, record_log,
+      TickStepTargets{.cmd_swap_rva = 0x10, .calc_gui_frame_time_rva = 0x20,
+                      .get_tick_count_rva = 0x30},
+      16, &step);
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error() == mf3::core::Errc::NotFound);
   CHECK_FALSE(tick_step_hook_active());

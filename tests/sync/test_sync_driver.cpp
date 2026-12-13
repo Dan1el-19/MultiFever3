@@ -277,6 +277,37 @@ TEST_CASE("pause: ticks go on, the game does not step; unpause resumes", "[sync]
         (*rig.h.driver->last_completed_tick() == *rig.c.driver->last_completed_tick()));
 }
 
+TEST_CASE("pause with per-tick stepping: every paused tick runs one pause step, in order",
+          "[sync][driver][tick_stepper]") {
+  // D-161: a game that steps per tick (steps_idle_ticks) gets every paused tick as
+  // begin_steps_at(tick, 0) and the driver waits for its pause step like for any other step.
+  Rig rig(host_cfg(), true, [](Side& h, Side& c) {
+    h.game.idle_ticks = true;
+    c.game.idle_ticks = true;
+    h.game.polls_per_step = 2;
+    c.game.polls_per_step = 1;
+  });
+  rig.run(60);
+  CHECK(rig.h.game.pause_steps == 0);  // running ticks have steps
+  CHECK(rig.h.speed(0) == Verdict::Suppress);
+  rig.run(200);
+  const auto paused_steps = rig.h.game.sim_steps;
+  CHECK(rig.h.game.pause_steps > 0);
+  CHECK(rig.c.game.pause_steps > 0);
+  CHECK(rig.h.game.pause_steps == rig.h.game.idle_at.size());
+  for (std::size_t i = 1; i < rig.h.game.idle_at.size(); ++i) {
+    CHECK(rig.h.game.idle_at[i] == rig.h.game.idle_at[i - 1] + 1);  // one per tick, no gaps
+  }
+  CHECK(rig.c.build(3) == Verdict::Suppress);  // commands still execute in the pause
+  rig.run(100);
+  CHECK(rig.h.game.entities == 11);
+  CHECK(rig.c.game.entities == 11);
+  CHECK(rig.h.game.sim_steps == paused_steps);
+  CHECK(rig.h.speed(1) == Verdict::Suppress);
+  rig.run(100);
+  CHECK(rig.h.game.sim_steps > paused_steps);
+}
+
 TEST_CASE("the host's refusal reaches the UI of the client", "[sync][driver]") {
   auto hc = host_cfg();
   hc.sim_control_policy = SimControlPolicy::HostOnly;

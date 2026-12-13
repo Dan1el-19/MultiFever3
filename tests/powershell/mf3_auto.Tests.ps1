@@ -1703,10 +1703,15 @@ Describe 'D_build_suite_tick scenario' {
         $tick = Get-Scenario -Id 'D_build_suite_tick'
         $tickIds = @($tick.checks | ForEach-Object { $_.id })
         foreach ($id in @($base.checks | ForEach-Object { $_.id })) { $tickIds | Should -Contain $id }
-        foreach ($id in @('K.active', 'K.sync', 'K.failclosed', 'K.refused', 'K.completed', 'K.orphaned')) {
+        foreach ($id in @('K.active', 'K.sync', 'K.failclosed', 'K.refused', 'K.completed', 'K.orphaned', 'K.add_thread')) {
             $check = @($tick.checks | Where-Object { $_.id -eq $id })
             $check.Count | Should -Be 1
             (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Not -Be 'warn'
+        }
+        foreach ($id in @('K.tick_count', 'K.gui_pin')) {
+            $check = @($tick.checks | Where-Object { $_.id -eq $id })
+            $check.Count | Should -Be 1
+            (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Be 'warn'
         }
     }
 

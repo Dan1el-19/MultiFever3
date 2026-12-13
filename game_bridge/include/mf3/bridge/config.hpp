@@ -176,9 +176,9 @@ struct BridgeConfig {
   // before its updates. Needs det_sim_step=1 and a session (sync=host|join|loopback|menu);
   // fail-closed when a target is missing. Default off.
   bool det_tick_step = false;
-  // Most updates granted in one batch of the Simulation Thread (1..64, default 16); a tick with
-  // more steps spans several batches.
-  std::uint32_t tick_step_max_per_batch = 16;
+  // Most updates granted in one batch of the Simulation Thread (1..64, default 4, the native
+  // maximum at 4x [STAT tick_step_40444.md]); a tick with more steps spans several batches.
+  std::uint32_t tick_step_max_per_batch = 4;
   // menu_tile=1: EXPERIMENTAL (D-102, docs/research/menu_tile.md). Hooks Lua 5.2 `lua_load`
   // and prefixes `gui/menu/main_menu.tl` with a one-line loader for `mf3_menu_1::/mf3_menu.lua`.
   // Default off.

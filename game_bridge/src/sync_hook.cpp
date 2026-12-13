@@ -171,6 +171,9 @@ void* add_detour(void* list, void* result, void* command, void* callback, void* 
     const DWORD last_error = GetLastError();
     DWORD expected = 0;
     g_first_add_thread.compare_exchange_strong(expected, GetCurrentThreadId());
+    // D-161: CommandList has no lock [STAT]; under per-tick stepping every Add must be on the
+    // thread that runs Swap (the Main Thread). Counted and logged once otherwise.
+    tick_step_note_add_thread();
     const AddCall call{.list = reinterpret_cast<std::uint64_t>(list),
                        .command = reinterpret_cast<std::uint64_t>(command),
                        .callback = reinterpret_cast<std::uint64_t>(callback),
