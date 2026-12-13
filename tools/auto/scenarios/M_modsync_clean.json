@@ -1,0 +1,375 @@
+{
+  "id": "M_modsync_clean",
+  "group": "MS_clean",
+  "instances": 2,
+  "title": "Mod download from the network in the lobby: the join unsubscribes one small Mod Hub mod, the runner deletes its files, the lobby downloads it again and reports ready",
+  "description": "Like M_modsync, but the files of the removed mod are deleted from disk, so the download cannot be satisfied by a copy that stayed behind (PR 119: the game's unsubscription left the files in the shared mod.io folder and the step to `installed` took 0.16 s). Two instances on one PC. The join connects, checks that every mod matches, unsubscribes the mod chosen by -DropMod (default: the smallest Mod Hub mod of the host's manifest) and logs `drop wipe_request mod=<id> hub_id=<n>` (MF3_AUTO_MENU_DROP_DISK=1). The runner reads that line and deletes the folder <Public>\\mod.io\\10640\\mods\\<n> (only with -WipeModFiles; only a decimal id directly under that folder), logging `MF3RUNNER wipe ...` with the size it had. The script waits until the bridge's package index no longer finds the package (`drop disk gone`), refreshes the mods, sees the mod missing, presses the download button itself (MF3_AUTO_MENU_DOWNLOAD=1) and the lobby subscribes and polls the install state until the mod is visible again, the diff is repeated and the join reports ready. After the game exits the runner measures the folder again (`MF3RUNNER wipe_after ... fresh=True`: a new folder with mod.json, created after the deletion), which is the evidence of a real download. The world is not started. If the run fails after the unsubscription the script subscribes to the mod again (`restore:` lines). Changes the owner's Mod Hub subscriptions and deletes one mod folder for the time of the run. Documentation: docs/testing/MENU_AUTOMATION.md section Mod download.",
+  "needs": [
+    "build from CI of the pull request that carries these scenarios (it contains the menu tile and the lobby chain): -Pr <N>, or -CiRun <id> -CommentPr <N>",
+    "the repository tree on the same branch (the mods are installed from it)",
+    "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled and at least one Mod Hub mod (-Save MF3_TEST_B if it has one)",
+    "a Mod Hub (mod.io) account signed in on this PC and network access",
+    "no other game running (two instances share the game's save folder, the mods and the mod.io folder)",
+    "consent to unsubscribe, delete from disk and download again one Mod Hub mod: the switch -WipeModFiles (the run is refused without it); -DropMod <mod name> picks the mod, e.g. a small one the owner agrees to lose for a moment (default: the smallest of the save)"
+  ],
+  "mods": [
+    "mod/mf3_menu",
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 1800,
+  "stallSec": 600,
+  "slots": [
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "host",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Host",
+        "MF3_AUTO_MENU_END": "ready"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "HOST_MENU"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 1000
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "menu_tile=1",
+        "sync=menu",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1"
+      ],
+      "env": {
+        "MF3_AUTO_MENU_LOBBY": "join",
+        "MF3_AUTO_MENU_SAVE": "{SAVE}",
+        "MF3_AUTO_MENU_PORT": "27150",
+        "MF3_AUTO_MENU_TIMEOUT": "150",
+        "MF3_AUTO_MENU_NAME": "Join",
+        "MF3_AUTO_MENU_ADDR": "127.0.0.1",
+        "MF3_AUTO_MENU_END": "ready",
+        "MF3_AUTO_MENU_DOWNLOAD": "1",
+        "MF3_AUTO_MENU_DROP": "{DROP_MOD}",
+        "MF3_AUTO_MENU_DROP_MODE": "unsubscribe",
+        "MF3_AUTO_MENU_DROP_DISK": "1"
+      },
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 240
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_MENU"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 960
+        },
+        {
+          "op": "quit"
+        }
+      ],
+      "wipes": [
+        {
+          "after": "MF3MENUAUTO lobby drop wipe_request mod=\\S+ hub_id=(?<hub>\\d+)"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "L.install",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "menu_tile install ok=true",
+      "slot": "all",
+      "title": "the tile installed on both instances",
+      "note": "FAIL = run M_tile first"
+    },
+    {
+      "id": "L.autoplay",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby autoplay role=",
+      "slot": "all",
+      "title": "the lobby script started on both instances"
+    },
+    {
+      "id": "L.host_check",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby host check ok mods=\\d+ dlcs=\\d+ modhub=[1-9]",
+      "slot": 1,
+      "title": "host: the save's manifest was built and lists at least one Mod Hub mod",
+      "note": "modhub=0 = the save has no Mod Hub mod: use another -Save"
+    },
+    {
+      "id": "L.hosting",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby stage=wait_players",
+      "slot": 1,
+      "title": "host: the lobby is open"
+    },
+    {
+      "id": "L.joined",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby joined after",
+      "slot": 2,
+      "title": "join: connected to the host's lobby"
+    },
+    {
+      "id": "D.diff_ok",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby diff ready=true",
+      "slot": 2,
+      "title": "join: before the drop every mod of the host matched"
+    },
+    {
+      "id": "D.drop",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop mod=\\S+ hub_id=\\d+ size=\\S+ mode=unsubscribe",
+      "slot": 2,
+      "title": "join: a Mod Hub mod of the manifest was chosen to be made missing"
+    },
+    {
+      "id": "D.unsub",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop unsubscribe ok=true",
+      "slot": 2,
+      "title": "join: api.modhub.unsubscribeModAsync returned success",
+      "note": "FAIL = see the `modhub ModId ...` and `modhub unsubscribe ...` lines: constructor or result shape differs from the guess"
+    },
+    {
+      "id": "D.wipe_request",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop wipe_request mod=\\S+ hub_id=\\d+",
+      "slot": 2,
+      "title": "join: the script asked the runner to delete the mod from disk"
+    },
+    {
+      "id": "R.wiped",
+      "type": "log",
+      "file": "runner.log",
+      "pattern": "MF3RUNNER wipe slot=2 hub_id=\\d+ .* removed=True",
+      "slot": "any",
+      "title": "runner: the mod folder was deleted",
+      "note": "FAIL = read the `MF3RUNNER wipe` line: not_on_disk (the folder name is not the Mod Hub id or the PC keeps the files elsewhere), reparse_point, delete_failed (a file is locked)"
+    },
+    {
+      "id": "R.had_files",
+      "type": "log",
+      "file": "runner.log",
+      "pattern": "MF3RUNNER wipe slot=2 .* before_files=[1-9]\\d* .* mod_json=True",
+      "slot": "any",
+      "title": "runner: the folder held a mod (files and mod.json) before the deletion"
+    },
+    {
+      "id": "D.disk_gone",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop disk gone: \\S+ is not on disk any more",
+      "slot": 2,
+      "title": "join: the bridge's package index no longer finds the package",
+      "note": "FAIL = drop_disk_not_wiped: the runner did not delete (see R.wiped) or the index was not rescanned"
+    },
+    {
+      "id": "D.removed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby drop done: \\S+ is no longer installed",
+      "slot": 2,
+      "title": "join: ModRep no longer lists the mod after app.refreshMods",
+      "note": "FAIL = drop_still_installed: the engine keeps listing an unsubscribed mod (restart needed?)"
+    },
+    {
+      "id": "D.missing",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby diff after drop ready=false errors=- downloadable=1",
+      "slot": 2,
+      "title": "join: the diff shows exactly one downloadable missing mod"
+    },
+    {
+      "id": "D.started",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "downloads started: 1 mod\\(s\\) \\S+, logged_in=true",
+      "slot": 2,
+      "title": "join: the downloader started and the Mod Hub session is signed in",
+      "note": "logged_in=false = sign in to Mod Hub in the game's menu first"
+    },
+    {
+      "id": "D.subscribe",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "modhub subscribeModAsync result",
+      "slot": 2,
+      "title": "join: the subscribe call answered (shape of the result is logged once)"
+    },
+    {
+      "id": "D.downloading",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: downloading",
+      "slot": 2,
+      "level": "warn",
+      "title": "join: the install state passed through a downloading step (a real transfer, not an instant `installed`)"
+    },
+    {
+      "id": "D.installed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: installed",
+      "slot": 2,
+      "title": "join: getModInstallState reached Installed"
+    },
+    {
+      "id": "D.visible",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: visible",
+      "slot": 2,
+      "title": "join: ModRep lists the downloaded mod (no restart needed)",
+      "note": "`invisible` instead = the game needs a restart to see new mods (pending_join is then needed)"
+    },
+    {
+      "id": "D.finished",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "downloads finished: state=done",
+      "slot": 2,
+      "title": "join: the downloader finished"
+    },
+    {
+      "id": "D.done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby download done ready=true",
+      "slot": 2,
+      "title": "join: the diff is ready after the download (the package hash equals the host's)"
+    },
+    {
+      "id": "D.join_ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby DONE lobby ready, world skipped",
+      "slot": 2,
+      "title": "join: ready was sent"
+    },
+    {
+      "id": "D.host_ready",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby DONE lobby ready, start skipped",
+      "slot": 1,
+      "title": "host: the join's ready mark arrived, the start would be enabled"
+    },
+    {
+      "id": "L.fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby FAIL",
+      "slot": "any",
+      "title": "no lobby stage failed or timed out",
+      "max": 0,
+      "note": "the line names the stage and the reason"
+    },
+    {
+      "id": "D.failed",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "download \\S+: failed",
+      "slot": "any",
+      "title": "no download item failed",
+      "max": 0
+    },
+    {
+      "id": "D.raised",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "modhub \\S+ raised:",
+      "slot": "any",
+      "title": "no api.modhub call raised an error",
+      "max": 0,
+      "level": "warn"
+    },
+    {
+      "id": "R.redownloaded",
+      "type": "log",
+      "file": "runner.log",
+      "pattern": "MF3RUNNER wipe_after slot=2 hub_id=\\d+ exists=True files=[1-9]\\d* bytes=\\d+ mod_json=True fresh=True",
+      "slot": "any",
+      "title": "runner: after the run the mod folder is back, new, with files and mod.json (it came from a download)",
+      "note": "exists=False = the game never wrote the files again although it reported success; fresh=False = the folder was not recreated after the deletion"
+    },
+    {
+      "id": "D.restore",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3MENUAUTO lobby restore:",
+      "slot": "any",
+      "title": "the script did not have to put a removed mod back",
+      "max": 0,
+      "level": "warn"
+    },
+    {
+      "id": "L.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "title": "no DESYNC",
+      "max": 0
+    }
+  ],
+  "manual": [
+    "The look of the lobby's download button and progress needs screenshots; the script presses the controller's action, not the button.",
+    "A mod that needs a game restart after the download (D.visible FAIL with `invisible`) is not covered: the persistence of the join across a restart is not implemented.",
+    "The metadata file C:\\Users\\Public\\mod.io\\10640\\metadata\\state.json is not edited; if mod.io's SDK trusts it and reports `Installed` without writing files, R.redownloaded fails with exists=False and that is the finding.",
+    "Whether the mod.io profile of another Windows user or of the game's hardlinked copy holds the same subscription is not checked."
+  ]
+}

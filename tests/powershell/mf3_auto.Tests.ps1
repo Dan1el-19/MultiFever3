@@ -1576,6 +1576,154 @@ Describe 'Invoke-AutoScenario: the env of a slot reaches the game process (D-144
     }
 }
 
+Describe 'M_modsync_clean: the files of the removed mod are deleted by the runner (D-167)' {
+    BeforeAll {
+        function New-ModsFixture {
+            param([string]$HubId = '4711')
+            $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            $mods = Join-Path $root 'mod.io/10640/mods'
+            $dir = Join-Path $mods $HubId
+            New-Item -ItemType Directory -Force -Path (Join-Path $dir 'content/sub') | Out-Null
+            Set-Content -LiteralPath (Join-Path $dir 'mod.json') -Value '{}' -NoNewline
+            Set-Content -LiteralPath (Join-Path $dir 'content/sub/a.lua') -Value 'x' -NoNewline
+            $other = Join-Path $mods '99'
+            New-Item -ItemType Directory -Force -Path $other | Out-Null
+            Set-Content -LiteralPath (Join-Path $other 'mod.json') -Value '{}' -NoNewline
+            return @{ Mods = $mods; Dir = $dir; Other = $other }
+        }
+    }
+
+    It 'ships the scenario in a group of its own (run MS never deletes files) with the wipe entry, the placeholder and the disk flag on the join only' {
+        $scenario = Get-Scenario -Id 'M_modsync_clean'
+        $scenario.group | Should -Be 'MS_clean'
+        @($scenario.slots).Count | Should -Be 2
+        @(Get-AutoProp -Object $scenario.slots[0] -Name 'wipes' -Default @()).Count | Should -Be 0
+        $wipes = @($scenario.slots[1].wipes)
+        $wipes.Count | Should -Be 1
+        $wipes[0].after | Should -Match '\(\?<hub>'
+        $join = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 2 -Save 'MF3_TEST_B'
+        $join['MF3_AUTO_MENU_DROP'] | Should -Be 'smallest'
+        $join['MF3_AUTO_MENU_DROP_DISK'] | Should -Be '1'
+        $join['MF3_AUTO_MENU_DROP_MODE'] | Should -Be 'unsubscribe'
+        $join['MF3_AUTO_MENU_DOWNLOAD'] | Should -Be '1'
+        (Get-AutoSlotEnv -Scenario $scenario -SlotNumber 2 -Save 'x' -DropMod 'small_mod')['MF3_AUTO_MENU_DROP'] | Should -Be 'small_mod'
+        (Get-AutoSlotEnv -Scenario $scenario -SlotNumber 1 -Save 'x').ContainsKey('MF3_AUTO_MENU_DROP_DISK') | Should -BeFalse
+    }
+
+    It 'keeps the other MS scenarios free of wipes and of the disk flag' {
+        foreach ($id in 'M_modsync', 'M_modsync_hide') {
+            $scenario = Get-Scenario -Id $id
+            foreach ($slot in @($scenario.slots)) { @(Get-AutoProp -Object $slot -Name 'wipes' -Default @()).Count | Should -Be 0 }
+            (Get-AutoSlotEnv -Scenario $scenario -SlotNumber 2 -Save 'x').ContainsKey('MF3_AUTO_MENU_DROP_DISK') | Should -BeFalse
+        }
+    }
+
+    It 'checks the wipe, the new folder after the run and the intermediate install state' {
+        $ids = @((Get-Scenario -Id 'M_modsync_clean').checks | ForEach-Object { $_.id })
+        foreach ($id in 'D.wipe_request', 'R.wiped', 'R.had_files', 'D.disk_gone', 'D.unsub', 'D.downloading', 'D.installed', 'D.visible', 'R.redownloaded', 'D.join_ready', 'L.fail') {
+            $ids | Should -Contain $id
+        }
+        $redo = @((Get-Scenario -Id 'M_modsync_clean').checks | Where-Object { $_.id -eq 'R.redownloaded' })[0]
+        $redo.file | Should -Be 'runner.log'
+        'MF3RUNNER wipe_after slot=2 hub_id=4711 exists=True files=12 bytes=3400 mod_json=True fresh=True at=10:00:00' | Should -Match $redo.pattern
+        'MF3RUNNER wipe_after slot=2 hub_id=4711 exists=False files=0 bytes=0 mod_json=False fresh=False at=10:00:00' | Should -Not -Match $redo.pattern
+        'MF3RUNNER wipe_after slot=2 hub_id=4711 exists=True files=12 bytes=3400 mod_json=True fresh=False at=10:00:00' | Should -Not -Match $redo.pattern
+    }
+
+    It 'is skipped without -WipeModFiles (nothing is started) and rejects a mod name with odd characters' {
+        $fx = New-AutoFixture
+        $opt = New-AutoOpt -Fx $fx
+        $outcome = Invoke-AutoScenario -Scenario (Get-Scenario -Id 'M_modsync_clean') -Ctx $null -Opt $opt -RunDir (Join-Path $fx.Root 'run') -Template ''
+        $outcome.Verdict | Should -Be 'SKIP'
+        $outcome.Title | Should -BeLike '*-WipeModFiles*'
+        $opt2 = New-AutoOpt -Fx $fx -Extra @{ WipeModFiles = $true; DropMod = 'a;b' }
+        { Invoke-AutoScenario -Scenario (Get-Scenario -Id 'M_modsync_clean') -Ctx $null -Opt $opt2 -RunDir (Join-Path $fx.Root 'run') -Template '' } | Should -Throw '*DropMod*'
+    }
+
+    It 'resolves the folder only for a plain decimal id directly under the mods folder' {
+        $fx = New-ModsFixture
+        Get-AutoWipeTarget -ModsDir $fx.Mods -HubId '4711' | Should -Be ([System.IO.Path]::GetFullPath($fx.Dir))
+        foreach ($bad in '', '..', '../4711', '4711/..', 'abc', '12 3', '4711\content', '1234567890123', '-1') {
+            Get-AutoWipeTarget -ModsDir $fx.Mods -HubId $bad | Should -Be ''
+        }
+        Get-AutoWipeTarget -ModsDir '' -HubId '4711' | Should -Be ''
+    }
+
+    It 'measures a folder: files, bytes, mod.json and creation time' {
+        $fx = New-ModsFixture
+        $info = Measure-AutoModFolder -Path $fx.Dir
+        $info.Exists | Should -BeTrue
+        $info.Files | Should -Be 2
+        $info.Bytes | Should -Be 3
+        $info.ModJson | Should -BeTrue
+        (Measure-AutoModFolder -Path (Join-Path $fx.Mods 'nope')).Exists | Should -BeFalse
+    }
+
+    It 'deletes the folder named by the log line of its own instance only, and logs what was there' {
+        $fx = New-AutoFixture
+        $ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $fx.Game; UserDataDir = $fx.User }
+        New-Item -ItemType Directory -Force -Path $ctx.Layout.Mf3Dir | Out-Null
+        $mods = New-ModsFixture
+        $other = New-ModsFixture -HubId '5555'
+        $log = Join-Path $ctx.Layout.Mf3Dir 'bridge.log'
+        [System.IO.File]::WriteAllText($log, "a pid=1 MF3MENUAUTO lobby drop wipe_request mod=m_1 hub_id=5555`nb pid=2 MF3MENUAUTO lobby drop wipe_request mod=m_2 hub_id=4711`n")
+        $runnerLog = New-Object System.Collections.ArrayList
+        $entry = [pscustomobject]@{ after = 'drop wipe_request mod=\S+ hub_id=(?<hub>\d+)' }
+        $plan = @(New-AutoWipePlan -Entry $entry -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog)
+        Invoke-AutoWipePlan -Plan $plan -Ctx $ctx -RetryMs 1
+        Test-Path -LiteralPath $mods.Dir | Should -BeFalse
+        Test-Path -LiteralPath $mods.Other | Should -BeTrue
+        Test-Path -LiteralPath $other.Dir | Should -BeTrue
+        $plan[0].State | Should -Be 'wiped'
+        $runnerLog.Count | Should -Be 1
+        $runnerLog[0] | Should -Match 'MF3RUNNER wipe slot=2 hub_id=4711 dir=.* before_files=2 before_bytes=3 mod_json=True removed=True attempts=1'
+        # a second pass does nothing
+        Invoke-AutoWipePlan -Plan $plan -Ctx $ctx -RetryMs 1
+        $runnerLog.Count | Should -Be 1
+    }
+
+    It 'reports a folder that is not on disk and does not touch anything' {
+        $mods = New-ModsFixture
+        $runnerLog = New-Object System.Collections.ArrayList
+        $plan = New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog
+        Invoke-AutoWipe -Plan $plan -HubId '777' -RetryMs 1
+        $plan.State | Should -Be 'failed'
+        $runnerLog[0] | Should -Match 'removed=False reason=not_on_disk'
+        Test-Path -LiteralPath $mods.Dir | Should -BeTrue
+        $bad = New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog
+        Invoke-AutoWipe -Plan $bad -HubId '../99' -RetryMs 1
+        $bad.State | Should -Be 'failed'
+        $runnerLog[1] | Should -Match 'reason=bad_target'
+        Test-Path -LiteralPath $mods.Other | Should -BeTrue
+    }
+
+    It 'after the run reports whether the folder is back and newer than the deletion' {
+        $mods = New-ModsFixture
+        $runnerLog = New-Object System.Collections.ArrayList
+        $plan = @(New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog)
+        Invoke-AutoWipe -Plan $plan[0] -HubId '4711' -RetryMs 1
+        # the game's download: the folder returns, created after the deletion
+        New-Item -ItemType Directory -Force -Path (Join-Path $mods.Dir 'content') | Out-Null
+        Set-Content -LiteralPath (Join-Path $mods.Dir 'mod.json') -Value '{}' -NoNewline
+        Set-Content -LiteralPath (Join-Path $mods.Dir 'content/a.lua') -Value 'new' -NoNewline
+        Complete-AutoWipePlan -Plan $plan
+        $runnerLog[-1] | Should -Match 'MF3RUNNER wipe_after slot=2 hub_id=4711 exists=True files=2 bytes=\d+ mod_json=True fresh=True'
+    }
+
+    It 'after the run reports a folder that never came back, and a request that never came' {
+        $mods = New-ModsFixture
+        $runnerLog = New-Object System.Collections.ArrayList
+        $plan = @(
+            (New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 1 -ProcessId 1 -ModsDir $mods.Mods -Log $runnerLog),
+            (New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog)
+        )
+        Invoke-AutoWipe -Plan $plan[1] -HubId '4711' -RetryMs 1
+        Complete-AutoWipePlan -Plan $plan
+        $runnerLog | Should -Contain ($runnerLog | Where-Object { $_ -match 'wipe slot=1 requested=False reason=no_request' })
+        @($runnerLog | Where-Object { $_ -match 'wipe_after slot=2 hub_id=4711 exists=False files=0 bytes=0 mod_json=False fresh=False' }).Count | Should -Be 1
+    }
+}
+
 Describe 'Injected window clicks (D-150)' {
     BeforeAll {
         function New-ClickPlanFixture {

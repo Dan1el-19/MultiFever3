@@ -17,6 +17,11 @@
 --   MF3_AUTO_MENU_DROP_MODE  unsubscribe (default: really removes the mod and downloads it again) | hide (the
 --                          mod stays installed but ModRep is not asked about it until the subscribe call
 --                          returns; tests the subscribe path without touching the installation)
+--   MF3_AUTO_MENU_DROP_DISK  1 = (unsubscribe mode) after the unsubscription the script asks the runner to delete
+--                          the mod's files (`drop wipe_request mod=<id> hub_id=<n>`) and waits until the
+--                          bridge's package index no longer finds them, so the download that follows must
+--                          come from the network (the game's unsubscription alone leaves the files on disk,
+--                          PR 119). Only the runner, after the owner's consent, deletes anything.
 --   MF3_AUTO_MENU_END      ready = the script ends when the lobby is ready (the join reported ready, the host
 --                          can start) and does not start the world
 --
@@ -63,6 +68,15 @@ function M.settings(getenv)
   if s.drop_mode ~= "unsubscribe" and s.drop_mode ~= "hide" then
     s.unknown[#s.unknown + 1] = "drop_mode=" .. s.drop_mode
     s.drop_mode = "unsubscribe"
+  end
+  s.drop_disk = get("MF3_AUTO_MENU_DROP_DISK") == "1"
+  if s.drop_disk and s.drop_mode ~= "unsubscribe" then
+    s.unknown[#s.unknown + 1] = "drop_disk_needs_unsubscribe"
+    s.drop_disk = false
+  end
+  if s.drop_disk and not s.drop then
+    s.unknown[#s.unknown + 1] = "drop_disk_needs_drop"
+    s.drop_disk = false
   end
   local stop = get("MF3_AUTO_MENU_END")
   if stop == "ready" then s.stop_at_ready = true elseif stop then s.unknown[#s.unknown + 1] = "end=" .. stop end
@@ -566,6 +580,45 @@ function M.lobby_player(ctl, settings, env)
     end
   end
 
+  -- Disk mode: after the unsubscription, wait until the runner has deleted the mod's folder. The proof is
+  -- the bridge's package index: after a rescan (`lp.forget`) it must report the package as not found, twice
+  -- in a row (a package that fails to hash while being deleted is reported unavailable as well).
+  local function wait_disk(d)
+    local lp = ctl.deps.lp
+    local now = elapsed()
+    if not d.wipe_asked then
+      d.wipe_asked, d.gone, d.next_forget, d.answered, d.t_wipe = true, 0, 0, true, now
+      emit("lobby", sfmt("drop wipe_request mod=%s hub_id=%s", d.id, d.hub_id))
+    end
+    if d.answered and now >= d.next_forget then
+      d.next_forget, d.answered = now + 4, false
+      lp.forget()
+    end
+    if not d.answered then
+      local h = lp.content_hash(d.id)
+      if h ~= "pending" then
+        d.answered = true
+        local gone = (h == nil or h == "unavailable")
+        d.gone = gone and d.gone + 1 or 0
+        local seen = gone and "gone" or "present"
+        if seen ~= d.last_seen then
+          d.last_seen = seen
+          emit("lobby", sfmt("drop wipe wait package=%s gone=%d after %.1f s", seen, d.gone, now - d.t_wipe))
+        end
+      end
+    end
+    if d.gone >= 2 then
+      d.disk_gone = true
+      emit("lobby", sfmt("drop disk gone: %s is not on disk any more after %.1f s", d.id, now - d.t_wipe))
+      return
+    end
+    if now - d.t_wipe > settings.timeout then
+      d.removed = true -- unsubscribed: restore looks at the installed list, which needs a refresh first
+      ctl.deps.hub.refresh()
+      fail("drop_disk_not_wiped " .. d.id)
+    end
+  end
+
   function stages.drop()
     local lp, hub = ctl.deps.lp, ctl.deps.hub
     local d = p.drop
@@ -590,6 +643,13 @@ function M.lobby_player(ctl, settings, env)
       return
     end
     if d.unsub_done and not d.unsub_ok then return fail("drop_unsubscribe_failed") end
+    if settings.drop_disk and not d.disk_gone then
+      if not d.unsub_done then
+        if elapsed() - d.t0 > settings.timeout then fail("drop_unsubscribe_timeout") end
+        return
+      end
+      return wait_disk(d)
+    end
     -- the engine lists the mod until the mods are refreshed
     if elapsed() >= (d.next_refresh or 0) and (d.unsub_done or elapsed() - d.t0 > 5) then
       d.next_refresh = elapsed() + 10

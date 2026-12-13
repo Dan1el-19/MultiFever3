@@ -469,7 +469,7 @@ return function(t)
   local function join_rig(opts)
     opts = opts or {}
     local rig = { now = 0, installed = { h_1 = true, h_2 = true, mf3_ui_1 = true }, listed = { h_1 = true, h_2 = true, mf3_ui_1 = true },
-      pending_unsub = nil, installing = nil, calls = {}, lines = {} }
+      pending_unsub = nil, installing = nil, calls = {}, lines = {}, gone = {} }
     local manifest = { rev = 1, mp_self = { content_hash = "mp" }, dlcs = {}, mods = {
       { mod_id = "mf3_ui_1", kind = "mp_self" },
       { mod_id = "h_1", kind = "modhub", modhub_mod_id = "11", content_hash = "H1", size = 900 },
@@ -484,10 +484,14 @@ return function(t)
     local lp = {
       exists = function(id) return rig.listed[id] == true end,
       source = function(id) return rig.listed[id] and "mod.io" or nil end,
-      content_hash = function(id) return ({ h_1 = "H1", h_2 = "H2" })[id] end,
+      content_hash = function(id)
+        if rig.pending_hash then rig.pending_hash = false return "pending" end -- a rescan is running
+        if rig.gone[id] then return "unavailable" end
+        return ({ h_1 = "H1", h_2 = "H2" })[id]
+      end,
       mp_hash = function() return "mp" end,
       installed = function() local out = {} for id in pairs(rig.listed) do out[#out + 1] = id end table.sort(out) return out end,
-      forget = function() rig.forgets = (rig.forgets or 0) + 1 end,
+      forget = function() rig.forgets = (rig.forgets or 0) + 1 rig.pending_hash = rig.sim_rescan or false end,
     }
     local hub = { subs = {}, unsubs = {} }
     function hub.logged_in() return true end
@@ -526,7 +530,9 @@ return function(t)
         cb(true)
       end
       if rig.installing and rig.now >= rig.installing.at then
-        rig.installed[({ ["11"] = "h_1", ["12"] = "h_2" })[rig.installing.id]] = true
+        local name = ({ ["11"] = "h_1", ["12"] = "h_2" })[rig.installing.id]
+        rig.installed[name] = true
+        rig.gone[name] = nil -- the download wrote the files again
       end
     end
     return rig
@@ -536,11 +542,25 @@ return function(t)
     local lines, log = recorder()
     local s = auto.settings(env_of(vars))
     local p = auto.lobby_player(rig.ctl, s, { log = log, clock = function() return rig.now end })
+    local asked_at
     for _ = 1, ticks do
       rig.now = rig.now + 0.5
       rig.world_step()
       rig.ctl:step()
       p.tick()
+      -- the runner: deletes the mod's folder a few seconds after the script asked for it
+      local request = rig.wipe_after and not asked_at and (function()
+        for _, l in ipairs(lines) do
+          local id = l:match("drop wipe_request mod=(%S+)")
+          if id then return id end
+        end
+      end)()
+      if request then asked_at, rig.wiped = rig.now, request end
+      if asked_at and rig.wipe_after and rig.now >= asked_at + rig.wipe_after and rig.wiped then
+        rig.gone[rig.wiped] = true
+        rig.wiped = nil
+        rig.wipe_done = true
+      end
       if p.done then break end
     end
     return p, lines
@@ -608,6 +628,60 @@ return function(t)
     t.truthy(has(lines, "FAIL stage=drop reason=drop_unsubscribe_failed"))
     t.eq(#rig.hub.subs, 0)
     t.truthy(rig.listed.h_2)
+  end)
+
+  t.test("auto settings: the disk wipe needs the unsubscribe mode and a mod to drop, otherwise it is reported and off", function()
+    local vars = {}
+    for k, v in pairs(join_vars) do vars[k] = v end
+    vars.MF3_AUTO_MENU_DROP_DISK = "1"
+    t.eq(auto.settings(env_of(vars)).drop_disk, true)
+    vars.MF3_AUTO_MENU_DROP_MODE = "hide"
+    local s = auto.settings(env_of(vars))
+    t.eq(s.drop_disk, false)
+    t.deep_eq(s.unknown, { "drop_disk_needs_unsubscribe" })
+    local s2 = auto.settings(env_of({ MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_DROP_DISK = "1" }))
+    t.eq(s2.drop_disk, false)
+    t.deep_eq(s2.unknown, { "drop_disk_needs_drop" })
+  end)
+
+  t.test("lobby script (join): with the disk wipe the mod is downloaded only after its files are gone from the package index", function()
+    local rig = join_rig()
+    rig.sim_rescan = true -- the first answer after a rescan is "pending"
+    rig.wipe_after = 3 -- the runner needs three seconds
+    local vars = {}
+    for k, v in pairs(join_vars) do vars[k] = v end
+    vars.MF3_AUTO_MENU_DROP_DISK = "1"
+    local p, lines = drive(rig, vars, 400)
+    t.eq(p.done and not p.failed, true, table.concat(lines, "\n"))
+    t.truthy(has(lines, "drop wipe_request mod=h_2 hub_id=12"))
+    t.truthy(has(lines, "drop wipe wait package=present gone=0"))
+    t.truthy(has(lines, "drop wipe wait package=gone gone=1"))
+    t.truthy(has(lines, "drop disk gone: h_2 is not on disk any more"))
+    t.truthy(has(lines, "drop done: h_2 is no longer installed"))
+    t.truthy(has(lines, "download done ready=true"))
+    t.truthy(rig.wipe_done)
+    t.deep_eq(rig.hub.subs, { "12" })
+    -- order: the wipe request comes before the download and the subscription
+    local at_request, at_download
+    for i, l in ipairs(lines) do
+      if l:find("drop wipe_request", 1, true) then at_request = at_request or i end
+      if l:find("download requested", 1, true) then at_download = at_download or i end
+    end
+    t.truthy(at_request and at_download and at_request < at_download)
+  end)
+
+  t.test("lobby script (join): when nobody deletes the files the run fails with drop_disk_not_wiped and puts the mod back", function()
+    local rig = join_rig()
+    rig.sim_rescan = true
+    local vars = {}
+    for k, v in pairs(join_vars) do vars[k] = v end
+    vars.MF3_AUTO_MENU_DROP_DISK = "1"
+    vars.MF3_AUTO_MENU_TIMEOUT = "20"
+    local p, lines = drive(rig, vars, 200)
+    t.eq(p.failed, true)
+    t.truthy(has(lines, "FAIL stage=drop reason=drop_disk_not_wiped h_2"))
+    t.truthy(has(lines, "restore: h_2 is not installed, subscribing again"))
+    t.eq(has(lines, "download requested"), false)
   end)
 
   t.test("lobby script (join): hide mode leaves the installation alone and still runs the subscribe path", function()
