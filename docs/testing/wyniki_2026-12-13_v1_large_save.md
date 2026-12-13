@@ -65,7 +65,8 @@ Three runs with the 65 mods subscribed on the Mod Hub account.
 | Measure | Value |
 | :--- | :--- |
 | Host check (68 mods, 2 DLC, 65 from the Mod Hub) | about 3 s |
-| Joiner's mod check, from join to `ready=true` | about 30 s |
+| Joiner let into the lobby, from its first attempt | 28 s and 75 s (7 and 17 attempts, runs 3 and 2); cause of the wait not examined |
+| Joiner's mod check, from being let in to `ready=true` | about 30 s (runs 2 and 3) |
 | Start to world loaded, two instances | about 55 to 60 s |
 | Session after take-over | 750 ticks without stopping; world sums off, so no desync check |
 
