@@ -522,7 +522,7 @@ end
 
 --- Checks the translated values against the local world before they reach the engine (D-154). The engine does
 --- not check a removal itself: an id in a removal list that is not the expected entity here, or that is listed
---- twice, ends in `ecs::Engine::PostRemoveComponent` (`Engine.h:323`, `it != components.end()`), which killed
+--- twice, ends in the engine assertion `it != components.end()` of `PostRemoveComponent` (`Engine.h:323`), which killed
 --- the host of the 2026-12-13 large-save run on the replay of a track edit built on the join [GRA]. A refused
 --- build costs a divergence that a resync repairs; a crash costs the session.
 --- Refuses when:
