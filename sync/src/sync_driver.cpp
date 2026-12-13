@@ -181,7 +181,8 @@ void SyncDriver::report_drops(TimeMs now) {
       GateDrop first = d;
       first.repeats = 1;
       events_.emplace_back(CommandDropped{.drop = first});
-      drop_repeats_.push_back(RepeatedDrop{.drop = first, .last_report = now, .pending = d.repeats - 1});
+      drop_repeats_.push_back(
+          RepeatedDrop{.drop = first, .last_report = now, .pending = d.repeats - 1});
     } else {
       it->pending += d.repeats;
     }

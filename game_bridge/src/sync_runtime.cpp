@@ -575,8 +575,9 @@ void SyncRuntime::attach_autosave() {
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
       number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
       (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
-      (opt_.autosave_config.release_client_request ? ", client's own request RELEASED (experimental)"
-                                                   : std::string()) +
+      (opt_.autosave_config.release_client_request
+           ? ", client's own request RELEASED (experimental)"
+           : std::string()) +
       ", own timer " +
       (opt_.autosave_config.own_timer_ms != 0
            ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
@@ -882,9 +883,9 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
         (drop.reason == mf3::sync::DropReason::UnsupportedSpeed
              ? " speedup=" + std::to_string(drop.speedup)
              : std::string()) +
-        (dropped->repeat_ms != 0 ? " repeats=" + number(drop.repeats) +
-                                       " in_ms=" + number(dropped->repeat_ms)
-                                 : std::string()));
+        (dropped->repeat_ms != 0
+             ? " repeats=" + number(drop.repeats) + " in_ms=" + number(dropped->repeat_ms)
+             : std::string()));
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
