@@ -140,11 +140,10 @@ struct Rig {
       client = std::make_unique<LockstepClient>(std::move(cs), client_cfg());
       REQUIRE(host->accept_connection(std::move(hs), net.now_ms()).has_value());
       REQUIRE(client->start(net.now_ms()).has_value());
-      c.driver =
-          std::make_unique<SyncDriver>(std::make_unique<ClientPort>(*client), c.gate,
-                                       c.executor != nullptr ? *c.executor : c.game, c.game,
-                                       c.sampler != nullptr ? *c.sampler : c.game, &c.recorder,
-                                       c.config);
+      c.driver = std::make_unique<SyncDriver>(std::make_unique<ClientPort>(*client), c.gate,
+                                              c.executor != nullptr ? *c.executor : c.game, c.game,
+                                              c.sampler != nullptr ? *c.sampler : c.game,
+                                              &c.recorder, c.config);
       for (int i = 0; i < 50 && client->state() != ClientState::LoadingSave; ++i) {
         step(10, false);
       }
