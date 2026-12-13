@@ -6,7 +6,7 @@ Stan na **2026-12-05**. **Aktualny stan, mapa gałęzi i PR oraz kolejka zadań 
 
 **Sondy kafla w menu w grze (PR 76, 2026-12-09, D-109):** M3, M4 i M10 (czysta instalacja) przeszły; M9 nie: loader gry ładuje pod nazwą `::/gui/menu/main_menu.tl` także 79-bajtowy chunk `require`, więc prefiks i `mf3_menu.install` wykonują się dwa razy na jedno utworzenie menu. Po powrocie ze świata prefiks nie wykonał się ponownie (ścieżka z cache bajtkodu niepotwierdzona). Szczegóły: `docs/testing/menu_tile_probes.md` §3.
 
-**Pomiar kryterium v1 (D-159, 2026-12-13, nieuruchomiony w grze):** `cmd_timing=1` loguje każdą wykonaną komendę (`sync: cmd exec ... wait_ms=`) i koniec odtworzenia w Lua, linia `HB` sterownika ma prędkość gry `sp=`, `native=off` z `-BaseSave` uruchamia ten sam zapis bez części natywnej, grupa `V1` (`V1_bare`, `V1_session`), raport `tools/mf3_v1_report.py` w komentarzu PR. FPS przybliża licznik aktualizacji sterownika [HIPOTEZA].
+**Pomiar kryterium v1 (D-159, 2026-12-13, nieuruchomiony w grze):** `cmd_timing=1` loguje każdą wykonaną komendę (`sync: cmd exec ... wait_ms=`) i koniec odtworzenia w Lua, linia `HB` sterownika ma prędkość gry `sp=`, `native=off` z `-BaseSave` uruchamia ten sam zapis bez części natywnej, grupa `V1` (`V1_bare`, `V1_session`), raport `tools/mf3_v1_report.py` w komentarzu PR. FPS przybliża licznik aktualizacji sterownika [HIPOTEZA]. Pierwszy przebieg w grze 2026-12-13 na `f5432be` [GRA]: opóźnienie akcji mediana 633 ms (host do joina) i 603 ms (join do hosta), 0 resynców w 27,8 min; okno 4x joina i punkt `V1.stopped` były błędne, poprawione (`wait_speed`), bez powtórki w grze.
 
 Szybka ścieżka: `PROGRESS.md`, potem sekcje 4 (co robić), 6 (zasady pracy).
 

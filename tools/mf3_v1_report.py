@@ -248,6 +248,17 @@ def read_run(path):
             "bridge": bridge_entries(bridge), "mode": mode}
 
 
+def failed_steps(run):
+    """[{slot, t, i, op, status, info}]: driver steps that ended `fail` or `unsupported`."""
+    out = []
+    for slot, events in sorted(run["driver"].items()):
+        for t, name, f in events:
+            if name == "STEP_DONE" and f.get("status") in ("fail", "unsupported"):
+                out.append({"slot": slot, "t": t, "i": f.get("i", "?"), "op": f.get("op", "?"),
+                            "status": f["status"], "info": f.get("info", "-")})
+    return out
+
+
 def summarise(sessions, baseline, ref_label):
     report = {"ref_label": ref_label, "sessions": [], "baseline": None, "overhead": []}
 
@@ -257,11 +268,11 @@ def summarise(sessions, baseline, ref_label):
 
     if baseline is not None:
         report["baseline"] = {"id": baseline["id"], "phases": phase_table(baseline),
-                              "mode": baseline.get("mode", {})}
+                              "mode": baseline.get("mode", {}), "failed": failed_steps(baseline)}
     for run in sessions:
         pairs, unpaired = action_delays(run["bridge"])
         item = {"id": run["id"], "phases": phase_table(run), "resync": resync_rate(run["bridge"]),
-                "delays": {}, "unpaired": unpaired}
+                "delays": {}, "unpaired": unpaired, "failed": failed_steps(run)}
         for direction in ("host to join", "join to host"):
             chosen = [p for p in pairs if p["direction"] == direction]
             item["delays"][direction] = {"delay": _stats([p["delay_ms"] for p in chosen]),
@@ -337,6 +348,7 @@ def to_markdown(report):
                        f"DESYNC lines {r['desync']}.")
         out += ["", "**3. Frame rate and simulation speed per phase**", ""]
         out += phase_markdown(item["phases"], report["ref_label"])
+        out += failed_markdown(item["failed"])
     if report["baseline"] is not None:
         out += ["", f"### Baseline run without MF3 `{report['baseline']['id']}`", ""]
         mode = report["baseline"].get("mode") or {}
@@ -347,6 +359,7 @@ def to_markdown(report):
                     " (no -BaseSave: the MF3 Lua mods of the save still ran, only the native part was off)")
                     + ".", ""]
         out += phase_markdown(report["baseline"]["phases"], report["ref_label"])
+        out += failed_markdown(report["baseline"].get("failed", []))
         for item in report["overhead"]:
             out += ["", f"**4. Overhead of the mod: `{item['id']}` against the baseline** "
                     "(mean of the instances; ratio < 1 means slower with the mod)", "",
@@ -364,6 +377,16 @@ def to_markdown(report):
             f"`{report['ref_label']}` of the same instance; `sp` = GameSpeed.speedup read by the "
             "heartbeats; `req` = speeds the scenario asked for in the phase."]
     return "\n".join(out) + "\n"
+
+
+def failed_markdown(failed):
+    if not failed:
+        return []
+    out = ["", "Steps that did not pass (the phases after them may not be what the scenario meant):", ""]
+    for f in failed:
+        out.append(f"- slot {f['slot']}, step {f['i']} (`{f['op']}`, t={_f(f['t'], 0)} s): "
+                   f"{f['status']}, `{f['info']}`")
+    return out
 
 
 def phase_markdown(table, ref_label):

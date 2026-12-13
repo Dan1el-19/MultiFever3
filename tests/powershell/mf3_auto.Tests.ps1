@@ -1773,6 +1773,14 @@ Describe 'Measurement of the v1 criterion (D-159)' {
                 $labels | Should -Contain 'P2_4x'
             }
         }
+        # the join sends no speed before its own actions: it marks the 4x phase on the speed the host set
+        $join = @($session.slots)[1]
+        $speeds = @($join.steps | Where-Object { $_.op -eq 'wait_speed' })
+        $speeds.Count | Should -Be 2
+        $speeds[0].speed | Should -Be 4
+        $speeds[1].not | Should -BeTrue
+        $stopped = @($session.checks | Where-Object { $_.id -eq 'V1.stopped' })[0]
+        $stopped.pattern | Should -Not -Match 'connection lost'
     }
 
     It 'rejects unknown measurement settings' {

@@ -86,7 +86,7 @@ function Get-AutoDir { return (Join-Path $PSScriptRoot 'auto') }
 function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
-        'set_speed', 'ensure_running', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
+        'set_speed', 'ensure_running', 'wait_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
         'probe_saves', 'load_wait_start', 'quit')
 }
 

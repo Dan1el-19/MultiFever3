@@ -222,6 +222,22 @@ class EndToEnd(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 rep.main(["--session", str(sess)])
             self.assertIn("not measured (no baseline run without MF3)", buf.getvalue())
+            self.assertNotIn("Steps that did not pass", buf.getvalue())
+
+    def test_failed_steps_are_listed_under_their_run(self):
+        driver = driver_text(fast=False) + [
+            "MF3AUTO run=r slot=1 t=130.0 ev=STEP_DONE i=36 op=job status=fail info=job_failed_wait_edge",
+            "MF3AUTO run=r slot=2 t=131.0 ev=STEP_DONE i=12 op=wait_sec status=ok info=-",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = self.write_run(Path(tmp), "S", driver, session_bridge())
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rep.main(["--session", str(sess)])
+            text = buf.getvalue()
+            self.assertIn("Steps that did not pass", text)
+            self.assertIn("- slot 1, step 36 (`job`, t=130 s): fail, `job_failed_wait_edge`", text)
+            self.assertNotIn("step 12", text)
 
 
 if __name__ == "__main__":

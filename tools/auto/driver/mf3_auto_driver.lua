@@ -499,6 +499,34 @@ local function build(env, sc)
     return "wait"
   end
 
+  --- wait_speed: {speed=4, ["not"]=false, timeout=900, hold_sec=0}. Done when GameSpeed.speedup equals `speed`
+  --- (with not=true: differs from it) for `hold_sec` seconds without a break. Lets an instance that sends no
+  --- speed command follow the phases the other instance sets, so both mark them at the same moment (D-159).
+  --- Fails on `timeout`; "unsupported" when the component never reads ([HYPOTHESIS] Lua name GAME_SPEED).
+  function ops.wait_speed(step, s)
+    s.t0 = s.t0 or now()
+    local want = tonumber(step.speed) or 0
+    local sp = game_speed()
+    if sp == nil then
+      s.misses = (s.misses or 0) + 1
+      if s.misses > 300 then return "unsupported", "no_game_speed" end
+    else
+      local match = (sp == want)
+      if step["not"] then match = not match end
+      if match then
+        s.since = s.since or now()
+        if now() - s.since >= (tonumber(step.hold_sec) or 0) then
+          emit("SPEED_SEEN", "speedup", sp, "want", (step["not"] and "not_" or "") .. want)
+          return "done"
+        end
+      else
+        s.since = nil
+      end
+    end
+    if now() - s.t0 > (tonumber(step.timeout) or 900) then return "fail", "timeout_game_speed" end
+    return "wait"
+  end
+
   --- call: {path="a.b.c", args={...}, method=false}. Wynik trafia do logu (typ:wartosc).
   function ops.call(step)
     local fn, why = resolve(step.path)
