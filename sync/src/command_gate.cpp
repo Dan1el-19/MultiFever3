@@ -114,6 +114,7 @@ Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, 
       const auto target = sim_target_from_speedup(speed.speedup);
       if (!target) {
         drop.reason = DropReason::UnsupportedSpeed;
+        drop.speedup = speed.speedup;
         record_drop(drop);
         return Verdict::Suppress;
       }

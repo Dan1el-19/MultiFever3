@@ -152,3 +152,38 @@ TEST_CASE("a digest never takes the wildcard value", "[state_sum]") {
   REQUIRE(sum_value_from_digest(42) == 42);
   REQUIRE(sum_value_from_digest(0) == 0);
 }
+
+TEST_CASE("world lanes are compared only between peers that stand on the same update",
+          "[state_sum]") {
+  constexpr std::uint16_t clock = kSumClockLane;
+  SECTION("different clocks: the world lanes are skipped, the other lanes still count") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {3, 7}, {8, 10}, {9, 20}, {clock, 393511}}))
+                ->empty());
+    REQUIRE(d.record_client(5, sums(1, 60, {{1, 999}, {3, 7}, {8, 11}, {9, 21}, {clock, 393557}}))
+                ->empty());
+    REQUIRE(d.record_host(sums(1, 120, {{3, 7}, {8, 10}, {clock, 5}}))->empty());
+    REQUIRE(*d.record_client(5, sums(1, 120, {{3, 8}, {8, 11}, {clock, 6}})) ==
+            std::vector<DesyncFinding>{{5, 120, 3}});
+  }
+  SECTION("equal clocks: a world lane that differs is a desync") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {8, 10}, {clock, 77}}))->empty());
+    REQUIRE(*d.record_client(5, sums(1, 60, {{1, 100}, {8, 11}, {clock, 77}})) ==
+            std::vector<DesyncFinding>{{5, 60, 8}});
+  }
+  SECTION("the clock lane on one side only changes nothing") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {8, 10}, {clock, 77}}))->empty());
+    REQUIRE(d.record_client(5, sums(1, 60, {{1, 100}, {8, 10}}))->empty());
+    REQUIRE(d.record_host(sums(1, 120, {{1, 100}, {8, 10}, {clock, 77}}))->empty());
+    REQUIRE(*d.record_client(5, sums(1, 120, {{1, 100}, {8, 11}})) ==
+            std::vector<DesyncFinding>{{5, 120, 8}});
+  }
+  SECTION("an unsampled clock does not gate") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(sums(1, 60, {{8, 10}, {clock, kSumUnsampled}}))->empty());
+    REQUIRE(*d.record_client(5, sums(1, 60, {{8, 11}, {clock, 4}})) ==
+            std::vector<DesyncFinding>{{5, 60, 8}});
+  }
+}

@@ -164,6 +164,7 @@ TEST_CASE("GameSetSpeed becomes a pause / speed target, odd speeds are dropped",
   const auto drops = gate.take_drops();
   REQUIRE(drops.size() == 1);
   CHECK(drops[0].reason == DropReason::UnsupportedSpeed);
+  CHECK(drops[0].speedup == 8);
 }
 
 TEST_CASE("full queue: command is suppressed and counted, never executed", "[sync][gate]") {

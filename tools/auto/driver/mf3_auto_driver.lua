@@ -285,6 +285,11 @@ local function build(env, sc)
   ops.reload_save = ops.load_save
 
   --- set_speed: {speed=0|1|2|4, cycle={..}, times=N, interval_sec=S} przez api.cmd (typ 17).
+  -- The command is held back while no world is loaded, and for `world_settle_sec` (default 3) after
+  -- the counter becomes readable: a world that a resync reloads is torn down and rebuilt under the
+  -- driver, and the 2026-12-13 large-save run hung the joining game for good 17 ms after this step
+  -- sent a speed command into that load [HYPOTHESIS: the command, the timing matches]. `world_wait_sec`
+  -- (default 900) bounds the wait; `require_world=false` sends at once.
   function ops.set_speed(step, s)
     s.n = (s.n or 0)
     local speed = step.speed
@@ -292,6 +297,19 @@ local function build(env, sc)
     local api = env.api
     local okm, maker = pcall(function() return api.cmd.makeGameSetSpeedCmd end)
     if not okm or maker == nil then return "unsupported", "no_api_cmd_makeGameSetSpeedCmd" end
+    if step.require_world ~= false then
+      s.t0 = s.t0 or now()
+      if game_counters() == nil then
+        s.world_since = nil
+      else
+        s.world_since = s.world_since or now()
+      end
+      local settle = tonumber(step.world_settle_sec) or 3
+      if s.world_since == nil or now() - s.world_since < settle then
+        if now() - s.t0 > (tonumber(step.world_wait_sec) or 900) then return "fail", "no_world_for_speed" end
+        return "wait"
+      end
+    end
     local ok, err = pcall(function()
       local cmd = maker(speed)
       local sent, serr = pcall(api.cmd.sendCommand, cmd)
@@ -324,7 +342,7 @@ local function build(env, sc)
         s.win = now()
         s.last_uc = uc
         s.sent = (s.sent or 0) + 1
-        local r, why = ops.set_speed({ speed = 1 }, {})
+        local r, why = ops.set_speed({ speed = 1, require_world = false }, {})
         if r ~= "done" then return r, why end
       end
     end

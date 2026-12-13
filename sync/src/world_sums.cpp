@@ -77,6 +77,7 @@ void WorldReportBook::reset() {
 
 std::vector<mf3::core::SumEntry> WorldSumSampler::sample(mf3::core::Tick tick) {
   auto sums = inner_.sample(tick);
+  std::optional<std::uint64_t> clock;
   if (source_ == nullptr) {
     return sums;
   }
@@ -87,6 +88,12 @@ std::vector<mf3::core::SumEntry> WorldSumSampler::sample(mf3::core::Tick tick) {
     sums.push_back({.sum_id = kLaneFinance, .value = lane_value(report->money)});
     sums.push_back({.sum_id = kLaneRoadEdges, .value = lane_value(report->edges)});
     sums.push_back({.sum_id = kLaneRoadNodes, .value = lane_value(report->nodes)});
+    if (clock_) {
+      if (const auto updates = clock_(); updates && *updates >= 0) {
+        clock = static_cast<std::uint64_t>(*updates);
+        sums.push_back({.sum_id = kLaneWorldClock, .value = mf3::core::sum_value_from_digest(*clock)});
+      }
+    }
   } else {
     ++unsampled_;
     for (const std::uint16_t lane : {kLaneFinance, kLaneRoadEdges, kLaneRoadNodes}) {
@@ -97,8 +104,9 @@ std::vector<mf3::core::SumEntry> WorldSumSampler::sample(mf3::core::Tick tick) {
     // Logged on every change, and for every sampled tick: the counts are what shows, on a
     // desync, which side has more edges or nodes (the sums themselves are in the flight record).
     if (have) {
-      log_(std::format("sync: world sums tick={} accounts={} edges={} nodes={}", tick,
-                       report->accounts, report->edge_count, report->node_count));
+      log_(std::format("sync: world sums tick={} accounts={} edges={} nodes={} updates={}", tick,
+                       report->accounts, report->edge_count, report->node_count,
+                       clock ? std::to_string(*clock) : std::string("n/a")));
     } else {
       log_(std::format("sync: world sums tick={} unsampled (game not paused and settled)", tick));
     }

@@ -216,6 +216,7 @@ class SyncRuntime {
   std::optional<mf3::sync::ActivityExecutor> activity_executor_;
   GameClock clock_;
   mf3::sync::WorldSumSampler sampler_;
+  std::uint64_t unsupported_speed_drops_ = 0;  // only the thread that handles sync events
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them

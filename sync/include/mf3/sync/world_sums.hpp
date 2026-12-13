@@ -124,8 +124,11 @@ class ActivityExecutor final : public ICommandExecutor {
 class WorldSumSampler final : public IStateSampler {
  public:
   using LogFn = std::function<void(std::string_view)>;
-  WorldSumSampler(IStateSampler& inner, IWorldReportSource* source, LogFn log = {})
-      : inner_(inner), source_(source), log_(std::move(log)) {}
+  // The game's update counter; read while the world lanes are sampled (the game stands still then).
+  using ClockFn = std::function<std::optional<std::int64_t>()>;
+  WorldSumSampler(IStateSampler& inner, IWorldReportSource* source, LogFn log = {},
+                  ClockFn clock = {})
+      : inner_(inner), source_(source), log_(std::move(log)), clock_(std::move(clock)) {}
 
   [[nodiscard]] std::vector<mf3::core::SumEntry> sample(mf3::core::Tick tick) override;
 
@@ -136,6 +139,7 @@ class WorldSumSampler final : public IStateSampler {
   IStateSampler& inner_;
   IWorldReportSource* source_ = nullptr;
   LogFn log_;
+  ClockFn clock_;
   std::uint64_t sampled_ = 0;
   std::uint64_t unsampled_ = 0;
   std::optional<bool> last_was_sampled_;

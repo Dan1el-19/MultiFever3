@@ -28,6 +28,19 @@ inline constexpr std::uint64_t kSumUnsampled = ~std::uint64_t{0};
   return digest == kSumUnsampled ? kSumUnsampled - 1U : digest;
 }
 
+// Lane id of the game's update counter (D-154), reported next to the world lanes. The games are
+// not stepped per tick, so two peers that pause at the same network tick stand on different
+// updates and their worlds legitimately differ. A lane that depends on the world state
+// (`is_clock_gated_lane`) is compared only when the clock lane is present on both sides with the
+// same value; the clock lane itself never counts as a mismatch, and a peer that does not report
+// it (no counter, or world sums off) leaves the comparison as it was.
+inline constexpr std::uint16_t kSumClockLane = 10;
+
+// Lanes 1 (balances), 8 (road edges) and 9 (road nodes) read the world and depend on the clock.
+[[nodiscard]] constexpr bool is_clock_gated_lane(std::uint16_t sum_id) noexcept {
+  return sum_id == 1 || sum_id == 8 || sum_id == 9;
+}
+
 struct DesyncFinding {
   ClientId client = 0;
   Tick tick = 0;

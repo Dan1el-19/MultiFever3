@@ -116,6 +116,9 @@ inline constexpr std::uint16_t kLaneLua = 7;
 // not sample carries mf3::core::kSumUnsampled and is skipped by the desync detector.
 inline constexpr std::uint16_t kLaneRoadEdges = 8;
 inline constexpr std::uint16_t kLaneRoadNodes = 9;
+// The game's update counter at the instant the world lanes were read (D-154). The world lanes are
+// compared only between peers that stood on the same update (core kSumClockLane).
+inline constexpr std::uint16_t kLaneWorldClock = mf3::core::kSumClockLane;
 inline constexpr std::uint16_t kLaneExecDigest = 0x100;
 
 [[nodiscard]] constexpr const char* lane_name(std::uint16_t id) noexcept {
@@ -138,6 +141,8 @@ inline constexpr std::uint16_t kLaneExecDigest = 0x100;
       return "road_edges";
     case kLaneRoadNodes:
       return "road_nodes";
+    case kLaneWorldClock:
+      return "world_clock";
     case kLaneExecDigest:
       return "exec_digest";
     default:

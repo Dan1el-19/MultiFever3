@@ -143,6 +143,33 @@ TEST_CASE("the sampler adds the three world lanes, or skips them", "[world_sums]
   CHECK(log[1].find("edges=5 nodes=6") != std::string::npos);
 }
 
+TEST_CASE("the sampler reports the game's update counter with the world lanes", "[world_sums]") {
+  Probe p;
+  WorldReportBook book(p.fn(), 0);
+  Inner inner;
+  std::vector<std::string> log;
+  std::optional<std::int64_t> updates = 393511;
+  WorldSumSampler sampler(
+      inner, &book, [&log](std::string_view l) { log.emplace_back(l); },
+      [&updates] { return updates; });
+
+  p.now = 10;
+  auto sums = sampler.sample(5);  // nothing read yet: no clock lane either
+  CHECK(lane(sums, kLaneWorldClock) == nullptr);
+
+  REQUIRE(book.accept(report(*book.want())).has_value());
+  sums = sampler.sample(10);
+  REQUIRE(lane(sums, kLaneWorldClock) != nullptr);
+  CHECK(lane(sums, kLaneWorldClock)->value == 393511);
+  CHECK(log.back().find("updates=393511") != std::string::npos);
+
+  updates.reset();  // no counter: the lanes travel without a clock
+  sums = sampler.sample(15);
+  CHECK(lane(sums, kLaneWorldClock) == nullptr);
+  CHECK(lane(sums, kLaneRoadEdges)->value == 22);
+  CHECK(log.back().find("updates=n/a") != std::string::npos);
+}
+
 TEST_CASE("an unreadable lane (digest 0) and the wildcard value never travel as digests",
           "[world_sums]") {
   Probe p;

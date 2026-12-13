@@ -146,7 +146,8 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       clock_(env, opt_.lua_bridge),
       sampler_(clock_,
                opt_.lua_bridge != nullptr ? opt_.lua_bridge->world_report_source() : nullptr,
-               [this](std::string_view line) { env_.log(line); }),
+               [this](std::string_view line) { env_.log(line); },
+               [this]() { return env_.update_count(); }),
       world_monitor_(WorldLifecycleConfig{.gone_timeout_ms = opt_.world_gone_timeout_ms,
                                           .max_silent_step_ms = 250,
                                           .save_grace_ms = 30'000}),
@@ -783,6 +784,16 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
         (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
+    // A mod or the game can request an unsupported speed on every frame (36,136 lines in one
+    // 2026-12-13 run): log the value of the first ones and then every thousandth.
+    if (dropped->drop.reason == mf3::sync::DropReason::UnsupportedSpeed) {
+      const std::uint64_t seen = ++unsupported_speed_drops_;
+      if (seen > 20 && seen % 1000 != 0) return;
+      say("sync: command suppressed and not sent: unsupported_speed type=" +
+          number(dropped->drop.type) + " speedup=" + std::to_string(dropped->drop.speedup) +
+          " count=" + number(seen));
+      return;
+    }
     say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
         " type=" + number(dropped->drop.type) +
         (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed

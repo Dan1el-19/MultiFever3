@@ -147,6 +147,54 @@ return function(t)
     eq(env.quit, 1)
   end)
 
+  test("auto: set_speed waits for a readable world and lets it settle before sending", function()
+    local env = make_env()
+    env.api.engine.getComponent = function()
+      if env.no_world then error("no world") end
+      return { updateCount = 1, tickCount = 6 }
+    end
+    env.no_world = true -- the menu, or a world that a resync is loading
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 1 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 20) -- 10 s without a world
+    eq(#env.speeds, 0)
+    eq(find(env, "label=po"), nil)
+    env.no_world = false
+    pump(env, drv, 4) -- 2 s: readable, not settled yet
+    eq(#env.speeds, 0)
+    env.no_world = true -- the world vanishes again: the settle time starts over
+    pump(env, drv, 2)
+    env.no_world = false
+    pump(env, drv, 4)
+    eq(#env.speeds, 0)
+    pump(env, drv, 4)
+    t.deep_eq(env.speeds, { 1 })
+    truthy(find(env, "label=po"))
+  end)
+
+  test("auto: set_speed with require_world=false sends at once, and gives up after world_wait_sec", function()
+    local env = make_env()
+    env.api.engine.getComponent = function() error("no world") end
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 2, require_world = false } },
+    })
+    pump(env, drv, 2)
+    t.deep_eq(env.speeds, { 2 })
+
+    local env2 = make_env()
+    env2.api.engine.getComponent = function() error("no world") end
+    local drv2 = module.build(env2, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 2, world_wait_sec = 5 } },
+    })
+    pump(env2, drv2, 30)
+    eq(#env2.speeds, 0)
+    truthy(find(env2, "no_world_for_speed"))
+  end)
+
   test("auto: ensure_running sends the speed again until the update counter advances", function()
     local env = make_env()
     env.uc = 100

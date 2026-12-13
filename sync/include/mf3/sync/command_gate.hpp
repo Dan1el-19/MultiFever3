@@ -64,6 +64,7 @@ struct GateDrop {
   std::uint8_t type = mf3::bridge::kUnknownType;
   EntryPoint entry = EntryPoint::CommandListAdd;
   mf3::core::Errc error = mf3::core::Errc::BadValue;  // for EncodeFailed
+  std::int64_t speedup = 0;                           // for UnsupportedSpeed: the value requested
 };
 
 struct GateStats {
