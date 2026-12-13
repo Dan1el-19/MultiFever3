@@ -1579,8 +1579,9 @@ function Invoke-AutoWipePlan {
     }
 }
 
-# After the game has exited: did the folder come back, and is it a new one (created after the deletion)? That is
-# the evidence that the files came from a download and not from a copy that stayed on disk.
+# After the game has exited: did the folder come back? The deletion was verified (the folder was absent right
+# after it), so a folder that exists now was written by the game's download. Creation times are not compared:
+# Windows gives a folder re-created within seconds the creation time of the deleted one (file system tunneling).
 function Complete-AutoWipePlan {
     param($Plan)
     foreach ($entry in @($Plan)) {
@@ -1590,8 +1591,7 @@ function Complete-AutoWipePlan {
         }
         if ($entry.State -ne 'wiped') { continue }
         $after = Measure-AutoModFolder -Path $entry.Dir
-        $fresh = $false
-        if ($after.Exists -and $null -ne $after.CreatedUtc -and $after.CreatedUtc -ge $entry.WipedUtc) { $fresh = $true }
+        $fresh = [bool]$after.Exists
         Add-AutoRunnerLine -Log $entry.Log -Text ('wipe_after slot={0} hub_id={1} exists={2} files={3} bytes={4} mod_json={5} fresh={6}' -f `
             $entry.Slot, $entry.HubId, $after.Exists, $after.Files, $after.Bytes, $after.ModJson, $fresh)
     }

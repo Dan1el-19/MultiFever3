@@ -1697,7 +1697,7 @@ Describe 'M_modsync_clean: the files of the removed mod are deleted by the runne
         Test-Path -LiteralPath $mods.Other | Should -BeTrue
     }
 
-    It 'after the run reports whether the folder is back and newer than the deletion' {
+    It 'after the run reports that the folder is back after the verified deletion' {
         $mods = New-ModsFixture
         $runnerLog = New-Object System.Collections.ArrayList
         $plan = @(New-AutoWipePlan -Entry ([pscustomobject]@{}) -Slot 2 -ProcessId 2 -ModsDir $mods.Mods -Log $runnerLog)
