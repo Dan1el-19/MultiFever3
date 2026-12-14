@@ -31,3 +31,12 @@ peers as usual. With the switch off nothing changes.
 
 If attempts 2 and 3 are needed, or the line appears and the gate stays shut, record the `waiting for the world` lines
 (`counter=`, `update_calls=`, `gui_hb=`) and report them.
+
+## Result
+
+2026-12-14, head `e8d178f`, two instances on one PC, `M_lobby` with a save copy written while paused (18 MB):
+
+- `unpause_to_start=0`: both instances stay at `reason=no_counter` for the 60 s wait; no take-over.
+- `unpause_to_start=1`: PASS. Each instance asks once (`attempt=1`), the join takes the session over 1.2 s and the host 1.4 s after its request, no `DESYNC` in 90 s (`world_sums=1`). No request line in the main menu or while the world loads.
+
+Not covered: a large save (loading about 55 s) with the switch.
