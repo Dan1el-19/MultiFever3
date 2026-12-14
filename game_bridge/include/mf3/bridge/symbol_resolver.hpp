@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <vector>
 
 #include "mf3/core/types.hpp"
 
@@ -176,12 +178,49 @@ struct SimStepTargets {
   std::uint32_t replicate_rva = 0;         // GameState::Replicate
   std::uint32_t start_sim_rva = 0;         // CGame::StartGameSim
   std::uint32_t stop_sim_rva = 0;          // CGame::StopGameSim
+  std::uint32_t cmd_swap_rva = 0;          // CommandList::Swap (called by CGame::Sync)
 };
 
 // Resolves all simulation-step and world-lifecycle targets with exact
 // uniqueness (count == 1 at every step). Errors: BadValue, NotFound, Ambiguous.
 [[nodiscard]] core::Result<SimStepTargets> resolve_sim_step_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
+
+// Hook 2b (D-161, docs/re_notes/tick_step_40444.md): per-tick stepping on top of hook 2.
+struct TickStepTargets {
+  std::uint32_t cmd_swap_rva = 0;             // CommandList::Swap (post-call hook)
+  std::uint32_t calc_gui_frame_time_rva = 0;  // `anonymous-namespace'::CalcGuiFrameTime
+  std::uint32_t get_tick_count_rva = 0;       // CGameTime::GetTickCount
+};
+
+// Strings of [STAT] callers of CGameTime::GetTickCount (tick_step_40444.md §5.2). That each
+// string sits in the calling function is [HYPOTHESIS]; an absent string is skipped.
+inline constexpr std::array<const char*, 2> kTickCountAnchors{"ecs::LandVehicleMoveSystem::Update2",
+                                                              "ecs::AccountSystem::Update2"};
+
+// Diagnostics of the GetTickCount step, filled as far as the resolution got: the function of
+// each anchor (0 = string absent), the callees all present anchors share that call
+// GetComponent<GameTime> (known accessors removed), and those of plain accessor shape.
+struct TickCountProbe {
+  std::array<std::uint32_t, kTickCountAnchors.size()> anchor_rvas{};
+  std::vector<std::uint32_t> shared;
+  std::vector<std::uint32_t> accessors;
+};
+
+// One line for the log: "anchors=<rva|absent>,... shared=[...] accessors=[...]" (RVAs in hex).
+[[nodiscard]] std::string describe_tick_count_probe(const TickCountProbe& probe);
+
+// Resolves the hook 2 targets first (resolve_sim_step_targets), then:
+// - CalcGuiFrameTime: its own string (count == 1), a direct callee of CGame::Sync [STAT];
+// - CGameTime::GetTickCount: among the callees shared by every present anchor of
+//   kTickCountAnchors (string count == 1 each, at least one present) that call the
+//   GetComponent<GameTime> getter, other than GetUpdateCount, GetGameTime and GetSpeed, the
+//   unique one whose only direct callee is that getter (plain accessor shape).
+// Errors: BadValue, NotFound, Ambiguous. `probe` (optional) receives the GetTickCount
+// candidates, also on failure, for the log and mf3_resolve_check.
+[[nodiscard]] core::Result<TickStepTargets> resolve_tick_step_targets(
+    std::span<const std::byte> image, const char** failed_step = nullptr,
+    TickCountProbe* probe = nullptr);
 
 // Hook 3 (free_id_queue_40444.md): ecs::Engine free-ID queue bulk insert inside
 // EndModification (`std::deque<int32_t>::insert`, binary-wide caller count == 1).

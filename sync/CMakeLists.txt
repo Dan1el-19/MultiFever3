@@ -8,6 +8,7 @@ add_library(mf3_sync STATIC
   src/peer_ports.cpp
   src/sync_driver.cpp
   src/tick_pacing.cpp
+  src/tick_stepper.cpp
   src/world_sums.cpp)
 add_library(mf3::sync ALIAS mf3_sync)
 

@@ -18,6 +18,8 @@ Stan: 2026-12-13 (prompty 9-12 po angielsku, notatki też po angielsku). Każdy 
 | 12 | [`ghidra_build_cost.md`](ghidra_build_cost.md) | Jak silnik wycenia budowę i zwrot za wyburzenie, co z tego niesie komenda | `build_cost_40444.md` | zastępuje księgowanie różnicy kosztu (D-123, D-126, D-153) |
 | 13 | [`ghidra_scripting_send_event.md`](ghidra_scripting_send_event.md) | Typ C++ pola `param` komendy `ScriptingSendEvent` (typ 27), konwersja z Lua i wszystkie ścieżki, które ją tworzą (D-167) | `scripting_send_event_40444.md` | niezależny, mały; pozwoli kodować typ 27 bez przechwytu Lua |
 | 14 | [`ghidra_game_speed.md`](ghidra_game_speed.md) | `GameSpeedHelper`, `clampSpeedup` i `getEstimatedMaximumGameSpeed`: skąd spadki 4x na 2x i potok 23 komend `GameSetSpeed` na sekundę (PR 124) | `game_speed_40444.md` | część exe jest w `tick_step_40444.md` §6; rozstrzyga, czy `mf3_speed_clamp` jest właściwą naprawą |
+| 15 | [`ghidra_tick_step.md`](ghidra_tick_step.md) | Czy założenia krokowania pod tick (D-161) trzymają się w exe: kolejka `CommandList::Add`/`Swap`, ścieżka pauzy, użycie liczby kroków w `GameSim::Step`, `CalcGuiFrameTime` | `tick_step_40444.md` + komentarz w PR D-161 | przed pierwszym testem `det_tick_step` w grze |
+| 16 | [`ghidra_tick_step_followup.md`](ghidra_tick_step_followup.md) | Runda 2 dla D-161: kotwice i sygnatura `GetTickCount`, odczyt `tickCount` z Lua, `CalcGuiFrameTime` z `forceFixed`, argumenty `Swap`, skutki pominięcia `GameSim::Step` w partii | sekcja w `tick_step_40444.md` + komentarz w PR 130 | po 15, przed pierwszym testem `det_tick_step` w grze |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 

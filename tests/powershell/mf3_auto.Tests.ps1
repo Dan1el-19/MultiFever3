@@ -1719,6 +1719,44 @@ Describe 'Injected window clicks (D-150)' {
     }
 }
 
+Describe 'D_build_suite_tick scenario' {
+    It 'repeats D_build_suite with per-tick stepping on both instances (D-161)' {
+        $base = Get-Scenario -Id 'D_build_suite'
+        $tick = Get-Scenario -Id 'D_build_suite_tick'
+        $tick | Should -Not -BeNullOrEmpty
+        $tick.group | Should -Be 'D_tick'
+        $baseSlots = @($base.slots)
+        $tickSlots = @($tick.slots)
+        $tickSlots.Count | Should -Be $baseSlots.Count
+        for ($i = 0; $i -lt $baseSlots.Count; $i++) {
+            ($tickSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress) | Should -Be ($baseSlots[$i].steps | ConvertTo-Json -Depth 8 -Compress)
+            (@($tickSlots[$i].config) -join '|') | Should -Be ((@($baseSlots[$i].config) + @('det_sim_step=1', 'det_tick_step=1')) -join '|')
+        }
+    }
+
+    It 'keeps every check of D_build_suite and adds the stepping checks' {
+        $base = Get-Scenario -Id 'D_build_suite'
+        $tick = Get-Scenario -Id 'D_build_suite_tick'
+        $tickIds = @($tick.checks | ForEach-Object { $_.id })
+        foreach ($id in @($base.checks | ForEach-Object { $_.id })) { $tickIds | Should -Contain $id }
+        foreach ($id in @('K.active', 'K.sync', 'K.failclosed', 'K.refused', 'K.completed', 'K.orphaned', 'K.add_thread')) {
+            $check = @($tick.checks | Where-Object { $_.id -eq $id })
+            $check.Count | Should -Be 1
+            (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Not -Be 'warn'
+        }
+        foreach ($id in @('K.tick_count', 'K.gui_pin')) {
+            $check = @($tick.checks | Where-Object { $_.id -eq $id })
+            $check.Count | Should -Be 1
+            (Get-AutoProp -Object $check[0] -Name 'level' -Default 'fail') | Should -Be 'warn'
+        }
+    }
+
+    It 'is not run by group D' {
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D') | ForEach-Object { $_.id }) | Should -Not -Contain 'D_build_suite_tick'
+        @(Select-AutoScenario -All @(Get-AutoScenarioList) -Name @('D_tick')).Count | Should -Be 1
+    }
+}
+
 Describe 'Measurement of the v1 criterion (D-159)' {
     BeforeEach {
         $script:Fx = New-AutoFixture

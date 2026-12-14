@@ -93,7 +93,17 @@ class IGameControl {
   virtual void freeze() = 0;
   // Lets the game run exactly `steps` updates, then freezes it again. steps > 0.
   [[nodiscard]] virtual mf3::core::Result<void> begin_steps(std::uint64_t steps) = 0;
+  // Same, for the lockstep tick `tick` (the driver calls this one). A game that steps per tick
+  // (D-161) needs the tick to keep the replays of later ticks out of its updates.
+  [[nodiscard]] virtual mf3::core::Result<void> begin_steps_at(mf3::core::Tick /*tick*/,
+                                                               std::uint64_t steps) {
+    return begin_steps(steps);
+  }
   [[nodiscard]] virtual bool steps_finished() const = 0;
+  // True when a tick without steps (a paused session) must still be handed to the game with
+  // begin_steps_at(tick, 0) and waited for: a game stepped per tick runs one pause step per such
+  // tick (D-161). False (default): a tick without steps finishes at once.
+  [[nodiscard]] virtual bool steps_idle_ticks() const { return false; }
   // Shows the session's pause and speed in the game UI.
   virtual void show_sim_state(bool paused, std::uint8_t speed) = 0;
   // Same, tagged with the bundle's lockstep tick so a bridge can schedule replay on that tick.

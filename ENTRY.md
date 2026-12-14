@@ -67,6 +67,7 @@ Każdy `*.cpp` z `game_bridge/src`, `sync/src` i `net/src` musi występować w t
 | `sync/src/peer_ports.cpp` | `HostPort`, `ClientPort`, `ReplayPort` |
 | `sync/src/flight_recorder.cpp` | `FlightRecorder`: czarna skrzynka i log do replayu |
 | `sync/src/tick_pacing.cpp` | `TickTimer`: tempo ticków sieci |
+| `sync/src/tick_stepper.cpp` | `TickStepper`: kolejka budżetów kroków per tick sieci, bramka po `CommandList::Swap`, przydział przez nadpisanie `GetSpeed` (`det_tick_step=1`, D-161) |
 | `sync/src/world_sums.cpp` | `WorldReportBook`, `ActivityExecutor`, `WorldSumSampler`: linie świata (salda, krawędzie, węzły) tylko przy spauzowanej, ustabilizowanej grze (`docs/WORLD_SUMS.md`, D-112) |
 | `net/src/framed_connection.cpp` | `FramedConnection`: ramki, priorytety `Control > Lockstep > Bulk`, pół-zamknięcie |
 | `net/src/tcp_transport.cpp` | `TcpStream`/`TcpListener` (WinSock2/BSD) |

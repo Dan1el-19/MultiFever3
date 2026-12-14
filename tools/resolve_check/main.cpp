@@ -199,6 +199,20 @@ int wmain(int argc, wchar_t** argv) {
     status = 1;
   }
   begin = std::chrono::steady_clock::now();
+  mf3::bridge::TickCountProbe tick_probe;
+  const auto tick_step = mf3::bridge::resolve_tick_step_targets(mapped->image, &step, &tick_probe);
+  if (tick_step) {
+    std::printf("det_tick_step: swap=0x%x calc_gui_frame_time=0x%x get_tick_count=0x%x (%lld ms)\n",
+                tick_step->cmd_swap_rva, tick_step->calc_gui_frame_time_rva,
+                tick_step->get_tick_count_rva, elapsed_ms(begin));
+  } else {
+    std::printf("det_tick_step failed at: %s\n", step);
+    print_error("det_tick_step", tick_step.error(), elapsed_ms(begin));
+    status = 1;
+  }
+  std::printf("det_tick_step GetTickCount probe: %s\n",
+              mf3::bridge::describe_tick_count_probe(tick_probe).c_str());
+  begin = std::chrono::steady_clock::now();
   const auto free_id_sort = mf3::bridge::resolve_free_id_sort_targets(mapped->image, &step);
   if (free_id_sort) {
     std::printf(

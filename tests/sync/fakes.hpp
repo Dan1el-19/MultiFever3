@@ -100,6 +100,11 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
   // stepping
   std::uint64_t requested = 0;
   int wait = 0;
+  // D-161: a game stepped per tick runs one pause step for every tick without steps.
+  bool idle_ticks = false;
+  bool idle_pending = false;
+  std::uint64_t pause_steps = 0;
+  std::vector<mf3::core::Tick> idle_at;
 
   mf3::core::Result<void> execute(const mf3::core::BundleCmd& cmd,
                                   const ExecContext& ctx) override {
@@ -145,18 +150,31 @@ struct FakeGame final : ICommandExecutor, IGameControl, IStateSampler {
 
   mf3::core::Result<void> begin_steps(std::uint64_t steps) override {
     requested = steps;
+    idle_pending = steps == 0;
     wait = polls_per_step;
     return {};
   }
 
+  mf3::core::Result<void> begin_steps_at(mf3::core::Tick tick, std::uint64_t steps) override {
+    if (steps == 0) idle_at.push_back(tick);
+    return begin_steps(steps);
+  }
+
+  [[nodiscard]] bool steps_idle_ticks() const override { return idle_ticks; }
+
   bool steps_finished() const override {
     auto* self = const_cast<FakeGame*>(this);  // NOLINT: the fake advances on polling
-    if (self->requested == 0) {
+    if (self->requested == 0 && !self->idle_pending) {
       return true;
     }
     if (self->wait > 0) {
       --self->wait;
       return false;
+    }
+    if (self->idle_pending) {
+      self->idle_pending = false;
+      ++self->pause_steps;
+      return true;
     }
     self->sim_steps += self->requested;
     self->balance += static_cast<std::int64_t>(self->requested) * 10;

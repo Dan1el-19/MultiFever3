@@ -38,6 +38,10 @@ constexpr std::uint8_t kUnknownType = 0xFF;
 // (docs/re_notes/missing_cmd_types_40444.md; PR 14 in-game test: holding it back hangs
 // the autosave).
 constexpr std::uint8_t kGameSaveType = 13;
+// GamePerformSimulationSteps (debug): queues extra simulation steps that GameSim::Step takes
+// regardless of the game speed [STAT, docs/re_notes/tick_step_40444.md §4], so the batch that
+// runs them differs between two games. Refused in a session (D-161).
+constexpr std::uint8_t kPerformSimulationStepsType = 57;
 // GameSave fields in the variant data [STAT, docs/re_notes/command_layer_40444.md §3]: two
 // bools. A byte other than 0 or 1 means the layout is not what we think: the flags are unknown.
 constexpr std::size_t kGameSaveIsAutosaveOffset = 0x2d0;

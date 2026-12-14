@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 #include "mf3/bridge/deferred_add.hpp"
 #include "mf3/sync/ports.hpp"
 #include "mf3/sync/tick_pacing.hpp"
+#include "mf3/sync/tick_stepper.hpp"
 
 namespace mf3::bridge {
 
@@ -163,7 +165,26 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
 
   void freeze() override;
   [[nodiscard]] mf3::core::Result<void> begin_steps(std::uint64_t steps) override;
-  [[nodiscard]] bool steps_finished() const override { return true; }
+  // With a tick stepper (D-161) the tick's steps are queued for the Simulation Thread and the
+  // next tick waits until they are granted; without one the game runs free (as before).
+  [[nodiscard]] mf3::core::Result<void> begin_steps_at(mf3::core::Tick tick,
+                                                       std::uint64_t steps) override;
+  [[nodiscard]] bool steps_finished() const override;
+  [[nodiscard]] bool steps_idle_ticks() const override;
+  // Per-tick stepping (det_tick_step=1). Non-owning; must outlive the clock. The clock engages
+  // the stepper at freeze() (session start, resync) and disengages it at reset().
+  void set_tick_stepper(mf3::sync::TickStepper* stepper) noexcept { stepper_ = stepper; }
+  [[nodiscard]] bool stepping() const noexcept {
+    return stepper_ != nullptr && stepper_->engaged();
+  }
+  // The session is alive (every pump): keeps the stepper's orphan guard quiet.
+  void note_alive() noexcept {
+    if (stepper_ != nullptr) stepper_->note_alive();
+  }
+  // The session ends: the world belongs to the game again.
+  void stop_stepping() noexcept {
+    if (stepper_ != nullptr) stepper_->disengage();
+  }
   void show_sim_state(bool paused, std::uint8_t speed) override;
   void show_sim_state_at(mf3::core::Tick tick, bool paused, std::uint8_t speed) override;
   void set_apply_sim_state(bool enabled) noexcept { apply_sim_state_ = enabled; }
@@ -192,6 +213,8 @@ class GameClock final : public mf3::sync::IGameControl, public mf3::sync::IState
  private:
   ISyncEnv& env_;
   LuaBridge* bridge_ = nullptr;
+  mf3::sync::TickStepper* stepper_ = nullptr;
+  [[nodiscard]] std::function<bool(mf3::core::Tick)> settled_fn() const;
   bool apply_sim_state_ = false;
   bool sim_state_started_ = false;
   std::optional<std::int64_t> base_;

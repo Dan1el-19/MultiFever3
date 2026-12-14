@@ -107,3 +107,33 @@ Expected: exit code `0`, `OK` lines printed for `det_script_pool`, `det_sim_step
    - Confirm any previously installed `det_*` hooks in the same startup pass are rolled back cleanly.
    - Confirm `sync=host` / `sync=join` refuse to activate (`sync DISABLED: Host/Join blocked (fail-closed): ...`).
    - With `resync_provider=1` and `mod/mf3_ui_1` enabled, confirm the MF3 status panel displays `ERR:fail_closed:<hook>: <step> (<errc>)`.
+
+## 3. Per-Tick Stepping (`det_tick_step=1`, D-161)
+
+Statically derived and not yet run in the game. The assumptions behind it (A1 to A6) were checked statically on build 40444 (note tick_step_40444.md under docs/re_notes/, PR 135): A1 holds only on the main thread, A4 does not hold (`GameTime.tickCount` moves on every batch and has nine readers), `steps_per_tick_1x` is 1 and the native maximum is 4 updates per batch at 4x [STAT]. The design follows from it (D-161): a tick without updates runs exactly one pause step, a batch without an eligible tick does not run `GameSim::Step`, `CGameTime::GetTickCount` returns a value derived from `updateCount`, the GUI frame time is pinned while the session steps the world, and `GamePerformSimulationSteps` (type 57) is refused in a session. The follow-up questions are in `docs/testing/prompts/ghidra_tick_step_followup.md`. The first in-game run (2026-12-14, `e2c92cb`) failed closed at `CGameTime::GetTickCount (ambiguous)` [GRA]; before the next run, `mf3_resolve_check.exe` (in the CI artifact `mf3-windows-x64` next to the DLLs) on the executable must print a `det_tick_step:` line with `get_tick_count=`, and its line `det_tick_step GetTickCount probe:` lists the anchors and candidates (the same line is in `bridge.log` when the hook fails).
+
+1. Configuration on both instances (in addition to the session keys of the scenario):
+   ```ini
+   det_sim_step=1
+   det_tick_step=1
+   tick_step_max_per_batch=4
+   sync_steps_per_tick=1
+   ```
+   `sync_steps_per_tick` (default 1) is the number of game updates granted per network tick at 1x; the network runs at 5 Hz and the native game runs one update per 200 ms batch at 1x [STAT, tick_step_40444.md], so 1 matches the native rate. `tick_step_max_per_batch` (default 4) is the native maximum at 4x [STAT].
+   `det_tick_step=1` without `det_sim_step=1` is refused at start-up (`FAIL-CLOSED: det_tick_step ... det_sim_step=1 required`), so Host/Join stay blocked.
+2. Scripted run (the build suite with stepping enabled, group `D_tick`):
+   ```powershell
+   .\tools\mf3_auto.ps1 run D_build_suite_tick -Pr <N> -Save MF3_TEST_B -Comment
+   ```
+3. Expected `bridge.log` lines:
+   - start-up: `det_tick_step ACTIVE: swap=0x... calc_gui_frame_time=0x... get_tick_count=0x... max_steps_per_batch=4 ...` and, once per world, `tick_step: tickCount anchor ...`;
+   - session start: `sync ACTIVE: ... tick_step=1 (EXPERIMENTAL)` (without `game stepping not controlled`);
+   - no `sync: tick stepper refused tick` (the queue overflowed or the stepper was disengaged);
+   - no `tick_step: CommandList::Add on thread ...` (an Add outside the main thread, where Swap runs);
+   - at exit: `det_tick_step engaged=... granted=... completed=... short=... resets=... orphaned=...`, `det_tick_step batches grant=... idle_ticks=... idle=... skipped=... hook_skipped=... first=... pass=... gate_waits=... swaps=... hook_swaps=... decided=...` and `det_tick_step hooks tick_count_reads=... gui_frame_pins=... adds_off_thread=...`.
+4. Checks of the scenario (`K.*`): `K.active` and `K.sync` (the stepper is installed and wired), `K.failclosed` (no fail-closed line), `K.refused` (no refused tick), `K.completed` (granted updates completed), `K.short` (warning only: a batch ran fewer updates than granted), `K.orphaned` (the orphan guard never freed the world), `K.add_thread` (no Add outside the thread of Swap), `K.tick_count` and `K.gui_pin` (warnings only: the GetTickCount and CalcGuiFrameTime hooks were reached). The checks of `D_build_suite` apply unchanged.
+5. What to read beyond the checks:
+   - both instances' `updateCount` at the same network tick: with stepping, a pause or a build on tick T must leave both games at the same count (the false drift of PR 125 came from different counts);
+   - `gate_waits` against `grant`: a high share of waits means commands of a tick reach `CommandList::Add` late, so the world idles for a batch;
+   - `idle_ticks` against `idle` (every paused tick ran exactly one pause step) and `skipped` (batches without a tick, which also skip the game's render-side work of `GameSim::Step` [HYPOTHESIS: no visible hitch]);
+   - the game's speed at 1x, 2x and 4x compared with a run without stepping (one update per tick at 1x is the native rate [STAT]; record both).

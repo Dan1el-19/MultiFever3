@@ -170,6 +170,12 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.det_sim_step = on;
     } else if (key == "det_free_id_sort") {
       config.det_free_id_sort = on;
+    } else if (key == "det_tick_step") {
+      config.det_tick_step = on;
+    } else if (key == "tick_step_max_per_batch") {
+      if (const auto n = parse_number(trim(line.substr(equals + 1)), 64); n != 0) {
+        config.tick_step_max_per_batch = n;
+      }
     } else if (key == "det_getlocaltime") {
       config.det_getlocaltime = on;
     } else if (key == "menu_tile") {

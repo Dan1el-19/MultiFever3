@@ -68,6 +68,8 @@ const char* drop_name(mf3::sync::DropReason reason) noexcept {
       return "queue_full";
     case mf3::sync::DropReason::Exception:
       return "exception";
+    case mf3::sync::DropReason::Refused:
+      return "refused";
   }
   return "?";
 }
@@ -153,6 +155,8 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
   mode_.store(opt_.mode, std::memory_order_release);
+  clock_.set_tick_stepper(opt_.tick_stepper);
+  if (opt_.lua_bridge != nullptr) opt_.lua_bridge->set_tick_stepper(opt_.tick_stepper);
   if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
     LuaBridge* const bridge = opt_.lua_bridge;
     activity_executor_.emplace(hybrid_executor_, bridge->world_book(),
@@ -278,6 +282,7 @@ RuntimeStatus SyncRuntime::status() const {
 void SyncRuntime::pump(mf3::sync::TimeMs now) noexcept {
   if (in_pump_) return;
   in_pump_ = true;
+  clock_.note_alive();  // a waiting session still holds the world (D-161 orphan guard)
   try {
     if (state_ == RuntimeState::Stopped) watch_for_next_world(now);
     if (state_ == RuntimeState::WaitingForWorld) pump_world(now);
@@ -1122,6 +1127,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
     local_saves_baseline_ = local_saves_total();
     if (driver_) last_tick_ = driver_->last_completed_tick();
     clock_.set_apply_sim_state(false);
+    clock_.stop_stepping();  // the world runs free again (D-161)
     if (opt_.save_bridge_channel != nullptr) {
       opt_.save_bridge_channel->clear_control_handlers();
     }

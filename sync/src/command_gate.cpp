@@ -94,6 +94,12 @@ Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, 
     }
 
     GateDrop drop{.type = type, .entry = entry};
+    if (type == mf3::bridge::kPerformSimulationStepsType) {
+      // Extra steps outside the game speed would land in a different batch on every peer.
+      drop.reason = DropReason::Refused;
+      record_drop(drop);
+      return Verdict::Suppress;
+    }
     if (type == mf3::bridge::kUnknownType) {
       drop.reason = DropReason::UnknownType;
       record_drop(drop);

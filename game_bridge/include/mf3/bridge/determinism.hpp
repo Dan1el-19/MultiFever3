@@ -6,6 +6,7 @@
 //   to resolve or activate so Host/Join refuses to start.
 // - sort_free_id_range: canonical ascending int32_t sort for EndModification.
 // - game_xtime_ticks: deterministic 100-ns Unix epoch ticks from updateCount.
+// - synthetic_tick_count: tickCount derived from updateCount (per-tick stepping).
 // - SimStepWorldState: portable snapshot of the simulation step & lifecycle.
 
 #include <cstddef>
@@ -53,5 +54,12 @@ std::size_t sort_free_id_range(std::int32_t* first, std::int32_t* last) noexcept
 // Deterministic 100-ns Unix epoch ticks matching `game_unix_time(update_count)`
 // for `api.util.getLocalTime`. Clamps negative epoch values to 0.
 [[nodiscard]] std::uint64_t game_xtime_ticks(std::uint64_t update_count) noexcept;
+
+// Synthetic CGameTime tickCount under per-tick stepping (D-161): `anchor_ticks` +
+// (`update_count` - `anchor_updates`), clamped to [0, INT32_MAX]. The anchors are the world's
+// tickCount and updateCount at its first GameSim::Step.
+[[nodiscard]] std::int32_t synthetic_tick_count(std::int64_t anchor_ticks,
+                                                std::int64_t anchor_updates,
+                                                std::int64_t update_count) noexcept;
 
 }  // namespace mf3::bridge

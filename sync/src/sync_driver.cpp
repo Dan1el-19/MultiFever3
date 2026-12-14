@@ -398,12 +398,12 @@ void SyncDriver::start_tick(const mf3::core::TickBundle& bundle) {
 }
 
 void SyncDriver::run_steps(std::uint64_t steps) {
-  if (steps == 0) {
+  if (steps == 0 && !game_.steps_idle_ticks()) {
     stepping_ = true;  // finish_tick() below runs without waiting
     finish_tick();
     return;
   }
-  if (const auto started = game_.begin_steps(steps); !started) {
+  if (const auto started = game_.begin_steps_at(current_tick_, steps); !started) {
     halt(HaltReason::StepFailure);
     return;
   }

@@ -693,6 +693,41 @@ void write_counts(State& state, const CommandSampler& sampler, std::uint64_t dro
                       static_cast<unsigned long long>(ss.get_speed_other_calls),
                       static_cast<unsigned long long>(ss.read_failures)));
   }
+  if (auto* stepper = active_tick_stepper(); stepper != nullptr) {
+    const mf3::sync::TickStepperStats ts = stepper->stats();
+    const TickStepHookStats th = tick_step_hook_stats();
+    // Three lines: the 320-byte buffer must hold each one whole.
+    emit(std::snprintf(line.data(), line.size(),
+                       "det_tick_step engaged=%d queued=%llu enq_ticks=%llu enq_steps=%llu "
+                       "granted=%llu completed=%llu short=%llu resets=%llu orphaned=%llu\n",
+                       stepper->engaged() ? 1 : 0, static_cast<unsigned long long>(ts.queued),
+                       static_cast<unsigned long long>(ts.enqueued_ticks),
+                       static_cast<unsigned long long>(ts.enqueued_steps),
+                       static_cast<unsigned long long>(ts.granted_steps),
+                       static_cast<unsigned long long>(ts.completed_steps),
+                       static_cast<unsigned long long>(ts.short_batches),
+                       static_cast<unsigned long long>(ts.resets),
+                       static_cast<unsigned long long>(ts.orphaned)));
+    emit(std::snprintf(
+        line.data(), line.size(),
+        "det_tick_step batches grant=%llu idle_ticks=%llu idle=%llu skipped=%llu hook_skipped=%llu "
+        "first=%llu pass=%llu gate_waits=%llu swaps=%llu hook_swaps=%llu decided=%llu\n",
+        static_cast<unsigned long long>(ts.granting_batches),
+        static_cast<unsigned long long>(ts.idle_ticks),
+        static_cast<unsigned long long>(ts.idle_grants),
+        static_cast<unsigned long long>(ts.skipped_batches),
+        static_cast<unsigned long long>(th.skipped_batches),
+        static_cast<unsigned long long>(th.first_batches),
+        static_cast<unsigned long long>(ts.passthrough_batches),
+        static_cast<unsigned long long>(ts.gate_waits), static_cast<unsigned long long>(ts.swaps),
+        static_cast<unsigned long long>(th.swaps), static_cast<unsigned long long>(th.overrides)));
+    emit(std::snprintf(line.data(), line.size(),
+                       "det_tick_step hooks tick_count_reads=%llu gui_frame_pins=%llu "
+                       "adds_off_thread=%llu\n",
+                       static_cast<unsigned long long>(th.tick_count_reads),
+                       static_cast<unsigned long long>(th.gui_frame_pins),
+                       static_cast<unsigned long long>(th.adds_off_thread)));
+  }
   if (free_id_sort_hook_active()) {
     const FreeIdSortStats fi = free_id_sort_stats();
     emit(std::snprintf(line.data(), line.size(),
@@ -1171,6 +1206,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     deactivate_os_getenv_ipc();
     deactivate_get_local_time_hook();
     deactivate_free_id_sort_hook();
+    deactivate_tick_step_hook();
     deactivate_sim_step_hook();
     deactivate_script_pool_hook();
     deactivate_os_time();
@@ -1200,6 +1236,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   bool menu_tile_ok = false;
   bool det_script_pool_ok = false;
   bool det_sim_step_ok = false;
+  bool det_tick_step_ok = false;
   bool det_free_id_sort_ok = false;
   bool det_getlocaltime_ok = false;
   bool script_update_ok = false;
@@ -1240,10 +1277,33 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
     if (const auto res = activate_sim_step_hook(image, log, &step)) {
       set_sim_step_world_stopped_callback(on_sim_step_world_stopped);
       det_sim_step_ok = true;
+      if (config.det_tick_step) {
+        // D-161: per-tick stepping drives hook 2's GetSpeed override; fail-closed like the rest.
+        const char* tick_step = "image";
+        TickCountProbe tick_probe;
+        const auto tick_targets = resolve_tick_step_targets(image, &tick_step, &tick_probe);
+        if (!tick_targets) {
+          // The GetTickCount candidates, so a failed run names what the resolver saw.
+          const std::string probe_line =
+              "det_tick_step GetTickCount probe: " + describe_tick_count_probe(tick_probe);
+          log(probe_line.c_str());
+          fail_det("det_tick_step", tick_step, tick_targets.error());
+          det_failed = true;
+        } else if (const auto tick_res = activate_tick_step_hook(
+                       image, log, *tick_targets, config.tick_step_max_per_batch, &tick_step)) {
+          det_tick_step_ok = true;
+        } else {
+          fail_det("det_tick_step", tick_step, tick_res.error());
+          det_failed = true;
+        }
+      }
     } else {
       fail_det("det_sim_step", step, res.error());
       det_failed = true;
     }
+  } else if (config.det_tick_step) {
+    fail_det("det_tick_step", "det_sim_step=1 required", core::Errc::BadValue);
+    det_failed = true;
   }
   if (config.det_free_id_sort) {
     const char* step = "image";
@@ -1305,6 +1365,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
       if (menu_tile_ok) note_active_hook("menu_tile");
       if (det_script_pool_ok) note_active_hook("det_script_pool");
       if (det_sim_step_ok) note_active_hook("det_sim_step");
+      if (det_tick_step_ok) note_active_hook("det_tick_step");
       if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");
       return;
     }
@@ -1337,6 +1398,7 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
   if (menu_tile_ok) note_active_hook("menu_tile");
   if (det_script_pool_ok) note_active_hook("det_script_pool");
   if (det_sim_step_ok) note_active_hook("det_sim_step");
+  if (det_tick_step_ok) note_active_hook("det_tick_step");
   if (det_free_id_sort_ok) note_active_hook("det_free_id_sort");
   if (script_update_ok) note_active_hook("script_update");
   if (reseed_ok) {
