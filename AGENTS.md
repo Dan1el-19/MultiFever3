@@ -50,9 +50,10 @@ cmake --preset linux-clang
 cmake --build --preset linux-clang
 ctest --preset linux-clang --output-on-failure
 # likewise: linux-gcc; Windows: windows-msvc (VS) or windows-mingw (llvm-mingw, without Visual Studio)
+# AddressSanitizer + UndefinedBehaviorSanitizer (also a CI job): linux-gcc-sanitize
 ```
 
-After a change in `core/`, run at least one Linux preset locally; CI checks the rest. After a change in `mod/`: `tl check` (once a configuration exists). Changes in `game_bridge/` cannot be run in the cloud: CI on Windows compiles them, and the in-game test (2 instances) needs Windows with the game and is done by the owner.
+After a change in `core/`, run at least one Linux preset locally; CI checks the rest. Code that parses bytes from the network, the save or the game's memory (decoders, resolvers) should also be run once under `linux-gcc-sanitize`. After a change in `mod/`: `tl check` (once a configuration exists). Changes in `game_bridge/` cannot be run in the cloud: CI on Windows compiles them, and the in-game test (2 instances) needs Windows with the game and is done by the owner.
 
 When tests fail, rerun only what failed.
 
