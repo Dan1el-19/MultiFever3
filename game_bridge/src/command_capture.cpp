@@ -137,6 +137,8 @@ std::optional<ScriptEventNames> read_script_event_names(std::uint64_t command, R
   return names;
 }
 
+bool is_local_script_event(std::string_view id) noexcept { return id == "Notifications"; }
+
 void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
                      ReadFn read) noexcept {
   const AddCall& call = sample.call;
