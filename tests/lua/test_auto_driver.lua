@@ -281,8 +281,60 @@ return function(t)
     local drv = module.build(env, { hb_sec = 2, steps = { { op = "wait_sec", sec = 20 } } })
     pump(env, drv, 12, 0.5)
     truthy(find(env, "ev=HB step=1 updates=%d+ uc=42"))
+    truthy(find(env, "ev=HB .* sp=n/a"), "no GAME_SPEED in the mock: n/a")
     drv.handleEvent("x", "ready")
     truthy(find(env, "ev=EVENT name=ready"))
+  end)
+
+  test("auto: heartbeat carries GameSpeed.speedup when the component reads (D-159)", function()
+    local env = make_env()
+    env.api.type.ComponentType.GAME_SPEED = "GS"
+    env.api.engine.getComponent = function(_, kind)
+      if kind == "GS" then return { speedup = 4 } end
+      return { updateCount = 10, tickCount = 15 }
+    end
+    local drv = module.build(env, { hb_sec = 2, steps = { { op = "wait_sec", sec = 20 } } })
+    pump(env, drv, 12, 0.5)
+    truthy(find(env, "ev=HB step=1 updates=%d+ uc=10 tc=15 sp=4"))
+  end)
+
+  test("auto: wait_speed follows the speed the other instance sets (D-159)", function()
+    local env = make_env()
+    env.sp = 1
+    env.api.type.ComponentType.GAME_SPEED = "GS"
+    env.api.engine.getComponent = function(_, kind)
+      if kind == "GS" then return { speedup = env.sp } end
+      return { updateCount = 10, tickCount = 15 }
+    end
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = {
+        { op = "wait_speed", speed = 4, timeout = 60 },
+        { op = "mark", label = "P2_4x" },
+        { op = "wait_speed", speed = 4, ["not"] = true, hold_sec = 2, timeout = 60 },
+        { op = "mark", label = "after" },
+      },
+    })
+    pump(env, drv, 6)
+    eq(find(env, "label=P2_4x"), nil)
+    env.sp = 4
+    pump(env, drv, 2)
+    truthy(find(env, "ev=SPEED_SEEN speedup=4 want=4"))
+    truthy(find(env, "label=P2_4x"))
+    env.sp = 0
+    pump(env, drv, 1)
+    env.sp = 4 -- a blip shorter than hold_sec does not count
+    pump(env, drv, 6)
+    eq(find(env, "label=after"), nil)
+    env.sp = 1
+    pump(env, drv, 8)
+    truthy(find(env, "want=not_4"))
+    truthy(find(env, "label=after"))
+
+    local env2 = make_env()
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "wait_speed", speed = 4, timeout = 9999 } } })
+    pump(env2, drv2, 310)
+    truthy(find(env2, "no_game_speed"))
   end)
 
   test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()
