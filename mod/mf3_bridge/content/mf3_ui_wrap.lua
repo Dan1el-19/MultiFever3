@@ -99,6 +99,11 @@ local function should_skip_staging(spec, raw_values)
   if spec.id == SCRIPTING_SEND_EVENT_ID and raw_values.id == "mf3_ui" then
     return true
   end
+  -- D-167: the game's notification events run locally on each instance (the native gate passes
+  -- them without sending), so staged bytes would never be taken.
+  if spec.id == SCRIPTING_SEND_EVENT_ID and raw_values.id == "Notifications" then
+    return true
+  end
   return false
 end
 

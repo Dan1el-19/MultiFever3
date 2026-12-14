@@ -42,6 +42,30 @@ inline void put_command(std::uint64_t address, std::uint8_t type) {
   fake_memory()[data + mf3::bridge::kCommandTypeOffset] = type;
 }
 
+// A ScriptingSendEvent (type 27) at `address` whose id is `id` (short MSVC string, at most
+// 15 characters, stored inline). fileName and name stay empty.
+inline void put_script_event(std::uint64_t address, const std::string& id) {
+  put_command(address, mf3::bridge::kScriptingSendEventType);
+  const std::uint64_t data = address + 0x100000;
+  const auto put_string = [&](std::size_t offset, const std::string& text) {
+    for (std::size_t i = 0; i < 32; ++i) {
+      fake_memory()[data + offset + i] = 0;
+    }
+    for (std::size_t i = 0; i < text.size() && i < 15; ++i) {
+      fake_memory()[data + offset + i] = static_cast<std::uint8_t>(text[i]);
+    }
+    for (std::size_t i = 0; i < 8; ++i) {
+      fake_memory()[data + offset + 16 + i] =
+          static_cast<std::uint8_t>(std::uint64_t{text.size()} >> (8U * i));
+      fake_memory()[data + offset + 24 + i] =
+          static_cast<std::uint8_t>(std::uint64_t{15} >> (8U * i));
+    }
+  };
+  put_string(mf3::bridge::kScriptEventFileOffset, "");
+  put_string(mf3::bridge::kScriptEventIdOffset, id);
+  put_string(mf3::bridge::kScriptEventNameOffset, "");
+}
+
 // ---- encoder ---------------------------------------------------------------
 
 // The "encoding" of the command at an address is prepared by the test.

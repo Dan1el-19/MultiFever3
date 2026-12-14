@@ -135,6 +135,13 @@ struct ScriptEventNames {
 [[nodiscard]] std::optional<ScriptEventNames> read_script_event_names(std::uint64_t command,
                                                                       ReadFn read);
 
+// True for a ScriptingSendEvent id that each game raises by itself from its own interface and
+// that only that game's interface consumes, so it runs locally and is not synchronised. Today:
+// "Notifications" (the game's notification popups, `name` "add" and the dismissals). [GRA]
+// 2026-12-14: both instances of one session raised it the same number of times; MPFever
+// (a9e75db, mpfever_ui.script.lua) passes it locally for the same reason.
+[[nodiscard]] bool is_local_script_event(std::string_view id) noexcept;
+
 // Fills the memory snapshot of `sample` from `sample.call`. `image_base` and
 // `image_size` delimit the game module.
 void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
