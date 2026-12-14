@@ -127,6 +127,16 @@ std::optional<GameSaveFlags> read_game_save_flags(std::uint64_t command, ReadFn 
   return GameSaveFlags{.autosave = autosave == 1, .mapsave = mapsave == 1};
 }
 
+std::optional<ScriptEventNames> read_script_event_names(std::uint64_t command, ReadFn read) {
+  const std::uint64_t data = read_u64(command, read);
+  if (data == 0) return std::nullopt;
+  ScriptEventNames names;
+  names.file = read_msvc_string(data + kScriptEventFileOffset, read, kScriptEventMaxText);
+  names.id = read_msvc_string(data + kScriptEventIdOffset, read, kScriptEventMaxText);
+  names.name = read_msvc_string(data + kScriptEventNameOffset, read, kScriptEventMaxText);
+  return names;
+}
+
 void capture_command(CommandSample& sample, std::uint64_t image_base, std::uint64_t image_size,
                      ReadFn read) noexcept {
   const AddCall& call = sample.call;

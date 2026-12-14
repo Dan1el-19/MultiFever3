@@ -125,6 +125,11 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // cmd_timing=1: measurement only (D-159). The session logs every executed command of a bundle
+  // and every successful Lua replay with its (client, seq, tick), and the sender's wait from the
+  // submission to the execution, for the v1 acceptance report (tools/mf3_v1_report.py). Set by
+  // tools/mf3_auto.ps1 for the measurement scenarios. Changes no behaviour. Default off.
+  bool cmd_timing = false;
   // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
   // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
   // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
