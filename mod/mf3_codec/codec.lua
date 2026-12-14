@@ -613,9 +613,11 @@ local function format_prop_diag(tag, stage, info, err)
     .. " p=" .. tostring(info and info.ctx_player or "?")
     .. " var=" .. tostring(info and info.variant or "-")
     .. " ncs=" .. tostring(info and info.nc_sent or "-") .. "/" .. tostring(info and info.nc_dropped or "-")
+    .. " ncr_gone=" .. tostring(info and info.ncr_gone or 0)
     .. " conf=" .. tostring(info and info.con_filter or "-")
   if stage then base = base .. " st=" .. tostring(stage) end
   if err then base = base .. " err=" .. short_prop_err(err) end
+  if info and info.rm_tool ~= nil then base = base .. " rm_tool=" .. tostring(info.rm_tool) end
   return base
 end
 
@@ -631,7 +633,7 @@ local function player_balance(api)
   return nil
 end
 
-function M.describe_result(res, success, extra)
+function M.describe_result(res, success, extra, opts)
   local parts = { "success=" .. tostring(success) }
   if extra ~= nil then parts[#parts + 1] = extra end
   local function get(o, k)
@@ -656,6 +658,18 @@ function M.describe_result(res, success, extra)
   end
   parts[#parts + 1] = "messages=" .. n
   if #texts > 0 then parts[#parts + 1] = "msg=" .. table.concat(texts, "|") end
+  if opts and opts.build_native_forms == true then
+    local infos = get(es, "infos")
+    local n_infos = 0
+    local info_texts = {}
+    if infos ~= nil then
+      local okn, len = pcall(function() return #infos end)
+      n_infos = (okn and type(len) == "number") and len or 0
+      for i = 1, math.min(n_infos, 6) do info_texts[#info_texts + 1] = tostring(get(infos, i)) end
+    end
+    parts[#parts + 1] = "infos=" .. n_infos
+    if #info_texts > 0 then parts[#parts + 1] = "info=" .. table.concat(info_texts, "|") end
+  end
   local ents = get(rpd, "entities")
   if ents ~= nil then
     local okn, len = pcall(function() return #ents end)
@@ -714,6 +728,11 @@ local function script_variants(api, d, ctx, c, maker)
   local p_ok, p_lc, p_err = proposal.probe_min_edge(api, maker, d.values, ctx)
   emit_prop_diag(ctx, "MF3BRIDGE prop min_edge_probe ok=" .. tostring(p_ok)
     .. " lc=" .. tostring(p_lc) .. " err=" .. short_prop_err(p_err))
+  if last_err == nil and attempt == 0 then
+    -- every variant was skipped as not applicable (e.g. a build that removes existing segments without a native
+    -- form available, D-156): nothing was sent
+    return nil, nil, c.name .. ": no replay variant applies to this proposal"
+  end
   return nil, nil, c.name .. ": fabryka rzuciła błąd: " .. tostring(last_err)
 end
 
@@ -776,7 +795,8 @@ local function send_built(api, c, ctx, cmdobj, prop_summary, mny, where, kind)
   local function on_result(res, success)
     local after = player_balance(api)
     local extra = "balance=" .. tostring(before) .. ">" .. tostring(after)
-    local okr, line = pcall(M.describe_result, res, success, extra)
+    local okr, line = pcall(M.describe_result, res, success, extra,
+      { build_native_forms = ctx ~= nil and ctx.build_native_forms == true })
     local rcosts = nil
     pcall(function() rcosts = res.resultProposalData.costs end)
     local okm, mline = pcall(settle_money, api, ctx, mny, success == true, tonumber(rcosts), before, after, where, kind)
@@ -871,6 +891,10 @@ function M.replay_station_native(api, d, ctx, c, maker)
   return true
 end
 
+-- Prefix of the error of a replay that the reference guard refused (D-156); the replay loop asks the host for a
+-- resync when it sees it, because the two worlds no longer describe the same network.
+M.REFS_GUARD = "refs_guard"
+
 --- Dekoduje ładunek, tworzy komendę fabryką make*Cmd i wysyła ją api.cmd.sendCommand
 --- (stan silnika wykonuje komendę natychmiast; callbacków nie używamy: w grze 40444
 --- sendCommand z callbackiem w stanie silnika kończy się błędem, docs/spike_40444.md).
@@ -895,6 +919,7 @@ function M.replay(api, bytes, ctx)
   end
   local c = schema.by_id[d.id]
   local args, e2, prop_summary
+  local rstats = nil
   if c.custom_proposal and d.tree ~= nil then
     -- entity references of the host are translated into this instance's ids (D-119); the ids of the
     -- host and of this instance are logged before and after, for the next in-game comparison
@@ -911,12 +936,29 @@ function M.replay(api, bytes, ctx)
       for _, l in ipairs(refs.chunks("MF3BRIDGE refs resolve", okr and st.line or ("failed: " .. tostring(st)))) do
         emit_prop_diag(ctx, l)
       end
+      if okr then rstats = st end
       local oka, after = pcall(refs.id_summary, d.values)
       if oka then
         for _, l in ipairs(refs.chunks("MF3BRIDGE refs ids join", after)) do emit_prop_diag(ctx, l) end
       end
     else
       emit_prop_diag(ctx, "MF3BRIDGE refs resolve: no descriptors in the payload")
+    end
+  end
+  if c.custom_proposal then
+    -- the translated proposal must describe this world before the engine sees it: a removal of an entity that is not
+    -- here, or not what the other instance removed, asserts in the engine instead of failing the command (D-156)
+    local okg, gok, gline, ginfo = pcall(refs.guard, d.values, api, rstats)
+    if not okg then
+      gok, gline, ginfo = false, "refs guard: failed " .. tostring(gok), nil
+    end
+    -- a build that names no existing entity and carried no descriptors has nothing to report
+    local quiet = gok and rstats == nil and type(ginfo) == "table" and ginfo.checked + ginfo.skipped == 0
+    if not quiet then
+      for _, l in ipairs(refs.chunks("MF3BRIDGE refs guard", gline)) do emit_prop_diag(ctx, l) end
+    end
+    if not gok then
+      return nil, M.REFS_GUARD .. ": " .. tostring(gline)
     end
   end
   local holder = c.debug and api.cmd.debug or api.cmd

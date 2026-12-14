@@ -359,6 +359,7 @@ function M.new(deps)
     raised = {},
     skipped = {},
     player = nil,
+    build_native_forms = nil,
   }
 
   local pumps = 0
@@ -368,6 +369,19 @@ function M.new(deps)
   local persist_plan, site_variant -- defined with the plan slot below, used by the handlers
 
   local function log(text) pcall(diag, "MF3AGENT " .. text) end
+
+  local function build_native_forms_on()
+    if self.build_native_forms == nil then
+      local en = false
+      if type(native.build_native_forms_enabled) == "function" then
+        local ok, v = pcall(native.build_native_forms_enabled)
+        en = ok and v == true
+      end
+      self.build_native_forms = en
+      if en then log("build_native_forms=on") end
+    end
+    return self.build_native_forms
+  end
 
   -- Elapsed seconds that survive a frozen os.clock (reseed=1): the larger of the clock and the pumps.
   local function mark() return { c = clock(), p = pumps } end
@@ -604,6 +618,22 @@ function M.new(deps)
         end
       end)
     end
+    local n_infos = nil
+    if build_native_forms_on() then
+      local infos = es ~= nil and safe_get(es, "infos") or nil
+      n_infos = 0
+      if infos ~= nil then
+        local okn, len = pcall(function() return #infos end)
+        if okn and type(len) == "number" then n_infos = len end
+        pcall(function()
+          for i = 1, math.min(n_infos, 3) do
+            local m = infos[i]
+            local t = type(m) == "string" and m or (safe_get(m, "message") or safe_get(m, "text") or m)
+            texts[#texts + 1] = "info:" .. short(t)
+          end
+        end)
+      end
+    end
     -- what the proposal collides with ([HYPOTHESIS] field names of the ProposalData of the earlier game,
     -- not verified on build 40444; absent fields read as nothing)
     local ci = safe_get(data, "collisionInfo")
@@ -613,7 +643,7 @@ function M.new(deps)
       if coll + auto > 0 then texts[#texts + 1] = fmt("coll=%d/auto=%d", coll, auto) end
     end
     return { data = data, critical = crit, costs = tonumber(safe_get(data, "costs")), messages = n,
-      text = table.concat(texts, ";") }
+      infos = n_infos, text = table.concat(texts, ";") }
   end
 
   -- Native proposal + context + flags from a plain table through the codec (schema encode and decode
@@ -660,7 +690,8 @@ function M.new(deps)
     if not (opts and opts.skip_check) then
       chk = engine_check(api, sp, ctx)
     end
-    if opts and opts.require_clean and chk ~= nil and ((chk.messages or 0) > 0 or chk.critical) then
+    if opts and opts.require_clean and chk ~= nil
+       and ((chk.messages or 0) > 0 or chk.critical or (build_native_forms_on() and (chk.infos or 0) > 0)) then
       return nil, "dry_run_message", chk
     end
     -- opts.data: proposal data priced elsewhere (the station's script parts, D-153); the capture reads its `costs`
@@ -1010,6 +1041,8 @@ function M.new(deps)
           -- not critical, but the build goes out with ignoreErrors=false (as every replay does) and the engine
           -- refuses it when it executes ([GRA] 2026-12-11: critical=false messages=1 msg=Kolizja on both games)
           trail[#trail + 1] = variant.name .. ":message " .. tostring(chk.text)
+        elseif build_native_forms_on() and (chk.infos or 0) > 0 then
+          trail[#trail + 1] = variant.name .. ":info " .. tostring(chk.text)
         else
           return true, nil, chk, variant
         end
@@ -1112,7 +1145,10 @@ function M.new(deps)
       tries = tries + 1
       local ok, why, chk, variant = try_candidate(api, kind, a, b, start_node)
       if not ok then
-        if tostring(why):find(":message ", 1, true) then engine_messages = engine_messages + 1 end
+        local w = tostring(why)
+        if w:find(":message ", 1, true) or (build_native_forms_on() and w:find(":info ", 1, true)) then
+          engine_messages = engine_messages + 1
+        end
         return reject(why)
       end
       if why ~= nil then blind = true end
@@ -1234,8 +1270,12 @@ function M.new(deps)
       if not sub then
         if serr == "no_capture" or serr == "no_makeWorldBuildProposalCmd" then return "unsupported", { why = serr } end
         if serr == "dry_run_message" and schk ~= nil then
-          return "fail", { why = serr, site = j.args.site, check_critical = schk.critical and "1" or "0",
+          local fields = { why = serr, site = j.args.site, check_critical = schk.critical and "1" or "0",
             check_messages = tostring(schk.messages or 0), check_text = short(schk.text) }
+          if build_native_forms_on() then
+            fields.check_infos = tostring(schk.infos or 0)
+          end
+          return "fail", fields
         end
         return "fail", { why = serr }
       end
@@ -1251,6 +1291,9 @@ function M.new(deps)
       balance = (sub.before and fmt("%d", floor(sub.before)) or "-") .. ">" ..
         (sub.after and fmt("%d", floor(sub.after)) or "-"),
       verdict = short(sub.verdict or (sub.no_callback and "no_callback" or "timeout")) }
+    if build_native_forms_on() then
+      f.check_infos = sub.check and tostring(sub.check.infos or 0) or "-"
+    end
     if st.bld0 ~= nil then
       local blds = buildings(api)
       f.buildings = tostring(st.bld0) .. ">" .. (blds and tostring(buildings_near(blds, site.a, site.b, 14)) or "-")
