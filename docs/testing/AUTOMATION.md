@@ -95,10 +95,16 @@ Wzorce w punktach `log` pochodzą z kodu gałęzi PR 29/31/32 (teksty `sync: STO
 | `B_logs` | C | 2 | osobne `commands_<pid>.log` (PR 38): dwa niepuste pliki, komenda typu 17 w obu | build z PR 37 |
 | `V1_bare` | V1 | 1 | baza kryterium v1 (D-159): `native=off`, zapis z `-BaseSave`, fazy `P1_1x` i `P2_4x`, prędkość w `HB` (`sp=`) | `-BaseSave` (zapis bez modów MF3), pliki natywne zainstalowane przez `mf3_dev` |
 | `V1_session` | V1 | 2 | sesja z `cmd_timing=1`: te same fazy, przełączenia prędkości z obu stron, budowa R1 i RJ (jak `D_build_suite`, plany obu dróg zaraz po wczytaniu świata, przed fazami), linie `sync: cmd exec`; raport `v1_report.md` | zapis z modami MF3 (`MF3_TEST_B`), build z D-159 |
+| `V_large_baseline` | V | 2 | duży zapis bez sesji: 1x i 4x po 240 s | `-Save` z dużym zapisem |
+| `V_large_session` | V | 2 | sesja `host`/`join` z `world_sums=1`: tempo, pauzy, budowa z obu stron, ręczny resync | j.w., mody zapisu włączone |
+| `V_large_drift` | V | 2 | jak wyżej bez `world_sums` (bez automatycznych resynców) | j.w. |
+| `V_large_lobby` | V | 2 | lobby z dużym zapisem i modami z Mod Huba, start z menu, obie instancje wyłączają pauzę | każdy mod zapisu z Mod Huba (lobby odrzuca kopie lokalne) i zapis wykonany przy nich |
 
 Scenariusze `A3`, `B_*` (poza `B_logs`) same instalują mody `mf3_bridge` i `mf3_resync` (klucz `mods`), ale instalacja nie włącza ich w zapisie: zapis testowy musi mieć oba mody włączone (np. kopia `MF3_TEST_B`). Punkty `L.bridge_alive` (`gui_hb>0` w linii `lua bridge status:`) i `L.resync_alive` (`hellos>0` w `resync lua status:`) zgłaszają FAIL, gdy strona Lua nie działa.
 
 Plan źródłowy: `przeglad_pr29_30_31_33_i_plan_testu.md` §6 (pliki projektu) i `probes_alloc_gametime.md` (PR 32). Scenariusze `A1`/`A2` korzystają z moda `docs/testing/mods/mf3_allocprobe` i configu `probe_*` z PR 32: bez tego PR skrypt zgłosi brak moda.
+
+Liczby z przebiegów grupy V (klatki wywołań sterownika, `updateCount`, `tickCount` na fazę oraz różnica `updateCount` między instancjami) liczy `python tools/mf3_session_metrics.py <bridge.log> --run V_large`. Wyniki pierwszego przebiegu: [`wyniki_2026-12-13_v1_large_save.md`](wyniki_2026-12-13_v1_large_save.md).
 
 ## 5. Co zostaje do ręcznego sprawdzenia
 
