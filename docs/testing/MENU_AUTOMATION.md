@@ -102,6 +102,21 @@ Prerequisites: the save needs `mf3_bridge_1`, `mf3_resync_1` and at least one Mo
 
 Stages of the join after `joined`: `diff ready=true` (everything matches) → `drop` (`drop mod=<id> hub_id=<n> size=<bytes> mode=<m>`, `drop unsubscribe ok=...`, `drop done: ... is no longer installed`) → `wait_missing` (`diff after drop ready=false ... downloadable=1`) → `download` (`download requested`, `download state=...`, `download done ready=true`) → `ready` (`ready sent`, `DONE lobby ready, world skipped`). The lobby's own lines (`downloads started: ...`, `download <id>: subscribing|downloading|installed|visible`, `downloads finished: ...`) and the Mod Hub port's lines (`modhub: modhub ModId from ... value reads back`, `modhub subscribeModAsync result ...`) come from the product code and are the evidence for the guesses of D-152. The host's script ends with `DONE lobby ready, start skipped` once the join's ready mark arrived.
 
+### Download from the network: `M_modsync_clean` (D-167, group `MS_clean`)
+
+`M_modsync` does not prove a network download on a PC whose mod folder keeps the files after the unsubscription (PR 119). `M_modsync_clean` removes that caveat: after the game's unsubscription the runner deletes the mod's folder from disk, the join waits until the bridge's package index no longer finds it, and only then downloads it through the lobby. It is the same one command, plus the owner's consent as switches:
+
+```powershell
+.\tools\mf3_auto.ps1 run M_modsync_clean -CiRun <id> -CommentPr <N> -Save <save with a Mod Hub mod> -WipeModFiles -Comment
+.\tools\mf3_auto.ps1 run M_modsync_clean ... -WipeModFiles -DropMod <mod name>   # a specific mod, e.g. a small one (default: the smallest of the save)
+```
+
+Without `-WipeModFiles` the scenario is skipped (its own group, so `run MS` never deletes anything). The switch means: one Mod Hub mod is unsubscribed, its folder under `<Public>\mod.io\10640\mods\<hub id>` is deleted and the mod is subscribed again.
+
+Flow: join `drop unsubscribe ok=true` → `drop wipe_request mod=<id> hub_id=<n>` (the script, `MF3_AUTO_MENU_DROP_DISK=1`) → the runner reads that line in the join's `bridge.log`, deletes the folder and logs `MF3RUNNER wipe slot=2 hub_id=<n> dir=... before_files=<f> before_bytes=<b> mod_json=True removed=True` → the script polls the package index (`drop wipe wait package=present|gone`, two rescans in a row must say gone) → `drop disk gone` → the usual `drop done`, `diff after drop`, download, ready. After the game exits the runner measures the folder again: `MF3RUNNER wipe_after slot=2 hub_id=<n> exists=True files=<f> bytes=<b> mod_json=True fresh=True`, where `fresh` means the folder was verified absent right after the deletion and exists now (creation times are not compared: Windows gives a folder re-created within seconds the creation time of the deleted one). The runner's lines are the log `runner.log` of the run folder and the checks `R.wiped`, `R.had_files`, `R.redownloaded` read it. Safety of the deletion: only a decimal id directly under the Mod Hub folder, never a reparse point, five attempts with a pause when a file is locked.
+
+Reading it: `R.redownloaded` PASS together with `D.downloading` (warn) is the proof that the files came from a download. `exists=False` after a PASS of `D.installed` means the game reported `Installed` without writing files (mod.io's `state.json` is not edited by the runner and may claim the mod is installed); that is then the finding and not a bug of the scenario. `FAIL drop_disk_not_wiped` = the runner did not delete (see `R.wiped`). `FAIL drop_still_installed` after a wipe = `ModRep` keeps listing a mod whose files are gone. Limits: the host instance shares the folder (it never loads the world here); the scenario is unit-tested (Lua, Pester) and not run in the game.
+
 Reading a failure:
 
 - `FAIL stage=drop reason=drop_unsubscribe_failed`: the constructor of the request or the call is wrong; read the `modhub: ...` lines (variants tried, `raised:` text). Use `M_modsync_hide` to test the rest meanwhile.

@@ -48,7 +48,9 @@ param(
     [switch]$NoRestore,
     [switch]$DryRun,
     [switch]$Comment,
-    [int]$CommentPr
+    [int]$CommentPr,
+    [string]$DropMod,
+    [switch]$WipeModFiles
 )
 
 # Parametry zapamiętujemy PRZED wczytaniem mf3_dev.ps1: wczytanie kropką definiuje w tym zakresie
@@ -73,6 +75,8 @@ $script:AutoOption = @{
     DryRun = [bool]$DryRun
     Comment = [bool]$Comment
     CommentPr = $CommentPr
+    DropMod = $DropMod
+    WipeModFiles = [bool]$WipeModFiles
 }
 
 . (Join-Path $PSScriptRoot 'mf3_dev.ps1')
@@ -215,6 +219,12 @@ function Assert-AutoScenario {
                 if ($value -le 0 -or $value -ge 1) { throw "Scenariusz '$id', slot ${number}: clicks.${coord} musi być ułamkiem z przedziału (0, 1)." }
             }
             if ([int](Get-AutoProp -Object $click -Name 'max' -Default 8) -lt 1) { throw "Scenariusz '$id', slot ${number}: clicks.max musi być co najmniej 1." }
+        }
+        foreach ($wipe in @(Get-AutoProp -Object $slot -Name 'wipes' -Default @())) {
+            $text = [string](Get-AutoProp -Object $wipe -Name 'after' -Default '')
+            if (-not $text) { throw "Scenariusz '$id', slot ${number}: wipes.after jest wymagane." }
+            try { [void][regex]::new($text) } catch { throw "Scenariusz '$id', slot ${number}: zly regex w wipes.after: '$text'." }
+            if ($text -notmatch '\(\?<hub>') { throw "Scenariusz '$id', slot ${number}: wipes.after musi miec grupe (?<hub>...) z numerem moda w Mod Hub." }
         }
         $slotEnv = Get-AutoProp -Object $slot -Name 'env' -Default $null
         if ($null -ne $slotEnv) {
@@ -1158,13 +1168,15 @@ function Format-AutoReport {
 # Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znacznik
 # {SAVE} w wartości = nazwa zapisu z -Save. Tylko nazwy MF3_*: skrypt nie dotyka cudzych zmiennych.
 function Get-AutoSlotEnv {
-    param($Scenario, [int]$SlotNumber, [string]$Save = '')
+    param($Scenario, [int]$SlotNumber, [string]$Save = '', [string]$DropMod = '')
     $table = @{}
     $slot = @($Scenario.slots)[$SlotNumber - 1]
     $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
     if ($null -eq $spec) { return $table }
     foreach ($prop in $spec.PSObject.Properties) {
-        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE}', $Save)
+        $drop = $DropMod
+        if (-not $drop) { $drop = 'smallest' }
+        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE}', $Save).Replace('{DROP_MOD}', $drop)
     }
     return $table
 }
@@ -1437,12 +1449,161 @@ function Invoke-AutoClickPlan {
     }
 }
 
+# ----------------------------------------------------------------------------------------------
+# Runner-side file action `wipes` (D-154): deletes the folder of one Mod Hub mod when the game's script asks
+# for it, so that the download that follows has to come from the network. Only a folder named by a decimal
+# Mod Hub id directly under <Public>\mod.io\10640\mods is ever touched, and only with -WipeModFiles.
+# ----------------------------------------------------------------------------------------------
+
+function Get-AutoModioModsDir {
+    param([string]$PublicDir = '')
+    if (-not $PublicDir) { $PublicDir = [string][Environment]::GetEnvironmentVariable('PUBLIC') }
+    if (-not $PublicDir) { $PublicDir = 'C:\Users\Public' }
+    return (Join-Path (Join-Path (Join-Path $PublicDir 'mod.io') '10640') 'mods')
+}
+
+# Full path of the folder of Mod Hub mod $HubId under $ModsDir, or '' when the id is not a plain decimal number
+# or the path would leave $ModsDir.
+function Get-AutoWipeTarget {
+    param([string]$ModsDir, [string]$HubId)
+    if ($HubId -notmatch '^[0-9]{1,12}$') { return '' }
+    if (-not $ModsDir) { return '' }
+    $root = [System.IO.Path]::GetFullPath($ModsDir).TrimEnd('\', '/')
+    $target = [System.IO.Path]::GetFullPath((Join-Path $root $HubId))
+    if ([System.IO.Path]::GetDirectoryName($target) -ne $root) { return '' }
+    return $target
+}
+
+function Measure-AutoModFolder {
+    param([string]$Path)
+    $info = @{ Exists = $false; Files = 0; Bytes = [long]0; ModJson = $false; CreatedUtc = $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $info }
+    $info.Exists = $true
+    $info.CreatedUtc = (Get-Item -LiteralPath $Path -Force).CreationTimeUtc
+    foreach ($file in @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force -ErrorAction SilentlyContinue)) {
+        $info.Files = [int]$info.Files + 1
+        $info.Bytes = [long]$info.Bytes + [long]$file.Length
+    }
+    $info.ModJson = [bool](Test-Path -LiteralPath (Join-Path $Path 'mod.json') -PathType Leaf)
+    return $info
+}
+
+function Add-AutoRunnerLine {
+    param($Log, [string]$Text)
+    if ($null -eq $Log) { return }
+    [void]$Log.Add(('MF3RUNNER {0} at={1}' -f $Text, (Get-Date).ToString('HH:mm:ss')))
+}
+
+# Plan of one `wipes` entry of a slot. Fields of the entry: after (regex over the lines of this instance's
+# bridge.log with the named group `hub`, the Mod Hub id). $Log is a shared list that collects the runner's lines.
+function New-AutoWipePlan {
+    param($Entry, [int]$Slot, [int]$ProcessId, [string]$ModsDir, $Log)
+    return @{
+        Slot = $Slot
+        ProcessId = $ProcessId
+        After = [string](Get-AutoProp -Object $Entry -Name 'after' -Default '(?<hub>[0-9]+)')
+        ModsDir = $ModsDir
+        Log = $Log
+        State = 'waiting'
+        HubId = ''
+        Dir = ''
+        WipedUtc = $null
+    }
+}
+
+# Deletes the folder of mod $HubId for the plan and logs what was there before and the result.
+function Invoke-AutoWipe {
+    param($Plan, [string]$HubId, [int]$RetryMs = 1000)
+    $Plan.HubId = $HubId
+    $head = 'wipe slot={0} hub_id={1}' -f $Plan.Slot, $HubId
+    $dir = Get-AutoWipeTarget -ModsDir $Plan.ModsDir -HubId $HubId
+    if (-not $dir) {
+        $Plan.State = 'failed'
+        Add-AutoRunnerLine -Log $Plan.Log -Text "$head removed=False reason=bad_target"
+        return
+    }
+    $Plan.Dir = $dir
+    $before = Measure-AutoModFolder -Path $dir
+    $detail = 'dir={0} before_files={1} before_bytes={2} mod_json={3}' -f $dir, $before.Files, $before.Bytes, $before.ModJson
+    if (-not $before.Exists) {
+        $Plan.State = 'failed'
+        Add-AutoRunnerLine -Log $Plan.Log -Text "$head $detail removed=False reason=not_on_disk"
+        return
+    }
+    $item = Get-Item -LiteralPath $dir -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $Plan.State = 'failed'
+        Add-AutoRunnerLine -Log $Plan.Log -Text "$head $detail removed=False reason=reparse_point"
+        return
+    }
+    $removed = $false
+    $attempts = 0
+    $problem = '-'
+    while ($attempts -lt 5 -and -not $removed) {
+        $attempts++
+        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop } catch { $problem = ($_.Exception.Message -replace '\s+', ' ') }
+        $removed = -not (Test-Path -LiteralPath $dir)
+        if (-not $removed -and $attempts -lt 5) { Start-Sleep -Milliseconds $RetryMs }
+    }
+    if ($removed) {
+        $Plan.State = 'wiped'
+        $Plan.WipedUtc = [datetime]::UtcNow
+        Add-AutoRunnerLine -Log $Plan.Log -Text "$head $detail removed=True attempts=$attempts"
+    } else {
+        $Plan.State = 'failed'
+        Add-AutoRunnerLine -Log $Plan.Log -Text "$head $detail removed=False reason=delete_failed attempts=$attempts error=$problem"
+    }
+}
+
+# Reads bridge.log, takes the lines of each plan's instance (by pid) and wipes when the asking line is there.
+function Invoke-AutoWipePlan {
+    param($Plan, $Ctx, [int]$RetryMs = 1000)
+    $paths = @(Get-AutoLogPath -Dir $Ctx.Layout.Mf3Dir -Name 'bridge.log')
+    if ($paths.Count -eq 0) { return }
+    $all = @()
+    foreach ($path in $paths) {
+        try { $all += @(Read-LogLine -Path $path) } catch { Write-Verbose "bridge.log not readable: $path" }
+    }
+    $groups = Split-LogByPid -Line $all
+    foreach ($entry in @($Plan)) {
+        if ($entry.State -ne 'waiting') { continue }
+        $own = @()
+        if ($groups.ContainsKey("$($entry.ProcessId)")) { $own = @($groups["$($entry.ProcessId)"]) }
+        foreach ($line in $own) {
+            $match = [regex]::Match([string]$line, $entry.After)
+            if (-not $match.Success) { continue }
+            Write-Info ("  slot {0}: the game asked to delete Mod Hub mod {1} from disk" -f $entry.Slot, $match.Groups['hub'].Value)
+            Invoke-AutoWipe -Plan $entry -HubId $match.Groups['hub'].Value -RetryMs $RetryMs
+            break
+        }
+    }
+}
+
+# After the game has exited: did the folder come back? The deletion was verified (the folder was absent right
+# after it), so a folder that exists now was written by the game's download. Creation times are not compared:
+# Windows gives a folder re-created within seconds the creation time of the deleted one (file system tunneling).
+function Complete-AutoWipePlan {
+    param($Plan)
+    foreach ($entry in @($Plan)) {
+        if ($entry.State -eq 'waiting') {
+            Add-AutoRunnerLine -Log $entry.Log -Text ("wipe slot={0} requested=False reason=no_request" -f $entry.Slot)
+            continue
+        }
+        if ($entry.State -ne 'wiped') { continue }
+        $after = Measure-AutoModFolder -Path $entry.Dir
+        $fresh = [bool]$after.Exists
+        Add-AutoRunnerLine -Log $entry.Log -Text ('wipe_after slot={0} hub_id={1} exists={2} files={3} bytes={4} mod_json={5} fresh={6}' -f `
+            $entry.Slot, $entry.HubId, $after.Exists, $after.Files, $after.Bytes, $after.ModJson, $fresh)
+    }
+}
+
 # Czeka, aż wszystkie instancje wyjdą. Zwraca @{ Reason; ElapsedSec; ExitCodes; Dumps }.
 # Reason: exited | timeout | stall | hang.
 function Wait-AutoRun {
-    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollMs = 500, $ClickPlan = @())
+    param($Instances, $Ctx, [int]$TimeoutSec, [int]$StallSec, [string]$DumpDir, [bool]$MakeDump, [bool]$FullDump, [int]$PollMs = 500, $ClickPlan = @(), $WipePlan = @())
     $started = Get-Date
     $lastClickCheck = Get-Date
+    $lastWipeCheck = Get-Date
     $lastSize = -1
     $lastActivity = Get-Date
     $lastProgress = Get-Date
@@ -1492,6 +1653,10 @@ function Wait-AutoRun {
         if (@($ClickPlan).Count -gt 0 -and ($now - $lastClickCheck).TotalSeconds -ge 2) {
             $lastClickCheck = $now
             Invoke-AutoClickPlan -Plan $ClickPlan -Instances $alive -Ctx $Ctx -Now $now
+        }
+        if (@($WipePlan).Count -gt 0 -and ($now - $lastWipeCheck).TotalSeconds -ge 1) {
+            $lastWipeCheck = $now
+            Invoke-AutoWipePlan -Plan $WipePlan -Ctx $Ctx
         }
         if (($now - $lastProgress).TotalSeconds -ge 20) {
             $lastProgress = $now
@@ -1549,6 +1714,19 @@ function Invoke-AutoScenario {
     Write-Info ''
     Write-Info "=== ${id}: $($Scenario.title) ($instanceCount instancje) ==="
     foreach ($need in @(Get-AutoProp -Object $Scenario -Name 'needs' -Default @())) { Write-Info "  wymaga: $need" }
+
+    # a scenario that deletes mod files runs only with the owner's explicit switch
+    $wantsWipe = $false
+    foreach ($slotSpec in @($Scenario.slots)) {
+        if (@(Get-AutoProp -Object $slotSpec -Name 'wipes' -Default @()).Count -gt 0) { $wantsWipe = $true }
+    }
+    if ($wantsWipe -and -not [bool](Get-AutoProp -Object $Opt -Name 'WipeModFiles' -Default $false)) {
+        $hint = 'kasuje z dysku pliki jednego moda z Mod Hub (po odsubskrybowaniu, zeby pobranie szlo z sieci); uruchom z -WipeModFiles (opcjonalnie -DropMod <nazwa moda>), jesli sie na to zgadzasz'
+        Write-Warn "  POMINIETY: $hint"
+        return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominiety, wymaga -WipeModFiles]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
+    }
+    $dropMod = [string](Get-AutoProp -Object $Opt -Name 'DropMod' -Default '')
+    if ($dropMod -and $dropMod -notmatch '^[A-Za-z0-9_.-]+$') { throw "-DropMod: niedozwolone znaki w '$dropMod'." }
 
     $missingMod = @(Get-AutoMissingMod -Spec @(Get-AutoModSpec -Scenario $Scenario))
     if ($missingMod.Count -gt 0) {
@@ -1611,7 +1789,7 @@ function Invoke-AutoScenario {
         for ($n = 1; $n -le $instanceCount; $n++) {
             if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
             $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
-            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save)
+            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save) -DropMod ([string](Get-AutoProp -Object $Opt -Name 'DropMod' -Default ''))
             if ($slotEnv.Count -gt 0) {
                 $envText = (@($slotEnv.Keys | Sort-Object) | ForEach-Object { '{0}={1}' -f $_, $slotEnv[$_] }) -join ' '
                 Write-Info "  slot ${n}: env $envText"
@@ -1631,8 +1809,18 @@ function Invoke-AutoScenario {
                 Write-Info "  slot $($instance.Slot): kliknięcia w okno po '$([string](Get-AutoProp -Object $entry -Name 'after' -Default '.'))'"
             }
         }
+        $runnerLog = New-Object System.Collections.ArrayList
+        $wipePlan = @()
+        $modsDir = Get-AutoModioModsDir
+        foreach ($instance in $instances) {
+            $slotSpec = @($Scenario.slots)[$instance.Slot - 1]
+            foreach ($entry in @(Get-AutoProp -Object $slotSpec -Name 'wipes' -Default @())) {
+                $wipePlan += New-AutoWipePlan -Entry $entry -Slot $instance.Slot -ProcessId $instance.Process.Id -ModsDir $modsDir -Log $runnerLog
+                Write-Info "  slot $($instance.Slot): the folder of a Mod Hub mod under $modsDir is deleted on request (-WipeModFiles)"
+            }
+        }
         $wait = Wait-AutoRun -Instances $instances -Ctx $Ctx -TimeoutSec $timeout -StallSec $stall -DumpDir $dir `
-            -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump -ClickPlan $clickPlan
+            -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump -ClickPlan $clickPlan -WipePlan $wipePlan
     } finally {
         if ($protected.Count -gt 0) {
             $back = Restore-AutoPlayerSave -Kept $protected
@@ -1647,6 +1835,13 @@ function Invoke-AutoScenario {
     $capturedLines = @(Get-AutoProp -Object $wait -Name 'CapturedLines' -Default @())
     if ($capturedLines.Count -gt 0) { Write-AutoCapturedLine -Ctx $Ctx -Dir $dir -Line $capturedLines }
     $logs = Read-AutoLogSet -Ctx $Ctx -CapturedLine $capturedLines
+    # the runner's own lines (file actions such as `wipes`) are a log of their own, checked like the others
+    Complete-AutoWipePlan -Plan $wipePlan
+    $logs['runner.log'] = @($runnerLog)
+    if ($runnerLog.Count -gt 0) {
+        Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'runner.log') -Text ((@($runnerLog) -join "`r`n") + "`r`n")
+        foreach ($line in @($runnerLog)) { Write-Info "  $line" }
+    }
     # zdarzenia z końcowych plików + zebrane w trakcie gry (wspólny stdout.txt gubi linie)
     $events = @(Get-AutoDriverEvent -Logs $logs -Captured @(Get-AutoProp -Object $wait -Name 'MarkerEvents' -Default @()))
     $driverText = @($events | ForEach-Object { $_.Raw })
