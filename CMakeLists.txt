@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(MF3_BUILD_TESTS "Build unit tests" ON)
 option(MF3_CLANG_TIDY "Run clang-tidy during the build (Clang/GCC builds only)" OFF)
+option(MF3_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (Clang/GCC on Linux)" OFF)
 
 # Common warning policy, applied to every mf3 target via mf3_warnings.
 add_library(mf3_warnings INTERFACE)
@@ -22,6 +23,16 @@ if(MSVC)
   target_compile_options(mf3_warnings INTERFACE /W4 /WX /permissive-)
 else()
   target_compile_options(mf3_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+# Sanitizers apply to every target (production code and tests), so the unit tests exercise the
+# decoders and the lockstep queues under ASan and UBSan. Undefined behaviour aborts the test.
+if(MF3_SANITIZE)
+  if(MSVC OR WIN32)
+    message(FATAL_ERROR "MF3_SANITIZE is supported on Linux with Clang or GCC only")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
 endif()
 
 # clang-tidy runs on production targets only (see mf3_enable_tidy), not on tests.
