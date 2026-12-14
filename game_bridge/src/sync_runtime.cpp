@@ -938,8 +938,9 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
       " passed_sim=" + number(g.passed_simulation) + " passed_local=" + number(g.passed_local) +
-      " other_thread=" + number(classifier_.other_thread_calls()) + " deferred taken=" +
-      number(d.taken) + " released=" + number(d.released) + " pending=" + number(store_.pending()) +
+      " passed_local_event=" + number(g.passed_local_event) + " other_thread=" +
+      number(classifier_.other_thread_calls()) + " deferred taken=" + number(d.taken) +
+      " released=" + number(d.released) + " pending=" + number(store_.pending()) +
       " drift=" + drift + " remote_refused=" + number(refused));
   if (opt_.lua_bridge != nullptr) {
     const auto ls = opt_.lua_bridge->stats();

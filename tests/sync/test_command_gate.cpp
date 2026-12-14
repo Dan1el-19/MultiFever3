@@ -92,6 +92,48 @@ TEST_CASE("saving the game passes locally and is neither encoded nor sent", "[sy
   CHECK(gate.stats().dropped == 0);
 }
 
+TEST_CASE("game notification events pass locally and are neither encoded nor sent",
+          "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_script_event(kA, "Notifications");
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::PassToGame);
+  CHECK(enc.calls == 0);
+  CHECK(gate.drain().empty());
+  CHECK(gate.take_drops().empty());
+  CHECK(gate.stats().passed_local_event == 1);
+  CHECK(gate.stats().dropped == 0);
+}
+
+TEST_CASE("other script events are still player input", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_script_event(kA, "mf3_ui");
+  put_script_event(kB, "notifications");  // the id is matched exactly
+  enc.prepared[kA] = build(1, 1);
+
+  CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  CHECK(gate.drain().size() == 1);
+  CHECK(gate.on_add(call(kB), fake_read) == Verdict::Suppress);
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 1);
+  CHECK(drops[0].reason == DropReason::EncodeFailed);
+  CHECK(drops[0].type == mf3::bridge::kScriptingSendEventType);
+  CHECK(gate.stats().passed_local_event == 0);
+}
+
+TEST_CASE("a script event whose data cannot be read is player input", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kC, mf3::bridge::kScriptingSendEventType);  // type byte only, no strings
+  CHECK(gate.on_add(call(kC), fake_read) == Verdict::Suppress);
+  CHECK(gate.stats().passed_local_event == 0);
+  CHECK(gate.take_drops().size() == 1);
+}
+
 TEST_CASE("replay on this thread passes through the hook", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);

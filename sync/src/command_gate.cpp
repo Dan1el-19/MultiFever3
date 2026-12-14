@@ -26,7 +26,16 @@ Verdict CommandGate::on_add(const mf3::bridge::AddCall& call, mf3::bridge::ReadF
   if (type == mf3::bridge::kGameSaveType && save_handling() == SaveHandling::Synced) {
     flags = mf3::bridge::read_game_save_flags(call.command, read);
   }
-  return decide(EntryPoint::CommandListAdd, call, type, flags);
+  bool local_event = false;
+  if (type == mf3::bridge::kScriptingSendEventType) {
+    try {
+      const auto names = mf3::bridge::read_script_event_names(call.command, read);
+      local_event = names && mf3::bridge::is_local_script_event(names->id);
+    } catch (...) {
+      local_event = false;  // unreadable: treated as player input (fail closed)
+    }
+  }
+  return decide(EntryPoint::CommandListAdd, call, type, flags, local_event);
 }
 
 Verdict CommandGate::intercept(EntryPoint entry, const mf3::bridge::AddCall& call,
@@ -71,7 +80,8 @@ Verdict CommandGate::decide_save(const mf3::bridge::AddCall& call,
 }
 
 Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, std::uint8_t type,
-                            std::optional<mf3::bridge::GameSaveFlags> save_flags) noexcept {
+                            std::optional<mf3::bridge::GameSaveFlags> save_flags,
+                            bool local_event) noexcept {
   try {
     if (mode() == GateMode::Passthrough) {
       const std::lock_guard lock(mutex_);
@@ -91,6 +101,13 @@ Verdict CommandGate::decide(EntryPoint entry, const mf3::bridge::AddCall& call, 
 
     if (type == mf3::bridge::kGameSaveType) {
       return decide_save(call, save_flags);
+    }
+    if (local_event) {
+      // A script event that each game raises and consumes in its own interface (D-167): it
+      // runs on this instance only, as it does in a single-player game, and is not sent.
+      const std::lock_guard lock(mutex_);
+      ++stats_.passed_local_event;
+      return Verdict::PassToGame;
     }
 
     GateDrop drop{.type = type, .entry = entry};

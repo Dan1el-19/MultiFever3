@@ -68,10 +68,11 @@ struct GateDrop {
 
 struct GateStats {
   std::uint64_t passed_passthrough = 0;
-  std::uint64_t passed_simulation = 0;  // engine / script commands, not synchronised
-  std::uint64_t passed_replay = 0;      // our own replay going through the hook again
-  std::uint64_t passed_local = 0;       // saving the game: local, not synchronised
-  std::uint64_t intercepted_saves = 0;  // autosaves handed to the autosave controller
+  std::uint64_t passed_simulation = 0;   // engine / script commands, not synchronised
+  std::uint64_t passed_replay = 0;       // our own replay going through the hook again
+  std::uint64_t passed_local = 0;        // saving the game: local, not synchronised
+  std::uint64_t passed_local_event = 0;  // interface-only script events (type 27): local
+  std::uint64_t intercepted_saves = 0;   // autosaves handed to the autosave controller
   std::uint64_t intercepted = 0;
   std::uint64_t dropped = 0;
 };
@@ -122,7 +123,8 @@ class CommandGate {
  private:
   [[nodiscard]] Verdict decide(EntryPoint entry, const mf3::bridge::AddCall& call,
                                std::uint8_t type,
-                               std::optional<mf3::bridge::GameSaveFlags> save_flags) noexcept;
+                               std::optional<mf3::bridge::GameSaveFlags> save_flags,
+                               bool local_event = false) noexcept;
   [[nodiscard]] Verdict decide_save(const mf3::bridge::AddCall& call,
                                     std::optional<mf3::bridge::GameSaveFlags> flags);
   void record_drop(const GateDrop& drop) noexcept;

@@ -351,17 +351,19 @@ return function(t)
     cfg.vehicleGroups = {}
     cfg.muFileNames = {}
     send_and_transfer(sender_api.cmd.makeVehicleReplaceCmd(401, cfg))
-    -- 6. ScriptingSendEvent (27) non-UI event IS staged; "mf3_ui" IS skipped (D-44).
+    -- 6. ScriptingSendEvent (27) non-UI event IS staged; "mf3_ui" IS skipped (D-44), and so are
+    -- the game's notification events, which run locally on each instance (D-167).
     send_and_transfer(sender_api.cmd.makeScriptingSendEventCmd("mod.script", "other", "ev", { x = 1 }))
     send_and_transfer(sender_api.cmd.makeScriptingSendEventCmd("mod.script", "mf3_ui", "click", {}))
+    send_and_transfer(sender_api.cmd.makeScriptingSendEventCmd("", "Notifications", "add", {}))
     -- 7. GameSetSpeed (17) is NOT staged (stays on SIM_CONTROL_REQ).
     send_and_transfer(sender_api.cmd.makeGameSetSpeedCmd(2))
 
-    eq(#orig_sent, 8)
+    eq(#orig_sent, 9)
     eq(#captured, 6)
     eq(t.hex(captured[1].bytes), "040A000500000002000000616201")
     eq(stats.staged, 6)
-    eq(stats.skipped, 1) -- mf3_ui
+    eq(stats.skipped, 2) -- mf3_ui, Notifications
 
     -- Replay all 6 captured commands on receiver_api in "sim" role!
     local replayer, rerr = mf3_replay.new({
