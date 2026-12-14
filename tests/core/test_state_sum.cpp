@@ -152,3 +152,57 @@ TEST_CASE("a digest never takes the wildcard value", "[state_sum]") {
   REQUIRE(sum_value_from_digest(42) == 42);
   REQUIRE(sum_value_from_digest(0) == 0);
 }
+
+TEST_CASE("different world clocks skip the guarded lanes only", "[state_sum]") {
+  // D-157: the peers paused at different simulation update counts, so balances and road sums
+  // describe different moments. Lane 2 (not guarded) is still compared.
+  const auto host = sums(1, 60, {{1, 100}, {2, 7}, {8, 11}, {9, 12}, {kSumWorldClock, 5000}});
+  const auto same_rest = sums(1, 60, {{1, 101}, {2, 7}, {8, 13}, {9, 14}, {kSumWorldClock, 5868}});
+  const auto other_rest = sums(1, 60, {{1, 101}, {2, 8}, {8, 13}, {9, 14}, {kSumWorldClock, 5868}});
+
+  SECTION("client after host") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(host)->empty());
+    REQUIRE(d.record_client(5, same_rest)->empty());
+    REQUIRE(d.clock_skips() == 1);
+  }
+  SECTION("host after client") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_client(5, same_rest)->empty());
+    REQUIRE(d.record_host(host)->empty());
+    REQUIRE(d.clock_skips() == 1);
+  }
+  SECTION("an unguarded lane still diverges") {
+    DesyncDetector d(1);
+    REQUIRE(d.record_host(host)->empty());
+    const auto f = d.record_client(5, other_rest);
+    REQUIRE(f->size() == 1);
+    REQUIRE((*f)[0].sum_id == 2);
+  }
+}
+
+TEST_CASE("equal world clocks compare the guarded lanes", "[state_sum]") {
+  DesyncDetector d(1);
+  REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {8, 11}, {kSumWorldClock, 5000}}))->empty());
+  const auto f = d.record_client(5, sums(1, 60, {{1, 100}, {8, 12}, {kSumWorldClock, 5000}}));
+  REQUIRE(f->size() == 1);
+  REQUIRE((*f)[0].sum_id == 8);
+  REQUIRE(d.clock_skips() == 0);
+}
+
+TEST_CASE("an unsampled world clock does not skip anything", "[state_sum]") {
+  DesyncDetector d(1);
+  REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {kSumWorldClock, kSumUnsampled}}))->empty());
+  const auto f = d.record_client(5, sums(1, 60, {{1, 101}, {kSumWorldClock, 5000}}));
+  REQUIRE(f->size() == 1);
+  REQUIRE((*f)[0].sum_id == 1);
+  REQUIRE(d.clock_skips() == 0);
+}
+
+TEST_CASE("a guarded lane missing on one side is still a mismatch", "[state_sum]") {
+  DesyncDetector d(1);
+  REQUIRE(d.record_host(sums(1, 60, {{1, 100}, {8, 3}, {kSumWorldClock, 5000}}))->empty());
+  const auto f = d.record_client(5, sums(1, 60, {{1, 100}, {kSumWorldClock, 5001}}));
+  REQUIRE(f->size() == 1);
+  REQUIRE((*f)[0].sum_id == 8);
+}

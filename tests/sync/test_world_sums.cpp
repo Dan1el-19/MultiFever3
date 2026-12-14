@@ -165,3 +165,43 @@ TEST_CASE("without a source the sampler is transparent", "[world_sums]") {
   const auto sums = sampler.sample(5);
   CHECK(sums.size() == 1);
 }
+
+TEST_CASE("the world clock lane carries the update count of a sampled state", "[world_sums]") {
+  // D-157: lane 10 lets the detector skip the world lanes of peers paused at different counts.
+  Probe p;
+  WorldReportBook book(p.fn(), 0);
+  Inner inner;
+  std::vector<std::string> log;
+  WorldSumSampler sampler(inner, &book, [&log](std::string_view l) { log.emplace_back(l); });
+  std::optional<std::int64_t> count = 4321;
+  sampler.set_world_clock([&count]() { return count; });
+
+  p.now = 10;
+  auto sums = sampler.sample(5);  // no report yet: the clock is not read
+  CHECK(lane(sums, kLaneWorldClock)->value == kSumUnsampled);
+
+  REQUIRE(book.accept(report(*book.want())).has_value());
+  sums = sampler.sample(10);
+  CHECK(lane(sums, kLaneWorldClock)->value == 4321);
+  CHECK(lane(sums, kLaneFinance)->value == 11);
+  REQUIRE_FALSE(log.empty());
+  CHECK(log.back().find("edges=5 nodes=6 updates=4321") != std::string::npos);
+
+  count.reset();  // the counter is unknown
+  sums = sampler.sample(15);
+  CHECK(lane(sums, kLaneWorldClock)->value == kSumUnsampled);
+  CHECK(log.back().find("updates=-") != std::string::npos);
+}
+
+TEST_CASE("without a world clock the sampler adds no clock lane", "[world_sums]") {
+  Probe p;
+  WorldReportBook book(p.fn(), 0);
+  Inner inner;
+  std::vector<std::string> log;
+  WorldSumSampler sampler(inner, &book, [&log](std::string_view l) { log.emplace_back(l); });
+  p.now = 10;
+  REQUIRE(book.accept(report(*book.want())).has_value());
+  const auto sums = sampler.sample(10);
+  CHECK(lane(sums, kLaneWorldClock) == nullptr);
+  CHECK(log.back().find("updates=") == std::string::npos);
+}

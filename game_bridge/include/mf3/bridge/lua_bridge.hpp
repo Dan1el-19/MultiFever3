@@ -62,6 +62,8 @@ struct LuaBridgeConfig {
   // `world_sums` of config.txt (D-112): the Lua side reads the world sums (`state.want`,
   // `state.report`). Off: `state.want` answers OFF and the Lua side stops asking.
   bool world_sums = false;
+  // `world_sums_guard` of config.txt (D-157): the sampler adds the world clock lane.
+  bool world_sums_guard = false;
   // `auto_jobs` of config.txt (D-122): the mailbox of the test automation (`cmd.auto_*`).
   bool auto_jobs = false;
   // The world must be quiet (no command executed, no replay acknowledged) this long before the
@@ -80,6 +82,7 @@ struct LuaBridgeConfig {
   out.build_costs = config.build_costs;
   out.build_native_forms = config.build_native_forms;
   out.world_sums = config.world_sums;
+  out.world_sums_guard = config.world_sums_guard;
   out.auto_jobs = config.auto_jobs;
   return out;
 }
@@ -211,6 +214,10 @@ class LuaBridge final : public mf3::sync::IRemoteCommandQueue {
   // present, but `state.want` answers OFF unless config `world_sums=1`.
   [[nodiscard]] mf3::sync::WorldReportBook& world_book() noexcept { return world_book_; }
   [[nodiscard]] bool world_sums_enabled() const noexcept { return cfg_.world_sums; }
+  // The world clock lane (D-157): only together with world sums.
+  [[nodiscard]] bool world_sums_guard_enabled() const noexcept {
+    return cfg_.world_sums && cfg_.world_sums_guard;
+  }
   // Null when world sums are off, so a sampler built on it adds no lanes.
   [[nodiscard]] mf3::sync::IWorldReportSource* world_report_source() noexcept {
     return cfg_.world_sums ? &world_book_ : nullptr;

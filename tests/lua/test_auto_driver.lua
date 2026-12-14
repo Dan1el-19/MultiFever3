@@ -169,6 +169,71 @@ return function(t)
     truthy(find(env2, "game_not_running"))
   end)
 
+  test("auto: set_speed waits while the bridge reports a resync (D-157)", function()
+    local env = make_env()
+    local resyncing = true
+    env.os.getenv = function(raw)
+      if raw:find("cmd.refuse", 1, true) then return resyncing and "OK:0:resync" or "OK:0:intercept" end
+      if raw:find("resync.status", 1, true) then return "OK:state=running resyncing=0" end
+      return nil
+    end
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 1 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 10)
+    eq(#env.speeds, 0)
+    eq(count(env, "SPEED_HELD"), 1)
+    truthy(find(env, "ev=SPEED_HELD reason=session_gate"))
+    eq(find(env, "label=po"), nil)
+    resyncing = false
+    pump(env, drv, 3)
+    t.deep_eq(env.speeds, { 1 })
+    truthy(find(env, "ev=SPEED_RELEASED"))
+    truthy(find(env, "label=po"))
+  end)
+
+  test("auto: set_speed reads resync.status without a session gate and gives up after resync_wait", function()
+    local env = make_env()
+    env.os.getenv = function(raw)
+      if raw:find("resync.status", 1, true) then return "OK:state=running role=join resyncing=1" end
+      return nil
+    end
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "set_speed", speed = 1, resync_wait = 5 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 20)
+    eq(#env.speeds, 0)
+    truthy(find(env, "ev=SPEED_HELD reason=resync_status"))
+    truthy(find(env, "STEP_DONE.-status=fail.-resync_in_progress"))
+    truthy(find(env, "label=po"))
+  end)
+
+  test("auto: ensure_running sends nothing during a resync and its timeout waits for it", function()
+    local env = make_env()
+    env.uc = 100
+    local resyncing = true
+    env.os.getenv = function(raw)
+      if raw:find("cmd.refuse", 1, true) then return resyncing and "OK:0:resync" or "OK:0:intercept" end
+      return nil
+    end
+    local drv = module.build(env, {
+      hb_sec = 1000,
+      steps = { { op = "ensure_running", timeout = 10, probe_sec = 2 }, { op = "mark", label = "po" } },
+    })
+    pump(env, drv, 40) -- 20 s held, longer than the timeout
+    eq(#env.speeds, 0)
+    eq(find(env, "game_not_running"), nil)
+    resyncing = false
+    pump(env, drv, 2)
+    truthy(#env.speeds >= 1, "the speed command goes out once the resync is over")
+    env.uc = 130
+    pump(env, drv, 6)
+    truthy(find(env, "ev=RUNNING"))
+    truthy(find(env, "label=po"))
+  end)
+
   test("auto: brak api.cmd -> unsupported, bez wyjatku; required przerywa scenariusz", function()
     local env = make_env({ no_api_cmd = true })
     local drv = module.build(env, {

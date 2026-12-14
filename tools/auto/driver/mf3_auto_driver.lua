@@ -451,8 +451,43 @@ local function build(env, sc)
   --- dopoki nie znamy funkcji wyjscia; `call` z jawna sciezka robi to wprost).
   ops.reload_save = ops.load_save
 
-  --- set_speed: {speed=0|1|2|4, cycle={..}, times=N, interval_sec=S} przez api.cmd (typ 17).
+  --- Whether the bridge's session is in a resync (desynced, receiving or loading the host's save).
+  --- Asks `cmd.refuse` (session gate, lua_bridge=1) and then `resync.status` (resync_provider=1);
+  --- returns false without a bridge. D-157: a speed command sent into a joiner that loads the
+  --- resync save preceded the hang of the large-save run, so the driver holds it back.
+  local function bridge_resyncing()
+    local function ask(body)
+      local raw = "__MF3_IPC_v1__:" .. #body .. ":" .. body
+      local ok, reply = pcall(os_.getenv, raw)
+      if not ok or reply == nil then return nil end
+      return tostring(reply)
+    end
+    local gate = ask("cmd.refuse")
+    if gate ~= nil and gate:match("^OK:%d:resync") then return true, "session_gate" end
+    local status = ask("resync.status")
+    if status ~= nil and status:find("resyncing=1", 1, true) then return true, "resync_status" end
+    return false
+  end
+
+  --- set_speed: {speed=0|1|2|4, cycle={..}, times=N, interval_sec=S, resync_wait=600} przez
+  --- api.cmd (typ 17). While the bridge reports a resync the command waits (event SPEED_HELD,
+  --- once per wait) and fails with `resync_in_progress` after `resync_wait` seconds.
   function ops.set_speed(step, s)
+    local busy, why = bridge_resyncing()
+    if busy then
+      if s.held_since == nil then
+        s.held_since = now()
+        emit("SPEED_HELD", "reason", why)
+      end
+      if now() - s.held_since > (tonumber(step.resync_wait) or 600) then
+        return "fail", "resync_in_progress"
+      end
+      return "wait"
+    end
+    if s.held_since ~= nil then
+      emit("SPEED_RELEASED", "held_sec", string.format("%.1f", now() - s.held_since))
+      s.held_since = nil
+    end
     s.n = (s.n or 0)
     local speed = step.speed
     if type(step.cycle) == "table" and #step.cycle > 0 then speed = step.cycle[(s.n % #step.cycle) + 1] end
@@ -475,7 +510,8 @@ local function build(env, sc)
 
   --- ensure_running: {timeout=120, probe_sec=4}. Done as soon as the game's update counter advances; while it
   --- stands still (a world that a resync has just loaded comes up paused) the speed command is sent again every
-  --- `probe_sec` seconds. Fails when the counter does not advance within `timeout` (D-134).
+  --- `probe_sec` seconds. Fails when the counter does not advance within `timeout` (D-134). While the bridge
+  --- reports a resync no speed command is sent and the time does not count against `timeout` (D-157).
   function ops.ensure_running(step, s)
     s.t0 = s.t0 or now()
     local timeout = tonumber(step.timeout) or 120
@@ -490,8 +526,21 @@ local function build(env, sc)
       if now() - s.win >= (tonumber(step.probe_sec) or 4) then
         s.win = now()
         s.last_uc = uc
+        s.speed_state = s.speed_state or {}
+        local r, why = ops.set_speed({ speed = 1, resync_wait = step.resync_wait }, s.speed_state)
+        if r == "wait" then
+          -- Held during a resync (set_speed has its own limit): ask again on the next frame, and
+          -- the time held does not count against `timeout`.
+          s.held_from = s.held_from or now()
+          s.win = now() - (tonumber(step.probe_sec) or 4)
+          return "wait"
+        end
+        if s.held_from ~= nil then
+          s.t0 = s.t0 + (now() - s.held_from)
+          s.held_from = nil
+        end
+        s.speed_state = {}
         s.sent = (s.sent or 0) + 1
-        local r, why = ops.set_speed({ speed = 1 }, {})
         if r ~= "done" then return r, why end
       end
     end
