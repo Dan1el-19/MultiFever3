@@ -105,6 +105,22 @@ int wmain(int argc, wchar_t** argv) {
     print_error("CommandList::Add", add.error(), elapsed_ms(begin));
     status = 1;
   }
+  if (add) {
+    begin = std::chrono::steady_clock::now();
+    const auto autosave = mf3::bridge::resolve_game_autosave_targets(mapped->image, mapped->base,
+                                                                     add->add_rva, &step);
+    if (autosave) {
+      std::printf(
+          "UI::CGameUI::AutoSave rva=0x%x lambda rva=0x%x vtable rva=0x%x AutoSave2 rva=0x%x "
+          "call site rva=0x%x (%lld ms)\n",
+          autosave->auto_save_rva, autosave->lambda_rva, autosave->vtable_rva,
+          autosave->auto_save2_rva, autosave->call_site_rva, elapsed_ms(begin));
+    } else {
+      std::printf("UI::CGameUI::AutoSave failed at: %s\n", step);
+      print_error("UI::CGameUI::AutoSave", autosave.error(), elapsed_ms(begin));
+      status = 1;
+    }
+  }
   begin = std::chrono::steady_clock::now();
   const auto scripts = mf3::bridge::resolve_script_targets(mapped->image, &step);
   if (scripts) {

@@ -130,3 +130,11 @@ Consequences for the design:
 - **Proper fix**, if (1) or (2) fail: hook `UI::CGameUI::AutoSave` so that the game never creates the command (the fallback (b) of section 7). It needs a target found from the exe: `docs/testing/prompts/ghidra_game_autosave.md`.
 
 **Game result 2026-12-09 (`8bfc645`) [GRA]:** the default (drop plus host timer) passed `B_autosave`: 9 consecutive synchronised saves on both peers over about 10 minutes, slots alternating, manual and quick save unaffected, no assertion. Risks (1) and (2) above did not materialise in this run. Details: `docs/testing/autosave_p1.md`.
+
+## 10. The joiner's dialog on a large save; the game's autosave stopped at its entry (2026-12-13, D-160)
+
+Evidence [GRA]: the large-save run of 2026-12-13 (65 mods, results file of PR 122, branch `claude/project-thread-optr8b`): two synchronised autosaves worked (8.7 s and 9.4 s), but the joiner's autosave dialog stayed on screen with `game_saves_dropped=1`.
+
+Cause [STAT, Ghidra note of build 40444, PR 129, file game_autosave_40444.md of the reverse-engineering notes on its branch]: `UI::CGameUI::AutoSave` shows the "Autosave..." overlay, sets the game UI's `IsCurrentlySaving()` flag and sends `GameSave`; only the command's completion clears both. A dropped command (D-104) therefore leaves the overlay, and the overlay also freezes the game's autosave timer. `app.saveGame` writes and clears the same flag, which is why releasing the game's command after it asserted (section 9).
+
+Fix (default off): `game_autosave_hook=1` with `autosave=1` on both peers. The entry of `AutoSave` is hooked (target resolved at runtime, exactly one candidate per step, fail-closed); while a session intercepts commands with synchronised saves, the detour queues the request as a synchronised autosave and returns without the original, so no game opens its dialog or sends `GameSave`. The host orders the save for every peer at the game's own interval; the host's timer of section 9 stays as a safety net. The experiment `autosave_client_release=1` (D-155, releasing the client's command) was removed before any game run.

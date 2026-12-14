@@ -158,6 +158,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       if (is_valid_autosave_tag(value)) config.autosave_tag = std::string(value);
     } else if (key == "autosave_release_game_save") {
       config.autosave_release_game_save = on;
+    } else if (key == "game_autosave_hook") {
+      config.game_autosave_hook = on;
     } else if (key == "resync_debug") {
       config.resync_debug = on;
     } else if (key == "probe_alloc") {

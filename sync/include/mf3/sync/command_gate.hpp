@@ -64,6 +64,16 @@ struct GateDrop {
   std::uint8_t type = mf3::bridge::kUnknownType;
   EntryPoint entry = EntryPoint::CommandListAdd;
   mf3::core::Errc error = mf3::core::Errc::BadValue;  // for EncodeFailed
+  std::int64_t speedup = 0;                           // for UnsupportedSpeed: the rejected value
+  // How many identical drops this entry stands for (D-154): the gate folds a repeat of a
+  // pending drop into it, so a flood of one command keeps one entry with its count.
+  std::uint64_t repeats = 1;
+
+  // Same drop apart from the count.
+  [[nodiscard]] bool same_kind(const GateDrop& other) const noexcept {
+    return reason == other.reason && type == other.type && entry == other.entry &&
+           error == other.error && speedup == other.speedup;
+  }
 };
 
 struct GateStats {
@@ -73,6 +83,9 @@ struct GateStats {
   std::uint64_t passed_local = 0;        // saving the game: local, not synchronised
   std::uint64_t passed_local_event = 0;  // interface-only script events (type 27): local
   std::uint64_t intercepted_saves = 0;   // autosaves handed to the autosave controller
+  // The game's autosave stopped before it started (UI::CGameUI::AutoSave hook, D-160) and handed
+  // to the autosave controller as a request without a game command.
+  std::uint64_t game_autosaves_taken = 0;
   std::uint64_t intercepted = 0;
   std::uint64_t dropped = 0;
 };
@@ -114,6 +127,13 @@ class CommandGate {
   // Same decision for another entry point, with the command type already known.
   [[nodiscard]] Verdict intercept(EntryPoint entry, const mf3::bridge::AddCall& call,
                                   std::uint8_t type) noexcept;
+
+  // Hook on UI::CGameUI::AutoSave (D-160), game UI thread, before the game starts its autosave
+  // (overlay, screenshot, saving flag, GameSave command). True: the session saves instead and the
+  // game's autosave must not run; the request goes to the autosave controller without a game
+  // command (OutboundSave with local_token 0). False (no session, or saves not synchronised):
+  // the game saves as in single player. Never throws.
+  [[nodiscard]] bool take_game_autosave() noexcept;
 
   // Session thread: everything queued so far, oldest first.
   [[nodiscard]] std::vector<Outbound> drain();
