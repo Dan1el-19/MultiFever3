@@ -17,6 +17,7 @@ Stan: 2026-12-13 (prompty 9-12 po angielsku, notatki też po angielsku). Każdy 
 | 11 | [`ghidra_entity_id_sources.md`](ghidra_entity_id_sources.md) | Co zużywa id encji (symulacja, podgląd narzędzi, oktree) i czy po sortowaniu D-98 i krokowaniu ciąg id jest równy u obu graczy | `entity_id_sources_40444.md` | rozszerza `free_id_queue_40444.md`; rozstrzyga, czy D-119 i D-135 można cofnąć |
 | 12 | [`ghidra_build_cost.md`](ghidra_build_cost.md) | Jak silnik wycenia budowę i zwrot za wyburzenie, co z tego niesie komenda | `build_cost_40444.md` | zastępuje księgowanie różnicy kosztu (D-123, D-126, D-153) |
 | 13 | [`ghidra_scripting_send_event.md`](ghidra_scripting_send_event.md) | Typ C++ pola `param` komendy `ScriptingSendEvent` (typ 27), konwersja z Lua i wszystkie ścieżki, które ją tworzą (D-167) | `scripting_send_event_40444.md` | niezależny, mały; pozwoli kodować typ 27 bez przechwytu Lua |
+| 14 | [`ghidra_game_speed.md`](ghidra_game_speed.md) | `GameSpeedHelper`, `clampSpeedup` i `getEstimatedMaximumGameSpeed`: skąd spadki 4x na 2x i potok 23 komend `GameSetSpeed` na sekundę (PR 124) | `game_speed_40444.md` | część exe jest w `tick_step_40444.md` §6; rozstrzyga, czy `mf3_speed_clamp` jest właściwą naprawą |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 
