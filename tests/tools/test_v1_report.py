@@ -122,6 +122,14 @@ class Phases(unittest.TestCase):
         self.assertEqual(by["P2_4x"]["sp"], ["4"])
         self.assertEqual(by["P2_4x"]["req"], ["4"])
 
+    def test_a_lost_mark_line_is_taken_from_the_mark_step(self):
+        lines = ["MF3AUTO run=r slot=1 t=0.0 ev=MARK label=P1_1x",
+                 "MF3AUTO run=r slot=1 t=60.0 ev=STEP i=10 op=mark label=P2_4x",
+                 *hb_lines(1, 0.0, 120.0, 60.0, 5.0)]
+        rows = rep.phases(rep.driver_events(lines)[1])
+        self.assertEqual([row["label"] for row in rows], ["P1_1x", "P2_4x"])
+        self.assertAlmostEqual(rows[0]["sec"], 60.0)
+
     def test_heartbeats_without_counters_give_no_rate(self):
         lines = ["MF3AUTO run=r slot=1 t=0.0 ev=MARK label=P1_1x",
                  "MF3AUTO run=r slot=1 t=5.0 ev=HB step=1 updates=100 uc=n/a tc=n/a",

@@ -91,6 +91,11 @@ def _int(text):
 def phases(events):
     """[{label, sec, upd, sim, sp, req}] between consecutive MARK labels of one instance."""
     marks = [(t, f.get("label", "?")) for t, name, f in events if name == "MARK"]
+    # A MARK line can be lost from the game's stdout; the start of the mark step stands in for it.
+    seen = {label for _, label in marks}
+    marks += [(t, f["label"]) for t, name, f in events
+              if name == "STEP" and f.get("op") == "mark" and f.get("label", "?") not in seen]
+    marks.sort(key=lambda m: m[0])
     if not marks:
         return []
     marks.append((events[-1][0], "end"))
