@@ -321,6 +321,7 @@ return function(t)
     end
     function c:host()
       if over.host_fails then self.message = "port busy" return nil, "NET" end
+      if self.changing then self.page = "lobby" return true end -- lobby.change_save keeps the lobby
       self.snapshot = { phase = "lobby", role = "host", players = { { name = "Host", self = true } } }
       self.page, self.in_session = "lobby", true
       return true
@@ -341,6 +342,15 @@ return function(t)
       return true
     end
     function c:can_ready() return self.diff ~= nil and self.diff.ready == true and not (self.snapshot.save.match == "mismatch") end
+    function c:kick(id)
+      self.kicked_id = id
+      if over.kick_fails then self.message = "refused" return false end
+      return true
+    end
+    function c:begin_change_save()
+      self.changing, self.page, self.selected, self.host_check = true, "host", nil, nil
+      return true
+    end
     return c
   end
 
@@ -458,6 +468,137 @@ return function(t)
     broken.host = function() error("controller exploded") end
     local _, l2 = run_player(broken, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B" }, 8)
     t.truthy(has(l2, "FAIL stage=host reason=error"))
+  end)
+
+  -- removal of a player and change of the save (D-130, D-131) ---------------------------------------
+  t.test("auto settings: kick, save2 and rejoin are read; the start line names them", function()
+    local s = auto.settings(env_of({ MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_KICK = "Join", MF3_AUTO_MENU_SAVE2 = "Second" }))
+    t.eq(s.kick, "Join")
+    t.eq(s.save2, "Second")
+    t.eq(s.rejoin, false)
+    t.eq(auto.settings(env_of({ MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_REJOIN = "1" })).rejoin, true)
+    local _, lines = run_player(fake_ctl(), { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_KICK = "Join", MF3_AUTO_MENU_SAVE2 = "Other" }, 1)
+    t.truthy(has(lines, "MF3MENUAUTO lobby autoplay role=host save=MF3_TEST_B timeout=120 kick=Join save2=Other"))
+  end)
+
+  t.test("lobby script (host): removes the named player once, waits until it is gone and starts when it is back and ready", function()
+    local ctl = fake_ctl()
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_KICK = "Join" }, 60, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } end
+      if c.kicked_id == 7 and i < 20 then c.snapshot.players[2] = nil end
+      if i == 25 then c.snapshot.players[2] = { name = "Join", ready = true, id = 9 } end
+      if c.started and c.load_state == "begun" then c.load_state = "released" end
+    end)
+    t.truthy(p.done and not p.failed)
+    t.eq(ctl.kicked_id, 7)
+    t.truthy(ctl.started)
+    t.truthy(has(lines, "MF3MENUAUTO lobby kick sent player=Join id=7"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby kick done: player Join is no longer listed"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby DONE world started"))
+    -- a player that is never removed, a missing player and a refused kick end with the reason
+    local stuck = fake_ctl()
+    local _, l2 = run_player(stuck, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_KICK = "Join", MF3_AUTO_MENU_TIMEOUT = "5" }, 60, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } end
+    end)
+    t.truthy(has(l2, "FAIL stage=wait_gone reason=kicked_player_still_listed"))
+    local _, l3 = run_player(fake_ctl(), { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_KICK = "Nobody" }, 20, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } end
+    end)
+    t.truthy(has(l3, "FAIL stage=kick reason=kick_no_player Nobody"))
+    local _, l4 = run_player(fake_ctl({ kick_fails = true }), { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_KICK = "Join" }, 20, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } end
+    end)
+    t.truthy(has(l4, "FAIL stage=kick reason=kick err message=refused"))
+  end)
+
+  t.test("lobby script (host): selects the second save once every player is ready, checks it and starts when the join is ready again", function()
+    local ctl = fake_ctl()
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_SAVE2 = "Other" }, 60, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } c.snapshot.manifest = { rev = 1 } end
+      -- the snapshot keeps the old revision and its ready marks for some ticks after the change
+      if c.changing and c.page == "lobby" and not c.change_seen then
+        c.lag = (c.lag or 0) + 1
+        if c.lag == 4 then
+          c.change_seen = true
+          c.snapshot.manifest = { rev = 2 }
+          c.snapshot.players[2].ready = false
+          c.ready_again_at = i + 5
+        end
+      end
+      if c.ready_again_at and i == c.ready_again_at then c.snapshot.players[2].ready = true end
+      if c.started and not c.started_rev then c.started_rev = c.snapshot.manifest.rev end
+      if c.started and c.load_state == "begun" then c.load_state = "released" end
+    end)
+    t.truthy(p.done and not p.failed)
+    t.eq(ctl.selected, 1) -- "Other" is the first listed save
+    t.truthy(ctl.started)
+    t.eq(ctl.started_rev, 2) -- not started from the stale ready marks of revision 1
+    local checks = 0
+    for _, l in ipairs(lines) do if l:find("host check ok", 1, true) then checks = checks + 1 end end
+    t.eq(checks, 2)
+    t.truthy(has(lines, "MF3MENUAUTO lobby stage=check_save2"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby save changed to Other rev="))
+    t.truthy(has(lines, "rev=2"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby DONE world started"))
+    local _, l2 = run_player(fake_ctl(), { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_SAVE2 = "Missing" }, 20, function(i, c)
+      if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } end
+    end)
+    t.truthy(has(l2, "FAIL stage=change_save reason=save_not_listed Missing"))
+  end)
+
+  -- the host's removal as the join's controller shows it: the session ends and the message names the reason
+  local function remove_join(c)
+    c.snapshot, c.in_session, c.page, c.message = nil, false, "home", "The host removed you from the lobby."
+  end
+
+  t.test("lobby script (join): a removal by the host is logged, the join connects again once and marks ready again", function()
+    local ctl = fake_ctl()
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1", MF3_AUTO_MENU_REJOIN = "1" }, 120, function(i, c)
+      if c.snapshot and c.diff == nil then c.diff = { ready = true, errors = {}, downloadable = {} } end
+      if c.readied and not c.removed and i > 10 then c.removed = true c.readied, c.diff = false, nil remove_join(c) end
+      if c.removed and c.readied and c.load_state == "idle" then c.load_state = "begun" end
+      if c.removed and c.readied and i > 100 then c.load_state = "released" end
+    end)
+    t.truthy(p.done and not p.failed)
+    t.eq(ctl.join_calls, 2)
+    t.truthy(has(lines, "MF3MENUAUTO lobby removed by the host message=The host removed you from the lobby."))
+    local joined, readies = 0, 0
+    for _, l in ipairs(lines) do
+      if l:find("lobby joined after", 1, true) then joined = joined + 1 end
+      if l:find("lobby ready sent", 1, true) then readies = readies + 1 end
+    end
+    t.eq(joined, 2)
+    t.eq(readies, 2)
+    t.truthy(has(lines, "MF3MENUAUTO lobby ready sent rev=- count=2"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby DONE world started"))
+    -- without MF3_AUTO_MENU_REJOIN a removal ends the run with its own reason
+    local _, l2 = run_player(fake_ctl(), { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1" }, 40, function(i, c)
+      if c.snapshot and c.diff == nil then c.diff = { ready = true, errors = {}, downloadable = {} } end
+      if c.readied and i == 12 then remove_join(c) end
+    end)
+    t.truthy(has(l2, "FAIL stage=loading reason=removed_by_host"))
+  end)
+
+  t.test("lobby script (join): a new manifest from the host after ready is checked again and the join marks ready again", function()
+    local ctl = fake_ctl()
+    local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "join", MF3_AUTO_MENU_ADDR = "127.0.0.1" }, 120, function(i, c)
+      if c.snapshot and not c.snapshot.manifest then c.snapshot.manifest = { rev = 1 } end
+      if c.snapshot and c.diff == nil then c.diff = { ready = true, errors = {}, downloadable = {} } end
+      if c.readied and not c.changed and i > 10 then
+        c.changed, c.readied = true, false
+        c.snapshot.manifest = { rev = 2 }
+        c.diff = { pending = true }
+        c.diff_at = i + 4
+      end
+      if c.diff_at and i == c.diff_at then c.diff = { ready = true, errors = {}, downloadable = {} } end
+      if c.changed and c.readied and c.load_state == "idle" then c.load_state = "begun" end
+      if c.changed and c.readied and i > 100 then c.load_state = "released" end
+    end)
+    t.truthy(p.done and not p.failed)
+    t.truthy(has(lines, "MF3MENUAUTO lobby ready sent rev=1 count=1"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby host changed the save rev=1->2"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby ready sent rev=2 count=2"))
+    t.truthy(has(lines, "MF3MENUAUTO lobby DONE world started"))
   end)
 
   -- mod download through the real lobby controller (D-152) ------------------------------------------
