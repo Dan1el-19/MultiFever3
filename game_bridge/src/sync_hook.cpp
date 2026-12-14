@@ -464,6 +464,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     }
     options.unpause_to_start = config.unpause_to_start;
     options.autosave = config.autosave;
+    options.cmd_timing = config.cmd_timing;
     options.autosave_tag = config.autosave_tag;
     options.autosave_save_dir = active_save_dir();
     options.autosave_config.min_gap_ms =

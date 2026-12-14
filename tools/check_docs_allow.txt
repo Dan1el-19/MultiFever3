@@ -24,6 +24,7 @@ docs/testing/session_prompt.md	modset_40444_static.md
 docs/testing/README.md	ui_discovery.md
 docs/testing/session_prompt.md	ui_discovery.md
 docs/testing/AUTOMATION.md	report.md
+docs/testing/AUTOMATION.md	v1_report.md
 docs/testing/AUTOMATION.md	summary.md
 
 # Pliki wynikowe zadań Ghidry (powstają po sesji lokalnej; prompty w docs/testing/prompts/ je zapowiadają):

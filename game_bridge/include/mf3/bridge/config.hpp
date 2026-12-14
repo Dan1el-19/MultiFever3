@@ -134,6 +134,11 @@ struct BridgeConfig {
   // one peer only is a desync. With the guard on, a real difference is found only at a pause
   // that both peers reach at the same update count.
   bool world_sums_guard = false;
+  // cmd_timing=1: measurement only (D-159). The session logs every executed command of a bundle
+  // and every successful Lua replay with its (client, seq, tick), and the sender's wait from the
+  // submission to the execution, for the v1 acceptance report (tools/mf3_v1_report.py). Set by
+  // tools/mf3_auto.ps1 for the measurement scenarios. Changes no behaviour. Default off.
+  bool cmd_timing = false;
   // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
   // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
   // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
