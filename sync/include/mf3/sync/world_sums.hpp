@@ -121,11 +121,18 @@ class ActivityExecutor final : public ICommandExecutor {
 };
 
 // Adds the world lanes to the lanes of an inner sampler. With no source it is transparent.
+// With a world clock (D-157) it also adds lane kLaneWorldClock: the game's simulation update count
+// at the sampled state (unsampled when there is no report or no count), so that the detector skips
+// the world lanes of two peers that paused at different update counts.
 class WorldSumSampler final : public IStateSampler {
  public:
   using LogFn = std::function<void(std::string_view)>;
+  using WorldClockFn = std::function<std::optional<std::int64_t>()>;
   WorldSumSampler(IStateSampler& inner, IWorldReportSource* source, LogFn log = {})
       : inner_(inner), source_(source), log_(std::move(log)) {}
+
+  // Call before the first sample. An empty function turns the clock lane off.
+  void set_world_clock(WorldClockFn clock) { clock_ = std::move(clock); }
 
   [[nodiscard]] std::vector<mf3::core::SumEntry> sample(mf3::core::Tick tick) override;
 
@@ -136,6 +143,7 @@ class WorldSumSampler final : public IStateSampler {
   IStateSampler& inner_;
   IWorldReportSource* source_ = nullptr;
   LogFn log_;
+  WorldClockFn clock_;
   std::uint64_t sampled_ = 0;
   std::uint64_t unsampled_ = 0;
   std::optional<bool> last_was_sampled_;

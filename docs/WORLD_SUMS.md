@@ -53,6 +53,27 @@ side; a lane that is missing on one side still counts as a mismatch, so **`world
 for both peers**. Consequence: **in a session that runs unpaused, builds and balances are not
 checked.** A check while running needs per-tick stepping (task 8, hook 2).
 
+### 2.1. World clock guard (D-157)
+
+A pause does not stop both games at the same simulated instant either: the pause command executes
+on the same lockstep tick, but each game has run a different number of simulation updates by then.
+On the small test saves (no costs, no town growth) the world did not change between those two
+instants, so the lanes matched. On a large, running save (PR 122, 65 mods) the economy and the towns
+change balances and roads at every update, and the first scripted pause raised `DESYNC` on the
+finance lane with road edges 7451 against 7452 [GRA], which started a 153 MB resync.
+
+`world_sums_guard=1` (default off, both peers, only together with `world_sums=1`) adds lane
+`10 world_clock`: the simulation update count of the sampled state (`unsampled` when the report or
+the count is missing). The core `DesyncDetector` skips lanes 1, 8, 9 and 10 for a tick at which both
+peers sampled lane 10 with different counts, and counts such ticks (`clock_skips`). With equal
+counts every lane is compared as before. `bridge.log` shows the count as `updates=N` at the end of
+the `sync: world sums` line, and `mf3_logdiff` applies the same rule.
+
+Limit: with the guard on, a real difference is found only at a pause that both peers reach at the
+same update count, which is rare while the game is not stepped per tick. The guard therefore turns a
+false `DESYNC` into an unchecked pause; it is a stopgap until task 8. The negative control of
+[`docs/testing/world_sums_retest.md`](testing/world_sums_retest.md) Part 2 is run with the guard off.
+
 ## 3. Data flow
 
 1. `SyncRuntime` wraps the command executor in `ActivityExecutor` (every command that runs is
