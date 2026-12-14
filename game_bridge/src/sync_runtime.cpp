@@ -890,11 +890,16 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
         (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
-    say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
-        " type=" + number(dropped->drop.type) +
-        (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed
-             ? " error=" + std::string(mf3::core::to_string(dropped->drop.error))
-             : std::string()));
+    // The command runs nowhere (no peer gets it), so the worlds stay equal, but the action is
+    // lost: every drop is logged. `cause=not_captured`: the Lua capture did not stage it (D-167).
+    std::string line = std::string("sync: command suppressed and not sent: ") +
+                       drop_name(dropped->drop.reason) + " type=" + number(dropped->drop.type);
+    if (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed) {
+      line += " error=" + std::string(mf3::core::to_string(dropped->drop.error));
+      if (dropped->drop.error == mf3::core::Errc::NotFound) line += " cause=not_captured";
+      if (auto note = encoder_.take_refusal_note(dropped->drop.type)) line += " " + *note;
+    }
+    say(line);
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
