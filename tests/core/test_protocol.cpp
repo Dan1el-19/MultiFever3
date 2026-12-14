@@ -1,5 +1,7 @@
+#include <array>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <random>
 #include <set>
 #include <string_view>
 
@@ -30,6 +32,32 @@ void require_round_trip(const T& m) {
   Bytes longer = p;
   longer.push_back(0);
   REQUIRE(T::decode(longer).error() == Errc::TrailingBytes);
+  // A corrupted byte (lengths, counts, enums) may be accepted or rejected, but decoding must stay
+  // inside the buffer; the sanitizer builds (MF3_SANITIZE) turn an out-of-range read into a
+  // failure.
+  constexpr std::array<std::uint8_t, 6> kPatterns{0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF};
+  for (std::size_t at = 0; at < p.size(); ++at) {
+    for (const std::uint8_t v : kPatterns) {
+      Bytes mutated = p;
+      mutated[at] = v;
+      static_cast<void>(T::decode(mutated));
+    }
+  }
+}
+
+template <class T>
+void decode_random_payloads(std::mt19937& rng) {
+  for (int round = 0; round < 2000; ++round) {
+    Bytes junk(static_cast<std::size_t>(rng() % 160));
+    for (auto& b : junk) {
+      // Favour small and saturated bytes: they are the values that reach deep into the
+      // length and count checks.
+      const auto roll = rng() % 8;
+      b = roll < 3 ? static_cast<std::uint8_t>(rng() % 4)
+                   : (roll == 3 ? std::uint8_t{0xFF} : static_cast<std::uint8_t>(rng()));
+    }
+    static_cast<void>(T::decode(junk));
+  }
 }
 
 Hash256 filled(std::uint8_t v) {
@@ -125,6 +153,43 @@ TEST_CASE("every message round-trips and rejects truncation and trailing bytes",
   require_round_trip(ResyncAbort{2, DisconnectReason::ResyncTimeout});
   require_round_trip(ResyncAbort{3, DisconnectReason::ResyncHashMismatch});
   require_round_trip(ResyncAbort{4, DisconnectReason::ResyncTooLarge});
+}
+
+TEST_CASE("every payload decoder survives random bytes", "[protocol]") {
+  std::mt19937 rng(0x4D463350U);
+  decode_random_payloads<HelloReq>(rng);
+  decode_random_payloads<HelloAccept>(rng);
+  decode_random_payloads<HelloReject>(rng);
+  decode_random_payloads<HeartbeatPing>(rng);
+  decode_random_payloads<HeartbeatPong>(rng);
+  decode_random_payloads<Disconnect>(rng);
+  decode_random_payloads<PeerJoined>(rng);
+  decode_random_payloads<PeerLeft>(rng);
+  decode_random_payloads<JoinReady>(rng);
+  decode_random_payloads<SessionStart>(rng);
+  decode_random_payloads<ModManifestMsg>(rng);
+  decode_random_payloads<ModSyncStatusMsg>(rng);
+  decode_random_payloads<LobbyStart>(rng);
+  decode_random_payloads<LobbyStateMsg>(rng);
+  decode_random_payloads<LobbyReady>(rng);
+  decode_random_payloads<CmdSubmit>(rng);
+  decode_random_payloads<CmdAck>(rng);
+  decode_random_payloads<TickBundle>(rng);
+  decode_random_payloads<TickDone>(rng);
+  decode_random_payloads<SimControlReq>(rng);
+  decode_random_payloads<StateSum>(rng);
+  decode_random_payloads<DesyncNotice>(rng);
+  decode_random_payloads<ResyncStart>(rng);
+  decode_random_payloads<ResyncChunk>(rng);
+  decode_random_payloads<ResyncEnd>(rng);
+  decode_random_payloads<ResyncReady>(rng);
+  decode_random_payloads<ResyncAbort>(rng);
+  decode_random_payloads<LobbySaveReq>(rng);
+  decode_random_payloads<LobbySaveStart>(rng);
+  decode_random_payloads<LobbySaveChunk>(rng);
+  decode_random_payloads<LobbySaveEnd>(rng);
+  decode_random_payloads<LobbySaveAbort>(rng);
+  SUCCEED();
 }
 
 TEST_CASE("decode rejects values outside their domain", "[protocol]") {

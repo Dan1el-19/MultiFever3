@@ -46,10 +46,12 @@ class Image {
  public:
   explicit Image(std::span<const std::byte> bytes) noexcept : bytes_(bytes) {}
 
+  // `width` may exceed 8 when the call only checks that a range is inside the image (a header or
+  // table entry); only the first 8 bytes enter the value, as a shift by 64 or more is undefined.
   [[nodiscard]] std::optional<std::uint64_t> read(std::uint64_t at, unsigned width) const noexcept {
     if (at > bytes_.size() || bytes_.size() - at < width) return std::nullopt;
     std::uint64_t value = 0;
-    for (unsigned i = 0; i < width; ++i) {
+    for (unsigned i = 0; i < width && i < 8; ++i) {
       value |= std::to_integer<std::uint64_t>(bytes_[at + i]) << (8 * i);
     }
     return value;
