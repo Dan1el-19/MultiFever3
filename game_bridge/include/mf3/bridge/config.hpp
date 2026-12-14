@@ -111,6 +111,12 @@ struct BridgeConfig {
   // only compared and logged. Needs lua_bridge=1 and build_wire=1 on the builder's side; switch it
   // on for BOTH peers. The booking command is unverified on build 40444.
   bool build_costs = false;
+  // build_native_forms=1: EXPERIMENTAL (docs/DECISIONS.md D-166, default off). Switches demolition
+  // replay to the engine's exact removal forms (`createProposalRemove` /
+  // `makeSegmentsRemoveProposal`), builds `removedNodes` directly in `native_from_simple`, and
+  // enables `errorState.infos` checking in `mf3_auto_agent` dry runs and `codec.describe_result`.
+  // Does not affect `config.any()`.
+  bool build_native_forms = false;
   // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a

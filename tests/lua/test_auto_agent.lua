@@ -1415,4 +1415,118 @@ return function(t)
     eq(other.sites.R1.b.y, 5)
     eq(other.sites.R1.variant.name, "const")
   end)
+
+  test("auto_agent: errorState.infos is ignored when build_native_forms_enabled is false or absent", function()
+    for _, mode in ipairs({ "absent", "false" }) do
+      local w = make_world()
+      w.add_node(1, 0, 0)
+      if mode == "false" then
+        w.native.build_native_forms_enabled = function() return false end
+      end
+      w.api.engine.util.proposal.makeProposalData = function()
+        return { errorState = { critical = false, messages = {}, infos = { "Place on Land" } }, costs = 10 }
+      end
+      local site_line = run_job(w, "j1 site name=R1 kind=road len=70")
+      eq(field(site_line, "status"), "ok", mode)
+      eq(field(site_line, "tries"), "1", mode)
+
+      w.jobs[1] = "j2 build site=R1"
+      for _ = 1, 5 do w.agent.pump() end
+      eq(#w.results, 1, mode)
+      eq(#w.sent, 1, mode)
+      w.callback({}, true)
+      for _ = 1, 5 do w.agent.pump() end
+      local res = w.results[#w.results]
+      eq(field(res, "status"), "ok", mode)
+      eq(field(res, "check_infos"), nil, mode)
+    end
+  end)
+
+  test("auto_agent: site rejects errorState.infos and picks next clean site when build_native_forms_enabled is true", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    local queries = 0
+    w.native.build_native_forms_enabled = function()
+      queries = queries + 1
+      return true
+    end
+    local n = 0
+    w.api.engine.util.proposal.makeProposalData = function()
+      n = n + 1
+      return {
+        errorState = {
+          critical = false,
+          messages = {},
+          infos = n <= 2 and { "Place on Land" } or {},
+        },
+        costs = 10,
+      }
+    end
+    local line = run_job(w, "j1 site name=R1 kind=road len=70")
+    eq(field(line, "status"), "ok")
+    eq(field(line, "tries"), "3")
+    eq(queries, 1, "build_native_forms_enabled is cached on the agent")
+    local saw_on, saw_reject = 0, false
+    for _, l in ipairs(w.diag_lines) do
+      if l == "MF3AGENT build_native_forms=on" then saw_on = saw_on + 1 end
+      if l:find("reject site=R1", 1, true) and l:find("info_info:Place_on_Land", 1, true) then saw_reject = true end
+    end
+    eq(saw_on, 1)
+    truthy(saw_reject, "reject log mentions info:Place_on_Land")
+
+    -- through=buildings also treats :info as an engine refusal -> unsupported
+    local w2 = make_world()
+    w2.add_node(1, 0, 0)
+    w2.add_node(2, 400, 0)
+    w2.native.build_native_forms_enabled = function() return true end
+    w2.api.type.ComponentType.CONSTRUCTION = "CO"
+    local orig_gc = w2.api.engine.getComponent
+    w2.api.engine.getComponent = function(id, ct)
+      if ct == "CO" and id == 101 then
+        local t = {}
+        t[13], t[14], t[15] = 120, 0, 0
+        return { transf = t }
+      end
+      return orig_gc(id, ct)
+    end
+    w2.api.engine.forEachEntityWithComponent = function(cb) cb(101) end
+    w2.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = {}, infos = { "Place on Land" } }, costs = 10 }
+    end
+    local line2 = run_job(w2, "j1 site name=RT kind=road len=70 through=buildings max_tries=4")
+    eq(field(line2, "status"), "unsupported")
+    eq(field(line2, "why"), "through_buildings_message")
+    eq(field(line2, "engine_messages"), "4")
+  end)
+
+  test("auto_agent: build rejects errorState.infos with dry_run_message and check_infos when build_native_forms_enabled is true", function()
+    local w = make_world()
+    w.add_node(1, 0, 0)
+    w.native.build_native_forms_enabled = function() return true end
+    local infos = {}
+    w.api.engine.util.proposal.makeProposalData = function()
+      return { errorState = { critical = false, messages = {}, infos = infos }, costs = 10 }
+    end
+    eq(field(run_job(w, "j1 site name=R1 kind=road len=70"), "status"), "ok")
+
+    infos = { "Place on Land" }
+    local line = run_job(w, "j2 build site=R1")
+    eq(field(line, "status"), "fail")
+    eq(field(line, "why"), "dry_run_message")
+    eq(field(line, "check_messages"), "0")
+    eq(field(line, "check_infos"), "1")
+    truthy(line:find("info:Place_on_Land", 1, true), line)
+    eq(#w.sent, 0)
+
+    -- Clean build emits check_infos=0 when build_native_forms_enabled is true
+    infos = {}
+    w.jobs[1] = "j3 build site=R1"
+    for _ = 1, 5 do w.agent.pump() end
+    eq(#w.sent, 1)
+    w.callback({}, true)
+    for _ = 1, 5 do w.agent.pump() end
+    local ok_line = w.results[#w.results]
+    eq(field(ok_line, "status"), "ok")
+    eq(field(ok_line, "check_infos"), "0")
+  end)
 end
