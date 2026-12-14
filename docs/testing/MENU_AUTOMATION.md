@@ -114,7 +114,7 @@ Limits: the removal changes the owner's Mod Hub subscriptions for the time of th
 
 ## Removal and save change in the lobby (D-158, group `ML`)
 
-Status: implemented and unit-tested (Lua, Pester); **not run in the game**. Both scenarios run on two instances of one PC through the same autoplay as `M_lobby` and end with the world started, so the start after a removal or a save change is covered as well:
+Status: implemented and unit-tested (Lua, Pester); in the game 2026-12-14 both scenarios PASS (23/23 each) on `MF3_TEST_B` with `MF3_TEST_C` as the second save [GRA]. The first `M_lobby_save` run failed: the host script started from the old snapshot, whose ready marks the bridge had already reset (`start err=not_ready`); the script now waits for the new manifest revision. Both scenarios run on two instances of one PC through the same autoplay as `M_lobby` and end with the world started, so the start after a removal or a save change is covered as well:
 
 ```powershell
 .\tools\mf3_auto.ps1 run M_lobby_kick -Pr <N> -Save MF3_TEST_B -Comment                        # host removes the join once, the join comes back
