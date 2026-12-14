@@ -19,14 +19,29 @@ Result<Sums> normalize(const StateSum& in) {
   return out;
 }
 
-// Both inputs sorted by sum_id with unique ids.
-std::optional<std::uint16_t> first_mismatch(const Sums& a, const Sums& b) {
+const SumEntry* find_sum(const Sums& sums, std::uint16_t id) {
+  const auto it = std::ranges::lower_bound(sums, id, {}, &SumEntry::sum_id);
+  return it != sums.end() && it->sum_id == id ? &*it : nullptr;
+}
+
+// True when both sides sampled the world clock lane and the clocks differ (D-157).
+bool clocks_differ(const Sums& a, const Sums& b) {
+  const SumEntry* ca = find_sum(a, kSumWorldClock);
+  const SumEntry* cb = find_sum(b, kSumWorldClock);
+  return ca != nullptr && cb != nullptr && ca->value != kSumUnsampled &&
+         cb->value != kSumUnsampled && ca->value != cb->value;
+}
+
+// Both inputs sorted by sum_id with unique ids. With `skip_guarded` the lanes of
+// kClockGuardedSums are not compared (they may still be missing on one side: that is a mismatch).
+std::optional<std::uint16_t> first_mismatch(const Sums& a, const Sums& b, bool skip_guarded) {
   std::size_t i = 0;
   std::size_t j = 0;
   while (i < a.size() && j < b.size()) {
     if (a[i].sum_id == b[j].sum_id) {
       const bool unsampled = a[i].value == kSumUnsampled || b[j].value == kSumUnsampled;
-      if (!unsampled && a[i].value != b[j].value) {
+      const bool skipped = skip_guarded && is_clock_guarded(a[i].sum_id);
+      if (!unsampled && !skipped && a[i].value != b[j].value) {
         return a[i].sum_id;
       }
       ++i;
@@ -46,6 +61,14 @@ std::optional<std::uint16_t> first_mismatch(const Sums& a, const Sums& b) {
 
 }  // namespace
 
+std::optional<std::uint16_t> DesyncDetector::compare(const Sums& host, const Sums& client) {
+  const bool skip = clocks_differ(host, client);
+  if (skip) {
+    ++clock_skips_;
+  }
+  return first_mismatch(host, client, skip);
+}
+
 Result<std::vector<DesyncFinding>> DesyncDetector::record_host(const StateSum& sums) {
   if (sums.world_session_nonce != nonce_) {
     return fail(Errc::WrongNonce);
@@ -60,7 +83,7 @@ Result<std::vector<DesyncFinding>> DesyncDetector::record_host(const StateSum& s
   const auto lo = waiting_clients_.lower_bound({sums.tick, 0});
   auto it = lo;
   while (it != waiting_clients_.end() && it->first.first == sums.tick) {
-    if (const auto bad = first_mismatch(*norm, it->second)) {
+    if (const auto bad = compare(*norm, it->second)) {
       findings.push_back({it->first.second, sums.tick, *bad});
     }
     it = waiting_clients_.erase(it);
@@ -83,7 +106,7 @@ Result<std::vector<DesyncFinding>> DesyncDetector::record_client(ClientId client
 
   std::vector<DesyncFinding> findings;
   if (const auto h = host_.find(sums.tick); h != host_.end()) {
-    if (const auto bad = first_mismatch(h->second, *norm)) {
+    if (const auto bad = compare(h->second, *norm)) {
       findings.push_back({client, sums.tick, *bad});
     }
   } else {

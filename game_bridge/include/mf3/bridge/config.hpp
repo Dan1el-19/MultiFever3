@@ -125,6 +125,15 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // world_sums_guard=1: EXPERIMENTAL (D-157), meaningful only with world_sums=1. Each peer also
+  // reports its simulation update count at the sampled state (STATE_SUM lane world_clock, 10);
+  // when the two counts differ the host skips the finance, road_edges and road_nodes lanes for
+  // that tick, because the game is not stepped per tick and two paused peers then show different
+  // moments of the simulation (a running town or economy changes these values every update).
+  // Off: every sampled world lane is compared. Switch it on for BOTH peers: lane 10 present on
+  // one peer only is a desync. With the guard on, a real difference is found only at a pause
+  // that both peers reach at the same update count.
+  bool world_sums_guard = false;
   // cmd_timing=1: measurement only (D-159). The session logs every executed command of a bundle
   // and every successful Lua replay with its (client, seq, tick), and the sender's wait from the
   // submission to the execution, for the v1 acceptance report (tools/mf3_v1_report.py). Set by
@@ -163,6 +172,13 @@ struct BridgeConfig {
   // game asserts `IsCurrentlySaving()` in its autosave completion ([GRA] 2026-12-07). Default off:
   // the command is dropped and the host's own timer orders the saves.
   bool autosave_release_game_save = false;
+  // game_autosave_hook=1 (D-160): with autosave=1, an inline hook on the entry of the game's
+  // UI::CGameUI::AutoSave stops the game's own autosave before it starts (no "Autosave..."
+  // dialog, no saving flag, no GameSave command) while saves are synchronised, and hands the
+  // request to the autosave controller. Resolved at run time, fail-closed: no session when it
+  // cannot be resolved. Part of the handshake's hook set, so both peers need the same value.
+  // Default off.
+  bool game_autosave_hook = false;
   // resync_debug=1: DEBUG. Lets the IPC command `resync.force_desync` (and the Lua helper
   // `force_desync`) arm a one-shot wrong sum to provoke a desync. Without it the command is
   // refused (`ERR:debug_disabled`), so a script of any mod cannot break a session. Needs

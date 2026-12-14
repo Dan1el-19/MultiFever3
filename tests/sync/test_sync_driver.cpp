@@ -355,6 +355,41 @@ TEST_CASE("a speed without protocol mapping is dropped with a diagnostic", "[syn
   const auto* dropped = rig.c.find<CommandDropped>();
   REQUIRE(dropped != nullptr);
   CHECK(dropped->drop.reason == DropReason::UnsupportedSpeed);
+  CHECK(dropped->drop.speedup == 8);
+  CHECK(dropped->repeat_ms == 0);
+}
+
+TEST_CASE("a flood of one dropped speed is reported once, then summed per window (D-154)",
+          "[sync][driver]") {
+  Rig rig;
+  rig.run(20);
+  // A GUI that asks for 3x on every frame (game speed helper clamped to its estimate).
+  for (int frame = 0; frame < 300; ++frame) {
+    CHECK(rig.c.speed(3) == Verdict::Suppress);
+    rig.step(40);  // ~25 frames a second, 12 s in all
+  }
+  std::vector<const CommandDropped*> drops;
+  for (const auto& e : rig.c.events) {
+    if (const auto* d = std::get_if<CommandDropped>(&e)) {
+      drops.push_back(d);
+    }
+  }
+  REQUIRE(drops.size() == 2);
+  CHECK(drops[0]->drop.speedup == 3);
+  CHECK(drops[0]->drop.repeats == 1);
+  CHECK(drops[0]->repeat_ms == 0);
+  CHECK(drops[1]->drop.speedup == 3);
+  CHECK(drops[1]->repeat_ms >= 10'000);
+  CHECK(drops[1]->drop.repeats >= 240);
+  CHECK(drops[0]->drop.repeats + drops[1]->drop.repeats <= 300);
+  CHECK(rig.c.gate.stats().dropped == 300);
+  // A different value is reported at once.
+  CHECK(rig.c.speed(5) == Verdict::Suppress);
+  rig.step(40);
+  const auto* last = std::get_if<CommandDropped>(&rig.c.events.back());
+  REQUIRE(last != nullptr);
+  CHECK(last->drop.speedup == 5);
+  CHECK(last->repeat_ms == 0);
 }
 
 TEST_CASE("an executor failure on one peer only is caught as a desync", "[sync][driver]") {

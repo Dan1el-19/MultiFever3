@@ -235,4 +235,28 @@ struct LuaLoadTargets {
 [[nodiscard]] core::Result<LuaLoadTargets> resolve_lua_load_targets(
     std::span<const std::byte> image, const char** failed_step = nullptr);
 
+// `UI::CGameUI::AutoSave` of the game (docs/re_notes/game_autosave_40444.md, PR 129, [STAT] on
+// build 40444; D-160). Every step must give exactly one result:
+// 1. "UI::CGameUI::AutoSave" (one string, one RIP-relative `lea`) -> its `.pdata` function;
+//    "!IsCurrentlySaving()" and "Autosave..." (one string, one `lea` each) -> the same function.
+// 2. "UI::CGameUI::AutoSave::<lambda_1>::operator ()" and "IsCurrentlySaving()" (one string, one
+//    `lea` each) -> one function, the completion lambda; one aligned data pointer to it, the
+//    `_Do_call` slot of a std::function vtable; AutoSave takes that vtable's address once.
+// 3. Exactly one direct callee of AutoSave calls `add_rva` (CommandList::Add), once, and that
+//    callee (AutoSave2) has AutoSave as its only direct caller.
+// 4. AutoSave itself has exactly one direct call site in the code (UI::CGameUI::DoStep).
+struct GameAutosaveTargets {
+  std::uint32_t auto_save_rva = 0;   // UI::CGameUI::AutoSave, the hook target
+  std::uint32_t lambda_rva = 0;      // AutoSave::<lambda_1>::operator ()
+  std::uint32_t vtable_rva = 0;      // std::function vtable of that lambda
+  std::uint32_t auto_save2_rva = 0;  // the callee that sends the GameSave command
+  std::uint32_t call_site_rva = 0;   // the only `call AutoSave`
+};
+
+// `image_base`: the address the image's stored pointers are relative to. `add_rva`: from
+// resolve_command_list_add. Errors: BadValue, NotFound, Ambiguous.
+[[nodiscard]] core::Result<GameAutosaveTargets> resolve_game_autosave_targets(
+    std::span<const std::byte> image, std::uint64_t image_base, std::uint32_t add_rva,
+    const char** failed_step = nullptr);
+
 }  // namespace mf3::bridge

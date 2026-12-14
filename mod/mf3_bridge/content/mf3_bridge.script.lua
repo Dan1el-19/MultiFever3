@@ -35,6 +35,7 @@ local function load_deps()
   if not replay_mod then return nil, "replay:" .. tostring(e6) end
   local build_capture_mod = try_require("mf3_build_capture", "mf3_bridge_1::/mf3_build_capture.lua")
   local build_wire_mod = try_require("mf3_codec.build_wire", "mf3_bridge_1::/mf3_codec/build_wire.lua")
+  local speed_clamp_mod = try_require("mf3_speed_clamp", "mf3_bridge_1::/mf3_speed_clamp.lua")
   local deps_diag = function(msg)
     pcall(print, msg)
     if type(native.log_line) == "function" then pcall(native.log_line, msg) end
@@ -50,6 +51,7 @@ local function load_deps()
     codec = codec,
     native = native,
     ui_wrap = ui_wrap,
+    speed_clamp_mod = speed_clamp_mod,
     replay_mod = replay_mod,
     build_capture_mod = build_capture_mod,
     get_api = function() return api end,
@@ -395,6 +397,13 @@ end
 mod.installReactWrap = function()
   if deps ~= nil then
     pcall(deps.ui_wrap.install, api, deps)
+    -- the game's speed buttons must not lower the session speed on their own (D-154)
+    if deps.speed_clamp_mod then
+      local ok, stats, err = pcall(deps.speed_clamp_mod.install, api, { native = deps.native, log = deps.diag })
+      if not ok or stats == nil then
+        pcall(deps.diag, "MF3BRIDGE speed clamp not installed: " .. tostring(ok and err or stats))
+      end
+    end
   end
 end
 

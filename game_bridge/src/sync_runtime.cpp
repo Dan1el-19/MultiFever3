@@ -153,6 +153,9 @@ SyncRuntime::SyncRuntime(SyncOptions options, ISyncEnv& env, IAddOriginal& origi
       gate_(encoder_, &classifier_),
       recorder_(1, 0) {
   mode_.store(opt_.mode, std::memory_order_release);
+  if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_guard_enabled()) {
+    sampler_.set_world_clock([this]() { return env_.update_count(); });
+  }
   if (opt_.lua_bridge != nullptr && opt_.lua_bridge->world_sums_enabled()) {
     LuaBridge* const bridge = opt_.lua_bridge;
     activity_executor_.emplace(hybrid_executor_, bridge->world_book(),
@@ -588,8 +591,10 @@ void SyncRuntime::attach_autosave() {
   say("sync: synchronised autosave ON (the game's autosave is replaced by " +
       autosave_stem(1, opt_.autosave_tag) + "/" + autosave_stem(2, opt_.autosave_tag) +
       ", file check " + (opt_.autosave_save_dir.empty() ? "off" : "on") + ", min gap " +
-      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game command " +
-      (opt_.autosave_config.release_game_command ? "RELEASED (experimental)" : "dropped") +
+      number(opt_.autosave_config.min_gap_ms / 1000) + " s, game " +
+      (opt_.game_autosave_hooked ? std::string("autosave stopped before it starts (D-160)")
+       : opt_.autosave_config.release_game_command ? std::string("command RELEASED (experimental)")
+                                                   : std::string("command dropped")) +
       ", own timer " +
       (opt_.autosave_config.own_timer_ms != 0
            ? number(opt_.autosave_config.own_timer_ms / 1000) + " s"
@@ -892,12 +897,20 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
     // The command runs nowhere (no peer gets it), so the worlds stay equal, but the action is
     // lost: every drop is logged. `cause=not_captured`: the Lua capture did not stage it (D-167).
+    // tools/mf3_logdiff matches the prefix; a repeat summary (D-154) adds repeats= and in_ms=.
+    const auto& drop = dropped->drop;
     std::string line = std::string("sync: command suppressed and not sent: ") +
-                       drop_name(dropped->drop.reason) + " type=" + number(dropped->drop.type);
-    if (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed) {
-      line += " error=" + std::string(mf3::core::to_string(dropped->drop.error));
-      if (dropped->drop.error == mf3::core::Errc::NotFound) line += " cause=not_captured";
-      if (auto note = encoder_.take_refusal_note(dropped->drop.type)) line += " " + *note;
+                       drop_name(drop.reason) + " type=" + number(drop.type);
+    if (drop.reason == mf3::sync::DropReason::EncodeFailed) {
+      line += " error=" + std::string(mf3::core::to_string(drop.error));
+      if (drop.error == mf3::core::Errc::NotFound) line += " cause=not_captured";
+      if (auto note = encoder_.take_refusal_note(drop.type)) line += " " + *note;
+    }
+    if (drop.reason == mf3::sync::DropReason::UnsupportedSpeed) {
+      line += " speedup=" + std::to_string(drop.speedup);
+    }
+    if (dropped->repeat_ms != 0) {
+      line += " repeats=" + number(drop.repeats) + " in_ms=" + number(dropped->repeat_ms);
     }
     say(line);
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
@@ -938,9 +951,10 @@ void SyncRuntime::log_status(mf3::sync::TimeMs now) {
   say("sync status: tick=" + (tick ? number(*tick) : std::string("-")) +
       " gate intercepted=" + number(g.intercepted) + " dropped=" + number(g.dropped) +
       " passed_sim=" + number(g.passed_simulation) + " passed_local=" + number(g.passed_local) +
-      " other_thread=" + number(classifier_.other_thread_calls()) + " deferred taken=" +
-      number(d.taken) + " released=" + number(d.released) + " pending=" + number(store_.pending()) +
-      " drift=" + drift + " remote_refused=" + number(refused));
+      " passed_local_event=" + number(g.passed_local_event) + " game_autosaves_taken=" +
+      number(g.game_autosaves_taken) + " other_thread=" + number(classifier_.other_thread_calls()) +
+      " deferred taken=" + number(d.taken) + " released=" + number(d.released) + " pending=" +
+      number(store_.pending()) + " drift=" + drift + " remote_refused=" + number(refused));
   if (opt_.lua_bridge != nullptr) {
     const auto ls = opt_.lua_bridge->stats();
     say("lua bridge status: staged=" + number(ls.staged) +
@@ -979,17 +993,19 @@ void SyncRuntime::log_autosave_status(mf3::sync::TimeMs now) {
       number(autosave_->game_saves_held()) + " timer_orders=" + number(autosave_->timer_orders()) +
       " deferred_discarded=" + number(store_.stats().discarded));
   // By default the game's own command is dropped and the game stops ordering (D-104): silence is
-  // expected and the host's timer orders the saves. Only in the experimental release mode
-  // (D-103) is a silent game a finding: say so once per silence.
+  // expected and the host's timer orders the saves. With the AutoSave hook (D-160) and in the
+  // experimental release mode (D-103) the game keeps asking, so a silent game is a finding: say
+  // so once per silence.
   const mf3::sync::TimeMs interval = opt_.autosave_config.min_gap_ms * 2;
-  const bool silent = opt_.autosave_config.release_game_command && last &&
-                      autosave_->saves_started() != 0 && now >= *last &&
-                      now - *last > interval * 3 + kStatusEveryMs;
+  const bool game_keeps_asking =
+      opt_.game_autosave_hooked || opt_.autosave_config.release_game_command;
+  const bool silent = game_keeps_asking && last && autosave_->saves_started() != 0 &&
+                      now >= *last && now - *last > interval * 3 + kStatusEveryMs;
   if (silent && !autosave_silence_warned_) {
     autosave_silence_warned_ = true;
     say("autosave WARNING: the game has not requested an autosave for " + age + " (interval " +
         number(interval / 1000) +
-        " s) although this peer saved and released the game's command: the game's own autosave "
+        " s) although this peer saved: the game's own autosave "
         "may be stuck for another reason; the host's own timer orders the saves "
         "(docs/AUTOSAVE_DESIGN.md section 9)");
   } else if (!silent) {

@@ -313,6 +313,7 @@ TEST_CASE("autosave_release_game_save is an opt-in experiment (D-104)", "[config
   CHECK_FALSE(parse_config("").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave=1").autosave_release_game_save);
   CHECK(parse_config("autosave_release_game_save=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("autosave_release_game_save=1").game_autosave_hook);
   CHECK_FALSE(parse_config("autosave_release_game_save=yes").autosave_release_game_save);
   CHECK_FALSE(parse_config("autosave_release_game_save=1").any());  // only matters with autosave=1
 }
@@ -392,6 +393,13 @@ TEST_CASE("world_sums is an opt-in experiment (D-112)", "[config][world_sums]") 
   CHECK_FALSE(parse_config("world_sums=0").world_sums);
 }
 
+TEST_CASE("world_sums_guard is an opt-in experiment (D-157)", "[config][world_sums]") {
+  CHECK_FALSE(parse_config("").world_sums_guard);
+  CHECK_FALSE(parse_config("world_sums=1").world_sums_guard);
+  CHECK(parse_config("world_sums_guard=1").world_sums_guard);
+  CHECK_FALSE(parse_config("world_sums_guard=0").world_sums_guard);
+}
+
 TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[config][auto_jobs]") {
   CHECK_FALSE(parse_config("").auto_jobs);
   CHECK_FALSE(parse_config("lua_bridge=1").auto_jobs);
@@ -399,6 +407,15 @@ TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[conf
   CHECK(parse_config("auto_jobs=1").any());
   CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
   CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
+}
+
+TEST_CASE("game_autosave_hook is opt-in (D-160)", "[config][autosave]") {
+  CHECK_FALSE(parse_config("").game_autosave_hook);
+  CHECK_FALSE(parse_config("autosave=1").game_autosave_hook);
+  CHECK(parse_config("game_autosave_hook=1").game_autosave_hook);
+  CHECK_FALSE(parse_config("game_autosave_hook=1").autosave_release_game_save);
+  CHECK_FALSE(parse_config("game_autosave_hook=yes").game_autosave_hook);
+  CHECK_FALSE(parse_config("game_autosave_hook=1").any());  // only matters with autosave=1
 }
 
 TEST_CASE("unpause_to_start is an opt-in switch (D-165)", "[config][unpause]") {

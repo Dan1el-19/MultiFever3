@@ -38,6 +38,9 @@ struct SyncConfig {
   // Emit a CommandExecuted event for every command of a bundle (v1 acceptance measurement,
   // D-159). Off: no event, nothing else changes.
   bool report_executed = false;
+  // Repeats of a suppressed command already reported (same GateDrop kind) are summed and reported
+  // as one CommandDropped with `repeats` at most once in this window (D-154; 0 = every pump).
+  TimeMs drop_repeat_every_ms = 10'000;
 };
 
 enum class SyncState : std::uint8_t {
@@ -60,6 +63,9 @@ struct CommandRejected {
 // The gate suppressed a player command that could not be sent.
 struct CommandDropped {
   GateDrop drop;
+  // 0: the first drop of its kind (drop.repeats == 1). Otherwise a summary: drop.repeats more
+  // drops of the same kind in the last repeat_ms milliseconds (D-154).
+  TimeMs repeat_ms = 0;
 };
 
 // The executor failed on a command of a bundle. Not fatal by itself: the failure is
@@ -151,6 +157,14 @@ class SyncDriver {
     TimeMs sent_ms = 0;  // pump clock at the submission to the port
   };
 
+  struct RepeatedDrop {
+    GateDrop drop;
+    TimeMs last_report = 0;
+    std::uint64_t pending = 0;  // repeats seen since last_report
+  };
+  static constexpr std::size_t kMaxRepeatedDrops = 32;
+
+  void report_drops(TimeMs now);
   void send_outbound(TimeMs now);
   void send_one(Outbound& item, TimeMs now);
   void send_save(const OutboundSave& save, TimeMs now);
@@ -199,6 +213,7 @@ class SyncDriver {
   bool halt_reported_ = false;
   std::vector<PendingLocal> pending_;
   std::vector<SyncEvent> events_;
+  std::vector<RepeatedDrop> drop_repeats_;
 };
 
 }  // namespace mf3::sync
