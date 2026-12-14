@@ -19,6 +19,13 @@
 --                          returns; tests the subscribe path without touching the installation)
 --   MF3_AUTO_MENU_END      ready = the script ends when the lobby is ready (the join reported ready, the host
 --                          can start) and does not start the world
+--   MF3_AUTO_MENU_KICK     host only: name of a player the host removes (lobby.kick, D-130) once, the first
+--                          time every player is ready; the host then waits for the lobby to be complete again
+--   MF3_AUTO_MENU_SAVE2    host only: name of a save the host selects in the open lobby (lobby.change_save,
+--                          D-131) once, the first time every player is ready; the joins check it and mark
+--                          ready again, and the start loads it
+--   MF3_AUTO_MENU_REJOIN   join only: 1 = when the host removes this player, it joins again once (without it
+--                          a removal ends the run with FAIL)
 --
 -- Every result is one line `MF3MENUAUTO <section> <text>` through env.log (the menu prefix sends it to
 -- bridge.log of the instance as `auto tid=N: ...`), so the runner checks it like any other log line. A probe
@@ -64,6 +71,9 @@ function M.settings(getenv)
     s.unknown[#s.unknown + 1] = "drop_mode=" .. s.drop_mode
     s.drop_mode = "unsubscribe"
   end
+  s.kick = get("MF3_AUTO_MENU_KICK")
+  s.save2 = get("MF3_AUTO_MENU_SAVE2")
+  s.rejoin = get("MF3_AUTO_MENU_REJOIN") == "1"
   local stop = get("MF3_AUTO_MENU_END")
   if stop == "ready" then s.stop_at_ready = true elseif stop then s.unknown[#s.unknown + 1] = "end=" .. stop end
   return s
@@ -357,14 +367,15 @@ function M.lobby_player(ctl, settings, env)
   local function note_snapshot()
     local s = ctl.snapshot
     local phase = s and s.phase or "-"
-    local key = phase .. "|" .. tostring(s and #(s.players or {}) or 0) .. "|" .. tostring(ctl.load_state)
+    local rev = s and type(s.manifest) == "table" and s.manifest.rev or "-"
+    local key = phase .. "|" .. tostring(s and #(s.players or {}) or 0) .. "|" .. tostring(ctl.load_state) .. "|" .. tostring(rev)
     if key ~= p.last_phase then
       p.last_phase = key
       local names = {}
       for _, pl in ipairs(s and s.players or {}) do
         names[#names + 1] = clean(pl.name) .. (pl.ready and "+" or "-") .. (pl.loaded and "L" or "")
       end
-      emit("lobby", sfmt("snapshot phase=%s role=%s players=%s load=%s page=%s", phase, tostring(s and s.role), table.concat(names, ","), tostring(ctl.load_state), tostring(ctl.page)))
+      emit("lobby", sfmt("snapshot phase=%s role=%s players=%s load=%s page=%s rev=%s", phase, tostring(s and s.role), table.concat(names, ","), tostring(ctl.load_state), tostring(ctl.page), tostring(rev)))
     end
   end
 
@@ -383,20 +394,20 @@ function M.lobby_player(ctl, settings, env)
   end
 
   -- host ---------------------------------------------------------------------------------------------
-  function stages.go_host()
-    ctl:act("go_host")
-    set_form()
+  -- Lists the saves and selects `name`; false when it is not listed (the run has failed then).
+  local function select_listed(name)
     local names = {}
     for i, s in ipairs(ctl.saves) do if i <= 8 then names[#names + 1] = clean(s.name) end end
     emit("lobby", sfmt("saves listed=%d first=%s message=%s", #ctl.saves, table.concat(names, "|"), tostring(ctl.message)))
     local index
-    for i, s in ipairs(ctl.saves) do if s.name == settings.save then index = i break end end
-    if not index then return fail("save_not_listed " .. tostring(settings.save)) end
+    for i, s in ipairs(ctl.saves) do if s.name == name then index = i break end end
+    if not index then fail("save_not_listed " .. tostring(name)) return false end
     ctl:act("select_save", index)
-    go("check")
+    return true
   end
 
-  function stages.check()
+  -- The save info and the manifest of the selected save: true once the check passed, nil while it runs.
+  local function host_check_done()
     local c = ctl.host_check
     if c and not c.pending then
       if c.ok then
@@ -406,11 +417,23 @@ function M.lobby_player(ctl, settings, env)
           if type(m) == "table" and m.kind == "modhub" then hub_n = hub_n + 1 end
         end
         emit("lobby", sfmt("host check ok mods=%s dlcs=%s modhub=%d", tostring(manifest.mods and #manifest.mods or "-"), tostring(manifest.dlcs and #manifest.dlcs or "-"), hub_n))
-        return go("host")
+        return true
       end
-      return fail(sfmt("host_check code=%s detail=%s", tostring(c.code), clean(c.detail or "-")))
+      fail(sfmt("host_check code=%s detail=%s", tostring(c.code), clean(c.detail or "-")))
+      return false
     end
-    if waiting_too_long() then fail("host_check_pending_timeout") end
+    if waiting_too_long() then fail("host_check_pending_timeout") return false end
+    return nil
+  end
+
+  function stages.go_host()
+    ctl:act("go_host")
+    set_form()
+    if select_listed(settings.save) then go("check") end
+  end
+
+  function stages.check()
+    if host_check_done() then go("host") end
   end
 
   function stages.host()
@@ -419,12 +442,82 @@ function M.lobby_player(ctl, settings, env)
     go("wait_players")
   end
 
+  local function manifest_rev()
+    local s = ctl.snapshot
+    return s and type(s.manifest) == "table" and s.manifest.rev or nil
+  end
+
   function stages.wait_players()
+    -- After a save change the snapshot can still show the old revision with the old ready marks,
+    -- which the host then resets; a start requested from it is refused with not_ready.
+    if p.rev_before ~= nil then
+      local rev = manifest_rev()
+      if rev == nil or rev == p.rev_before then
+        if waiting_too_long() then fail("save_revision_timeout") end
+        return
+      end
+    end
     if ctl:can_start() then
+      if settings.kick and not p.kicked then return go("kick") end
+      if settings.save2 and not p.changed then return go("change_save") end
       if settings.stop_at_ready then return finish("lobby ready, start skipped") end
       return go("start")
     end
     if waiting_too_long() then fail("no_ready_player_timeout") end
+  end
+
+  local function lobby_players()
+    local s = ctl.snapshot
+    return s and s.players or {}
+  end
+
+  local function ready_marks()
+    local marks = {}
+    for _, pl in ipairs(lobby_players()) do marks[#marks + 1] = clean(pl.name) .. (pl.ready and "+" or "-") end
+    return table.concat(marks, ",")
+  end
+
+  -- lobby.kick (D-130): the player named by MF3_AUTO_MENU_KICK, by the id the host's snapshot gives it
+  function stages.kick()
+    local target
+    for _, pl in ipairs(lobby_players()) do
+      if not pl.self and pl.name == settings.kick then target = pl break end
+    end
+    if not target then return fail("kick_no_player " .. clean(settings.kick)) end
+    if type(target.id) ~= "number" then return fail("kick_no_id " .. clean(settings.kick)) end
+    if not ctl:kick(target.id) then return fail("kick err message=" .. tostring(ctl.message)) end
+    p.kicked, p.kick_id = true, target.id
+    emit("lobby", sfmt("kick sent player=%s id=%d", clean(target.name), target.id))
+    go("wait_gone")
+  end
+
+  function stages.wait_gone()
+    for _, pl in ipairs(lobby_players()) do
+      if pl.id == p.kick_id then
+        if waiting_too_long() then fail("kicked_player_still_listed") end
+        return
+      end
+    end
+    emit("lobby", sfmt("kick done: player %s is no longer listed after %.1f s, players=%d", clean(settings.kick), elapsed() - p.t_stage, #lobby_players()))
+    go("wait_players")
+  end
+
+  -- lobby.change_save (D-131): the same host page, the save of MF3_AUTO_MENU_SAVE2, its own check
+  function stages.change_save()
+    local ok, err = ctl:begin_change_save()
+    if not ok then return fail("change_save err=" .. tostring(err)) end
+    if select_listed(settings.save2) then go("check_save2") end
+  end
+
+  function stages.check_save2()
+    if not host_check_done() then return end
+    local rev_before = manifest_rev()
+    local ok, err = ctl:host()
+    if not ok then return fail(sfmt("change_save host err=%s message=%s", tostring(err), tostring(ctl.message))) end
+    p.changed, p.rev_before = true, rev_before
+    local s = ctl.snapshot
+    emit("lobby", sfmt("save changed to %s rev=%s players=%s", clean(settings.save2), tostring(s and type(s.manifest) == "table" and s.manifest.rev or "-"), ready_marks()))
+    go("wait_players")
   end
 
   function stages.start()
@@ -503,10 +596,11 @@ function M.lobby_player(ctl, settings, env)
   function stages.ready()
     if ctl:can_ready() then
       ctl:act("ready")
-      if settings.stop_at_ready then
-        emit("lobby", "ready sent")
-        return finish("lobby ready, world skipped")
-      end
+      local s = ctl.snapshot
+      p.ready_rev = s and type(s.manifest) == "table" and s.manifest.rev or nil
+      p.ready_count = (p.ready_count or 0) + 1
+      emit("lobby", sfmt("ready sent rev=%s count=%d", tostring(p.ready_rev or "-"), p.ready_count))
+      if settings.stop_at_ready then return finish("lobby ready, world skipped") end
       return go("loading")
     end
     if waiting_too_long() then fail("cannot_ready") end
@@ -680,18 +774,50 @@ function M.lobby_player(ctl, settings, env)
     if elapsed() - p.t_stage > settings.timeout * 3 then fail("load_timeout") end
   end
 
+  -- join: the host removed this player (D-130) or selected another save (D-131) while it waited for the start.
+  -- Returns true when the stage changed.
+  local JOINED_STAGES = { wait_diff = true, wait_save = true, ready = true, loading = true }
+  local function join_events()
+    if settings.role ~= "join" or not p.joined or not JOINED_STAGES[p.stage] then return false end
+    if not ctl.in_session and ctl.load_state ~= "released" then
+      local msg = tostring(ctl.message or "")
+      if not msg:find("removed you", 1, true) then return false end
+      emit("lobby", sfmt("removed by the host message=%s", clean(msg)))
+      if not settings.rejoin or p.rejoined then fail("removed_by_host") return true end
+      p.rejoined, p.joined, p.join_t0, p.join_attempts, p.next_join, p.ready_rev = true, false, nil, 0, nil, nil
+      ctl:act("go_join")
+      set_form()
+      go("join")
+      return true
+    end
+    local s = ctl.snapshot
+    local rev = s and type(s.manifest) == "table" and s.manifest.rev or nil
+    if p.ready_rev ~= nil and rev ~= nil and rev ~= p.ready_rev and not s.start_requested and ctl.load_state == "idle" then
+      emit("lobby", sfmt("host changed the save rev=%s->%s self_ready=%s", tostring(p.ready_rev), tostring(rev), tostring(ctl.self_ready and ctl:self_ready() or "-")))
+      p.ready_rev = nil
+      go("wait_diff")
+      return true
+    end
+    return false
+  end
+
   function p.tick()
     if p.done then return end
     p.ticks = p.ticks + 1
     local ok, err = pcall(note_snapshot)
     if not ok then emit("lobby", "note error " .. tostring(err)) end
+    local jok, jerr = pcall(join_events)
+    if not jok then fail("error " .. clean(jerr)) return end
+    if p.done then return end
     local fn = stages[p.stage]
     if not fn then return fail("unknown_stage " .. tostring(p.stage)) end
     local sok, serr = pcall(fn)
     if not sok then fail("error " .. clean(serr)) end
   end
 
-  emit("lobby", sfmt("autoplay role=%s save=%s timeout=%d", settings.role, tostring(settings.save), settings.timeout))
+  emit("lobby", sfmt("autoplay role=%s save=%s timeout=%d%s%s%s", settings.role, tostring(settings.save), settings.timeout,
+    settings.kick and (" kick=" .. clean(settings.kick)) or "", settings.save2 and (" save2=" .. clean(settings.save2)) or "",
+    settings.rejoin and " rejoin=1" or ""))
   return p
 end
 
