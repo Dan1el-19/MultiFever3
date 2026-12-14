@@ -38,6 +38,12 @@ constexpr std::string_view kGameTimeChanged = "CGameTime::GameTimeChanged";
 constexpr std::string_view kGameTimeGetDate = "CGameTime::GetDate";
 constexpr std::string_view kScriptCallbackMarker = "UseFunctionAndCallScriptCreateParamFn";
 constexpr std::string_view kScriptRepFile = "ScriptRep.cpp";
+// UI::CGameUI::AutoSave (docs/re_notes/game_autosave_40444.md, D-160).
+constexpr std::string_view kAutoSaveName = "UI::CGameUI::AutoSave";
+constexpr std::string_view kAutoSaveAssertion = "!IsCurrentlySaving()";
+constexpr std::string_view kAutoSaveOverlay = "Autosave...";
+constexpr std::string_view kAutoSaveLambda = "UI::CGameUI::AutoSave::<lambda_1>::operator ()";
+constexpr std::string_view kAutoSaveLambdaAssertion = "IsCurrentlySaving()";
 // Slot of `_Do_call` in the vtable of a std::function implementation.
 constexpr std::uint64_t kDoCallSlotOffset = 16;
 
@@ -469,6 +475,37 @@ Result<std::uint32_t> resolve_unique_string_fn(std::span<const std::byte> bytes,
   const auto fns = allow_simd ? functions_referencing_data(image, layout, functions, single)
                               : functions_taking(image, layout, functions, single);
   return only(fns);
+}
+
+// Sites of RIP-relative `lea r64, [target]` anywhere in the code.
+std::vector<std::uint32_t> lea_sites(const Image& image, const Layout& layout,
+                                     std::uint32_t target) {
+  std::vector<std::uint32_t> sites;
+  for (const Range& range : layout.code) {
+    for (std::uint64_t at = range.begin; at + 7 <= range.end; ++at) {
+      if (image.u8(at + 1) != 0x8D) continue;
+      const std::uint8_t rex = image.u8(at);
+      if ((rex != 0x48 && rex != 0x4C) || (unsigned{image.u8(at + 2)} & 0xC7U) != 0x05U) continue;
+      if (image.rel32_target(static_cast<std::uint32_t>(at + 3)) == target) {
+        sites.push_back(static_cast<std::uint32_t>(at));
+      }
+    }
+  }
+  return sites;
+}
+
+// Exact string `name` once in the data sections, one `lea` of it in the code: the `.pdata`
+// function that holds that `lea`.
+Result<std::uint32_t> function_of_single_lea(std::span<const std::byte> bytes, const Image& image,
+                                             const Layout& layout, const Functions& functions,
+                                             std::string_view name) {
+  const auto str_rva = only(find_strings(bytes, layout, name, equals_str(name)));
+  if (!str_rva) return fail(str_rva.error());
+  const auto site = only(lea_sites(image, layout, *str_rva));
+  if (!site) return fail(site.error());
+  const auto owner = functions.owner(*site);
+  if (!owner) return fail(Errc::NotFound);
+  return *owner;
 }
 
 Result<GameTimeTargets> resolve_game_time_targets_impl(std::span<const std::byte> bytes,
@@ -1546,6 +1583,91 @@ core::Result<LuaLoadTargets> resolve_lua_load_targets(std::span<const std::byte>
       .lua_load_call_rva = call_site,
       .callers = static_cast<std::uint32_t>(callers.size()),
   };
+}
+
+core::Result<GameAutosaveTargets> resolve_game_autosave_targets(std::span<const std::byte> bytes,
+                                                                std::uint64_t image_base,
+                                                                std::uint32_t add_rva,
+                                                                const char** failed_step) {
+  const auto stop = [&](Errc error, const char* step) {
+    if (failed_step != nullptr) *failed_step = step;
+    return fail(error);
+  };
+  const Image image(bytes);
+  const Result<Layout> layout = parse_headers(image);
+  if (!layout) return stop(layout.error(), "image headers");
+  const Functions functions(image, *layout);
+  if (add_rva == 0) return stop(Errc::BadValue, "CommandList::Add");
+
+  // 1. AutoSave from its own name, cross-checked by its assertion and its overlay text.
+  const auto auto_save = function_of_single_lea(bytes, image, *layout, functions, kAutoSaveName);
+  if (!auto_save) return stop(auto_save.error(), "AutoSave name string");
+  const auto assertion =
+      function_of_single_lea(bytes, image, *layout, functions, kAutoSaveAssertion);
+  if (!assertion) return stop(assertion.error(), "AutoSave assertion string");
+  if (*assertion != *auto_save) return stop(Errc::Ambiguous, "AutoSave assertion string");
+  const auto overlay = function_of_single_lea(bytes, image, *layout, functions, kAutoSaveOverlay);
+  if (!overlay) return stop(overlay.error(), "AutoSave overlay string");
+  if (*overlay != *auto_save) return stop(Errc::Ambiguous, "AutoSave overlay string");
+
+  // 2. The completion lambda, its std::function vtable, and AutoSave building it.
+  const auto lambda = function_of_single_lea(bytes, image, *layout, functions, kAutoSaveLambda);
+  if (!lambda) return stop(lambda.error(), "AutoSave lambda name string");
+  const auto lambda_check =
+      function_of_single_lea(bytes, image, *layout, functions, kAutoSaveLambdaAssertion);
+  if (!lambda_check) return stop(lambda_check.error(), "AutoSave lambda assertion string");
+  if (*lambda_check != *lambda) return stop(Errc::Ambiguous, "AutoSave lambda assertion string");
+  if (*lambda == *auto_save) return stop(Errc::Ambiguous, "AutoSave lambda name string");
+  std::vector<std::uint32_t> slots;
+  for (const Range& range : layout->data) {
+    const std::uint64_t first = (std::uint64_t{range.begin} + 7) & ~std::uint64_t{7};
+    for (std::uint64_t at = first; at + 8 <= range.end; at += 8) {
+      if (image.u64(at) == image_base + *lambda) slots.push_back(static_cast<std::uint32_t>(at));
+    }
+  }
+  const auto slot = only(slots);
+  if (!slot) return stop(slot.error(), "pointer to the AutoSave lambda");
+  if (*slot < kDoCallSlotOffset) return stop(Errc::NotFound, "pointer to the AutoSave lambda");
+  const auto vtable = static_cast<std::uint32_t>(*slot - kDoCallSlotOffset);
+  const auto vtable_leas = std::ranges::count_if(
+      leas_in_function(image, functions, *auto_save),
+      [&](const std::pair<std::uint32_t, std::uint32_t>& lea) { return lea.second == vtable; });
+  if (vtable_leas != 1) {
+    return stop(vtable_leas == 0 ? Errc::NotFound : Errc::Ambiguous,
+                "AutoSave takes the lambda vtable");
+  }
+
+  // 3. The one callee of AutoSave that sends the command (AutoSave2), called from AutoSave only.
+  std::set<std::uint32_t> senders;
+  for (const auto& callee : direct_callees_of(image, functions, *auto_save)) {
+    const auto sends = std::ranges::count_if(
+        direct_callees_of(image, functions, callee.second),
+        [&](const std::pair<std::uint32_t, std::uint32_t>& c) { return c.second == add_rva; });
+    if (sends > 1) return stop(Errc::Ambiguous, "AutoSave2 calls CommandList::Add");
+    if (sends == 1) senders.insert(callee.second);
+  }
+  const auto auto_save2 = only(senders);
+  if (!auto_save2) return stop(auto_save2.error(), "AutoSave2 calls CommandList::Add");
+  const auto auto_save2_sites = branches_to(image, *layout, *auto_save2);
+  if (auto_save2_sites.size() != 1 || functions.owner(auto_save2_sites.front()) != *auto_save) {
+    return stop(auto_save2_sites.empty() ? Errc::NotFound : Errc::Ambiguous,
+                "callers of AutoSave2");
+  }
+
+  // 4. One direct call of AutoSave in the whole code (DoStep): an inlined copy or a second
+  //    caller fails closed.
+  const auto sites = branches_to(image, *layout, *auto_save);
+  const auto site = only(sites);
+  if (!site) return stop(site.error(), "callers of AutoSave");
+  if (image.u8(*site) != kCallRel32) return stop(Errc::NotFound, "callers of AutoSave");
+  const auto caller = functions.owner(*site);
+  if (!caller || *caller == *auto_save) return stop(Errc::NotFound, "callers of AutoSave");
+
+  return GameAutosaveTargets{.auto_save_rva = *auto_save,
+                             .lambda_rva = *lambda,
+                             .vtable_rva = vtable,
+                             .auto_save2_rva = *auto_save2,
+                             .call_site_rva = *site};
 }
 
 }  // namespace mf3::bridge

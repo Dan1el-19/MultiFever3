@@ -92,6 +92,47 @@ TEST_CASE("saving the game passes locally and is neither encoded nor sent", "[sy
   CHECK(gate.stats().dropped == 0);
 }
 
+TEST_CASE("the game's own autosave is taken only by a synced intercepting gate (D-160)",
+          "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  CHECK_FALSE(gate.take_game_autosave());  // passthrough: the game saves as it would alone
+  gate.set_mode(GateMode::Intercept);
+  CHECK_FALSE(gate.take_game_autosave());  // local saves: the game's dialog and command run
+  gate.set_save_handling(SaveHandling::Synced);
+  {
+    const ReplayScope replay;
+    CHECK_FALSE(gate.take_game_autosave());
+  }
+  CHECK(gate.drain().empty());
+  CHECK(gate.take_game_autosave());
+  const auto out = gate.drain();
+  REQUIRE(out.size() == 1);
+  const auto* save = std::get_if<OutboundSave>(&out.front());
+  REQUIRE(save != nullptr);
+  CHECK(save->is_auto);
+  CHECK(save->local_token == 0);
+  CHECK(gate.stats().game_autosaves_taken == 1);
+  CHECK(enc.calls == 0);
+  CHECK(gate.take_drops().empty());
+}
+
+TEST_CASE("a taken autosave on a full queue is dropped and still not left to the game (D-160)",
+          "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr, 1);
+  gate.set_mode(GateMode::Intercept);
+  gate.set_save_handling(SaveHandling::Synced);
+  CHECK(gate.take_game_autosave());
+  CHECK(gate.take_game_autosave());
+  CHECK(gate.drain().size() == 1);
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 1);
+  CHECK(drops.front().reason == DropReason::QueueFull);
+  CHECK(drops.front().type == mf3::bridge::kGameSaveType);
+  CHECK(gate.stats().game_autosaves_taken == 1);
+}
+
 TEST_CASE("replay on this thread passes through the hook", "[sync][gate]") {
   FakeEncoder enc;
   CommandGate gate(enc, nullptr);
@@ -164,6 +205,30 @@ TEST_CASE("GameSetSpeed becomes a pause / speed target, odd speeds are dropped",
   const auto drops = gate.take_drops();
   REQUIRE(drops.size() == 1);
   CHECK(drops[0].reason == DropReason::UnsupportedSpeed);
+  CHECK(drops[0].speedup == 8);
+  CHECK(drops[0].repeats == 1);
+}
+
+TEST_CASE("repeated identical drops fold into one entry with a count (D-154)", "[sync][gate]") {
+  FakeEncoder enc;
+  CommandGate gate(enc, nullptr);
+  gate.set_mode(GateMode::Intercept);
+  put_command(kA, 17);
+  put_command(kB, 17);
+  enc.prepared[kA] = EncodedSpeed{.speedup = 3, .local_token = 0};
+  enc.prepared[kB] = EncodedSpeed{.speedup = 5, .local_token = 0};
+  for (int i = 0; i < 100; ++i) {
+    CHECK(gate.on_add(call(kA), fake_read) == Verdict::Suppress);
+  }
+  CHECK(gate.on_add(call(kB), fake_read) == Verdict::Suppress);
+  const auto drops = gate.take_drops();
+  REQUIRE(drops.size() == 2);
+  CHECK(drops[0].speedup == 3);
+  CHECK(drops[0].repeats == 100);
+  CHECK(drops[1].speedup == 5);
+  CHECK(drops[1].repeats == 1);
+  CHECK(gate.stats().dropped == 101);
+  CHECK(gate.take_drops().empty());
 }
 
 TEST_CASE("full queue: command is suppressed and counted, never executed", "[sync][gate]") {
@@ -177,8 +242,10 @@ TEST_CASE("full queue: command is suppressed and counted, never executed", "[syn
   }
   CHECK(gate.drain().size() == 2);
   const auto drops = gate.take_drops();
-  REQUIRE(drops.size() == 3);
+  REQUIRE(drops.size() == 1);
   CHECK(drops[0].reason == DropReason::QueueFull);
+  CHECK(drops[0].repeats == 3);
+  CHECK(gate.stats().dropped == 3);
 }
 
 TEST_CASE("other entry point uses the same decision path", "[sync][gate]") {

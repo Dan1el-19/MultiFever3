@@ -28,6 +28,7 @@ local files = {
   "test_ui_probe",
   "test_world_sums",
   "test_auto_agent",
+  "test_speed_clamp",
 }
 for _, f in ipairs(files) do
   io.write("== ", f, "\n")

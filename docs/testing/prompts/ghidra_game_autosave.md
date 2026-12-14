@@ -1,6 +1,6 @@
 # Prompt for a local Ghidra session: the game's autosave (`UI::CGameUI::AutoSave`)
 
-Status: 2026-12-07. Paste the block below to the local agent (Windows, Ghidra 12.2 + JDK 25, a COPY of `TransportFever3.exe` build 40444, read only). The result is a reverse-engineering note `docs/re_notes/game_autosave_40444.md` (own branch, note only, no code). Common rules: [`README.md`](README.md).
+Status: 2026-12-07, extended 2026-12-13 (questions 8 and 9, report on PR 124). Paste the block below to the local agent (Windows, Ghidra 12.2 + JDK 25, a COPY of `TransportFever3.exe` build 40444, read only). The result is a reverse-engineering note `docs/re_notes/game_autosave_40444.md` (own branch, note only, no code). Common rules: [`README.md`](README.md).
 
 ## Why
 
@@ -19,12 +19,12 @@ D-104 works around it with a host timer and keeps the command dropped. The clean
 
 ## Done when
 
-The note answers the questions below with [STAT] / [HIPOTEZA] marks, names one hookable target for `AutoSave` with a runtime method that yields exactly one result in the exe, and states what the hook must return so the game stays consistent. Everything not established is written as "not established" with what was checked.
+The note answers the questions below with [STAT] / [HYPOTHESIS] marks, names one hookable target for `AutoSave` with a runtime method that yields exactly one result in the exe, and states what the hook must return so the game stays consistent. Everything not established is written as "not established" with what was checked.
 
 ## Prompt (to paste)
 
 ```
-You work on a COPY of TransportFever3.exe, build 40444 (GOG), in Ghidra 12.2, read only. Do not run the game and do not modify the exe. Answer in Polish, short, no preamble. Mark every fact [STAT] (from decompilation/disassembly), [HIPOTEZA], [DO WERYFIKACJI], or "nie ustalono" (with what you checked). Do not guess. Context: repo Dan1el-19/MultiFever3, docs/spike_40444.md sections 7-9 (how targets were found), docs/AUTOSAVE_DESIGN.md sections 7-9, docs/re_notes/mpfever_blockers_40444.md (MPFever notes as a MAP of what to look for; its addresses belong to other builds; take nothing from FeverLink3 or SwiftFever).
+You work on a COPY of TransportFever3.exe, build 40444 (GOG), in Ghidra 12.2, read only. Do not run the game and do not modify the exe. Write the note, the PR and the comment in English (public repository, neutral tone), short, no preamble. Mark every fact [STAT] (from decompilation/disassembly), [HYPOTHESIS], [TO VERIFY], or "not established" (with what you checked). Do not guess. Context: repo Dan1el-19/MultiFever3, docs/spike_40444.md sections 7-9 (how targets were found), docs/AUTOSAVE_DESIGN.md sections 7-9, docs/re_notes/mpfever_blockers_40444.md (MPFever notes as a MAP of what to look for; its addresses belong to other builds; take nothing from FeverLink3 or SwiftFever).
 Repo rules: no hard-coded addresses, offsets or AOB in code; targets are described by assertion strings, RTTI names, imports and function shape, resolved at runtime, and every step of the method must give EXACTLY ONE result in the exe (otherwise fail-closed). Give RVAs only as documentation of build 40444.
 Result: one Markdown file docs/re_notes/game_autosave_40444.md in the style of docs/re_notes/command_layer_40444.md: a table "question / result / mark", a section "Runtime method to find the target" (step by step, no RVAs in code), a section "Contract" (arguments and result, what the hook replaces, how many bytes it overwrites, rip-relative relocations), a section "Not established". No exe bytes and no large decompilation excerpts. Branch: new from main, only this file; PR with a short description. Do NOT write hook code.
 
@@ -35,4 +35,7 @@ Result: one Markdown file docs/re_notes/game_autosave_40444.md in the style of d
 5. The hook point: one function entry (AutoSave) whose replacement by "return without doing anything" keeps the game consistent (no state set, no command, timer rescheduled or left), or the smallest place inside it where a MidHook can skip the whole body. State the contract (arguments, result, bytes overwritten, relocations) and whether the timer must be rearmed by the hook to avoid a busy loop of calls.
 6. Runtime method: how to find AutoSave from strings/RTTI with exactly one result (the assertion strings, the call to CommandList::Add with type 13, the lambda's vtable or name), and the risks (inlining, several copies, a second caller such as a manual save).
 7. Is a manual save or quick save affected by the same state, and may our synchronised save (app.saveGame) overlap with a manual save? What does the game do when two saves overlap?
+8. The autosave dialog: which UI element shows "Autozapis..." and what closes it. Observation [GRA 2026-12-13]: on the joiner the game's GameSave command was dropped (never executed) and the dialog stayed open. Is it closed only by the completion lambda of point 3? Does a hook on AutoSave (point 5) also keep the dialog from opening?
+9. Game speed (game Lua files on disk, not the exe): find GameSpeedHelper (expected in res/scripts or the gui folder, e.g. gui/main/game.tl or its compiled .lua) and state [STAT] whether it clamps the chosen speed to api.gui.game.getEstimatedMaximumGameSpeed() and commits the clamped value (a GameSetSpeed command) on every GUI step while the engine's speed differs; quote at most a few lines with file and line numbers. Observation [GRA 2026-12-13]: 4x fell back to 2x on a large save and about 23 GameSetSpeed commands a second carried a value outside 0/1/2/4. Also state where getEstimatedMaximumGameSpeed comes from in the exe (what it measures), if it can be found.
+When done, post a short summary (answers to points 1-9 with marks, the chosen hook target and its runtime method) as a comment on PR 124 in Dan1el-19/MultiFever3, in English, neutral tone, with a link to the note's PR.
 ```
