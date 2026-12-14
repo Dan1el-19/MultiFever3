@@ -1254,6 +1254,54 @@ TEST_CASE("a world that waits with a silent script update says so in the log",
   CHECK(game.env.count("sync: waiting for the world") == after_start);
 }
 
+TEST_CASE("a world saved paused is set to 1x once and then starts the session (D-165)",
+          "[runtime][load][unpause]") {
+  // [GRA] 2026-12-13: a save stored while paused kept both instances out of the lobby session
+  // until the player set 1x. With `unpause_to_start` the runtime queues one GameSetSpeed(1).
+  const auto run = [](bool unpause, bool& job_seen) {
+    LuaBridge bridge;
+    auto opts = lone_host();
+    opts.lua_bridge = &bridge;
+    opts.unpause_to_start = unpause;
+    Instance game(std::move(opts));
+    game.env.has_update_calls = true;
+    game.env.counter = std::nullopt;
+    mf3::sync::TimeMs now = 0;
+    for (int s = 0; s < 100; ++s) {  // the main menu: a GUI that does not poll
+      now += 50;
+      game.runtime->pump(now);
+    }
+    CHECK_FALSE(game.env.logged("unpause_to_start"));
+    game.env.counter = 711;
+    ++game.env.update_calls;
+    job_seen = false;
+    for (int s = 0; s < 400 && !job_seen; ++s) {  // 20 s: GUI polls, the script update is silent
+      now += 50;
+      const std::string reply = bridge.handle_ipc("cmd.poll:gui", 1);
+      job_seen = reply != "NONE";
+      if (job_seen) {  // JOB:<id>:<tick>:<client>:<company>:<seq>:<type>:<data>
+        CHECK(reply.starts_with("JOB:1:0:0:0:0:17:"));
+      }
+      game.runtime->pump(now);
+    }
+    CHECK(game.runtime->status().state == RuntimeState::WaitingForWorld);
+    if (unpause) {
+      CHECK(game.env.count("sync: unpause_to_start asks for 1x") == 1);
+      world(game, now, 200, true);  // the game runs now: the gate opens
+      CHECK(game.runtime->status().state == RuntimeState::Connecting);
+      CHECK(game.env.count("sync: unpause_to_start asks for 1x") == 1);
+    } else {
+      CHECK_FALSE(game.env.logged("unpause_to_start"));
+    }
+  };
+  bool on_job = false;
+  bool off_job = true;
+  run(true, on_job);
+  run(false, off_job);
+  CHECK(on_job);
+  CHECK_FALSE(off_job);
+}
+
 TEST_CASE("after an exit to the menu the next world gets a new session", "[runtime][exit][rearm]") {
   Instance game(lone_host());
   mf3::sync::TimeMs now = 0;

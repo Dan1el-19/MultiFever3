@@ -468,6 +468,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     }
     // D-161: null unless det_tick_step=1 activated; then a session steps the world per tick.
     options.tick_stepper = active_tick_stepper();
+    options.unpause_to_start = config.unpause_to_start;
     options.autosave = config.autosave;
     options.autosave_tag = config.autosave_tag;
     options.autosave_save_dir = active_save_dir();
