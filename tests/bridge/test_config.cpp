@@ -393,3 +393,12 @@ TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[conf
   CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
   CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
 }
+
+TEST_CASE("unpause_to_start is an opt-in switch (D-165)", "[config][unpause]") {
+  CHECK_FALSE(parse_config("").unpause_to_start);
+  CHECK_FALSE(parse_config("lua_bridge=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").any());
+  CHECK_FALSE(parse_config("unpause_to_start=yes").unpause_to_start);
+  CHECK_FALSE(parse_config("unpause_to_start=0").unpause_to_start);
+}

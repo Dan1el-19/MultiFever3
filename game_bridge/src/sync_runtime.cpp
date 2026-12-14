@@ -334,6 +334,16 @@ void SyncRuntime::report_wait(mf3::sync::TimeMs now, WorldWaitReason reason,
   if (auto line = wait_log_.observe(now, in)) say(*line);
 }
 
+// D-165: a world saved paused never opens the start gate by itself; ask for 1x once (and again
+// a few times, with a pause between) while the GUI state is alive but the gate stays shut.
+void SyncRuntime::assist_paused_start(mf3::sync::TimeMs now, bool waiting) {
+  if (!opt_.unpause_to_start || opt_.lua_bridge == nullptr) return;
+  if (!unpause_assist_.observe(now, waiting, opt_.lua_bridge->gui_heartbeats())) return;
+  const bool queued = opt_.lua_bridge->enqueue_sim_control(0, false, 1);
+  say("sync: unpause_to_start asks for 1x to start the session attempt=" +
+      number(unpause_assist_.sends()) + (queued ? "" : " (queue full, not sent)"));
+}
+
 void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   // The world is there when its simulation counter can be read and, where the update
   // heartbeat is known (without Method A lifecycle), keeps being called: the counter
@@ -342,16 +352,20 @@ void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   const auto counter = snap.update_count.has_value() ? snap.update_count : env_.update_count();
   if (!counter) {
     report_wait(now, WorldWaitReason::NoCounter, snap, counter);
+    assist_paused_start(now, true);
     return;
   }
   if (snap.has_world_lifecycle && !snap.world_active) {
     report_wait(now, WorldWaitReason::LifecycleIdle, snap, counter);
+    assist_paused_start(now, false);
     return;
   }
   if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) {
     report_wait(now, WorldWaitReason::NoUpdateStreak, snap, counter);
+    assist_paused_start(now, true);
     return;
   }
+  unpause_assist_.reset();
   if (mode() == SyncMode::Menu) {
     wait_log_.reset();
     static_cast<void>(adopt_menu_session());
@@ -1015,7 +1029,9 @@ void SyncRuntime::watch_for_next_world(mf3::sync::TimeMs now) {
     if (snap.world_active && new_gen && counter &&
         (!snap.has_update_calls || start_gate_.observe(now, snap.update_calls))) {
       rearm();
+      return;
     }
+    assist_paused_start(now, snap.world_active && new_gen);  // D-165: a next world saved paused
     return;
   }
   if (!snap.has_update_calls) return;  // one world cannot be told from the next
@@ -1028,7 +1044,11 @@ void SyncRuntime::watch_for_next_world(mf3::sync::TimeMs now) {
     say(std::string("sync: the world of the stopped session is gone (") +
         world_exit_reason_name(*reason) + ")");
   }
-  if (env_.update_count() && start_gate_.observe(now, snap.update_calls)) rearm();
+  if (env_.update_count() && start_gate_.observe(now, snap.update_calls)) {
+    rearm();
+    return;
+  }
+  assist_paused_start(now, true);  // D-165: a next world saved paused
 }
 
 // Drops what the stopped session left (stop() has shut it down) and waits for a world again.
@@ -1082,6 +1102,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   world_monitor_.reset();
   start_gate_.reset();
   wait_log_.reset();
+  unpause_assist_.reset();
   try {
     local_saves_baseline_ = local_saves_total();
     if (driver_) last_tick_ = driver_->last_completed_tick();
