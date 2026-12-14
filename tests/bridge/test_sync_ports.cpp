@@ -507,3 +507,54 @@ TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and 
   CHECK_FALSE(mon.observe(400, reloaded, 0, 0, false, /*resyncing=*/true).has_value());
   CHECK_FALSE(mon.observe(600, reloaded, 0, 0, false, /*resyncing=*/false).has_value());
 }
+
+TEST_CASE("PausedStartAssist asks for 1x once a live GUI has waited, then retries sparingly",
+          "[ports][load][unpause]") {
+  PausedStartAssist assist(4000, 10'000, 2);
+  std::uint64_t hb = 0;
+  mf3::sync::TimeMs now = 0;
+  const auto step = [&](bool waiting, bool gui_polls) {
+    now += 50;
+    if (gui_polls) ++hb;
+    return assist.observe(now, waiting, hb);
+  };
+  // The main menu: nothing waits on a GUI that does not poll.
+  for (int i = 0; i < 400; ++i) CHECK_FALSE(step(true, false));
+  // A world loads paused: the GUI polls, the gate stays shut. Not before `after_ms`.
+  for (int i = 0; i < 80; ++i) CHECK_FALSE(step(true, true));  // the first poll starts the count
+  CHECK(step(true, true));                                     // 80 steps x 50 ms = 4 s later
+  CHECK(assist.sends() == 1);
+  for (int i = 0; i < 199; ++i) CHECK_FALSE(step(true, true));  // 10 s pause between sends
+  CHECK(step(true, true));
+  CHECK(assist.sends() == 2);
+  for (int i = 0; i < 2000; ++i) CHECK_FALSE(step(true, true));  // `max_sends` reached
+}
+
+TEST_CASE("PausedStartAssist leaves a world that loads or runs alone", "[ports][load][unpause]") {
+  PausedStartAssist assist(4000, 10'000, 3);
+  std::uint64_t hb = 0;
+  mf3::sync::TimeMs now = 0;
+  // The gate opens (waiting=false) before the delay is over: nothing is sent, the count starts
+  // anew.
+  for (int i = 0; i < 70; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));
+  }
+  now += 50;
+  CHECK_FALSE(assist.observe(now, false, ++hb));
+  for (int i = 0; i < 50; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));  // 2.5 s again, not 5 s
+  }
+  // A GUI that stops polling (back in the menu) restarts the delay as well.
+  for (int i = 0; i < 60; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, hb));  // the same heartbeat count for 3 s
+  }
+  for (int i = 0; i < 70; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));
+  }
+  assist.reset();
+  CHECK(assist.sends() == 0);
+}

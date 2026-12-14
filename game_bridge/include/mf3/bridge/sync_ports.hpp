@@ -274,6 +274,40 @@ struct WorldWaitInputs {
   std::uint64_t gui_heartbeats = 0;
 };
 
+// Starts a world that was saved paused (D-165, `unpause_to_start=1`, default off).
+// [GRA] 2026-12-13 (large-save lobby runs, `V_large_lobby`): a save stored while paused loads
+// paused, the start gate never opens (`waiting for the world reason=no_counter`) and neither
+// instance takes the lobby session over until its player sets the game to 1x. The counter of the
+// game is learned from `CGameTime::GameTimeChanged`, which is silent while the game is paused
+// ([GRA] 2026-12-05 probes A2), and `WorldStartGate` needs a script update that keeps coming.
+// The assist asks for one GameSetSpeed(1) when the runtime has waited for such a world for
+// `after_ms` while the GUI state keeps polling (so a world that is still loading, or the main
+// menu, is left alone), and again every `retry_ms` up to `max_sends` times.
+class PausedStartAssist {
+ public:
+  explicit PausedStartAssist(mf3::sync::TimeMs after_ms = 4000, mf3::sync::TimeMs retry_ms = 10'000,
+                             std::uint32_t max_sends = 3) noexcept
+      : after_ms_(after_ms), retry_ms_(retry_ms), max_sends_(max_sends) {}
+
+  void reset() noexcept;
+  // `waiting`: the runtime waits on the counter or the update streak. `gui_heartbeats`: cumulative
+  // GUI polls. True: send one GameSetSpeed(1) now.
+  [[nodiscard]] bool observe(mf3::sync::TimeMs now, bool waiting,
+                             std::uint64_t gui_heartbeats) noexcept;
+  [[nodiscard]] std::uint32_t sends() const noexcept { return sends_; }
+
+ private:
+  static constexpr mf3::sync::TimeMs kGuiGapMs = 1000;
+  mf3::sync::TimeMs after_ms_;
+  mf3::sync::TimeMs retry_ms_;
+  std::uint32_t max_sends_;
+  std::optional<std::uint64_t> last_hb_;
+  mf3::sync::TimeMs last_hb_change_ = 0;
+  std::optional<mf3::sync::TimeMs> alive_since_;
+  std::optional<mf3::sync::TimeMs> last_send_;
+  std::uint32_t sends_ = 0;
+};
+
 class WorldWaitLog {
  public:
   explicit WorldWaitLog(mf3::sync::TimeMs every_ms = 5000) noexcept : every_ms_(every_ms) {}
