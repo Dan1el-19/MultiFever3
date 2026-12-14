@@ -1718,3 +1718,129 @@ Describe 'Injected window clicks (D-150)' {
         { Assert-AutoScenario -Scenario $good -Source 't' } | Should -Not -Throw
     }
 }
+
+Describe 'Measurement of the v1 criterion (D-159)' {
+    BeforeEach {
+        $script:Fx = New-AutoFixture
+        $script:Ctx = Resolve-Option -Raw @{ Command = 'run'; GameDir = $script:Fx.Game; UserDataDir = $script:Fx.User }
+        $script:Park = Join-Path $script:Ctx.Layout.DevDir 'native_off'
+    }
+
+    It 'takes the save of a base scenario from -BaseSave and falls back to -Save' {
+        $base = [pscustomobject]@{ id = 'X'; save = 'base' }
+        $main = [pscustomobject]@{ id = 'Y' }
+        $picked = Get-AutoScenarioSave -Scenario $base -Opt @{ Save = 'Big'; BaseSave = 'Big_base' }
+        $picked.Name | Should -Be 'Big_base'
+        $picked.Base | Should -BeTrue
+        $fallback = Get-AutoScenarioSave -Scenario $base -Opt @{ Save = 'Big' }
+        $fallback.Name | Should -Be 'Big'
+        $fallback.Base | Should -BeFalse
+        (Get-AutoScenarioSave -Scenario $main -Opt @{ Save = 'Big'; BaseSave = 'Big_base' }).Name | Should -Be 'Big'
+    }
+
+    It 'parks the installed native files, puts the backed-up original in place and brings everything back' {
+        $bridge = Join-Path $script:Fx.Game 'mf3_bridge.dll'
+        $proxy = Join-Path $script:Fx.Game 'version.dll'
+        Set-Content -LiteralPath $bridge -Value 'bridge-build' -NoNewline
+        Set-Content -LiteralPath $proxy -Value 'proxy-build' -NoNewline
+        $backup = Join-Path $script:Ctx.Layout.BackupDir 'files/version.dll'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backup) | Out-Null
+        Set-Content -LiteralPath $backup -Value 'proxy-original' -NoNewline
+        $state = New-State
+        $state.files = @(
+            @{ name = 'version.dll'; existed = $true; originalSha256 = (Get-Sha256 -Path $backup); installedSha256 = (Get-Sha256 -Path $proxy) },
+            @{ name = 'mf3_bridge.dll'; existed = $false; originalSha256 = ''; installedSha256 = (Get-Sha256 -Path $bridge) }
+        )
+        Save-State -Ctx $script:Ctx -State $state
+
+        $suspended = Suspend-AutoNativeFile -Ctx $script:Ctx -ParkDir $script:Park
+        @($suspended.Unmanaged).Count | Should -Be 0
+        @($suspended.Parked).Count | Should -Be 2
+        $bridge | Should -Not -Exist
+        Get-Content -LiteralPath $proxy -Raw | Should -Be 'proxy-original'
+
+        Resume-AutoNativeFile -Ctx $script:Ctx -Parked $suspended.Parked | Should -Be 2
+        Get-Content -LiteralPath $bridge -Raw | Should -Be 'bridge-build'
+        Get-Content -LiteralPath $proxy -Raw | Should -Be 'proxy-build'
+        @(Get-ChildItem -LiteralPath $script:Park -File -ErrorAction SilentlyContinue).Count | Should -Be 0
+    }
+
+    It 'touches nothing when a native file is not the one mf3_dev installed' {
+        $bridge = Join-Path $script:Fx.Game 'mf3_bridge.dll'
+        Set-Content -LiteralPath $bridge -Value 'copied-by-hand' -NoNewline
+        $suspended = Suspend-AutoNativeFile -Ctx $script:Ctx -ParkDir $script:Park
+        @($suspended.Unmanaged) | Should -Contain 'mf3_bridge.dll'
+        @($suspended.Parked).Count | Should -Be 0
+        Get-Content -LiteralPath $bridge -Raw | Should -Be 'copied-by-hand'
+    }
+
+    It 'skips a native-off scenario on unmanaged native files and keeps them' {
+        Set-Content -LiteralPath (Join-Path $script:Fx.Game 'mf3_bridge.dll') -Value 'copied-by-hand' -NoNewline
+        Mock Start-AutoInstance { throw 'the game must not start' }
+        $template = [System.IO.File]::ReadAllText($script:TemplatePath, [System.Text.Encoding]::UTF8)
+        $opt = New-AutoOpt -Fx $script:Fx -Extra @{ BaseSave = 'Base' }
+        $outcome = Invoke-AutoScenario -Scenario (Get-Scenario -Id 'V1_bare') -Ctx $script:Ctx -Opt $opt `
+            -RunDir (Join-Path $script:Fx.Root 'out/run1') -Template $template
+        $outcome.Verdict | Should -Be 'SKIP'
+        $outcome.Metrics | Should -Be 'baseline'
+        Should -Invoke Start-AutoInstance -Times 0
+    }
+
+    It 'makes no report without measured runs' {
+        $plain = [pscustomobject]@{ Id = 'smoke'; Verdict = 'PASS'; Result = @(); Dir = $script:Fx.Root }
+        Invoke-AutoV1Report -Outcome @($plain) -RunDir $script:Fx.Root | Should -Be ''
+    }
+
+    It 'ships group V1: a baseline without MF3 and a session with command timing' {
+        $all = @(Get-AutoScenarioList)
+        $v1 = @(Select-AutoScenario -All $all -Name @('V1') | ForEach-Object { $_.id })
+        ($v1 -join ',') | Should -Be 'V1_bare,V1_session'
+        $bare = Get-Scenario -Id 'V1_bare'
+        $bare.native | Should -Be 'off'
+        $bare.save | Should -Be 'base'
+        $bare.metrics | Should -Be 'baseline'
+        $session = Get-Scenario -Id 'V1_session'
+        $session.metrics | Should -Be 'session'
+        foreach ($slot in @($session.slots)) { @($slot.config) | Should -Contain 'cmd_timing=1' }
+        foreach ($scenario in $bare, $session) {
+            foreach ($slot in @($scenario.slots)) {
+                $labels = @($slot.steps | Where-Object { $_.op -eq 'mark' } | ForEach-Object { $_.label })
+                $labels | Should -Contain 'P1_1x'
+                $labels | Should -Contain 'P2_4x'
+            }
+        }
+        # the join sends no speed before its own actions: it marks the 4x phase on the speed the host set
+        $join = @($session.slots)[1]
+        $speeds = @($join.steps | Where-Object { $_.op -eq 'wait_speed' })
+        $speeds.Count | Should -Be 2
+        $speeds[0].speed | Should -Be 4
+        $speeds[1].not | Should -BeTrue
+        # both instances plan the road sites in the loaded world, before any phase and any build
+        foreach ($slot in @($session.slots)) {
+            $order = @($slot.steps | ForEach-Object { if ($_.op -eq 'mark') { $_.label } elseif ($_.op -eq 'job') { $_.job } else { '' } })
+            $p1 = [array]::IndexOf($order, 'P1_1x')
+            $planR1 = [array]::IndexOf($order, 'site name=R1 kind=road len=70')
+            $planRJ = [array]::IndexOf($order, 'site name=RJ kind=road len=70 rot=5')
+            $planR1 | Should -BeGreaterThan -1
+            $planRJ | Should -BeGreaterThan -1
+            $planR1 | Should -BeLessThan $p1
+            $planRJ | Should -BeLessThan $p1
+        }
+        $stopped = @($session.checks | Where-Object { $_.id -eq 'V1.stopped' })[0]
+        $stopped.pattern | Should -Not -Match 'connection lost'
+        # the host quits last: its hold after the last build outlasts the join's wait, so the join never logs 'host connection lost'
+        $slots = @($session.slots)
+        foreach ($slot in $slots) { @($slot.steps)[-1].op | Should -Be 'quit' }
+        $hostWaits = @(@($slots[0].steps) | Where-Object { $_.op -eq 'wait_sec' })
+        $joinWaits = @(@($slots[1].steps) | Where-Object { $_.op -eq 'wait_sec' })
+        [int]$hostWaits[-1].sec | Should -BeGreaterThan ([int]$joinWaits[-1].sec)
+        @($session.checks | Where-Object { $_.id -eq 'V1.host_alive' }).Count | Should -Be 1
+    }
+
+    It 'rejects unknown measurement settings' {
+        $bad = '{"id":"X","native":"maybe","slots":[{"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $bad -Source 't' } | Should -Throw '*native*'
+        $badMetrics = '{"id":"X","metrics":"fps","slots":[{"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $badMetrics -Source 't' } | Should -Throw '*metrics*'
+    }
+}
