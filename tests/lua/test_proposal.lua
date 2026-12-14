@@ -1361,7 +1361,7 @@ return function(t)
     eq(api.made[1].args[1].streetProposal.edgesToRemove[1], 7)
   end)
 
-  test("proposal: a road from an existing node falls back to the native form (D-121)", function()
+  test("proposal: a build that replaces existing segments goes straight to the native form (D-121, D-156)", function()
     local api = mock.new({
       native_api = true,
       engine_extra_segments = { 8 },
@@ -1395,17 +1395,16 @@ return function(t)
                   gatherFields = true, player = 27060 },
       ignoreErrors = false, playerInitiated = true,
     }, { api = api }))
-    local calls, diags = 0, {}
-    local orig = api.cmd.makeWorldBuildProposalCmd
-    api.cmd.makeWorldBuildProposalCmd = function(p, c, ign, pi)
-      calls = calls + 1
-      if calls <= 3 then error("Unknown exception") end -- the three script variants
-      return orig(p, c, ign, pi)
-    end
+    local diags = {}
     local ok, err = codec.replay(api, bytes, { tick = 702, diag = function(l) diags[#diags + 1] = l end })
     t.truthy(ok, err)
     local joined = table.concat(diags, "\n")
-    t.truthy(joined:find("prop variant_ok var=native_full attempt=4", 1, true), joined)
+    -- D-156: the script variants never reach the factory for a build that removes existing segments
+    eq(#api.made, 1)
+    for _, name in ipairs({ "dropnew_renum", "full_native", "dropnew_native" }) do
+      t.truthy(joined:find("prop skip var=" .. name, 1, true), name .. ": " .. joined)
+    end
+    t.truthy(joined:find("prop pre", 1, true) and joined:find("var=native_full", 1, true), joined)
     local args = api.made[1].args
     eq(args[1].__struct, "Proposal")
     local np = args[1].proposal
@@ -1420,6 +1419,89 @@ return function(t)
     eq(args[2].cleanupStreetGraph, false)
     eq(args[3], false)
     eq(args[4], true)
+  end)
+
+  test("proposal: a removal target that does not exist here is refused by the reference guard (D-156)", function()
+    -- the one existence check of a replayed build lives in refs.guard (PR 131's `missing_removals` was merged into it)
+    local api = mock.new({ native_api = true })
+    api.type.ComponentType.BASE_EDGE = 1
+    api.type.ComponentType.BASE_NODE = 2
+    local present = { [7] = true, [70] = true }
+    api.engine.entityExists = function(e) return present[e] == true end
+    api.engine.getComponent = function(ent, ctype)
+      if (ctype == 1 or ctype == 2) and present[ent] then return { entity = ent } end
+      return nil
+    end
+    local function cmd(edge, node)
+      return {
+        proposal = {
+          toAdd = {}, toRemove = {},
+          proposal = {
+            addedNodes = {}, addedSegments = {},
+            removedNodes = { node }, removedSegments = { edge },
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = nil, ignoreErrors = false, playerInitiated = true,
+      }
+    end
+    local diags = {}
+    local bytes = assert(codec.encode(52, cmd(7, 99), { api = api }))
+    local ok, err = codec.replay(api, bytes, { tick = 710, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(not ok)
+    t.truthy(tostring(err):find(codec.REFS_GUARD, 1, true), tostring(err))
+    t.truthy(tostring(err):find("rmNode absent 99", 1, true), tostring(err))
+    t.truthy(table.concat(diags, "\n"):find("refs guard", 1, true), table.concat(diags, "\n"))
+    eq(#api.made, 0)
+    bytes = assert(codec.encode(52, cmd(8, 70), { api = api }))
+    ok, err = codec.replay(api, bytes, { tick = 711, diag = function() end })
+    t.truthy(not ok)
+    t.truthy(tostring(err):find("rmEdge absent 8", 1, true), tostring(err))
+    eq(#api.made, 0)
+    -- everything present: the build goes through
+    bytes = assert(codec.encode(52, cmd(7, 70), { api = api }))
+    ok, err = codec.replay(api, bytes, { tick = 712, diag = function() end })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+  end)
+
+  test("proposal: a removed node without a readable component fails the native variant, no script variant is tried (D-156)", function()
+    -- the guard cannot answer here (no entityExists), so the native variant is the last line: it must not hand the
+    -- engine an empty node, and the script variants are not applicable to a build that removes existing entities
+    local api = mock.new({ native_api = true })
+    api.type.ComponentType.BASE_NODE = 2
+    api.engine.getComponent = function() return nil end -- the removed node is not there
+    local bytes = assert(codec.encode(52, {
+      proposal = {
+        toAdd = {}, toRemove = {},
+        proposal = {
+          addedNodes = { { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+                         { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } } },
+          addedSegments = { {
+            entity = -3, type = 0,
+            comp = {
+              node0 = -1, node1 = -2,
+              tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+              type = 0, typeIndex = -1, roadType = api.type.enum.RoadType.STREET,
+              roadTemplate = "standard/town_small_new.lua", objects = {},
+            },
+          } },
+          removedNodes = { 70 }, removedSegments = { 7 },
+          edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+          nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+        },
+      },
+      context = nil, ignoreErrors = false, playerInitiated = true,
+    }, { api = api }))
+    local diags = {}
+    local ok, err = codec.replay(api, bytes, { tick = 713, diag = function(l) diags[#diags + 1] = l end })
+    t.truthy(not ok)
+    local log = table.concat(diags, "\n")
+    t.truthy(log:find("removed node 70 does not exist in this world", 1, true), log)
+    t.truthy(not log:find("prop pre ", 1, true), log)
+    t.truthy(log:find("prop skip var=dropnew_renum", 1, true), log)
+    t.truthy(tostring(err):find("removed node 70 does not exist in this world", 1, true), tostring(err))
   end)
 
   test("proposal: construction proposals have no native street variant", function()
@@ -1782,5 +1864,294 @@ return function(t)
     local ok_p = cap.handle_event("constructionBuilder", "builder.proposalPrepareForApply", { road_prop, {} })
     eq(ok_p, true)
     eq(staged, 1)
+  end)
+
+  test("proposal: build_native_forms removal routing (building_remove, street_remove, fallback, and legacy gate)", function()
+    local function encode_removal(api, cons, segs, nodes, context)
+      return assert(codec.encode(52, {
+        proposal = {
+          toAdd = {},
+          toRemove = cons or {},
+          proposal = {
+            addedNodes = {}, addedSegments = {},
+            removedNodes = nodes or {}, removedSegments = segs or {},
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = context,
+        ignoreErrors = false,
+        playerInitiated = true,
+      }, { api = api }))
+    end
+
+    local function attach_building_remove(api)
+      api.building_removals = {}
+      api.engine.util.proposal.createProposalRemove = function(entity, ctx)
+        api.building_removals[#api.building_removals + 1] = {
+          entity = entity,
+          cleanupStreetGraph = ctx.cleanupStreetGraph,
+          checkTerrainAlignment = ctx.checkTerrainAlignment,
+          gatherBuildings = ctx.gatherBuildings,
+          gatherFields = ctx.gatherFields,
+          player = ctx.player,
+        }
+        return { __struct = "Proposal", removed_entity = entity, toRemove = {} }
+      end
+    end
+
+    -- 1. Legacy mode (build_native_forms off): empty edgesToRemove returns M.NA for engine_removal.
+    do
+      local api = mock.new({ native_api = true })
+      attach_building_remove(api)
+      local bytes = encode_removal(api, { 77 }, {}, {}, nil)
+      local dec = assert(codec.decode(bytes, { api = api }))
+      local args, err, sum = proposal.rebuild_args_staged(api, dec.values, {
+        variant = proposal.REPLAY_VARIANTS[1],
+      })
+      eq(args, nil)
+      eq(err, proposal.NA)
+      eq(sum.rm_tool, nil)
+      eq(#api.building_removals, 0)
+
+      local ok, rerr = codec.replay(api, bytes, { tick = 900 })
+      t.truthy(ok, rerr)
+      eq(#api.building_removals, 0)
+      eq(api.made[1].args[1].__struct, "SimpleProposal")
+      eq(api.made[1].args[1].constructionsToRemove[1], 77)
+    end
+
+    -- 2. build_native_forms = true: pure construction removal -> createProposalRemove + building_remove.
+    do
+      local api = mock.new({ native_api = true })
+      attach_building_remove(api)
+      local bytes = encode_removal(api, { 77 }, {}, {}, nil)
+      local diags = {}
+      local ok, rerr = codec.replay(api, bytes, {
+        tick = 901,
+        build_native_forms = true,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, rerr)
+      eq(#api.building_removals, 1)
+      eq(#api.removal_calls, 0)
+      eq(api.building_removals[1].entity, 77)
+      eq(api.building_removals[1].cleanupStreetGraph, false)
+      eq(api.building_removals[1].checkTerrainAlignment, false)
+      eq(api.building_removals[1].gatherBuildings, false)
+      eq(api.building_removals[1].gatherFields, true)
+      eq(api.made[1].args[1].removed_entity, 77)
+      eq(api.made[1].args[2].cleanupStreetGraph, false)
+      eq(api.made[1].args[3], false)
+      eq(api.made[1].args[4], true)
+      local joined = table.concat(diags, "\n")
+      t.truthy(joined:find("rm_tool=building_remove", 1, true), joined)
+    end
+
+    -- 3. build_native_forms = true: construction + edges with context.cleanupStreetGraph = false -> building_remove.
+    do
+      local api = mock.new({ native_api = true })
+      attach_building_remove(api)
+      local bytes = encode_removal(api, { 77 }, { 12 }, { 5 }, {
+        checkTerrainAlignment = false,
+        cleanupStreetGraph = false,
+        gatherBuildings = false,
+        gatherFields = true,
+        player = 27060,
+      })
+      local diags = {}
+      local ok, rerr = codec.replay(api, bytes, {
+        tick = 902,
+        build_native_forms = true,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, rerr)
+      eq(#api.building_removals, 1)
+      eq(#api.removal_calls, 0)
+      eq(api.building_removals[1].entity, 77)
+      eq(api.building_removals[1].cleanupStreetGraph, false)
+      eq(api.building_removals[1].player, 27060)
+      t.truthy(table.concat(diags, "\n"):find("rm_tool=building_remove", 1, true))
+    end
+
+    -- 4. build_native_forms = true: street + roadside building with cleanupStreetGraph = true -> street_remove.
+    do
+      local api = mock.new({ native_api = true })
+      attach_building_remove(api)
+      local bytes = encode_removal(api, { 88 }, { 12, 13 }, { 5 }, {
+        checkTerrainAlignment = false,
+        cleanupStreetGraph = true,
+        gatherBuildings = false,
+        gatherFields = true,
+        player = 27060,
+      })
+      local diags = {}
+      local ok, rerr = codec.replay(api, bytes, {
+        tick = 903,
+        build_native_forms = true,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, rerr)
+      eq(#api.building_removals, 0)
+      eq(#api.removal_calls, 1)
+      eq(api.made[1].args[1].toRemove[1], 88)
+      eq(api.made[1].args[2].cleanupStreetGraph, true)
+      t.truthy(table.concat(diags, "\n"):find("rm_tool=street_remove", 1, true))
+    end
+
+    -- 5. build_native_forms = true: pure construction removal falls back to SimpleProposal if createProposalRemove missing.
+    do
+      local api = mock.new({ native_api = true })
+      local bytes = encode_removal(api, { 77 }, {}, {}, nil)
+      local diags = {}
+      local ok, rerr = codec.replay(api, bytes, {
+        tick = 904,
+        build_native_forms = true,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, rerr)
+      eq(api.made[1].args[1].__struct, "SimpleProposal")
+      eq(api.made[1].args[1].constructionsToRemove[1], 77)
+      t.truthy(table.concat(diags, "\n"):find("prop skip var=engine_removal", 1, true))
+    end
+  end)
+
+  test("proposal: with build_native_forms the reference guard refuses a captured removed node that is absent here (D-156, D-166)", function()
+    -- under build_native_forms the native form takes removedNodes from the captured nodesToRemove, so the guard is
+    -- what stops a node that this world does not have before the engine sees it
+    local api = mock.new({ native_api = true, engine_removed_nodes = { 70 } })
+    api.type.ComponentType.BASE_EDGE = 1
+    api.type.ComponentType.BASE_NODE = 2
+    local present = { [7] = true, [70] = true }
+    api.engine.entityExists = function(e) return present[e] == true end
+    api.engine.getComponent = function(ent, ctype)
+      if (ctype == 1 or ctype == 2) and present[ent] then
+        return { entity = ent, position = { x = 11, y = 22, z = 0 } }
+      end
+      return nil
+    end
+    local function cmd(node)
+      return {
+        proposal = {
+          toAdd = {}, toRemove = {},
+          proposal = {
+            addedNodes = {
+              { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+              { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } },
+            },
+            addedSegments = { {
+              entity = -3, type = 0,
+              comp = {
+                node0 = -1, node1 = -2,
+                tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+                type = 0, typeIndex = -1, roadType = api.type.enum.RoadType.STREET,
+                roadTemplate = "standard/town_small_new.lua", objects = {},
+              },
+            } },
+            removedNodes = { node }, removedSegments = { 7 },
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = nil, ignoreErrors = false, playerInitiated = true,
+      }
+    end
+    local diags = {}
+    local bytes = assert(codec.encode(52, cmd(99), { api = api }))
+    local ok, err = codec.replay(api, bytes, {
+      tick = 905, build_native_forms = true, diag = function(l) diags[#diags + 1] = l end,
+    })
+    t.truthy(not ok)
+    t.truthy(tostring(err):find(codec.REFS_GUARD, 1, true), tostring(err))
+    t.truthy(tostring(err):find("rmNode absent 99", 1, true), tostring(err))
+    eq(#api.made, 0)
+    -- the same build with the node present goes through the native form with the captured node
+    diags = {}
+    bytes = assert(codec.encode(52, cmd(70), { api = api }))
+    ok, err = codec.replay(api, bytes, {
+      tick = 906, build_native_forms = true, diag = function(l) diags[#diags + 1] = l end,
+    })
+    t.truthy(ok, err)
+    eq(#api.made, 1)
+    eq(api.made[1].args[1].__struct, "Proposal")
+    eq(api.made[1].args[1].proposal.removedNodes[1].entity, 70)
+    t.truthy(table.concat(diags, "\n"):find("rm_tool=native_seg", 1, true), table.concat(diags, "\n"))
+  end)
+
+  test("proposal: build_native_forms native_from_simple builds removedNodes from BASE_NODE even when count matches", function()
+    local function run_case(flag)
+      local api = mock.new({
+        native_api = true,
+        engine_removed_nodes = { 70 },
+      })
+      api.type.ComponentType.BASE_NODE = 1
+      local get_comp_calls = 0
+      local orig_get_comp = api.engine.getComponent
+      api.engine.getComponent = function(ent, ctype)
+        if ctype == api.type.ComponentType.BASE_NODE and ent == 70 then
+          get_comp_calls = get_comp_calls + 1
+          return { __struct = "BaseNode", position = { x = 11, y = 22, z = 0 } }
+        end
+        return orig_get_comp(ent, ctype)
+      end
+      local bytes = assert(codec.encode(52, {
+        proposal = {
+          toAdd = {}, toRemove = {},
+          proposal = {
+            addedNodes = {
+              { entity = -1, comp = { position = { x = 0, y = 0, z = 0 } } },
+              { entity = -2, comp = { position = { x = 20, y = 0, z = 0 } } },
+            },
+            addedSegments = {
+              {
+                entity = -3, type = 0,
+                comp = {
+                  node0 = -1, node1 = -2,
+                  tangent0 = { x = 20, y = 0, z = 0 }, tangent1 = { x = 20, y = 0, z = 0 },
+                  type = 0, typeIndex = -1, roadType = api.type.enum.RoadType.STREET,
+                  roadTemplate = "standard/town_small_new.lua", objects = {},
+                },
+              },
+            },
+            removedNodes = { 70 }, removedSegments = { 7 },
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = { checkTerrainAlignment = true, cleanupStreetGraph = true, gatherBuildings = true,
+                    gatherFields = true, player = 27060 },
+        ignoreErrors = false, playerInitiated = true,
+      }, { api = api }))
+      local diags = {}
+      local ok, err = codec.replay(api, bytes, {
+        tick = 910,
+        build_native_forms = flag,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, err)
+      local log = table.concat(diags, "\n")
+      -- D-156: a build that removes existing segments never reaches the factory as a script variant, with or
+      -- without build_native_forms; the first command sent is the native one
+      eq(#api.made, 1)
+      for _, name in ipairs({ "dropnew_renum", "full_native", "dropnew_native" }) do
+        t.truthy(log:find("prop skip var=" .. name, 1, true), name .. ": " .. log)
+      end
+      eq(api.made[1].args[1].__struct, "Proposal")
+      t.truthy(log:find("var=native_full", 1, true), log)
+      return api.made[1].args[1], get_comp_calls, log
+    end
+
+    local p_off, calls_off, diag_off = run_case(false)
+    eq(calls_off, 0)
+    eq(p_off.proposal.removedNodes[1].entity, 70)
+    eq(p_off.proposal.removedNodes[1].comp, nil)
+    eq(diag_off:find("rm_tool=", 1, true), nil)
+
+    local p_on, calls_on, diag_on = run_case(true)
+    eq(calls_on, 1)
+    eq(p_on.proposal.removedNodes[1].entity, 70)
+    t.truthy(p_on.proposal.removedNodes[1].comp ~= nil)
+    eq(p_on.proposal.removedNodes[1].comp.position.x, 11)
+    t.truthy(diag_on:find("rm_tool=native_seg", 1, true), diag_on)
   end)
 end

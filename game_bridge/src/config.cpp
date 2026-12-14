@@ -135,6 +135,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.build_wire = on;
     } else if (key == "build_costs") {
       config.build_costs = on;
+    } else if (key == "build_native_forms") {
+      config.build_native_forms = on;
     } else if (key == "world_sums") {
       config.world_sums = on;
     } else if (key == "unpause_to_start") {

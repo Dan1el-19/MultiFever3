@@ -68,6 +68,8 @@ local record mf3_native
   log_line: function(text: string): boolean, string
   -- Notifies native runtime that the local Lua world is closing / returning to menu.
   notify_world_exit: function(): boolean, string
+  -- Reports whether config `build_native_forms=1` is enabled (D-166).
+  build_native_forms_enabled: function(): boolean, string
 end
 
 return mf3_native
