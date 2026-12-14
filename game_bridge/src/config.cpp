@@ -139,6 +139,8 @@ BridgeConfig parse_config(std::string_view text) noexcept {
       config.build_native_forms = on;
     } else if (key == "world_sums") {
       config.world_sums = on;
+    } else if (key == "unpause_to_start") {
+      config.unpause_to_start = on;
     } else if (key == "auto_jobs") {
       config.auto_jobs = on;
     } else if (key == "resync_provider") {

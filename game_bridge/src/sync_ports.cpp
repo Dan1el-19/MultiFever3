@@ -210,6 +210,33 @@ bool WorldStartGate::observe(mf3::sync::TimeMs now, std::uint64_t update_calls) 
          last_advance_ - *streak_start_ >= min_span_ms_;
 }
 
+void PausedStartAssist::reset() noexcept {
+  last_hb_.reset();
+  last_hb_change_ = 0;
+  alive_since_.reset();
+  last_send_.reset();
+  sends_ = 0;
+}
+
+bool PausedStartAssist::observe(mf3::sync::TimeMs now, bool waiting,
+                                std::uint64_t gui_heartbeats) noexcept {
+  if (!last_hb_ || gui_heartbeats != *last_hb_) {
+    last_hb_ = gui_heartbeats;
+    last_hb_change_ = now;
+  }
+  const bool gui_alive = gui_heartbeats != 0 && now - last_hb_change_ <= kGuiGapMs;
+  if (!waiting || !gui_alive) {
+    alive_since_.reset();  // the world runs, is gone or still loading: start counting again
+    return false;
+  }
+  if (!alive_since_) alive_since_ = now;
+  if (now - *alive_since_ < after_ms_ || sends_ >= max_sends_) return false;
+  if (last_send_ && now - *last_send_ < retry_ms_) return false;
+  last_send_ = now;
+  ++sends_;
+  return true;
+}
+
 const char* world_wait_reason_name(WorldWaitReason reason) noexcept {
   switch (reason) {
     case WorldWaitReason::NoCounter:
