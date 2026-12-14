@@ -452,6 +452,20 @@ TEST_CASE("cmd.build_costs reports the config switch (build_costs, D-123)",
   CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
 }
 
+TEST_CASE("cmd.build_native_forms reports the config switch (build_native_forms, D-166)",
+          "[bridge][lua]") {
+  LuaBridge off;
+  CHECK(off.handle_ipc("cmd.build_native_forms", 1) == "OK:0");
+  BridgeConfig cfg;
+  CHECK_FALSE(lua_bridge_config_from(cfg).build_native_forms);
+  cfg.build_native_forms = true;
+  LuaBridge on(lua_bridge_config_from(cfg));
+  CHECK(on.handle_ipc("cmd.build_native_forms", 1) == "OK:1");
+  CHECK(on.handle_ipc("cmd.build_costs", 1) == "OK:0");
+  CHECK(on.handle_ipc("cmd.build_wire", 1) == "OK:0");
+  CHECK(on.handle_ipc("cmd.refuse", 1) == "OK:0:inactive");
+}
+
 TEST_CASE("cmd.auto_* carries jobs and results between the Lua states (auto_jobs, D-122)",
           "[bridge][lua_bridge][auto]") {
   LuaBridge off;

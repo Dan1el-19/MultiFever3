@@ -1543,6 +1543,42 @@ Describe 'M_modsync scenarios (Mod Hub download in the lobby, D-152)' {
     }
 }
 
+Describe 'M_lobby_kick and M_lobby_save scenarios (removal and save change in the lobby, D-130, D-131)' {
+    It 'ships the two scenarios in group ML, apart from group M' {
+        $ml = @(Get-AutoScenarioList | Where-Object { $_.group -eq 'ML' } | ForEach-Object { $_.id } | Sort-Object)
+        ($ml -join ',') | Should -Be 'M_lobby_kick,M_lobby_save'
+        foreach ($id in 'M_lobby_kick', 'M_lobby_save') { @((Get-Scenario -Id $id).slots).Count | Should -Be 2 }
+    }
+
+    It 'tells the host whom to remove and lets the join come back' {
+        $scenario = Get-Scenario -Id 'M_lobby_kick'
+        $host1 = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 1 -Save 'MF3_TEST_B'
+        $join2 = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 2 -Save 'MF3_TEST_B'
+        $host1['MF3_AUTO_MENU_LOBBY'] | Should -Be 'host'
+        $host1['MF3_AUTO_MENU_KICK'] | Should -Be 'Join'
+        $join2['MF3_AUTO_MENU_LOBBY'] | Should -Be 'join'
+        $join2['MF3_AUTO_MENU_REJOIN'] | Should -Be '1'
+        $host1.ContainsKey('MF3_AUTO_MENU_SAVE2') | Should -BeFalse
+        @(Get-AutoMissingSaveOption -Scenario $scenario).Count | Should -Be 0
+    }
+
+    It 'gives the host the second save and skips the scenario without -Save2' {
+        $scenario = Get-Scenario -Id 'M_lobby_save'
+        $host1 = Get-AutoSlotEnv -Scenario $scenario -SlotNumber 1 -Save 'MF3_TEST_B' -Save2 'MF3_TEST_B2'
+        $host1['MF3_AUTO_MENU_SAVE'] | Should -Be 'MF3_TEST_B'
+        $host1['MF3_AUTO_MENU_SAVE2'] | Should -Be 'MF3_TEST_B2'
+        (@(Get-AutoMissingSaveOption -Scenario $scenario) -join ',') | Should -Be '-Save2'
+        @(Get-AutoMissingSaveOption -Scenario $scenario -Save2 'MF3_TEST_B2').Count | Should -Be 0
+    }
+
+    It 'checks the removal, the return and the change of the save' {
+        $kick = @((Get-Scenario -Id 'M_lobby_kick').checks | ForEach-Object { $_.id })
+        $save = @((Get-Scenario -Id 'M_lobby_save').checks | ForEach-Object { $_.id })
+        foreach ($id in 'K.kick', 'K.gone', 'K.reason', 'K.rejoin', 'K.ready_twice', 'L.done', 'L.fail', 'L.desync') { $kick | Should -Contain $id }
+        foreach ($id in 'S.save2_check', 'S.change', 'S.rev', 'S.ready_twice', 'L.done', 'L.fail', 'L.desync') { $save | Should -Contain $id }
+    }
+}
+
 Describe 'Invoke-AutoScenario: the env of a slot reaches the game process (D-144)' {
     BeforeEach {
         $script:Fx = New-AutoFixture
