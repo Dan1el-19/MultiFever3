@@ -33,6 +33,17 @@
       }
     },
     {
+      "name": "linux-gcc-sanitize",
+      "inherits": "base",
+      "displayName": "Linux, GCC, AddressSanitizer and UndefinedBehaviorSanitizer",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "MF3_SANITIZE": "ON"
+      }
+    },
+    {
       "name": "windows-msvc",
       "inherits": "base",
       "displayName": "Windows, MSVC (run from a VS developer shell)",
@@ -57,6 +68,7 @@
   "buildPresets": [
     { "name": "linux-clang", "configurePreset": "linux-clang" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
+    { "name": "linux-gcc-sanitize", "configurePreset": "linux-gcc-sanitize" },
     { "name": "windows-msvc", "configurePreset": "windows-msvc" },
     { "name": "windows-mingw", "configurePreset": "windows-mingw" }
   ],
@@ -68,6 +80,12 @@
     },
     { "name": "linux-clang", "inherits": "base", "configurePreset": "linux-clang" },
     { "name": "linux-gcc", "inherits": "base", "configurePreset": "linux-gcc" },
+    {
+      "name": "linux-gcc-sanitize",
+      "inherits": "base",
+      "configurePreset": "linux-gcc-sanitize",
+      "environment": { "UBSAN_OPTIONS": "print_stacktrace=1", "ASAN_OPTIONS": "detect_leaks=1" }
+    },
     { "name": "windows-msvc", "inherits": "base", "configurePreset": "windows-msvc" },
     { "name": "windows-mingw", "inherits": "base", "configurePreset": "windows-mingw" }
   ]
