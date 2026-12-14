@@ -129,6 +129,12 @@ struct BridgeConfig {
   // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
   // tools/mf3_auto.ps1 for the scenarios that build, never by a player.
   bool auto_jobs = false;
+  // unpause_to_start=1: EXPERIMENTAL (D-165). A world saved paused never opens the start gate
+  // (the game's counter is learned while the game runs), so a lobby or `sync=host|join` start
+  // waited until the player set 1x. With this switch the runtime asks the game for one
+  // GameSetSpeed(1) after the world has waited for several seconds with a live GUI state; the
+  // session start then sets the speed for all peers as before. Needs lua_bridge=1; default off.
+  bool unpause_to_start = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -187,8 +193,8 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || world_sums || auto_jobs || probe_alloc ||
-           probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
+           resync_provider || autosave || world_sums || auto_jobs || unpause_to_start ||
+           probe_alloc || probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
            det_getlocaltime || menu_tile || probe_menu;
   }
 };
