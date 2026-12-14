@@ -1,0 +1,202 @@
+{
+  "id": "V1_bare",
+  "group": "V1",
+  "instances": 2,
+  "title": "v1 criterion, baseline: the same phases with the MF3 native files out of the game folder",
+  "description": "Two single-player instances on one PC load the save without MF3 and run the phases of V1_session: 5 min at 1x (P1_1x), then 10 min at 4x (P2_4x). The native files that mf3_dev installed are moved out of the game folder for the run (\"native\": \"off\") and put back afterwards. The save is -BaseSave (a copy of the save with the MF3 mods disabled); without it -Save is used and only the native part is off. The heartbeats give the update rate (frame rate proxy) and the simulation rate per phase; tools/mf3_v1_report.py compares them with V1_session (D-159). Run V1 as a group so that the comment carries the report.",
+  "needs": [
+    "-BaseSave: a copy of the -Save save with the MF3 mods disabled (recommended)",
+    "native files installed through mf3_dev or none",
+    "no other game running"
+  ],
+  "native": "off",
+  "save": "base",
+  "metrics": "baseline",
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "protectSaves": [
+    "autosave_*"
+  ],
+  "timeoutSec": 3600,
+  "stallSec": 900,
+  "slots": [
+    {
+      "config": [],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 300
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 600
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x"
+        },
+        {
+          "op": "mark",
+          "label": "END"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 300
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 600
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x"
+        },
+        {
+          "op": "mark",
+          "label": "END"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "V1.load",
+      "type": "driver",
+      "ev": "LOAD",
+      "match": "ok=true",
+      "slot": "all",
+      "title": "both instances loaded the save"
+    },
+    {
+      "id": "V1.hb_counters",
+      "type": "driver",
+      "ev": "HB",
+      "match": "uc=\\d+",
+      "slot": "all",
+      "title": "heartbeats carry the game counters"
+    },
+    {
+      "id": "V1.hb_speed",
+      "type": "driver",
+      "ev": "HB",
+      "match": "sp=4",
+      "slot": "all",
+      "title": "GameSpeed.speedup reads 4 in the 4x phase (Lua name of the component unverified)",
+      "level": "warn"
+    },
+    {
+      "id": "V1.no_bridge",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE|sync: ",
+      "slot": "any",
+      "title": "no bridge output: the run is without the native part",
+      "level": "warn",
+      "max": 0
+    }
+  ]
+}
