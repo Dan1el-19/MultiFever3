@@ -53,7 +53,11 @@ mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall
     const std::uint32_t tid = current_thread_ != nullptr ? current_thread_() : 0U;
     auto staged = bridge_->take_staged_cmd(tid, type);
     if (!staged) {
-      return mf3::core::fail(Errc::BadValue);
+      // Nothing staged: the Lua side did not see this command (made by a factory or sent
+      // through a sendCommand that mf3_ui_wrap does not wrap) or could not encode it, which it
+      // logs itself (D-167).
+      note_refusal(call, type);
+      return mf3::core::fail(Errc::NotFound);
     }
     const auto token = store_.take(call);
     if (!token) return mf3::core::fail(token.error());
@@ -83,6 +87,53 @@ mf3::core::Result<mf3::sync::Encoded> NativeCommandEncoder::encode(const AddCall
   put_u64(command.data, *token);
   command.local_token = *token;
   return mf3::sync::Encoded{std::move(command)};
+}
+
+namespace {
+
+// Printable ASCII only, quotes escaped: the names come from game memory and go into one log line.
+std::string quoted(std::string_view text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (c >= 0x20 && c < 0x7F) {
+      out += c;
+    } else {
+      out += '?';
+    }
+  }
+  out += '"';
+  return out;
+}
+
+}  // namespace
+
+void NativeCommandEncoder::note_refusal(const AddCall& call, std::uint8_t type) {
+  if (type != kScriptingSendEventType) return;
+  std::string note = "event";
+  if (const auto names = read_script_event_names(call.command, read_)) {
+    note += " file=" + quoted(names->file) + " id=" + quoted(names->id) +
+            " name=" + quoted(names->name);
+  } else {
+    note += " unreadable";
+  }
+  const std::lock_guard lock(notes_mutex_);
+  if (notes_.size() == kMaxRefusalNotes) notes_.pop_front();
+  notes_.emplace_back(type, std::move(note));
+}
+
+std::optional<std::string> NativeCommandEncoder::take_refusal_note(std::uint8_t type) {
+  const std::lock_guard lock(notes_mutex_);
+  for (auto it = notes_.begin(); it != notes_.end(); ++it) {
+    if (it->first == type) {
+      std::string note = std::move(it->second);
+      notes_.erase(it);
+      return note;
+    }
+  }
+  return std::nullopt;
 }
 
 mf3::core::Result<void> DeferredExecutor::execute(const mf3::core::BundleCmd& /*cmd*/,
@@ -208,6 +259,33 @@ bool WorldStartGate::observe(mf3::sync::TimeMs now, std::uint64_t update_calls) 
   }
   return streak_start_ && now - last_advance_ <= max_gap_ms_ &&
          last_advance_ - *streak_start_ >= min_span_ms_;
+}
+
+void PausedStartAssist::reset() noexcept {
+  last_hb_.reset();
+  last_hb_change_ = 0;
+  alive_since_.reset();
+  last_send_.reset();
+  sends_ = 0;
+}
+
+bool PausedStartAssist::observe(mf3::sync::TimeMs now, bool waiting,
+                                std::uint64_t gui_heartbeats) noexcept {
+  if (!last_hb_ || gui_heartbeats != *last_hb_) {
+    last_hb_ = gui_heartbeats;
+    last_hb_change_ = now;
+  }
+  const bool gui_alive = gui_heartbeats != 0 && now - last_hb_change_ <= kGuiGapMs;
+  if (!waiting || !gui_alive) {
+    alive_since_.reset();  // the world runs, is gone or still loading: start counting again
+    return false;
+  }
+  if (!alive_since_) alive_since_ = now;
+  if (now - *alive_since_ < after_ms_ || sends_ >= max_sends_) return false;
+  if (last_send_ && now - *last_send_ < retry_ms_) return false;
+  last_send_ = now;
+  ++sends_;
+  return true;
 }
 
 const char* world_wait_reason_name(WorldWaitReason reason) noexcept {

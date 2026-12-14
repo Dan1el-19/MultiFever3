@@ -718,8 +718,8 @@ function Get-KnownConfigKey {
     return @('log_commands', 'log_scripts', 'reseed', 'sync', 'sync_address', 'sync_port', 'sync_intercept',
         'sync_steps_per_tick', 'sync_input_delay', 'lua_bridge', 'resync_provider', 'resync_debug',
         'probe_alloc', 'probe_gametime', 'det_script_pool', 'det_sim_step', 'det_free_id_sort',
-        'det_getlocaltime', 'sync_verify', 'sync_save', 'sync_mods', 'stage_match', 'stage_ttl_ms', 'build_wire', 'build_costs',
-        'autosave', 'autosave_interval_min', 'autosave_tag', 'world_sums', 'auto_jobs', 'menu_tile',
+        'det_getlocaltime', 'sync_verify', 'sync_save', 'sync_mods', 'stage_match', 'stage_ttl_ms', 'build_wire', 'build_costs', 'build_native_forms',
+        'autosave', 'autosave_interval_min', 'autosave_tag', 'world_sums', 'auto_jobs', 'unpause_to_start', 'menu_tile',
         'probe_menu')
 }
 

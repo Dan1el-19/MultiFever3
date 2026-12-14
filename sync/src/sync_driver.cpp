@@ -172,6 +172,7 @@ void SyncDriver::pump(TimeMs now) {
   if (state_ == SyncState::Halted) {
     return;
   }
+  now_ = now;
   port_->poll(now);
   for (const GateDrop& d : gate_.take_drops()) {
     events_.emplace_back(CommandDropped{.drop = d});
@@ -266,7 +267,7 @@ void SyncDriver::send_one(Outbound& item, TimeMs now) {
     if (!seq) {
       reject_local(token, seq.error());
     } else {
-      track(*seq, token, false);
+      track(*seq, token, false, now);
     }
     return;
   }
@@ -292,7 +293,7 @@ void SyncDriver::send_one(Outbound& item, TimeMs now) {
       reject_local(speed.local_token, only_speed.error());
       return;
     }
-    track(*only_speed, speed.local_token, true);
+    track(*only_speed, speed.local_token, true, now);
     return;
   }
 
@@ -302,22 +303,23 @@ void SyncDriver::send_one(Outbound& item, TimeMs now) {
     reject_local(speed.local_token, first.error());
     return;
   }
-  track(*first, speed.local_token, true);
+  track(*first, speed.local_token, true, now);
   if (!speed.target.paused) {
     auto second = port_->submit_speed(speed.target.speed);
     if (!second) {
       reject_local(speed.local_token, second.error());
       return;
     }
-    track(*second, speed.local_token, true);
+    track(*second, speed.local_token, true, now);
   }
 }
 
-void SyncDriver::track(std::uint64_t seq, std::uint64_t token, bool is_speed) {
+void SyncDriver::track(std::uint64_t seq, std::uint64_t token, bool is_speed, TimeMs now) {
   if (is_speed && seq == 0) {
     return;  // the host learns the result at once, there is nothing to match later
   }
-  pending_.push_back(PendingLocal{.seq = seq, .token = token, .is_speed = is_speed});
+  pending_.push_back(
+      PendingLocal{.seq = seq, .token = token, .is_speed = is_speed, .sent_ms = now});
 }
 
 void SyncDriver::reject_local(std::uint64_t token, Errc error) {
@@ -329,12 +331,14 @@ void SyncDriver::execute_bundle(const mf3::core::TickBundle& bundle) {
   const mf3::core::ClientId self = port_->self_id();
   for (const mf3::core::BundleCmd& cmd : bundle.cmds) {
     ExecContext ctx{.tick = bundle.target_tick, .local = cmd.client_id == self, .local_token = 0};
+    std::optional<TimeMs> wait_ms;
     if (ctx.local) {
       const auto it = std::ranges::find_if(pending_, [&](const PendingLocal& p) {
         return !p.is_speed && (self == 0 ? p.seq == 0 : p.seq == cmd.client_seq);
       });
       if (it != pending_.end()) {
         ctx.local_token = it->token;
+        wait_ms = now_ >= it->sent_ms ? now_ - it->sent_ms : 0;
         pending_.erase(it);
       }
     }
@@ -350,6 +354,15 @@ void SyncDriver::execute_bundle(const mf3::core::TickBundle& bundle) {
                                       .client_id = cmd.client_id,
                                       .client_seq = cmd.client_seq,
                                       .error = result.error()});
+    }
+    if (cfg_.report_executed) {
+      events_.emplace_back(CommandExecuted{.tick = bundle.target_tick,
+                                           .client_id = cmd.client_id,
+                                           .client_seq = cmd.client_seq,
+                                           .kind = cmd.cmd_kind,
+                                           .local = ctx.local,
+                                           .ok = static_cast<bool>(result),
+                                           .wait_ms = wait_ms});
     }
     fold(exec_digest_, bundle.target_tick);
     fold(exec_digest_, cmd.client_id);
@@ -460,7 +473,7 @@ bool SyncDriver::submit_save_order(const mf3::core::SaveNowPayload& payload, Tim
   // The game's command is kept by the controller, not tracked with the order: a rejected order
   // would otherwise drop it (D-103).
   autosave_->order_submitted(now, payload, game_token);
-  track(*seq, 0, false);
+  track(*seq, 0, false, now);
   return true;
 }
 

@@ -24,6 +24,22 @@ struct Env final : ISyncEnv {
   void log(std::string_view line) noexcept override { lines.emplace_back(line); }
 };
 
+// An MSVC std::string at `at`: text in the 16 byte buffer when short, else behind a pointer.
+void put_msvc_string(std::byte* at, const std::string& text, std::string& storage) {
+  std::memset(at, 0, 32);
+  const std::uint64_t size = text.size();
+  std::uint64_t capacity = 15;
+  if (text.size() < 16) {
+    std::memcpy(at, text.data(), text.size());
+  } else {
+    storage = text;
+    capacity = storage.size();
+    FakeCall::put(at, addr(storage.data()));
+  }
+  std::memcpy(at + 16, &size, 8);
+  std::memcpy(at + 24, &capacity, 8);
+}
+
 void set_speedup(FakeCall& fake, std::int32_t speedup) {
   std::memcpy(fake.data.data(), &speedup, sizeof speedup);
 }
@@ -383,6 +399,63 @@ TEST_CASE("strict encoder with stage_match: thread refuses a cross-thread stage,
   }
 }
 
+TEST_CASE("strict encoder: an uncaptured command is refused as not found, type 27 leaves its names",
+          "[ports][encoder][stage]") {
+  FakeOriginal original;
+  DeferredStore store(original, real_read, real_write);
+  LuaBridge bridge(LuaBridgeConfig{});
+  NativeCommandEncoder encoder(store, real_read, EncoderMode::Strict, &bridge, current_thread);
+  g_thread = 3;
+
+  // A ScriptingSendEvent that mf3_ui_wrap did not stage (D-167): refused, nothing deferred.
+  FakeCall event(kScriptingSendEventType);
+  std::string long_name;
+  std::string unused_a;
+  std::string unused_b;
+  put_msvc_string(event.data.data() + kScriptEventFileOffset, "", unused_a);
+  put_msvc_string(event.data.data() + kScriptEventIdOffset, "GameTime", unused_b);
+  put_msvc_string(event.data.data() + kScriptEventNameOffset, "SetMode \"x\"\n and more",
+                  long_name);
+  const auto refused = encoder.encode(event.call(), kScriptingSendEventType);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error() == Errc::NotFound);
+  CHECK(store.pending() == 0);
+  CHECK(bridge.stats().stage_misses == 1);
+
+  // The note carries the names, escaped, and is taken once, only for its type.
+  CHECK_FALSE(encoder.take_refusal_note(52).has_value());
+  const auto note = encoder.take_refusal_note(kScriptingSendEventType);
+  REQUIRE(note.has_value());
+  CHECK(*note == R"(event file="" id="GameTime" name="SetMode \"x\"? and more")");
+  CHECK_FALSE(encoder.take_refusal_note(kScriptingSendEventType).has_value());
+
+  // Other types leave no note; the notes are bounded (oldest dropped).
+  FakeCall build(52);
+  CHECK(encoder.encode(build.call(), 52).error() == Errc::NotFound);
+  CHECK_FALSE(encoder.take_refusal_note(52).has_value());
+  for (std::size_t i = 0; i < NativeCommandEncoder::kMaxRefusalNotes + 3; ++i) {
+    FakeCall more(kScriptingSendEventType);
+    std::string s1;
+    std::string s2;
+    std::string s3;
+    put_msvc_string(more.data.data() + kScriptEventFileOffset, "f", s1);
+    put_msvc_string(more.data.data() + kScriptEventIdOffset, "id" + std::to_string(i), s2);
+    put_msvc_string(more.data.data() + kScriptEventNameOffset, "n", s3);
+    CHECK_FALSE(encoder.encode(more.call(), kScriptingSendEventType).has_value());
+  }
+  const auto oldest = encoder.take_refusal_note(kScriptingSendEventType);
+  REQUIRE(oldest.has_value());
+  CHECK(*oldest == R"(event file="f" id="id3" name="n")");
+
+  // A staged command of the same type is still sent (the capture path is unchanged).
+  const mf3::core::Bytes payload{mf3::core::kApiCmdCodecVersion, kScriptingSendEventType, 0x00};
+  REQUIRE(bridge.stage_cmd(3, kScriptingSendEventType, payload).has_value());
+  FakeCall staged(kScriptingSendEventType);
+  const auto sent = encoder.encode(staged.call(), kScriptingSendEventType);
+  REQUIRE(sent.has_value());
+  CHECK(std::get<mf3::sync::EncodedCommand>(*sent).data == payload);
+}
+
 TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and exits on stop",
           "[ports][lifecycle]") {
   WorldLifecycleMonitor mon(WorldLifecycleConfig{
@@ -433,4 +506,55 @@ TEST_CASE("WorldLifecycleMonitor with Method A lifecycle resists long saves and 
   reloaded.world_stop_count = 1;
   CHECK_FALSE(mon.observe(400, reloaded, 0, 0, false, /*resyncing=*/true).has_value());
   CHECK_FALSE(mon.observe(600, reloaded, 0, 0, false, /*resyncing=*/false).has_value());
+}
+
+TEST_CASE("PausedStartAssist asks for 1x once a live GUI has waited, then retries sparingly",
+          "[ports][load][unpause]") {
+  PausedStartAssist assist(4000, 10'000, 2);
+  std::uint64_t hb = 0;
+  mf3::sync::TimeMs now = 0;
+  const auto step = [&](bool waiting, bool gui_polls) {
+    now += 50;
+    if (gui_polls) ++hb;
+    return assist.observe(now, waiting, hb);
+  };
+  // The main menu: nothing waits on a GUI that does not poll.
+  for (int i = 0; i < 400; ++i) CHECK_FALSE(step(true, false));
+  // A world loads paused: the GUI polls, the gate stays shut. Not before `after_ms`.
+  for (int i = 0; i < 80; ++i) CHECK_FALSE(step(true, true));  // the first poll starts the count
+  CHECK(step(true, true));                                     // 80 steps x 50 ms = 4 s later
+  CHECK(assist.sends() == 1);
+  for (int i = 0; i < 199; ++i) CHECK_FALSE(step(true, true));  // 10 s pause between sends
+  CHECK(step(true, true));
+  CHECK(assist.sends() == 2);
+  for (int i = 0; i < 2000; ++i) CHECK_FALSE(step(true, true));  // `max_sends` reached
+}
+
+TEST_CASE("PausedStartAssist leaves a world that loads or runs alone", "[ports][load][unpause]") {
+  PausedStartAssist assist(4000, 10'000, 3);
+  std::uint64_t hb = 0;
+  mf3::sync::TimeMs now = 0;
+  // The gate opens (waiting=false) before the delay is over: nothing is sent, the count starts
+  // anew.
+  for (int i = 0; i < 70; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));
+  }
+  now += 50;
+  CHECK_FALSE(assist.observe(now, false, ++hb));
+  for (int i = 0; i < 50; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));  // 2.5 s again, not 5 s
+  }
+  // A GUI that stops polling (back in the menu) restarts the delay as well.
+  for (int i = 0; i < 60; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, hb));  // the same heartbeat count for 3 s
+  }
+  for (int i = 0; i < 70; ++i) {
+    now += 50;
+    CHECK_FALSE(assist.observe(now, true, ++hb));
+  }
+  assist.reset();
+  CHECK(assist.sends() == 0);
 }

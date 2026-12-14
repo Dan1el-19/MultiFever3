@@ -283,4 +283,60 @@ return function(t)
     local b3, e3 = codec.encode(26, { lineEntity = 1, line = line }, { api = bare, list_len = zero_based, list_get = ctx.list_get })
     t.is_nil_err(b3, e3, "brak api.type.Line.LoadMode")
   end)
+
+  test("describe_result: infos output is gated behind build_native_forms", function()
+    local res = {
+      resultProposalData = {
+        costs = 250,
+        errorState = {
+          critical = false,
+          messages = {},
+          infos = { "Place on Land" },
+        },
+        entities = { 10, 11 },
+      },
+    }
+    local s_default = codec.describe_result(res, true, "balance=100>50")
+    eq(s_default:find("infos=", 1, true), nil)
+    eq(s_default:find("info=", 1, true), nil)
+    t.truthy(s_default:find("messages=0 entities=2", 1, true), s_default)
+
+    local s_off = codec.describe_result(res, true, "balance=100>50", { build_native_forms = false })
+    eq(s_off:find("infos=", 1, true), nil)
+    eq(s_off:find("info=", 1, true), nil)
+
+    local s_on = codec.describe_result(res, true, "balance=100>50", { build_native_forms = true })
+    t.truthy(s_on:find("messages=0 infos=1 info=Place on Land entities=2", 1, true), s_on)
+  end)
+
+  test("replay: prop pre logs rm_tool when build_native_forms is true and omits it when false", function()
+    local function run_removal(flag)
+      local api = mock.new({ native_api = true })
+      local bytes = assert(codec.encode(52, {
+        proposal = {
+          toAdd = {}, toRemove = {},
+          proposal = {
+            addedNodes = {}, addedSegments = {},
+            removedNodes = {}, removedSegments = { 7 },
+            edgeObjectsToAdd = {}, edgeObjectsToRemove = {},
+            nodeConfigsToAdd = {}, nodeConfigsToRemove = {},
+          },
+        },
+        context = nil, ignoreErrors = false, playerInitiated = true,
+      }, { api = api }))
+      local diags = {}
+      local ok, err = codec.replay(api, bytes, {
+        tick = 42,
+        build_native_forms = flag,
+        diag = function(l) diags[#diags + 1] = l end,
+      })
+      t.truthy(ok, err)
+      return table.concat(diags, "\n")
+    end
+
+    local off_diag = run_removal(false)
+    eq(off_diag:find("rm_tool=", 1, true), nil)
+    local on_diag = run_removal(true)
+    t.truthy(on_diag:find("MF3BRIDGE prop pre .*rm_tool=street_remove"), on_diag)
+  end)
 end
