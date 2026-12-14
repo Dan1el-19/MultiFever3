@@ -438,7 +438,8 @@ namespace {
 mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
   return mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt.steps_per_tick_1x},
                                .max_ticks_per_pump = 16,
-                               .speed_dedupe_ms = opt.speed_dedupe_ms};
+                               .speed_dedupe_ms = opt.speed_dedupe_ms,
+                               .report_executed = opt.cmd_timing};
 }
 
 }  // namespace
@@ -845,6 +846,11 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
         say("sync: lua replay FAILED job=" + number(outcome.job_id) +
             " tick=" + number(outcome.tick) + " type=" + number(outcome.cmd_type_id) +
             (outcome.detail.empty() ? std::string{} : " detail=" + outcome.detail));
+      } else if (opt_.cmd_timing) {
+        // tools/mf3_v1_report.py: the moment a remote command took effect in the game.
+        say("sync: lua replay done job=" + number(outcome.job_id) +
+            " tick=" + number(outcome.tick) + " client=" + number(outcome.client_id) +
+            " seq=" + number(outcome.client_seq) + " type=" + number(outcome.cmd_type_id));
       }
     }
   }
@@ -897,6 +903,13 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
+  } else if (const auto* done = std::get_if<mf3::sync::CommandExecuted>(&event)) {
+    // tools/mf3_v1_report.py pairs these lines of two peers by (client, seq, tick).
+    say("sync: cmd exec tick=" + number(done->tick) + " client=" + number(done->client_id) +
+        " seq=" + number(done->client_seq) +
+        " kind=" + number(static_cast<std::uint16_t>(done->kind)) +
+        " local=" + (done->local ? "1" : "0") + " ok=" + (done->ok ? "1" : "0") +
+        (done->wait_ms ? " wait_ms=" + number(*done->wait_ms) : std::string{}));
   } else if (const auto* save = std::get_if<mf3::sync::AutosaveEvent>(&event)) {
     const char* outcome = save->outcome == mf3::sync::AutosaveOutcome::Saved      ? "saved"
                           : save->outcome == mf3::sync::AutosaveOutcome::Failed   ? "FAILED"

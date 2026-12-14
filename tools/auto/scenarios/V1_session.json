@@ -1,0 +1,502 @@
+{
+  "id": "V1_session",
+  "group": "V1",
+  "instances": 2,
+  "title": "v1 criterion, session: 1x and 4x phases, speed commands and a scripted build from each side, timed",
+  "description": "Host and join on one PC by configuration (as V_large_session of PR 122, shortened): both instances plan the scripted road sites R1 and RJ right after the world loads (PLAN), so both plan them in the same world before any build; then 5 min at 1x (P1_1x), 10 min at 4x (P2_4x), speed commands from each side (pause and resume three times) and one scripted road build from each side (the host builds R1, the join waits for R1 and builds RJ, the host waits for RJ). The host quits last: after RJ it holds the session for 150 s (HOLD), longer than the join's 120 s wait, so the join leaves first and never logs 'host connection lost' (the host quits first otherwise and the join's stop was the only failure of the first in-game run). cmd_timing=1 logs every executed lockstep command on both instances (sync: cmd exec ... wait_ms=) and the end of each Lua replay, so tools/mf3_v1_report.py pairs every action with its execution on the other instance; it also counts resyncs per hour of session and the update and simulation rates per phase, and compares them with V1_bare (D-159). The join sends no speed command before JOIN_ACTIONS and marks P2_4x and HOST_ACTIONS when it reads the speed the host set (op wait_speed), so the 4x phase covers the same stretch of the session on both instances; it starts its own speed actions 100 s after the host's 4x phase ends, after the host's (90 s) and before the host builds R1 (210 s).",
+  "needs": [
+    "CI build of the branch under test (-CiRun or -Pr)",
+    "-Save: a save copy with mf3_bridge_1, mf3_resync_1 and mf3_ui_1 enabled",
+    "no other game running"
+  ],
+  "metrics": "session",
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "protectSaves": [
+    "autosave_*"
+  ],
+  "timeoutSec": 5400,
+  "stallSec": 900,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1",
+        "build_wire=1",
+        "build_costs=1",
+        "auto_jobs=1",
+        "autosave=1",
+        "autosave_interval_min=10",
+        "cmd_timing=1",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "PLAN"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 300
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "wait_sec",
+          "sec": 600
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x"
+        },
+        {
+          "op": "mark",
+          "label": "ACTIONS"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "wait_sec",
+          "sec": 120
+        },
+        {
+          "op": "mark",
+          "label": "B_HOST"
+        },
+        {
+          "op": "job",
+          "job": "build site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=RJ timeout=900",
+          "timeout": 960
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "snapshot",
+          "label": "final"
+        },
+        {
+          "op": "mark",
+          "label": "HOLD"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 150
+        },
+        {
+          "op": "mark",
+          "label": "END"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1",
+        "build_wire=1",
+        "build_costs=1",
+        "auto_jobs=1",
+        "autosave=1",
+        "autosave_interval_min=10",
+        "cmd_timing=1",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "mark",
+          "label": "PLAN"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_speed",
+          "speed": 4,
+          "timeout": 2400
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x"
+        },
+        {
+          "op": "wait_speed",
+          "speed": 4,
+          "not": true,
+          "hold_sec": 2,
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "HOST_ACTIONS"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 100
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_ACTIONS"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 20
+        },
+        {
+          "op": "mark",
+          "label": "B_WAIT"
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=R1 timeout=900",
+          "timeout": 960
+        },
+        {
+          "op": "mark",
+          "label": "B_JOIN"
+        },
+        {
+          "op": "job",
+          "job": "build site=RJ",
+          "timeout": 120
+        },
+        {
+          "op": "wait_sec",
+          "sec": 120
+        },
+        {
+          "op": "snapshot",
+          "label": "final"
+        },
+        {
+          "op": "mark",
+          "label": "END"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "V1.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "the session ticks on both instances"
+    },
+    {
+      "id": "V1.cmd_exec",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: cmd exec tick=\\d+ client=\\d+ seq=\\d+ kind=1 local=1 ok=1 wait_ms=",
+      "slot": "all",
+      "title": "each instance timed its own commands (cmd_timing=1)"
+    },
+    {
+      "id": "V1.cmd_remote",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: cmd exec tick=\\d+ client=\\d+ seq=\\d+ kind=1 local=0",
+      "slot": "all",
+      "title": "each instance executed commands of the other"
+    },
+    {
+      "id": "V1.replay",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: lua replay done job=",
+      "slot": "any",
+      "title": "a Lua replay was timed (scripted build)",
+      "level": "warn"
+    },
+    {
+      "id": "V1.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "title": "DESYNC lines (counted in the report)",
+      "level": "info"
+    },
+    {
+      "id": "V1.stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: (world changed \\(the game counter went backwards\\)|world changed or exited \\((update_count_rewound|tick_count_rewound|world_entity_changed|counter_unreadable_timeout)\\)|session halted)",
+      "slot": "any",
+      "title": "the world monitor or a halt never closed the session",
+      "max": 0,
+      "note": "As B.rewound of B_session. Stops of the host-connection kind are counted by V1.host_alive and every stop is listed by V1.stops."
+    },
+    {
+      "id": "V1.host_alive",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED: host connection lost",
+      "slot": "any",
+      "title": "the host outlived the join (the join quits first)",
+      "max": 0,
+      "note": "In-game 2026-12-13 on f5432be the host quit 90 s before the join and the join logged this stop. The host now holds 150 s after the last build (HOLD), the join waits 120 s; a stop here means the host went away early, for a crash among other reasons."
+    },
+    {
+      "id": "V1.stops",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED",
+      "slot": "any",
+      "level": "info",
+      "title": "session stops (expected only when an instance quits)"
+    },
+    {
+      "id": "V1.hb_speed",
+      "type": "driver",
+      "ev": "HB",
+      "match": "sp=4",
+      "slot": "all",
+      "title": "GameSpeed.speedup reads 4 in the 4x phase (Lua name of the component unverified)",
+      "level": "warn"
+    },
+    {
+      "id": "V1.build",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build (wire )?(apply|replay)",
+      "slot": "all",
+      "title": "a scripted build travelled",
+      "level": "warn"
+    }
+  ]
+}
