@@ -106,6 +106,9 @@ jobs:
             os: ubuntu-24.04
           - preset: linux-gcc
             os: ubuntu-24.04
+          # Same tests under AddressSanitizer and UndefinedBehaviorSanitizer (MF3_SANITIZE).
+          - preset: linux-gcc-sanitize
+            os: ubuntu-24.04
           - preset: windows-msvc
             os: windows-2025
     runs-on: ${{ matrix.os }}
