@@ -505,6 +505,7 @@ core::Result<void> activate_sync(std::span<std::byte> image, LogFn log,
     if (config.lua_bridge) {
       options.lua_bridge = active_lua_bridge();
     }
+    options.unpause_to_start = config.unpause_to_start;
     options.autosave = config.autosave;
     options.autosave_tag = config.autosave_tag;
     options.autosave_save_dir = active_save_dir();

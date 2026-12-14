@@ -396,3 +396,12 @@ TEST_CASE("game_autosave_hook is opt-in (D-160)", "[config][autosave]") {
   CHECK_FALSE(parse_config("game_autosave_hook=yes").game_autosave_hook);
   CHECK_FALSE(parse_config("game_autosave_hook=1").any());  // only matters with autosave=1
 }
+
+TEST_CASE("unpause_to_start is an opt-in switch (D-165)", "[config][unpause]") {
+  CHECK_FALSE(parse_config("").unpause_to_start);
+  CHECK_FALSE(parse_config("lua_bridge=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").any());
+  CHECK_FALSE(parse_config("unpause_to_start=yes").unpause_to_start);
+  CHECK_FALSE(parse_config("unpause_to_start=0").unpause_to_start);
+}
