@@ -10,7 +10,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -103,15 +105,29 @@ class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
                        CurrentThreadFn current_thread = nullptr) noexcept
       : store_(store), read_(read), mode_(mode), bridge_(bridge), current_thread_(current_thread) {}
 
+  // Strict mode refuses a command that the Lua capture did not stage with Errc::NotFound (the
+  // command was not made and sent through the wrapped api.cmd) and anything else it cannot
+  // read with Errc::BadValue. Neither is sent or executed anywhere: the gate suppresses it.
   [[nodiscard]] mf3::core::Result<mf3::sync::Encoded> encode(const AddCall& call,
                                                              std::uint8_t type) override;
 
+  // A ScriptingSendEvent refused for want of a capture leaves a note with the event's names
+  // (`event file="..." id="..." name="..."`), oldest first, at most kMaxRefusalNotes; the
+  // runtime appends the note to the drop line it logs. Thread safe (the encoder runs on the UI
+  // thread inside Add, the runtime logs on its own thread).
+  static constexpr std::size_t kMaxRefusalNotes = 16;
+  [[nodiscard]] std::optional<std::string> take_refusal_note(std::uint8_t type);
+
  private:
+  void note_refusal(const AddCall& call, std::uint8_t type);
+
   DeferredStore& store_;
   ReadFn read_;
   EncoderMode mode_;
   LuaBridge* bridge_ = nullptr;
   CurrentThreadFn current_thread_ = nullptr;
+  std::mutex notes_mutex_;
+  std::deque<std::pair<std::uint8_t, std::string>> notes_;
 };
 
 // Runs the commands of a bundle. A local one releases its deferred Add; one that came from

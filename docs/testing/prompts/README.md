@@ -14,6 +14,7 @@ Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lok
 | 8 | [`ghidra_game_autosave.md`](ghidra_game_autosave.md) | `UI::CGameUI::AutoSave`: stan zapisu `IsCurrentlySaving`, lambda ukończenia, cel hooka, który wyłącza autozapis gry (D-104) | `game_autosave_40444.md` | niezależny, mały; zastępuje timer hosta z D-104 |
 | 9 | [`ghidra_tick_step.md`](ghidra_tick_step.md) | Czy założenia krokowania pod tick (D-161) trzymają się w exe: kolejka `CommandList::Add`/`Swap`, ścieżka pauzy, użycie liczby kroków w `GameSim::Step`, `CalcGuiFrameTime` | `tick_step_40444.md` + komentarz w PR D-161 | przed pierwszym testem `det_tick_step` w grze |
 | 10 | [`ghidra_tick_step_followup.md`](ghidra_tick_step_followup.md) | Runda 2 dla D-161: kotwice i sygnatura `GetTickCount`, odczyt `tickCount` z Lua, `CalcGuiFrameTime` z `forceFixed`, argumenty `Swap`, skutki pominięcia `GameSim::Step` w partii | sekcja w `tick_step_40444.md` + komentarz w PR 130 | po 9, przed pierwszym testem `det_tick_step` w grze |
+| 13 | [`ghidra_scripting_send_event.md`](ghidra_scripting_send_event.md) | Typ C++ pola `param` komendy `ScriptingSendEvent` (typ 27), konwersja z Lua i wszystkie ścieżki, które ją tworzą (D-167) | `scripting_send_event_40444.md` | niezależny, mały; pozwoli kodować typ 27 bez przechwytu Lua |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 
