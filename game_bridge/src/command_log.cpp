@@ -1280,8 +1280,13 @@ void activate_extras(std::span<std::byte> image, LogFn log, SinkFn sink,
       if (config.det_tick_step) {
         // D-161: per-tick stepping drives hook 2's GetSpeed override; fail-closed like the rest.
         const char* tick_step = "image";
-        const auto tick_targets = resolve_tick_step_targets(image, &tick_step);
+        TickCountProbe tick_probe;
+        const auto tick_targets = resolve_tick_step_targets(image, &tick_step, &tick_probe);
         if (!tick_targets) {
+          // The GetTickCount candidates, so a failed run names what the resolver saw.
+          const std::string probe_line =
+              "det_tick_step GetTickCount probe: " + describe_tick_count_probe(tick_probe);
+          log(probe_line.c_str());
           fail_det("det_tick_step", tick_step, tick_targets.error());
           det_failed = true;
         } else if (const auto tick_res = activate_tick_step_hook(

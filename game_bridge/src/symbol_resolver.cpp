@@ -1,6 +1,7 @@
 #include "mf3/bridge/symbol_resolver.hpp"
 
 #include <algorithm>
+#include <format>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -1248,8 +1249,26 @@ core::Result<SimStepTargets> resolve_sim_step_targets(std::span<const std::byte>
   };
 }
 
+std::string describe_tick_count_probe(const TickCountProbe& probe) {
+  const auto hex_list = [](const std::vector<std::uint32_t>& rvas) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < rvas.size(); ++i) {
+      out += std::format("{}0x{:x}", i == 0 ? "" : ",", rvas[i]);
+    }
+    return out + "]";
+  };
+  std::string out = "anchors=";
+  for (std::size_t i = 0; i < probe.anchor_rvas.size(); ++i) {
+    if (i != 0) out += ',';
+    out += probe.anchor_rvas[i] == 0 ? std::string("absent")
+                                     : std::format("0x{:x}", probe.anchor_rvas[i]);
+  }
+  return out + " shared=" + hex_list(probe.shared) + " accessors=" + hex_list(probe.accessors);
+}
+
 core::Result<TickStepTargets> resolve_tick_step_targets(std::span<const std::byte> bytes,
-                                                        const char** failed_step) {
+                                                        const char** failed_step,
+                                                        TickCountProbe* probe) {
   const auto stop = [&](Errc error, const char* step) {
     if (failed_step != nullptr) *failed_step = step;
     return fail(error);
@@ -1273,17 +1292,21 @@ core::Result<TickStepTargets> resolve_tick_step_targets(std::span<const std::byt
   const auto gt_targets =
       resolve_game_time_targets_impl(bytes, image, *layout, functions, failed_step);
   if (!gt_targets) return fail(gt_targets.error());
+  // Accessors of CGameTime that hook 2 already knows; none of them is GetTickCount.
+  const std::set<std::uint32_t> known_accessors{sim->get_update_count_rva, sim->get_game_time_rva,
+                                                sim->get_speed_rva, gt_targets->getter_rva};
   std::optional<std::set<std::uint32_t>> common;
-  for (const char* anchor :
-       {"ecs::LandVehicleMoveSystem::Update2", "ecs::AccountSystem::Update2"}) {
-    const auto fn = resolve_unique_string_fn(bytes, image, *layout, functions, anchor);
+  for (std::size_t i = 0; i < kTickCountAnchors.size(); ++i) {
+    const auto fn =
+        resolve_unique_string_fn(bytes, image, *layout, functions, kTickCountAnchors[i]);
     if (!fn) {
       if (fn.error() == Errc::NotFound) continue;  // an anchor the build does not carry
       return stop(fn.error(), "CGameTime::GetTickCount anchor");
     }
+    if (probe != nullptr) probe->anchor_rvas[i] = *fn;
     std::set<std::uint32_t> cands;
     for (const auto& [site, callee] : direct_callees_of(image, functions, *fn)) {
-      if (callee == sim->get_update_count_rva || callee == sim->get_game_time_rva) continue;
+      if (known_accessors.contains(callee)) continue;
       if (function_calls_target(image, functions, callee, gt_targets->getter_rva)) {
         cands.insert(callee);
       }
@@ -1297,7 +1320,22 @@ core::Result<TickStepTargets> resolve_tick_step_targets(std::span<const std::byt
     }
   }
   if (!common) return stop(Errc::NotFound, "CGameTime::GetTickCount anchors");
-  const auto get_tick_count = only(*common);
+  // GetTickCount is a plain accessor [STAT, §5.2: the sole C++ reader of the field]: its only
+  // direct callee is GetComponent<GameTime>. Readers that also call other functions (dates,
+  // GetComponent<GameSpeed>, helpers) are dropped. No byte pattern or field offset is used.
+  std::set<std::uint32_t> accessors;
+  for (const std::uint32_t cand : *common) {
+    std::set<std::uint32_t> callees;
+    for (const auto& [site, callee] : direct_callees_of(image, functions, cand)) {
+      callees.insert(callee);
+    }
+    if (callees == std::set<std::uint32_t>{gt_targets->getter_rva}) accessors.insert(cand);
+  }
+  if (probe != nullptr) {
+    probe->shared.assign(common->begin(), common->end());
+    probe->accessors.assign(accessors.begin(), accessors.end());
+  }
+  const auto get_tick_count = only(accessors);
   if (!get_tick_count) return stop(get_tick_count.error(), "CGameTime::GetTickCount");
 
   return TickStepTargets{

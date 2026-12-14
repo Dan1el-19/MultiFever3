@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "mf3/bridge/determinism.hpp"
@@ -14,6 +15,7 @@ namespace {
 
 using namespace mf3::test;
 using mf3::bridge::clear_host_join_block_for_test;
+using mf3::bridge::describe_tick_count_probe;
 using mf3::bridge::game_xtime_ticks;
 using mf3::bridge::host_join_block_reason;
 using mf3::bridge::kXtimeTicksPerSecond;
@@ -24,6 +26,7 @@ using mf3::bridge::resolve_script_pool_targets;
 using mf3::bridge::resolve_sim_step_targets;
 using mf3::bridge::resolve_tick_step_targets;
 using mf3::bridge::sort_free_id_range;
+using mf3::bridge::TickCountProbe;
 using mf3::core::Errc;
 
 void vmovups_xmm0_rip(PeBuilder& pe, std::uint32_t at, std::uint32_t target) {
@@ -488,7 +491,8 @@ TEST_CASE("resolve_tick_step_targets resolves Swap, CalcGuiFrameTime and GetTick
     CHECK(res.error() == Errc::NotFound);
   }
 
-  // A second component reader common to both anchors -> Ambiguous.
+  // A second plain accessor of the component common to both anchors -> Ambiguous, and the
+  // probe names both candidates for the log.
   {
     SimStepLayout img;
     constexpr std::uint32_t fn_other = kText + 0x0D00;
@@ -497,9 +501,66 @@ TEST_CASE("resolve_tick_step_targets resolves Swap, CalcGuiFrameTime and GetTick
     img.pe.call(img.fn_land_vehicle + 0x30, fn_other);
     img.pe.call(img.fn_account + 0x30, fn_other);
     const char* step = nullptr;
-    const auto res = resolve_tick_step_targets(img.pe.bytes(), &step);
+    TickCountProbe probe;
+    const auto res = resolve_tick_step_targets(img.pe.bytes(), &step, &probe);
     REQUIRE_FALSE(res.has_value());
     CHECK(res.error() == Errc::Ambiguous);
+    CHECK(std::string_view(step) == "CGameTime::GetTickCount");
+    CHECK(probe.anchor_rvas == std::array<std::uint32_t, 2>{img.fn_land_vehicle, img.fn_account});
+    CHECK(probe.shared == std::vector<std::uint32_t>{img.fn_get_tick_count, fn_other});
+    CHECK(probe.accessors == std::vector<std::uint32_t>{img.fn_get_tick_count, fn_other});
+    CHECK(describe_tick_count_probe(probe) ==
+          "anchors=0x1c80,0x1cc0 shared=[0x1c40,0x1d00] accessors=[0x1c40,0x1d00]");
+  }
+
+  // Shared readers that call more than the component getter (a date helper that also reads
+  // GameSpeed, a reader with a helper call) are not plain accessors and drop out.
+  {
+    SimStepLayout img;
+    constexpr std::uint32_t fn_date_like = kText + 0x0D00;
+    constexpr std::uint32_t fn_with_helper = kText + 0x0D40;
+    img.pe.function(fn_date_like, fn_date_like + 0x30);
+    img.pe.call(fn_date_like + 0x08, img.fn_get_gt_comp);
+    img.pe.call(fn_date_like + 0x10, img.fn_speed_comp);
+    img.pe.function(fn_with_helper, fn_with_helper + 0x30);
+    img.pe.call(fn_with_helper + 0x08, img.fn_get_gt_comp);
+    img.pe.call(fn_with_helper + 0x10, img.fn_step_helper);
+    for (const std::uint32_t anchor : {img.fn_land_vehicle, img.fn_account}) {
+      img.pe.call(anchor + 0x28, fn_date_like);
+      img.pe.call(anchor + 0x30, fn_with_helper);
+    }
+    const char* step = nullptr;
+    TickCountProbe probe;
+    const auto res = resolve_tick_step_targets(img.pe.bytes(), &step, &probe);
+    REQUIRE(res.has_value());
+    CHECK(res->get_tick_count_rva == img.fn_get_tick_count);
+    CHECK(probe.shared ==
+          std::vector<std::uint32_t>{img.fn_get_tick_count, fn_date_like, fn_with_helper});
+    CHECK(probe.accessors == std::vector<std::uint32_t>{img.fn_get_tick_count});
+  }
+
+  // GetTickCount itself calling more than the getter -> no plain accessor left, NotFound.
+  {
+    SimStepLayout img;
+    img.pe.call(img.fn_get_tick_count + 0x10, img.fn_step_helper);
+    const char* step = nullptr;
+    TickCountProbe probe;
+    const auto res = resolve_tick_step_targets(img.pe.bytes(), &step, &probe);
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error() == Errc::NotFound);
+    CHECK(probe.shared == std::vector<std::uint32_t>{img.fn_get_tick_count});
+    CHECK(probe.accessors.empty());
+  }
+
+  // An absent anchor is reported as such.
+  {
+    SimStepLayout img;
+    img.pe.text(img.s_account, "ecs::AccountSystem::UpdateX");
+    TickCountProbe probe;
+    const auto res = resolve_tick_step_targets(img.pe.bytes(), nullptr, &probe);
+    REQUIRE(res.has_value());
+    CHECK(describe_tick_count_probe(probe) ==
+          "anchors=0x1c80,absent shared=[0x1c40] accessors=[0x1c40]");
   }
 
   // CalcGuiFrameTime not called from CGame::Sync -> NotFound.
