@@ -148,7 +148,7 @@ jobs:
       - name: Resync 50 MB loopback timing
         run: ctest --preset ${{ matrix.preset }} -V -R "^resync 50 MB over loopback TCP$"
 
-      - name: Upload Windows DLLs
+      - name: Upload Windows DLLs and the offline resolver check
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
@@ -156,4 +156,5 @@ jobs:
           path: |
             build/${{ matrix.preset }}/proxy/version.dll
             build/${{ matrix.preset }}/game_bridge/mf3_bridge.dll
+            build/${{ matrix.preset }}/tools/resolve_check/mf3_resolve_check.exe
           if-no-files-found: error
