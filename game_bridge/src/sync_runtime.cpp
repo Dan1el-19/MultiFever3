@@ -331,6 +331,16 @@ void SyncRuntime::report_wait(mf3::sync::TimeMs now, WorldWaitReason reason,
   if (auto line = wait_log_.observe(now, in)) say(*line);
 }
 
+// D-165: a world saved paused never opens the start gate by itself; ask for 1x once (and again
+// a few times, with a pause between) while the GUI state is alive but the gate stays shut.
+void SyncRuntime::assist_paused_start(mf3::sync::TimeMs now, bool waiting) {
+  if (!opt_.unpause_to_start || opt_.lua_bridge == nullptr) return;
+  if (!unpause_assist_.observe(now, waiting, opt_.lua_bridge->gui_heartbeats())) return;
+  const bool queued = opt_.lua_bridge->enqueue_sim_control(0, false, 1);
+  say("sync: unpause_to_start asks for 1x to start the session attempt=" +
+      number(unpause_assist_.sends()) + (queued ? "" : " (queue full, not sent)"));
+}
+
 void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   // The world is there when its simulation counter can be read and, where the update
   // heartbeat is known (without Method A lifecycle), keeps being called: the counter
@@ -339,16 +349,20 @@ void SyncRuntime::pump_world(mf3::sync::TimeMs now) {
   const auto counter = snap.update_count.has_value() ? snap.update_count : env_.update_count();
   if (!counter) {
     report_wait(now, WorldWaitReason::NoCounter, snap, counter);
+    assist_paused_start(now, true);
     return;
   }
   if (snap.has_world_lifecycle && !snap.world_active) {
     report_wait(now, WorldWaitReason::LifecycleIdle, snap, counter);
+    assist_paused_start(now, false);
     return;
   }
   if (snap.has_update_calls && !start_gate_.observe(now, snap.update_calls)) {
     report_wait(now, WorldWaitReason::NoUpdateStreak, snap, counter);
+    assist_paused_start(now, true);
     return;
   }
+  unpause_assist_.reset();
   if (mode() == SyncMode::Menu) {
     wait_log_.reset();
     static_cast<void>(adopt_menu_session());
@@ -424,7 +438,8 @@ namespace {
 mf3::sync::SyncConfig make_sync_config(const SyncOptions& opt) noexcept {
   return mf3::sync::SyncConfig{.tick_map = {.steps_per_tick_1x = opt.steps_per_tick_1x},
                                .max_ticks_per_pump = 16,
-                               .speed_dedupe_ms = opt.speed_dedupe_ms};
+                               .speed_dedupe_ms = opt.speed_dedupe_ms,
+                               .report_executed = opt.cmd_timing};
 }
 
 }  // namespace
@@ -831,6 +846,11 @@ void SyncRuntime::pump_running(mf3::sync::TimeMs now) {
         say("sync: lua replay FAILED job=" + number(outcome.job_id) +
             " tick=" + number(outcome.tick) + " type=" + number(outcome.cmd_type_id) +
             (outcome.detail.empty() ? std::string{} : " detail=" + outcome.detail));
+      } else if (opt_.cmd_timing) {
+        // tools/mf3_v1_report.py: the moment a remote command took effect in the game.
+        say("sync: lua replay done job=" + number(outcome.job_id) +
+            " tick=" + number(outcome.tick) + " client=" + number(outcome.client_id) +
+            " seq=" + number(outcome.client_seq) + " type=" + number(outcome.cmd_type_id));
       }
     }
   }
@@ -870,14 +890,26 @@ void SyncRuntime::handle(const mf3::sync::SyncEvent& event) {
     say(std::string("sync: command rejected token=") + number(rejected->local_token) +
         (rejected->by_host ? " by host" : " locally") + why + (told ? ", tool told" : ""));
   } else if (const auto* dropped = std::get_if<mf3::sync::CommandDropped>(&event)) {
-    say(std::string("sync: command suppressed and not sent: ") + drop_name(dropped->drop.reason) +
-        " type=" + number(dropped->drop.type) +
-        (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed
-             ? " error=" + std::string(mf3::core::to_string(dropped->drop.error))
-             : std::string()));
+    // The command runs nowhere (no peer gets it), so the worlds stay equal, but the action is
+    // lost: every drop is logged. `cause=not_captured`: the Lua capture did not stage it (D-167).
+    std::string line = std::string("sync: command suppressed and not sent: ") +
+                       drop_name(dropped->drop.reason) + " type=" + number(dropped->drop.type);
+    if (dropped->drop.reason == mf3::sync::DropReason::EncodeFailed) {
+      line += " error=" + std::string(mf3::core::to_string(dropped->drop.error));
+      if (dropped->drop.error == mf3::core::Errc::NotFound) line += " cause=not_captured";
+      if (auto note = encoder_.take_refusal_note(dropped->drop.type)) line += " " + *note;
+    }
+    say(line);
   } else if (const auto* failed = std::get_if<mf3::sync::ExecFailed>(&event)) {
     say("sync: exec failed tick=" + number(failed->tick) + " client=" + number(failed->client_id) +
         " seq=" + number(failed->client_seq));
+  } else if (const auto* done = std::get_if<mf3::sync::CommandExecuted>(&event)) {
+    // tools/mf3_v1_report.py pairs these lines of two peers by (client, seq, tick).
+    say("sync: cmd exec tick=" + number(done->tick) + " client=" + number(done->client_id) +
+        " seq=" + number(done->client_seq) +
+        " kind=" + number(static_cast<std::uint16_t>(done->kind)) +
+        " local=" + (done->local ? "1" : "0") + " ok=" + (done->ok ? "1" : "0") +
+        (done->wait_ms ? " wait_ms=" + number(*done->wait_ms) : std::string{}));
   } else if (const auto* save = std::get_if<mf3::sync::AutosaveEvent>(&event)) {
     const char* outcome = save->outcome == mf3::sync::AutosaveOutcome::Saved      ? "saved"
                           : save->outcome == mf3::sync::AutosaveOutcome::Failed   ? "FAILED"
@@ -1012,7 +1044,9 @@ void SyncRuntime::watch_for_next_world(mf3::sync::TimeMs now) {
     if (snap.world_active && new_gen && counter &&
         (!snap.has_update_calls || start_gate_.observe(now, snap.update_calls))) {
       rearm();
+      return;
     }
+    assist_paused_start(now, snap.world_active && new_gen);  // D-165: a next world saved paused
     return;
   }
   if (!snap.has_update_calls) return;  // one world cannot be told from the next
@@ -1025,7 +1059,11 @@ void SyncRuntime::watch_for_next_world(mf3::sync::TimeMs now) {
     say(std::string("sync: the world of the stopped session is gone (") +
         world_exit_reason_name(*reason) + ")");
   }
-  if (env_.update_count() && start_gate_.observe(now, snap.update_calls)) rearm();
+  if (env_.update_count() && start_gate_.observe(now, snap.update_calls)) {
+    rearm();
+    return;
+  }
+  assist_paused_start(now, true);  // D-165: a next world saved paused
 }
 
 // Drops what the stopped session left (stop() has shut it down) and waits for a world again.
@@ -1079,6 +1117,7 @@ void SyncRuntime::stop(std::string_view reason, bool world_unloaded) noexcept {
   world_monitor_.reset();
   start_gate_.reset();
   wait_log_.reset();
+  unpause_assist_.reset();
   try {
     local_saves_baseline_ = local_saves_total();
     if (driver_) last_tick_ = driver_->last_completed_tick();

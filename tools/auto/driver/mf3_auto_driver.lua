@@ -129,6 +129,21 @@ local function build(env, sc)
     return nil
   end
 
+  --- GameSpeed.speedup of the world (0, 1, 2, 4); nil when it cannot be read. The component reads in the GUI
+  --- and the engine [GRA, docs/spike_40444.md]; its Lua name GAME_SPEED is [HYPOTHESIS] (by analogy with
+  --- GAME_TIME), so the heartbeat says "n/a" when it is wrong (D-159).
+  local function game_speed()
+    local ok, sp = pcall(function()
+      local api = env.api
+      local kind = api.type.ComponentType.GAME_SPEED
+      if kind == nil then return nil end
+      local gs = api.engine.getComponent(api.engine.util.getWorld(), kind)
+      return gs and gs.speedup
+    end)
+    if ok and type(sp) == "number" then return sp end
+    return nil
+  end
+
   local function sorted_keys(t)
     local keys = {}
     local ok = pcall(function()
@@ -481,6 +496,34 @@ local function build(env, sc)
       end
     end
     if now() - s.t0 > timeout then return "fail", "game_not_running" end
+    return "wait"
+  end
+
+  --- wait_speed: {speed=4, ["not"]=false, timeout=900, hold_sec=0}. Done when GameSpeed.speedup equals `speed`
+  --- (with not=true: differs from it) for `hold_sec` seconds without a break. Lets an instance that sends no
+  --- speed command follow the phases the other instance sets, so both mark them at the same moment (D-159).
+  --- Fails on `timeout`; "unsupported" when the component never reads ([HYPOTHESIS] Lua name GAME_SPEED).
+  function ops.wait_speed(step, s)
+    s.t0 = s.t0 or now()
+    local want = tonumber(step.speed) or 0
+    local sp = game_speed()
+    if sp == nil then
+      s.misses = (s.misses or 0) + 1
+      if s.misses > 300 then return "unsupported", "no_game_speed" end
+    else
+      local match = (sp == want)
+      if step["not"] then match = not match end
+      if match then
+        s.since = s.since or now()
+        if now() - s.since >= (tonumber(step.hold_sec) or 0) then
+          emit("SPEED_SEEN", "speedup", sp, "want", (step["not"] and "not_" or "") .. want)
+          return "done"
+        end
+      else
+        s.since = nil
+      end
+    end
+    if now() - s.t0 > (tonumber(step.timeout) or 900) then return "fail", "timeout_game_speed" end
     return "wait"
   end
 
@@ -842,7 +885,7 @@ local function build(env, sc)
     if t - last_hb >= hb_sec then
       last_hb = t
       local uc, tc = game_counters()
-      emit("HB", "step", idx, "updates", updates, "uc", uc or "n/a", "tc", tc or "n/a")
+      emit("HB", "step", idx, "updates", updates, "uc", uc or "n/a", "tc", tc or "n/a", "sp", game_speed() or "n/a")
     end
     if t > max_total then
       emit("TIMEOUT", "step", idx, "max_total_sec", max_total)

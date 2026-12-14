@@ -12,7 +12,8 @@ Stan: 2026-12-05. Każdy plik to jeden samodzielny prompt (blok do wklejenia lok
 | 6 | [`ghidra_entity_exists.md`](ghidra_entity_exists.md) | `EntityExists`/`HasComponent` (asercja `ModuleBuilder.cpp:268`) i cienki getter `GameTime` | `entity_exists_40444.md` | niezależny, mały |
 | 7 | [`ghidra_getlocaltime.md`](ghidra_getlocaltime.md) | Źródło czasu w `api.util.getLocalTime` (nie objęte hookami PR 19) | `getlocaltime_40444.md` | niezależny, mały |
 | 8 | [`ghidra_game_autosave.md`](ghidra_game_autosave.md) | `UI::CGameUI::AutoSave`: stan zapisu `IsCurrentlySaving`, lambda ukończenia, cel hooka, który wyłącza autozapis gry (D-104) | `game_autosave_40444.md` | niezależny, mały; zastępuje timer hosta z D-104 |
-| 9 | [`ghidra_game_speed.md`](ghidra_game_speed.md) | `GameSpeedHelper`, `clampSpeedup` i `getEstimatedMaximumGameSpeed`: skąd spadki 4x na 2x i potok 23 komend `GameSetSpeed` na sekundę (PR 124) | `game_speed_40444.md` | niezależny; rozstrzyga, czy `mf3_speed_clamp` jest właściwą naprawą |
+| 13 | [`ghidra_scripting_send_event.md`](ghidra_scripting_send_event.md) | Typ C++ pola `param` komendy `ScriptingSendEvent` (typ 27), konwersja z Lua i wszystkie ścieżki, które ją tworzą (D-167) | `scripting_send_event_40444.md` | niezależny, mały; pozwoli kodować typ 27 bez przechwytu Lua |
+| 14 | [`ghidra_game_speed.md`](ghidra_game_speed.md) | `GameSpeedHelper`, `clampSpeedup` i `getEstimatedMaximumGameSpeed`: skąd spadki 4x na 2x i potok 23 komend `GameSetSpeed` na sekundę (PR 124) | `game_speed_40444.md` | niezależny; rozstrzyga, czy `mf3_speed_clamp` jest właściwą naprawą |
 
 ## Zasady wspólne (są też w każdym bloku do wklejenia)
 

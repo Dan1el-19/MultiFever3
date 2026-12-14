@@ -244,6 +244,20 @@ TEST_CASE("build_costs is off by default and on only for a true value",
   CHECK_FALSE(parse_config("build_costs=1").any());
 }
 
+TEST_CASE("build_native_forms is off by default and on only for a true value", "[bridge][config]") {
+  CHECK_FALSE(parse_config("").build_native_forms);
+  CHECK(parse_config("build_native_forms=1").build_native_forms);
+  CHECK(parse_config(" build_native_forms = 1 \n").build_native_forms);
+  CHECK_FALSE(parse_config("build_native_forms=true").build_native_forms);
+  CHECK_FALSE(parse_config("build_native_forms=0").build_native_forms);
+  // Independent of build_wire and build_costs, and it starts nothing by itself.
+  CHECK_FALSE(parse_config("build_native_forms=1").build_wire);
+  CHECK_FALSE(parse_config("build_native_forms=1").build_costs);
+  CHECK_FALSE(parse_config("build_wire=1").build_native_forms);
+  CHECK_FALSE(parse_config("build_costs=1").build_native_forms);
+  CHECK_FALSE(parse_config("build_native_forms=1").any());
+}
+
 TEST_CASE("stage_ttl_ms accepts 1..600000 and ignores anything else",
           "[config][lua_bridge][stage]") {
   CHECK(parse_config("stage_ttl_ms=5000").stage_ttl_ms == 5000);
@@ -385,4 +399,13 @@ TEST_CASE("auto_jobs is an opt-in switch of the test automation (D-122)", "[conf
   CHECK(parse_config("auto_jobs=1").any());
   CHECK_FALSE(parse_config("auto_jobs=yes").auto_jobs);
   CHECK_FALSE(parse_config("auto_jobs=0").auto_jobs);
+}
+
+TEST_CASE("unpause_to_start is an opt-in switch (D-165)", "[config][unpause]") {
+  CHECK_FALSE(parse_config("").unpause_to_start);
+  CHECK_FALSE(parse_config("lua_bridge=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").unpause_to_start);
+  CHECK(parse_config("unpause_to_start=1").any());
+  CHECK_FALSE(parse_config("unpause_to_start=yes").unpause_to_start);
+  CHECK_FALSE(parse_config("unpause_to_start=0").unpause_to_start);
 }

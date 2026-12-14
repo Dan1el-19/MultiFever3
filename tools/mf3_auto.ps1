@@ -18,6 +18,9 @@
     Z DLL: -Pr <nr> | -CiRun <id> | -From <folder|zip> instaluje artefakt (jak mf3_dev install) i po
     testach przywraca oryginały. Bez źródła używa tego, co jest już zainstalowane.
 
+    -Save2 <nazwa>: drugi zapis dla scenariuszy lobby (znacznik {SAVE2} w polu 'env' slotu, np. zmiana
+    zapisu w otwartym lobby, M_lobby_save, D-131); bez niego takie scenariusze są pomijane (SKIP).
+
 .EXAMPLE
     .\tools\mf3_auto.ps1 list
 .EXAMPLE
@@ -39,6 +42,8 @@ param(
     [long]$CiRun,
     [string]$From,
     [string]$Save,
+    [string]$BaseSave,
+    [string]$Save2,
     [string]$OutDir,
     [double]$TimeoutScale = 1.0,
     [int]$DelaySeconds = 5,
@@ -63,6 +68,8 @@ $script:AutoOption = @{
     CiRun = $CiRun
     From = $From
     Save = $Save
+    BaseSave = $BaseSave
+    Save2 = $Save2
     OutDir = $OutDir
     TimeoutScale = $TimeoutScale
     DelaySeconds = $DelaySeconds
@@ -84,7 +91,7 @@ function Get-AutoDir { return (Join-Path $PSScriptRoot 'auto') }
 function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
-        'set_speed', 'ensure_running', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
+        'set_speed', 'ensure_running', 'wait_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
         'probe_saves', 'load_wait_start', 'quit')
 }
 
@@ -161,6 +168,8 @@ mf3_auto.ps1 <polecenie> [opcje]
   run <id|grupa|all> ...            Uruchamia scenariusze: gra startuje sama, sterownik wczytuje zapis i
                                     wykonuje kroki, skrypt zbiera logi i wypisuje PASS/FAIL.
         -Save <nazwa zapisu>        Zapis do wczytania (bez tego: ostatnio użyty zapis profilu).
+        -BaseSave <nazwa zapisu>    Zapis bez modów MF3 dla scenariuszy z "save": "base" (pomiar bez MF3,
+                                    grupa V1); bez tego taki scenariusz bierze -Save.
         -Pr <nr> | -CiRun <id> | -From <folder|zip>
                                     Najpierw zainstaluj DLL (jak mf3_dev install); po testach restore.
         -OutDir <folder>            Gdzie zapisać wyniki (domyślnie mf3\dev\auto\<data>).
@@ -227,6 +236,13 @@ function Assert-AutoScenario {
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         if (-not $spec.Path) { throw "Scenariusz '$id': wpis 'mods' bez ścieżki." }
     }
+    # measurement scenarios of the v1 criterion (D-159)
+    $native = [string](Get-AutoProp -Object $Scenario -Name 'native' -Default 'on')
+    if ($native -notin 'on', 'off') { throw "Scenariusz '$id': 'native' musi być 'on' albo 'off'." }
+    $saveKind = [string](Get-AutoProp -Object $Scenario -Name 'save' -Default 'main')
+    if ($saveKind -notin 'main', 'base') { throw "Scenariusz '$id': 'save' musi być 'main' albo 'base'." }
+    $metrics = [string](Get-AutoProp -Object $Scenario -Name 'metrics' -Default '')
+    if ($metrics -notin '', 'baseline', 'session') { throw "Scenariusz '$id': 'metrics' musi być 'baseline' albo 'session'." }
     foreach ($glob in @(Get-AutoProp -Object $Scenario -Name 'protectSaves' -Default @())) {
         if ([string]$glob -notmatch '^[A-Za-z0-9_*?.-]+$' -or [string]$glob -match '\.\.') {
             throw "Scenariusz '$id': zły wzorzec w 'protectSaves': '$glob' (litery, cyfry, _ - . * ?, bez '..')."
@@ -1155,18 +1171,34 @@ function Format-AutoReport {
 # Uruchomienie i pilnowanie gry
 # ----------------------------------------------------------------------------------------------
 
-# Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znacznik
-# {SAVE} w wartości = nazwa zapisu z -Save. Tylko nazwy MF3_*: skrypt nie dotyka cudzych zmiennych.
+# Zmienne środowiska procesu gry z pola 'env' slotu (np. MF3_AUTO_MENU_LOBBY, MF3_UI_PROBE_MODE). Znaczniki
+# {SAVE} i {SAVE2} w wartości = nazwy zapisów z -Save i -Save2. Tylko nazwy MF3_*: skrypt nie dotyka cudzych
+# zmiennych.
 function Get-AutoSlotEnv {
-    param($Scenario, [int]$SlotNumber, [string]$Save = '')
+    param($Scenario, [int]$SlotNumber, [string]$Save = '', [string]$Save2 = '')
     $table = @{}
     $slot = @($Scenario.slots)[$SlotNumber - 1]
     $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
     if ($null -eq $spec) { return $table }
     foreach ($prop in $spec.PSObject.Properties) {
-        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE}', $Save)
+        $table[$prop.Name] = ([string]$prop.Value).Replace('{SAVE2}', $Save2).Replace('{SAVE}', $Save)
     }
     return $table
+}
+
+# Opcje, których wymagają znaczniki w polu 'env' slotów, a których brak (np. {SAVE2} bez -Save2): scenariusz
+# jest wtedy pomijany, bo bez nazwy zapisu nie ma czego testować.
+function Get-AutoMissingSaveOption {
+    param($Scenario, [string]$Save2 = '')
+    $missing = @()
+    foreach ($slot in @($Scenario.slots)) {
+        $spec = Get-AutoProp -Object $slot -Name 'env' -Default $null
+        if ($null -eq $spec) { continue }
+        foreach ($prop in $spec.PSObject.Properties) {
+            if ([string]$prop.Value -like '*{SAVE2}*' -and -not $Save2 -and $missing -notcontains '-Save2') { $missing += '-Save2' }
+        }
+    }
+    return $missing
 }
 
 function Start-AutoInstance {
@@ -1540,6 +1572,130 @@ function Copy-AutoLogTo {
     return $copied
 }
 
+# ----------------------------------------------------------------------------------------------
+# Measurement of the v1 criterion (D-159): run without MF3, report
+# ----------------------------------------------------------------------------------------------
+
+# The save of a scenario: "save": "base" takes -BaseSave (a copy of the save without the MF3 mods
+# enabled), and -Save when -BaseSave is not given. Base = $true only when -BaseSave was used.
+function Get-AutoScenarioSave {
+    param($Scenario, [hashtable]$Opt)
+    $kind = [string](Get-AutoProp -Object $Scenario -Name 'save' -Default 'main')
+    $base = [string](Get-AutoProp -Object $Opt -Name 'BaseSave' -Default '')
+    if ($kind -eq 'base' -and $base) { return [pscustomobject]@{ Name = $base; Base = $true } }
+    return [pscustomobject]@{ Name = [string](Get-AutoProp -Object $Opt -Name 'Save' -Default ''); Base = $false }
+}
+
+# "native": "off": the native files that mf3_dev installed (version.dll, mf3_bridge.dll) leave the game
+# folder for the run, so the game runs without the MF3 hooks. Only a file that the mf3_dev state lists
+# and that is still its installed copy (SHA-256) is moved; an original that mf3_dev backed up is put in
+# its place meanwhile. Nothing is moved when a native file of the game folder is not mf3_dev's
+# (Unmanaged): the run is then skipped, because the measurement would not be without MF3.
+function Suspend-AutoNativeFile {
+    param($Ctx, [string]$ParkDir)
+    $state = Read-State -Ctx $Ctx
+    $plan = @()
+    $unmanaged = @()
+    $known = @{}
+    foreach ($entry in @($state.files)) {
+        $name = [string](Get-AutoProp -Object $entry -Name 'name' -Default '')
+        if (-not $name) { continue }
+        $known[$name] = $true
+        $target = Join-Path $Ctx.GameDir $name
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+        $installed = [string](Get-AutoProp -Object $entry -Name 'installedSha256' -Default '')
+        $sha = Get-Sha256 -Path $target
+        if (-not $installed -or $sha -ne $installed) { $unmanaged += $name; continue }
+        $plan += [pscustomobject]@{ Name = $name; Target = $target; Park = (Join-Path $ParkDir $name); Sha = $sha
+            Existed = [bool](Get-AutoProp -Object $entry -Name 'existed' -Default $false)
+            Original = [string](Get-AutoProp -Object $entry -Name 'originalSha256' -Default '') }
+    }
+    if (-not $known.ContainsKey('mf3_bridge.dll') -and (Test-Path -LiteralPath (Join-Path $Ctx.GameDir 'mf3_bridge.dll') -PathType Leaf)) {
+        $unmanaged += 'mf3_bridge.dll'
+    }
+    if ($unmanaged.Count -gt 0) { return [pscustomobject]@{ Parked = @(); Unmanaged = $unmanaged } }
+    $parked = @()
+    foreach ($item in $plan) {
+        Copy-Mf3File -Ctx $Ctx -Source $item.Target -Destination $item.Park
+        if (-not $Ctx.DryRun -and (Get-Sha256 -Path $item.Park) -ne $item.Sha) {
+            throw "Kopia '$($item.Park)' ma inny SHA-256 niż '$($item.Target)'. Przerywam."
+        }
+        if ($item.Existed) {
+            $backup = Join-Path (Join-Path $Ctx.Layout.BackupDir 'files') $item.Name
+            Copy-Mf3File -Ctx $Ctx -Source $backup -Destination $item.Target
+        } else {
+            Remove-Mf3Path -Ctx $Ctx -Path $item.Target
+        }
+        $parked += $item
+        Write-Info "  $($item.Name): poza katalogiem gry na czas pomiaru bez MF3 ($($item.Park))"
+    }
+    return [pscustomobject]@{ Parked = $parked; Unmanaged = @() }
+}
+
+# Puts the parked native files back (SHA-256 checked) and removes the parked copies. A file that
+# cannot be put back stays parked with a warning (mf3_dev restore then restores the original).
+function Resume-AutoNativeFile {
+    param($Ctx, $Parked)
+    $back = 0
+    foreach ($item in @($Parked)) {
+        try {
+            Copy-Mf3File -Ctx $Ctx -Source $item.Park -Destination $item.Target
+            if (-not $Ctx.DryRun -and (Get-Sha256 -Path $item.Target) -ne $item.Sha) {
+                throw "SHA-256 '$($item.Target)' po przywróceniu różni się od zainstalowanej kopii"
+            }
+            Remove-Mf3Path -Ctx $Ctx -Path $item.Park
+            $back++
+        } catch {
+            Write-Warn "nie udało się przywrócić $($item.Name) z $($item.Park): $($_.Exception.Message). Kopia zostaje; tools\mf3_dev.ps1 install albo restore."
+        }
+    }
+    return $back
+}
+
+# Python for tools/mf3_v1_report.py: py, python or python3 on PATH; empty when none.
+function Get-AutoPython {
+    foreach ($name in 'py', 'python', 'python3') {
+        $cmd = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cmd) { return [string]$cmd.Source }
+    }
+    return ''
+}
+
+# After the scenarios: tools/mf3_v1_report.py over the run folders of the scenarios with "metrics"
+# (session runs and the first baseline run). Returns the Markdown of the report, or '' when there is
+# nothing to report or no Python.
+function Invoke-AutoV1Report {
+    param($Outcome, [string]$RunDir)
+    $measured = @(@($Outcome) | Where-Object {
+            (Get-AutoProp -Object $_ -Name 'Metrics' -Default '') -and $_.Verdict -notin 'SKIP', 'DRYRUN' -and
+            (Test-Path -LiteralPath (Join-Path $_.Dir 'driver.txt') -PathType Leaf)
+        })
+    $sessions = @($measured | Where-Object { $_.Metrics -eq 'session' })
+    $baseline = @($measured | Where-Object { $_.Metrics -eq 'baseline' }) | Select-Object -First 1
+    if ($sessions.Count -eq 0 -and $null -eq $baseline) { return '' }
+    $python = Get-AutoPython
+    if (-not $python) {
+        Write-Warn 'brak Pythona w PATH: raport kryterium v1 nie powstał (python tools/mf3_v1_report.py --session <folder> --baseline <folder>).'
+        return ''
+    }
+    $out = Join-Path $RunDir 'v1_report.md'
+    $arguments = @()
+    if ((Split-Path -Leaf $python) -like 'py*.exe' -and (Split-Path -Leaf $python) -notlike 'python*') { $arguments += '-3' }
+    $arguments += @('-I', (Join-Path $PSScriptRoot 'mf3_v1_report.py'))
+    foreach ($item in $sessions) { $arguments += @('--session', $item.Dir) }
+    if ($null -ne $baseline) { $arguments += @('--baseline', $baseline.Dir) }
+    $arguments += @('--out', $out, '--json', (Join-Path $RunDir 'v1_report.json'))
+    try {
+        & $python @arguments | ForEach-Object { Write-Info "  $_" }
+        if ($LASTEXITCODE -ne 0) { throw "kod wyjścia $LASTEXITCODE" }
+        Write-Info "Raport kryterium v1: $out"
+        return [System.IO.File]::ReadAllText($out, [System.Text.Encoding]::UTF8).TrimEnd()
+    } catch {
+        Write-Warn "raport kryterium v1 nie powstał: $($_.Exception.Message)"
+        return ''
+    }
+}
+
 function Invoke-AutoScenario {
     param($Scenario, $Ctx, [hashtable]$Opt, [string]$RunDir, [string]$Template)
     $id = [string]$Scenario.id
@@ -1557,9 +1713,24 @@ function Invoke-AutoScenario {
         return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
     }
 
+    $missingSave = @(Get-AutoMissingSaveOption -Scenario $Scenario -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default '')))
+    if ($missingSave.Count -gt 0) {
+        $hint = "brak: $($missingSave -join ', ') (nazwa drugiego zapisu w zmiennych środowiska scenariusza)"
+        Write-Warn "  POMINIĘTY: $hint"
+        return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir }
+    }
+
+    $metrics = [string](Get-AutoProp -Object $Scenario -Name 'metrics' -Default '')
+    $nativeOff = [string](Get-AutoProp -Object $Scenario -Name 'native' -Default 'on') -eq 'off'
+    $chosen = Get-AutoScenarioSave -Scenario $Scenario -Opt $Opt
+    $save = $chosen.Name
+    if ($nativeOff -and -not $chosen.Base) {
+        Write-Warn "  bez -BaseSave pomiar bez MF3 bierze -Save: mody Lua MF3 zapisu działają, wyłączona jest tylko część natywna"
+    }
+
     $staging = Join-Path $RunDir "_staging_$id"
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $Opt.Save -TimeoutScale $Opt.TimeoutScale
+    $modDir = New-AutoStagingMod -Root $staging -Template $Template -Scenario $Scenario -RunId $runId -Save $save -TimeoutScale $Opt.TimeoutScale
     $mods = @($modDir)
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         $mods += New-AutoExtraMod -Spec $spec -Root (Join-Path $staging 'extra')
@@ -1570,7 +1741,7 @@ function Invoke-AutoScenario {
     Invoke-InstallCommand -Ctx $installCtx | Out-Null
 
     # config per instancja (MF3_CONFIG), osobny plik na slot
-    $savePath = Find-AutoSaveFile -UserDataDir $Ctx.UserDataDir -Name ([string]$Opt.Save)
+    $savePath = Find-AutoSaveFile -UserDataDir $Ctx.UserDataDir -Name $save
     $configPaths = @()
     for ($n = 1; $n -le $instanceCount; $n++) {
         $entries = @(Get-AutoProp -Object @($Scenario.slots)[$n - 1] -Name 'config' -Default @())
@@ -1589,14 +1760,28 @@ function Invoke-AutoScenario {
 
     if ($Ctx.DryRun) {
         Write-Info "[DRY-RUN] clean-logs, start $instanceCount instancji, limit $timeout s, zastój $stall s"
+        if ($nativeOff) { Write-Info '[DRY-RUN] pliki natywne mf3_dev poza katalogiem gry na czas scenariusza (native off)' }
         for ($n = 1; $n -le $instanceCount; $n++) {
             $dryUri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
             Write-Info "[DRY-RUN] slot ${n}: TransportFever3.exe --script `"$dryUri`" (MF3_CONFIG=$($configPaths[$n - 1]))"
         }
-        return [pscustomobject]@{ Id = $id; Title = [string]$Scenario.title; Verdict = 'DRYRUN'; Result = @(); Dir = $dir }
+        return [pscustomobject]@{ Id = $id; Title = [string]$Scenario.title; Verdict = 'DRYRUN'; Result = @(); Dir = $dir; Metrics = $metrics }
     }
 
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $suspended = $null
+    if ($nativeOff) {
+        $suspended = Suspend-AutoNativeFile -Ctx $Ctx -ParkDir (Join-Path $Ctx.Layout.DevDir 'native_off')
+        if (@($suspended.Unmanaged).Count -gt 0) {
+            $hint = "pliki natywne spoza mf3_dev w katalogu gry: $(@($suspended.Unmanaged) -join ', ') (zainstaluj przez mf3_dev albo usuń ręcznie)"
+            Write-Warn "  POMINIĘTY: $hint"
+            return [pscustomobject]@{ Id = $id; Title = "$([string]$Scenario.title) [pominięty, $hint]"; Verdict = 'SKIP'; Result = @(); Dir = $dir; Metrics = $metrics }
+        }
+        $baseText = 'no'
+        if ($chosen.Base) { $baseText = 'yes' }
+        $modeText = "native=off`r`nparked=$(@($suspended.Parked).Count)`r`nsave=$save`r`nbase_save=$baseText`r`n"
+        Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'mode.txt') -Text $modeText
+    }
     Invoke-CleanLogsCommand -Ctx $Ctx | Out-Null
     $protectGlob = @(Get-AutoProp -Object $Scenario -Name 'protectSaves' -Default @() | ForEach-Object { [string]$_ })
     $protected = @()
@@ -1607,11 +1792,12 @@ function Invoke-AutoScenario {
     }
     $startTime = Get-Date
     $instances = @()
+    $wait = $null
     try {
         for ($n = 1; $n -le $instanceCount; $n++) {
             if ($n -gt 1 -and $Opt.DelaySeconds -gt 0) { Start-Sleep -Seconds $Opt.DelaySeconds }
             $uri = (Get-AutoModId) + "::/mf3_auto_s$n.lua"
-            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save ([string]$Opt.Save)
+            $slotEnv = Get-AutoSlotEnv -Scenario $Scenario -SlotNumber $n -Save $save -Save2 ([string](Get-AutoProp -Object $Opt -Name 'Save2' -Default ''))
             if ($slotEnv.Count -gt 0) {
                 $envText = (@($slotEnv.Keys | Sort-Object) | ForEach-Object { '{0}={1}' -f $_, $slotEnv[$_] }) -join ' '
                 Write-Info "  slot ${n}: env $envText"
@@ -1634,6 +1820,10 @@ function Invoke-AutoScenario {
         $wait = Wait-AutoRun -Instances $instances -Ctx $Ctx -TimeoutSec $timeout -StallSec $stall -DumpDir $dir `
             -MakeDump (-not $Opt.NoDump) -FullDump $Opt.FullDump -ClickPlan $clickPlan
     } finally {
+        if ($null -ne $suspended -and @($suspended.Parked).Count -gt 0) {
+            $nativeBack = Resume-AutoNativeFile -Ctx $Ctx -Parked $suspended.Parked
+            Write-Info "  pliki natywne z powrotem w katalogu gry: $nativeBack z $(@($suspended.Parked).Count)"
+        }
         if ($protected.Count -gt 0) {
             $back = Restore-AutoPlayerSave -Kept $protected
             if ($back -gt 0) { Write-Warn "  przywrócono $back skasowanych plików gracza z kopii (rotacja autozapisów gry?)" }
@@ -1665,7 +1855,7 @@ function Invoke-AutoScenario {
             -Dirs @{ UserData = $Ctx.UserDataDir; Mf3 = $Ctx.Layout.Mf3Dir } -Since $startTime
     }
     $verdict = Get-AutoVerdict -Result $result
-    $report = Format-AutoReport -Scenario $Scenario -Result $result -Wait $wait -Verdict $verdict -Save $Opt.Save `
+    $report = Format-AutoReport -Scenario $Scenario -Result $result -Wait $wait -Verdict $verdict -Save $save `
         -Manual $manual -Started $startTime.ToString('s')
     Write-Mf3Text -Ctx $Ctx -Path (Join-Path $dir 'report.md') -Text $report
     $json = [ordered]@{
@@ -1684,7 +1874,7 @@ function Invoke-AutoScenario {
         if ($item.Status -in 'FAIL', 'WARN') { Write-Info ("  {0,-4} {1}: {2}" -f $item.Status, $item.Id, $item.Title) }
     }
     Write-Info "  werdykt $id : $verdict  (raport: $(Join-Path $dir 'report.md'))"
-    return [pscustomobject]@{ Id = $id; Title = [string]$Scenario.title; Verdict = $verdict; Result = $result; Dir = $dir }
+    return [pscustomobject]@{ Id = $id; Title = [string]$Scenario.title; Verdict = $verdict; Result = $result; Dir = $dir; Metrics = $metrics }
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -1831,6 +2021,8 @@ function Invoke-AutoRunCommand {
             elseif ($Opt.CiRun -gt 0) { $source = "CI run $($Opt.CiRun)" }
             elseif ($Opt.From) { $source = "folder or zip $($Opt.From)" }
             $commentText = Format-AutoComment -Outcome $outcomes -Save $Opt.Save -Source $source -Head (Get-AutoGitHead)
+            $v1Text = Invoke-AutoV1Report -Outcome $outcomes -RunDir $runDir
+            if ($v1Text) { $commentText = $commentText + "`n`n" + $v1Text }
             Write-Mf3Text -Ctx $ctx -Path (Join-Path $runDir 'comment.md') -Text ($commentText + "`r`n")
             if ($Opt.Comment) {
                 $target = [int]$Opt.CommentPr

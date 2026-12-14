@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -101,15 +103,29 @@ class NativeCommandEncoder final : public mf3::sync::ICommandEncoder {
                        CurrentThreadFn current_thread = nullptr) noexcept
       : store_(store), read_(read), mode_(mode), bridge_(bridge), current_thread_(current_thread) {}
 
+  // Strict mode refuses a command that the Lua capture did not stage with Errc::NotFound (the
+  // command was not made and sent through the wrapped api.cmd) and anything else it cannot
+  // read with Errc::BadValue. Neither is sent or executed anywhere: the gate suppresses it.
   [[nodiscard]] mf3::core::Result<mf3::sync::Encoded> encode(const AddCall& call,
                                                              std::uint8_t type) override;
 
+  // A ScriptingSendEvent refused for want of a capture leaves a note with the event's names
+  // (`event file="..." id="..." name="..."`), oldest first, at most kMaxRefusalNotes; the
+  // runtime appends the note to the drop line it logs. Thread safe (the encoder runs on the UI
+  // thread inside Add, the runtime logs on its own thread).
+  static constexpr std::size_t kMaxRefusalNotes = 16;
+  [[nodiscard]] std::optional<std::string> take_refusal_note(std::uint8_t type);
+
  private:
+  void note_refusal(const AddCall& call, std::uint8_t type);
+
   DeferredStore& store_;
   ReadFn read_;
   EncoderMode mode_;
   LuaBridge* bridge_ = nullptr;
   CurrentThreadFn current_thread_ = nullptr;
+  std::mutex notes_mutex_;
+  std::deque<std::pair<std::uint8_t, std::string>> notes_;
 };
 
 // Runs the commands of a bundle. A local one releases its deferred Add; one that came from
@@ -256,6 +272,40 @@ struct WorldWaitInputs {
   std::uint64_t update_calls = 0;
   bool has_gui = false;  // a Lua bridge is there to count the GUI polls
   std::uint64_t gui_heartbeats = 0;
+};
+
+// Starts a world that was saved paused (D-165, `unpause_to_start=1`, default off).
+// [GRA] 2026-12-13 (large-save lobby runs, `V_large_lobby`): a save stored while paused loads
+// paused, the start gate never opens (`waiting for the world reason=no_counter`) and neither
+// instance takes the lobby session over until its player sets the game to 1x. The counter of the
+// game is learned from `CGameTime::GameTimeChanged`, which is silent while the game is paused
+// ([GRA] 2026-12-05 probes A2), and `WorldStartGate` needs a script update that keeps coming.
+// The assist asks for one GameSetSpeed(1) when the runtime has waited for such a world for
+// `after_ms` while the GUI state keeps polling (so a world that is still loading, or the main
+// menu, is left alone), and again every `retry_ms` up to `max_sends` times.
+class PausedStartAssist {
+ public:
+  explicit PausedStartAssist(mf3::sync::TimeMs after_ms = 4000, mf3::sync::TimeMs retry_ms = 10'000,
+                             std::uint32_t max_sends = 3) noexcept
+      : after_ms_(after_ms), retry_ms_(retry_ms), max_sends_(max_sends) {}
+
+  void reset() noexcept;
+  // `waiting`: the runtime waits on the counter or the update streak. `gui_heartbeats`: cumulative
+  // GUI polls. True: send one GameSetSpeed(1) now.
+  [[nodiscard]] bool observe(mf3::sync::TimeMs now, bool waiting,
+                             std::uint64_t gui_heartbeats) noexcept;
+  [[nodiscard]] std::uint32_t sends() const noexcept { return sends_; }
+
+ private:
+  static constexpr mf3::sync::TimeMs kGuiGapMs = 1000;
+  mf3::sync::TimeMs after_ms_;
+  mf3::sync::TimeMs retry_ms_;
+  std::uint32_t max_sends_;
+  std::optional<std::uint64_t> last_hb_;
+  mf3::sync::TimeMs last_hb_change_ = 0;
+  std::optional<mf3::sync::TimeMs> alive_since_;
+  std::optional<mf3::sync::TimeMs> last_send_;
+  std::uint32_t sends_ = 0;
 };
 
 class WorldWaitLog {

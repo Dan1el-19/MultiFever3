@@ -87,9 +87,17 @@ struct SyncOptions {
   mf3::core::ISaveProvider* save_provider = nullptr;
   const mf3::core::ISha256* resync_sha256 = nullptr;
   SaveBridgeChannel* save_bridge_channel = nullptr;
+  // `unpause_to_start=1` (D-165): a world that waits for its start gate on a paused game gets one
+  // GameSetSpeed(1) (PausedStartAssist). Needs the Lua bridge; default off.
+  bool unpause_to_start = false;
   bool auto_resync_on_desync = true;
   // resync_debug=1: `resync.force_desync` is allowed (otherwise "ERR:debug_disabled").
   bool allow_force_desync = false;
+  // cmd_timing=1 (D-159): log every executed command of a bundle ("sync: cmd exec ...", with the
+  // sender's wait) and every successful Lua replay ("sync: lua replay done ..."), so that the
+  // report of the v1 acceptance measurement (tools/mf3_v1_report.py) can pair an action with its
+  // execution on the other peer. Off: these lines are not written.
+  bool cmd_timing = false;
   mf3::sync::TimeMs manual_resync_cooldown_ms = 0;
   // Digests of the handshake (host / join). Null: all three are zero on both sides, i.e.
   // nothing is verified (tests). With a source the session starts only when it is Ready, and
@@ -198,6 +206,7 @@ class SyncRuntime {
   void install_control_handlers() noexcept;
   void set_state(RuntimeState next) noexcept;
   void pump_world(mf3::sync::TimeMs now);
+  void assist_paused_start(mf3::sync::TimeMs now, bool waiting);
   void report_wait(mf3::sync::TimeMs now, WorldWaitReason reason, const WorldSnapshot& snap,
                    std::optional<std::int64_t> counter);
   void pump_connecting(mf3::sync::TimeMs now);
@@ -237,6 +246,7 @@ class SyncRuntime {
   WorldLifecycleMonitor world_monitor_;
   WorldStartGate start_gate_;
   WorldWaitLog wait_log_;
+  PausedStartAssist unpause_assist_;
   std::uint64_t local_saves_baseline_ = 0;  // saves of earlier sessions: no grace for them
   mf3::sync::CommandGate gate_;
   mf3::sync::FlightRecorder recorder_;

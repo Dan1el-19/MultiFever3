@@ -42,6 +42,15 @@ constexpr std::uint8_t kGameSaveType = 13;
 // bools. A byte other than 0 or 1 means the layout is not what we think: the flags are unknown.
 constexpr std::size_t kGameSaveIsAutosaveOffset = 0x2d0;
 constexpr std::size_t kGameSaveIsMapsaveOffset = 0x2d1;
+// ScriptingSendEvent: an event for the game scripts' handleEvent. fileName, id and name are
+// std::string members of the variant data [STAT, docs/re_notes/command_layer_40444.md §1];
+// param (+0x60) has a C++ type that is not established, so the command cannot be encoded from
+// memory and needs the Lua capture of mf3_ui_wrap (D-167).
+constexpr std::uint8_t kScriptingSendEventType = 27;
+constexpr std::size_t kScriptEventFileOffset = 0x00;
+constexpr std::size_t kScriptEventIdOffset = 0x20;
+constexpr std::size_t kScriptEventNameOffset = 0x40;
+constexpr std::size_t kScriptEventMaxText = 64;
 constexpr std::uint32_t kOutsideImage = 0xFFFFFFFF;
 
 // Copies `size` bytes at `address`; false when any of them cannot be read.
@@ -113,6 +122,18 @@ struct GameSaveFlags {
 // unreadable or a flag is not 0 / 1.
 [[nodiscard]] std::optional<GameSaveFlags> read_game_save_flags(std::uint64_t command,
                                                                 ReadFn read) noexcept;
+
+struct ScriptEventNames {
+  std::string file;
+  std::string id;
+  std::string name;
+};
+
+// Reads fileName, id and name of a ScriptingSendEvent command (type 27), each at most
+// kScriptEventMaxText bytes. nullopt when the data pointer cannot be read; a member that cannot
+// be read stays empty. Diagnostics only: the caller must already know the type is 27.
+[[nodiscard]] std::optional<ScriptEventNames> read_script_event_names(std::uint64_t command,
+                                                                      ReadFn read);
 
 // Fills the memory snapshot of `sample` from `sample.call`. `image_base` and
 // `image_size` delimit the game module.

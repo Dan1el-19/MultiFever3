@@ -111,6 +111,12 @@ struct BridgeConfig {
   // only compared and logged. Needs lua_bridge=1 and build_wire=1 on the builder's side; switch it
   // on for BOTH peers. The booking command is unverified on build 40444.
   bool build_costs = false;
+  // build_native_forms=1: EXPERIMENTAL (docs/DECISIONS.md D-166, default off). Switches demolition
+  // replay to the engine's exact removal forms (`createProposalRemove` /
+  // `makeSegmentsRemoveProposal`), builds `removedNodes` directly in `native_from_simple`, and
+  // enables `errorState.infos` checking in `mf3_auto_agent` dry runs and `codec.describe_result`.
+  // Does not affect `config.any()`.
+  bool build_native_forms = false;
   // world_sums=1: EXPERIMENTAL (D-112). The Lua side reads the balances of the accounts and the
   // edges and nodes of the road and rail network while the game is paused and settled, and the
   // session compares them as STATE_SUM lanes finance, road_edges and road_nodes (the host finds a
@@ -119,11 +125,22 @@ struct BridgeConfig {
   // At every sum tick at which the game is not paused and settled the lanes are skipped, so the
   // check is blind while the game runs (the game is not stepped per tick yet).
   bool world_sums = false;
+  // cmd_timing=1: measurement only (D-159). The session logs every executed command of a bundle
+  // and every successful Lua replay with its (client, seq, tick), and the sender's wait from the
+  // submission to the execution, for the v1 acceptance report (tools/mf3_v1_report.py). Set by
+  // tools/mf3_auto.ps1 for the measurement scenarios. Changes no behaviour. Default off.
+  bool cmd_timing = false;
   // auto_jobs=1: test automation only (docs/testing/BUILD_SUITE.md, D-122). Opens the mailbox
   // between the `--script` state (test driver) and the GUI state (build agent of mf3_bridge):
   // the agent executes the builds that the driver asks for. Needs lua_bridge=1; it is set by
   // tools/mf3_auto.ps1 for the scenarios that build, never by a player.
   bool auto_jobs = false;
+  // unpause_to_start=1: EXPERIMENTAL (D-165). A world saved paused never opens the start gate
+  // (the game's counter is learned while the game runs), so a lobby or `sync=host|join` start
+  // waited until the player set 1x. With this switch the runtime asks the game for one
+  // GameSetSpeed(1) after the world has waited for several seconds with a live GUI state; the
+  // session start then sets the speed for all peers as before. Needs lua_bridge=1; default off.
+  bool unpause_to_start = false;
   // resync_provider=1: EXPERIMENTAL. Enables ISaveProvider + B1 host reload over shared
   // os.getenv IPC ("resync." route).
   bool resync_provider = false;
@@ -182,8 +199,8 @@ struct BridgeConfig {
 
   [[nodiscard]] bool any() const noexcept {
     return log_commands || log_scripts || reseed || sync != SyncMode::Off || lua_bridge ||
-           resync_provider || autosave || world_sums || auto_jobs || probe_alloc ||
-           probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
+           resync_provider || autosave || world_sums || auto_jobs || unpause_to_start ||
+           probe_alloc || probe_gametime || det_script_pool || det_sim_step || det_free_id_sort ||
            det_getlocaltime || menu_tile || probe_menu;
   }
 };
