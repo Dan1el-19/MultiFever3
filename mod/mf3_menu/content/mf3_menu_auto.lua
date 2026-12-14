@@ -442,7 +442,21 @@ function M.lobby_player(ctl, settings, env)
     go("wait_players")
   end
 
+  local function manifest_rev()
+    local s = ctl.snapshot
+    return s and type(s.manifest) == "table" and s.manifest.rev or nil
+  end
+
   function stages.wait_players()
+    -- After a save change the snapshot can still show the old revision with the old ready marks,
+    -- which the host then resets; a start requested from it is refused with not_ready.
+    if p.rev_before ~= nil then
+      local rev = manifest_rev()
+      if rev == nil or rev == p.rev_before then
+        if waiting_too_long() then fail("save_revision_timeout") end
+        return
+      end
+    end
     if ctl:can_start() then
       if settings.kick and not p.kicked then return go("kick") end
       if settings.save2 and not p.changed then return go("change_save") end
@@ -497,9 +511,10 @@ function M.lobby_player(ctl, settings, env)
 
   function stages.check_save2()
     if not host_check_done() then return end
+    local rev_before = manifest_rev()
     local ok, err = ctl:host()
     if not ok then return fail(sfmt("change_save host err=%s message=%s", tostring(err), tostring(ctl.message))) end
-    p.changed = true
+    p.changed, p.rev_before = true, rev_before
     local s = ctl.snapshot
     emit("lobby", sfmt("save changed to %s rev=%s players=%s", clean(settings.save2), tostring(s and type(s.manifest) == "table" and s.manifest.rev or "-"), ready_marks()))
     go("wait_players")

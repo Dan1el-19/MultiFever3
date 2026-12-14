@@ -515,18 +515,24 @@ return function(t)
     local ctl = fake_ctl()
     local p, lines = run_player(ctl, { MF3_AUTO_MENU_LOBBY = "host", MF3_AUTO_MENU_SAVE = "MF3_TEST_B", MF3_AUTO_MENU_SAVE2 = "Other" }, 60, function(i, c)
       if i == 8 then c.snapshot.players[2] = { name = "Join", ready = true, id = 7 } c.snapshot.manifest = { rev = 1 } end
+      -- the snapshot keeps the old revision and its ready marks for some ticks after the change
       if c.changing and c.page == "lobby" and not c.change_seen then
-        c.change_seen = true
-        c.snapshot.manifest = { rev = 2 }
-        c.snapshot.players[2].ready = false
-        c.ready_again_at = i + 5
+        c.lag = (c.lag or 0) + 1
+        if c.lag == 4 then
+          c.change_seen = true
+          c.snapshot.manifest = { rev = 2 }
+          c.snapshot.players[2].ready = false
+          c.ready_again_at = i + 5
+        end
       end
       if c.ready_again_at and i == c.ready_again_at then c.snapshot.players[2].ready = true end
+      if c.started and not c.started_rev then c.started_rev = c.snapshot.manifest.rev end
       if c.started and c.load_state == "begun" then c.load_state = "released" end
     end)
     t.truthy(p.done and not p.failed)
     t.eq(ctl.selected, 1) -- "Other" is the first listed save
     t.truthy(ctl.started)
+    t.eq(ctl.started_rev, 2) -- not started from the stale ready marks of revision 1
     local checks = 0
     for _, l in ipairs(lines) do if l:find("host check ok", 1, true) then checks = checks + 1 end end
     t.eq(checks, 2)
