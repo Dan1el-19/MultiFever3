@@ -1,0 +1,173 @@
+{
+  "id": "V_large_baseline",
+  "group": "V",
+  "instances": 2,
+  "title": "Baseline for V_large_session: the same save on two instances with no multiplayer session",
+  "description": "Both instances load the save single-player (the MF3 mods are in the save and the DLL is installed, but sync is off), run 4 min at 1x and 4 min at 4x and quit. The counter rates are the reference for the session run.",
+  "needs": [
+    "the same -Save and build as V_large_session",
+    "no other game running"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "timeoutSec": 3600,
+  "stallSec": 900,
+  "slots": [
+    {
+      "config": [
+        "lua_bridge=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_1"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_1"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "lua_bridge=1"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_1"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_1"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "B.no_session",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "any",
+      "title": "no multiplayer session",
+      "max": 0
+    }
+  ]
+}

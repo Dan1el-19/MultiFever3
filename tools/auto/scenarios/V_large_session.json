@@ -1,0 +1,640 @@
+{
+  "id": "V_large_session",
+  "group": "V",
+  "instances": 2,
+  "title": "v1 acceptance session on a large modded save: 1x and 4x play, pauses, builds, one resync",
+  "description": "Two instances on one PC load a large save and connect as host and join by configuration (no lobby: the lobby refuses locally installed mods, and is covered by M_lobby on a save with Mod Hub mods), then run about 35 minutes: 4 min at 1x with pause commands from the join, five 4 min blocks at 4x each followed by a 30 s pause (the only state in which the world sums are compared), one scripted road build from each side at the end, and one manual resync to time it. Rates of the game counters (HB lines), DESYNC, resync and autosave lines are the measurements; tools/mf3_session_metrics.py summarises them. Two heavy instances on one PC inflate the cost, so compare with V_large_baseline on the same save.",
+  "needs": [
+    "CI build of the branch under test (-CiRun or -Pr)",
+    "a large save copy with mf3_bridge_1, mf3_resync_1 and mf3_ui_1 enabled and no other multiplayer mod (-Save)",
+    "no other game running"
+  ],
+  "mods": [
+    {
+      "path": "mod/mf3_bridge",
+      "include": [
+        {
+          "from": "mod/mf3_codec",
+          "to": "content/mf3_codec"
+        }
+      ]
+    },
+    "mod/mf3_resync",
+    "mod/mf3_ui_1"
+  ],
+  "protectSaves": [
+    "autosave_*"
+  ],
+  "timeoutSec": 7200,
+  "stallSec": 900,
+  "slots": [
+    {
+      "config": [
+        "sync=host",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1",
+        "build_wire=1",
+        "build_costs=1",
+        "auto_jobs=1",
+        "autosave=1",
+        "autosave_interval_min=10",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "mark",
+          "label": "HOST_MENU"
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P1_1x"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_1x"
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_1"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_1"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "mark",
+          "label": "PAUSE_1"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_2"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_2"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "mark",
+          "label": "PAUSE_2"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_3"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_3"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "mark",
+          "label": "PAUSE_3"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_4"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_4"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "mark",
+          "label": "PAUSE_4"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "P2_4x_5"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 240
+        },
+        {
+          "op": "snapshot",
+          "label": "end_4x_5"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "mark",
+          "label": "PAUSE_5"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "set_speed",
+          "speed": 4
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "BUILD"
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
+        },
+        {
+          "op": "mark",
+          "label": "B_HOST"
+        },
+        {
+          "op": "job",
+          "job": "build site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=RJ timeout=600",
+          "timeout": 660
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 45
+        },
+        {
+          "op": "job",
+          "job": "probe label=final site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "snapshot",
+          "label": "final"
+        },
+        {
+          "op": "mark",
+          "label": "RESYNC"
+        },
+        {
+          "op": "ipc",
+          "body": "resync.trigger:auto",
+          "expect": "OK"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 480
+        },
+        {
+          "op": "ensure_running",
+          "timeout": 900
+        },
+        {
+          "op": "mark",
+          "label": "AFTER_RESYNC"
+        },
+        {
+          "op": "wait_sec",
+          "sec": 90
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 30
+        },
+        {
+          "op": "snapshot",
+          "label": "after_resync"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    },
+    {
+      "config": [
+        "sync=join",
+        "sync_intercept=1",
+        "lua_bridge=1",
+        "resync_provider=1",
+        "reseed=1",
+        "world_sums=1",
+        "build_wire=1",
+        "build_costs=1",
+        "auto_jobs=1",
+        "autosave=1",
+        "autosave_interval_min=10",
+        "sync_save={SAVE_PATH}"
+      ],
+      "steps": [
+        {
+          "op": "wait_event",
+          "name": "mainMenuReady",
+          "timeout": 600
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_MENU"
+        },
+        {
+          "op": "load_save",
+          "timeout": 1800
+        },
+        {
+          "op": "mark",
+          "label": "WORLD_READY"
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 60
+        },
+        {
+          "op": "wait_sec",
+          "sec": 150
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_PAUSE_1"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_PAUSE_2"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "mark",
+          "label": "JOIN_PAUSE_3"
+        },
+        {
+          "op": "set_speed",
+          "speed": 0
+        },
+        {
+          "op": "wait_sec",
+          "sec": 10
+        },
+        {
+          "op": "set_speed",
+          "speed": 1
+        },
+        {
+          "op": "wait_sec",
+          "sec": 15
+        },
+        {
+          "op": "wait_sec",
+          "sec": 1260
+        },
+        {
+          "op": "job",
+          "job": "caps",
+          "timeout": 120
+        },
+        {
+          "op": "job",
+          "job": "scan",
+          "timeout": 300
+        },
+        {
+          "op": "job",
+          "job": "site name=R1 kind=road len=70",
+          "timeout": 600,
+          "label": "plan R1"
+        },
+        {
+          "op": "job",
+          "job": "site name=RJ kind=road len=70 rot=5",
+          "timeout": 600,
+          "label": "plan RJ"
+        },
+        {
+          "op": "mark",
+          "label": "B_WAIT"
+        },
+        {
+          "op": "job",
+          "job": "wait_edge site=R1 timeout=1500",
+          "timeout": 1560
+        },
+        {
+          "op": "mark",
+          "label": "B_JOIN"
+        },
+        {
+          "op": "job",
+          "job": "build site=RJ",
+          "timeout": 120
+        },
+        {
+          "op": "wait_sec",
+          "sec": 420
+        },
+        {
+          "op": "job",
+          "job": "probe label=final site=R1",
+          "timeout": 120
+        },
+        {
+          "op": "wait_sec",
+          "sec": 420
+        },
+        {
+          "op": "snapshot",
+          "label": "after_resync"
+        },
+        {
+          "op": "quit"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "V.running",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: session running",
+      "slot": "all",
+      "title": "the session ticks on both instances"
+    },
+    {
+      "id": "V.desync",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: DESYNC tick=",
+      "slot": "any",
+      "title": "no DESYNC during the whole session",
+      "max": 0
+    },
+    {
+      "id": "V.stopped",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: STOPPED",
+      "slot": "any",
+      "title": "the session never stopped",
+      "max": 0
+    },
+    {
+      "id": "V.resync_started",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync STARTED",
+      "slot": "any",
+      "title": "resyncs (one is triggered by the scenario)",
+      "level": "info"
+    },
+    {
+      "id": "V.resync_done",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "host resync COMPLETED",
+      "slot": 1,
+      "title": "the triggered resync completed"
+    },
+    {
+      "id": "V.resync_summary",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "resync SUMMARY",
+      "slot": "all",
+      "title": "resync stage timings",
+      "level": "info"
+    },
+    {
+      "id": "V.autosave",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave saved ",
+      "slot": "all",
+      "title": "synchronised autosave on both instances",
+      "level": "warn"
+    },
+    {
+      "id": "V.autosave_fail",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync: autosave (FAILED|TIMED OUT)",
+      "slot": "any",
+      "title": "no failed autosave",
+      "level": "warn",
+      "max": 0
+    },
+    {
+      "id": "V.status",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "sync status: tick=",
+      "slot": "all",
+      "title": "status lines with the drift",
+      "level": "info"
+    },
+    {
+      "id": "V.build_host",
+      "type": "log",
+      "file": "bridge.log",
+      "pattern": "MF3BRIDGE build (wire )?(apply|replay)",
+      "slot": "all",
+      "title": "a scripted build travelled",
+      "level": "warn"
+    },
+    {
+      "id": "V.asserts",
+      "type": "log",
+      "file": "stdout.txt",
+      "pattern": "Assertion",
+      "slot": "any",
+      "title": "no engine assertion in the captured output",
+      "level": "warn",
+      "max": 0
+    }
+  ]
+}
