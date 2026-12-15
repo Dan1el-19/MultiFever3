@@ -735,6 +735,47 @@ local function build(env, sc)
     return "wait"
   end
 
+  --- wait_ipc: {body="resync.status", match="state=running", field="completed", ge=1, hold_sec=0,
+  --- min_sec=0, poll_sec=1, timeout=120}. Polls a bridge IPC route (default resync.status) and is done as
+  --- soon as the reply fits: `match` is a Lua pattern, `field`/`ge` read the integer after "<field>=" and
+  --- compare it with `ge`; both given must hold, for `hold_sec` without a break and not before `min_sec`.
+  --- It replaces a fixed sleep that was only there to cover the slowest case (session start, resync):
+  --- the step ends when the bridge says so, and `timeout` is the old sleep as an upper bound (fails
+  --- then). "unsupported" when the route does not answer three times in a row (no bridge, IPC off).
+  function ops.wait_ipc(step, s)
+    s.t0 = s.t0 or now()
+    local body = tostring(step.body or "resync.status")
+    local t = now()
+    if s.next_poll == nil or t >= s.next_poll then
+      s.next_poll = t + (tonumber(step.poll_sec) or 1)
+      local reply, err = ipc_call(body)
+      if reply == nil then
+        s.nils = (s.nils or 0) + 1
+        if s.nils >= 3 then return "unsupported", clean(err) end
+      else
+        s.nils = 0
+        s.last = reply
+        local fits = true
+        if step.match ~= nil and not reply:find(tostring(step.match)) then fits = false end
+        if fits and step.field ~= nil then
+          local n = tonumber(reply:match(tostring(step.field) .. "=(%-?%d+)"))
+          local ge = tonumber(step.ge)
+          if n == nil or (ge ~= nil and n < ge) then fits = false end
+        end
+        if fits then s.since = s.since or t else s.since = nil end
+        if fits and t - s.since >= (tonumber(step.hold_sec) or 0) and t - s.t0 >= (tonumber(step.min_sec) or 0) then
+          emit("WAIT_IPC", "body", body, "result", "ok", "waited", string.format("%.1f", t - s.t0), "reply", clean(reply))
+          return "done"
+        end
+      end
+    end
+    if t - s.t0 > (tonumber(step.timeout) or 120) then
+      emit("WAIT_IPC", "body", body, "result", "timeout", "waited", string.format("%.1f", t - s.t0), "reply", clean(s.last or "nil"))
+      return "fail", "timeout_ipc_" .. clean(body)
+    end
+    return "wait"
+  end
+
   --- save_game: {name=..., timeout=60}: app.saveGame(name, cb, false, true) i czeka na callback.
   function ops.save_game(step, s)
     if not s.called then

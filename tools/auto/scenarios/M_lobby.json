@@ -10,6 +10,9 @@
     "a copy of a save with the mods mf3_bridge_1 and mf3_resync_1 enabled (-Save MF3_TEST_B), the same save for both instances",
     "no other game running (two instances share the game's save folder)"
   ],
+  "quick": {
+    "suite": true
+  },
   "mods": [
     "mod/mf3_menu",
     {

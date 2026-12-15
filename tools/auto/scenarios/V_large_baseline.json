@@ -8,6 +8,9 @@
     "the same -Save and build as V_large_session",
     "no other game running"
   ],
+  "quick": {
+    "timeoutSec": 2400
+  },
   "mods": [
     {
       "path": "mod/mf3_bridge",
@@ -44,7 +47,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "set_speed",
@@ -60,7 +66,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -80,7 +89,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -111,7 +123,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "set_speed",
@@ -127,7 +142,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -147,7 +165,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",

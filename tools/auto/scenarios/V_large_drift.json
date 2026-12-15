@@ -9,6 +9,9 @@
     "a large save copy with mf3_bridge_1, mf3_resync_1 and mf3_ui_1 enabled and no other multiplayer mod (-Save)",
     "no other game running"
   ],
+  "quick": {
+    "timeoutSec": 3000
+  },
   "mods": [
     {
       "path": "mod/mf3_bridge",
@@ -66,7 +69,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "set_speed",
@@ -82,7 +88,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -102,7 +111,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -118,7 +130,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -134,7 +149,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -150,7 +168,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -166,7 +187,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -182,7 +206,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -198,7 +225,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -214,7 +244,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -230,7 +263,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 240
+          "sec": 240,
+          "quick": {
+            "sec": 45
+          }
         },
         {
           "op": "snapshot",
@@ -246,7 +282,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -310,7 +349,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 45
+          "sec": 45,
+          "quick": {
+            "sec": 15
+          }
         },
         {
           "op": "job",
@@ -332,7 +374,15 @@
         },
         {
           "op": "wait_sec",
-          "sec": 480
+          "sec": 480,
+          "quick": {
+            "op": "wait_ipc",
+            "body": "resync.status",
+            "field": "completed",
+            "ge": 1,
+            "timeout": 480,
+            "est": 150
+          }
         },
         {
           "op": "ensure_running",
@@ -344,7 +394,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 90
+          "sec": 90,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "set_speed",
@@ -352,7 +405,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "snapshot",
@@ -401,11 +457,17 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "wait_sec",
-          "sec": 150
+          "sec": 150,
+          "quick": {
+            "sec": 30
+          }
         },
         {
           "op": "mark",
@@ -469,7 +531,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 1260
+          "sec": 1260,
+          "quick": {
+            "sec": 180
+          }
         },
         {
           "op": "job",
@@ -513,7 +578,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 420
+          "sec": 420,
+          "quick": {
+            "sec": 60
+          }
         },
         {
           "op": "job",
@@ -522,7 +590,15 @@
         },
         {
           "op": "wait_sec",
-          "sec": 420
+          "sec": 420,
+          "quick": {
+            "op": "wait_ipc",
+            "body": "resync.status",
+            "field": "completed",
+            "ge": 1,
+            "timeout": 600,
+            "est": 150
+          }
         },
         {
           "op": "snapshot",
@@ -594,7 +670,10 @@
       "pattern": "sync: autosave saved ",
       "slot": "all",
       "title": "synchronised autosave on both instances",
-      "level": "warn"
+      "level": "warn",
+      "quick": {
+        "level": "warn"
+      }
     },
     {
       "id": "V.autosave_fail",

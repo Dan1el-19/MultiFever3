@@ -9,6 +9,10 @@
     "-Save: a save copy with mf3_bridge_1, mf3_resync_1 and mf3_ui_1 enabled",
     "no other game running"
   ],
+  "quick": {
+    "timeoutSec": 2100,
+    "stallSec": 600
+  },
   "metrics": "session",
   "mods": [
     {
@@ -65,7 +69,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "ensure_running",
@@ -103,7 +110,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 300
+          "sec": 300,
+          "quick": {
+            "sec": 60
+          }
         },
         {
           "op": "snapshot",
@@ -119,7 +129,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 600
+          "sec": 600,
+          "quick": {
+            "sec": 120
+          }
         },
         {
           "op": "snapshot",
@@ -139,7 +152,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -147,7 +163,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -155,7 +174,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -163,7 +185,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -171,7 +196,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -179,11 +207,17 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "wait_sec",
-          "sec": 120
+          "sec": 120,
+          "quick": {
+            "sec": 60
+          }
         },
         {
           "op": "mark",
@@ -205,7 +239,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 30
+          "sec": 30,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "snapshot",
@@ -217,7 +254,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 150
+          "sec": 150,
+          "quick": {
+            "sec": 70
+          }
         },
         {
           "op": "mark",
@@ -264,7 +304,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "mark",
@@ -318,7 +361,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 100
+          "sec": 100,
+          "quick": {
+            "sec": 50
+          }
         },
         {
           "op": "mark",
@@ -330,7 +376,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -338,7 +387,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -346,7 +398,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -354,7 +409,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "set_speed",
@@ -362,7 +420,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 10
+          "sec": 10,
+          "quick": {
+            "sec": 5
+          }
         },
         {
           "op": "set_speed",
@@ -370,7 +431,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 20
+          "sec": 20,
+          "quick": {
+            "sec": 10
+          }
         },
         {
           "op": "mark",
@@ -392,7 +456,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 120
+          "sec": 120,
+          "quick": {
+            "sec": 40
+          }
         },
         {
           "op": "snapshot",
