@@ -53,7 +53,9 @@ param(
     [switch]$NoRestore,
     [switch]$DryRun,
     [switch]$Comment,
-    [int]$CommentPr
+    [int]$CommentPr,
+    [switch]$Quick,
+    [int]$BudgetMin
 )
 
 # Parametry zapamiętujemy PRZED wczytaniem mf3_dev.ps1: wczytanie kropką definiuje w tym zakresie
@@ -80,6 +82,8 @@ $script:AutoOption = @{
     DryRun = [bool]$DryRun
     Comment = [bool]$Comment
     CommentPr = $CommentPr
+    Quick = [bool]$Quick
+    BudgetMin = $BudgetMin
 }
 
 . (Join-Path $PSScriptRoot 'mf3_dev.ps1')
@@ -92,7 +96,7 @@ function Get-AutoModId { return 'mf3_auto_1' }
 function Get-AutoOpName {
     return @('mark', 'wait_event', 'wait_sec', 'wait_updates', 'wait_game_updates', 'load_save', 'reload_save',
         'set_speed', 'ensure_running', 'wait_speed', 'call', 'native', 'ipc', 'save_game', 'snapshot', 'discover', 'build', 'job',
-        'probe_saves', 'load_wait_start', 'quit')
+        'probe_saves', 'load_wait_start', 'wait_ipc', 'quit')
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -177,6 +181,9 @@ mf3_auto.ps1 <polecenie> [opcje]
         -NoDump | -FullDump         Bez zrzutu pamięci przy zawieszeniu | pełny zrzut (duży plik).
         -Restore | -NoRestore       Wymuś albo pomiń restore na końcu.
         -DryRun                     Tylko pokaż plan (nic nie uruchamia).
+        -Quick                      Profil szybki: scenariusze z blokiem "quick" (krótsze fazy, kroki wait_ipc);
+                                    "run quick" bierze zestaw szybki (scenariusze z quick.suite) i włącza -Quick.
+        -BudgetMin <minuty>         Przerywa przed startem gry, gdy szacunek czasu planu przekracza budżet.
         -Comment [-CommentPr <nr>]  Po testach dodaj komentarz z wynikiem do PR (-CommentPr albo -Pr).
 
 Wspólne: -GameDir <katalog gry>  -UserDataDir <katalog danych>
@@ -235,6 +242,30 @@ function Assert-AutoScenario {
     }
     foreach ($spec in @(Get-AutoModSpec -Scenario $Scenario)) {
         if (-not $spec.Path) { throw "Scenariusz '$id': wpis 'mods' bez ścieżki." }
+    }
+    # quick profile (D-171): a block on the scenario and objects on steps and checks
+    $quickBlock = Get-AutoProp -Object $Scenario -Name 'quick' -Default $null
+    if ($null -ne $quickBlock) {
+        foreach ($name in 'timeoutSec', 'stallSec') {
+            $value = Get-AutoProp -Object $quickBlock -Name $name -Default $null
+            if ($null -ne $value -and [double]$value -le 0) { throw "Scenariusz '$id': quick.$name musi być dodatnie." }
+        }
+    }
+    $slotNumber = 0
+    foreach ($slot in $slots) {
+        $slotNumber++
+        foreach ($step in @(Get-AutoProp -Object $slot -Name 'steps' -Default @())) {
+            $override = Get-AutoProp -Object $step -Name 'quick' -Default $null
+            if ($null -eq $override) { continue }
+            if ($null -eq $quickBlock) { throw "Scenariusz '$id', slot ${slotNumber}: krok z 'quick' bez bloku 'quick' scenariusza." }
+            $overrideOp = [string](Get-AutoProp -Object $override -Name 'op' -Default '')
+            if ($overrideOp -and (Get-AutoOpName) -notcontains $overrideOp) { throw "Scenariusz '$id', slot ${slotNumber}: quick.op '$overrideOp' nie jest znanym op." }
+        }
+    }
+    foreach ($check in @(Get-AutoProp -Object $Scenario -Name 'checks' -Default @())) {
+        if ($null -ne (Get-AutoProp -Object $check -Name 'quick' -Default $null) -and $null -eq $quickBlock) {
+            throw "Scenariusz '$id', check '$(Get-AutoProp -Object $check -Name 'id' -Default '')': 'quick' bez bloku 'quick' scenariusza."
+        }
     }
     # measurement scenarios of the v1 criterion (D-159)
     $native = [string](Get-AutoProp -Object $Scenario -Name 'native' -Default 'on')
@@ -323,6 +354,9 @@ function Select-AutoScenario {
         $found = @()
         if ($wanted -eq 'all') {
             $found = @($All)
+        } elseif ($wanted -eq 'quick') {
+            # the quick suite: scenarios whose quick profile says "suite": true (D-171)
+            $found = @($All | Where-Object { [bool](Get-AutoProp -Object (Get-AutoProp -Object $_ -Name 'quick' -Default $null) -Name 'suite' -Default $false) })
         } else {
             $found = @($All | Where-Object {
                     ([string]$_.id -eq $wanted) -or ([string](Get-AutoProp -Object $_ -Name 'group' -Default '') -eq $wanted)
@@ -336,12 +370,120 @@ function Select-AutoScenario {
     return $picked
 }
 
+# ----------------------------------------------------------------------------------------------
+# Profil szybki i szacunek czasu (D-171)
+# ----------------------------------------------------------------------------------------------
+
+# A scenario may carry a "quick" block: { "suite": true, "timeoutSec": N, "stallSec": N } at the scenario level
+# and a "quick" object on a step or a check. In the quick profile the step's properties are overwritten by
+# that object (for example a shorter "sec", or another "op" such as wait_ipc), and { "skip": true } drops the
+# step or the check. A scenario without the block has no quick profile and runs as written.
+function Merge-AutoQuickProp {
+    param($Target, $Override)
+    foreach ($prop in @($Override.PSObject.Properties)) {
+        if ($prop.Name -eq 'skip') { continue }
+        if ($null -ne $Target.PSObject.Properties[$prop.Name]) {
+            $Target.PSObject.Properties[$prop.Name].Value = $prop.Value
+        } else {
+            Add-Member -InputObject $Target -MemberType NoteProperty -Name $prop.Name -Value $prop.Value
+        }
+    }
+}
+
+function Test-AutoQuickProfile {
+    param($Scenario)
+    return ($null -ne (Get-AutoProp -Object $Scenario -Name 'quick' -Default $null))
+}
+
+# A copy of the scenario with the quick profile applied; a scenario without a profile is returned as it is.
+function Get-AutoQuickScenario {
+    param($Scenario)
+    $quickBlock = Get-AutoProp -Object $Scenario -Name 'quick' -Default $null
+    if ($null -eq $quickBlock) { return $Scenario }
+    $copy = $Scenario | ConvertTo-Json -Depth 30 | ConvertFrom-Json
+    foreach ($slot in @($copy.slots)) {
+        $kept = @()
+        foreach ($step in @($slot.steps)) {
+            $override = Get-AutoProp -Object $step -Name 'quick' -Default $null
+            if ($null -ne $override) {
+                if ([bool](Get-AutoProp -Object $override -Name 'skip' -Default $false)) { continue }
+                Merge-AutoQuickProp -Target $step -Override $override
+                [void]$step.PSObject.Properties.Remove('quick')
+            }
+            $kept += $step
+        }
+        $slot.steps = $kept
+    }
+    $keptChecks = @()
+    foreach ($check in @(Get-AutoProp -Object $copy -Name 'checks' -Default @())) {
+        $override = Get-AutoProp -Object $check -Name 'quick' -Default $null
+        if ($null -ne $override) {
+            if ([bool](Get-AutoProp -Object $override -Name 'skip' -Default $false)) { continue }
+            Merge-AutoQuickProp -Target $check -Override $override
+            [void]$check.PSObject.Properties.Remove('quick')
+        }
+        $keptChecks += $check
+    }
+    if ($null -ne $copy.PSObject.Properties['checks']) { $copy.checks = $keptChecks }
+    $scenarioOverride = [pscustomobject]@{}
+    foreach ($name in 'timeoutSec', 'stallSec') {
+        $value = Get-AutoProp -Object $quickBlock -Name $name -Default $null
+        if ($null -ne $value) { Add-Member -InputObject $scenarioOverride -MemberType NoteProperty -Name $name -Value $value }
+    }
+    Merge-AutoQuickProp -Target $copy -Override $scenarioOverride
+    $copy.title = "[quick] $([string]$copy.title)"
+    return $copy
+}
+
+# Rough duration of a scenario in seconds: the longest slot, from the scripted waits plus fixed allowances for
+# the menu, every world load and every job. A step may say how long it takes in "est" (seconds). It is a plan
+# figure for -BudgetMin and for the list, not a measurement: waits that end early (wait_ipc) count at most 60 s
+# unless "est" says otherwise, and the load time of a big save is "estLoadSec" of the scenario.
+function Get-AutoEstimateSec {
+    param($Scenario)
+    $loadSec = [double](Get-AutoProp -Object $Scenario -Name 'estLoadSec' -Default 60)
+    $longest = 0.0
+    foreach ($slot in @($Scenario.slots)) {
+        $sum = 0.0
+        foreach ($step in @($slot.steps)) {
+            $est = Get-AutoProp -Object $step -Name 'est' -Default $null
+            if ($null -ne $est) { $sum += [double]$est; continue }
+            switch ([string](Get-AutoProp -Object $step -Name 'op' -Default '')) {
+                'wait_event' { $sum += 45 }
+                { $_ -in 'load_save', 'reload_save', 'load_wait_start' } { $sum += $loadSec }
+                'wait_sec' { $sum += [double](Get-AutoProp -Object $step -Name 'sec' -Default 0) }
+                'set_speed' {
+                    $times = [double](Get-AutoProp -Object $step -Name 'times' -Default 1)
+                    $sum += [math]::Max(0, $times - 1) * [double](Get-AutoProp -Object $step -Name 'interval_sec' -Default 0)
+                }
+                'wait_speed' { $sum += [double](Get-AutoProp -Object $step -Name 'hold_sec' -Default 0) }
+                'wait_ipc' { $sum += [math]::Min(60, [double](Get-AutoProp -Object $step -Name 'timeout' -Default 120)) }
+                'job' { $sum += 20 }
+                'ensure_running' { $sum += 5 }
+                'save_game' { $sum += 15 }
+                default { }
+            }
+        }
+        if ($sum -gt $longest) { $longest = $sum }
+    }
+    return [int][math]::Ceiling($longest + 30)
+}
+
+function Format-AutoMinute {
+    param([double]$Seconds)
+    return ('~{0} min' -f [int][math]::Ceiling($Seconds / 60))
+}
+
 function Invoke-AutoListCommand {
     $all = @(Get-AutoScenarioList)
     foreach ($item in $all) {
         $group = Get-AutoProp -Object $item -Name 'group' -Default '-'
         $count = @($item.slots).Count
-        Write-Info ('{0,-12} grupa {1,-2} instancje {2}  {3}' -f $item.id, $group, $count, $item.title)
+        $timeText = Format-AutoMinute -Seconds (Get-AutoEstimateSec -Scenario $item)
+        if (Test-AutoQuickProfile -Scenario $item) {
+            $timeText += ', quick ' + (Format-AutoMinute -Seconds (Get-AutoEstimateSec -Scenario (Get-AutoQuickScenario -Scenario $item)))
+        }
+        Write-Info ('{0,-12} grupa {1,-2} instancje {2}  {3}  [{4}]' -f $item.id, $group, $count, $item.title, $timeText)
         foreach ($need in @(Get-AutoProp -Object $item -Name 'needs' -Default @())) { Write-Info "               wymaga: $need" }
     }
 }
@@ -1970,6 +2112,30 @@ function Invoke-AutoRunCommand {
     Assert-GameNotRunning -Ctx $ctx
     $all = @(Get-AutoScenarioList)
     $selected = @(Select-AutoScenario -All $all -Name $Opt.Scenario)
+    $quickRun = [bool](Get-AutoProp -Object $Opt -Name 'Quick' -Default $false) -or (@($Opt.Scenario) -contains 'quick')
+    if ($quickRun) {
+        $profiled = @()
+        foreach ($item in $selected) {
+            if (Test-AutoQuickProfile -Scenario $item) {
+                $profiled += Get-AutoQuickScenario -Scenario $item
+            } else {
+                Write-Warn "  $($item.id): brak profilu quick, scenariusz idzie bez zmian"
+                $profiled += $item
+            }
+        }
+        $selected = $profiled
+    }
+    $planSec = 0
+    foreach ($item in $selected) {
+        $estimate = Get-AutoEstimateSec -Scenario $item
+        $planSec += $estimate
+        Write-Info ('  plan: {0,-18} {1}' -f $item.id, (Format-AutoMinute -Seconds $estimate))
+    }
+    Write-Info ("Szacunek czasu planu: $(Format-AutoMinute -Seconds $planSec) (z uruchomieniem gry i wczytaniem zapisu, bez zapasu na awarie)")
+    $budgetMin = [int](Get-AutoProp -Object $Opt -Name 'BudgetMin' -Default 0)
+    if ($budgetMin -gt 0 -and $planSec -gt ($budgetMin * 60)) {
+        throw "Plan szacowany na $(Format-AutoMinute -Seconds $planSec) przekracza budżet $budgetMin min (-BudgetMin). Wybierz mniej scenariuszy albo profil -Quick."
+    }
     $template = [System.IO.File]::ReadAllText((Join-Path (Get-AutoDir) 'driver/mf3_auto_driver.lua'), [System.Text.Encoding]::UTF8)
 
     $base = Join-Path $ctx.Layout.DevDir 'auto'

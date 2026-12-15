@@ -337,6 +337,54 @@ return function(t)
     truthy(find(env2, "no_game_speed"))
   end)
 
+  test("auto: wait_ipc ends as soon as the bridge reply fits, fails on its timeout, unsupported without a bridge", function()
+    local env = make_env()
+    local status = "OK:state=waiting role=host provider=1 resyncing=0 started=0 completed=0 failed=0"
+    local polls = 0
+    env.os.getenv = function(raw)
+      if raw:find("auto.log:", 1, true) then return nil end
+      polls = polls + 1
+      return status
+    end
+    local drv = module.build(env, { hb_sec = 1000, steps = {
+      { op = "wait_ipc", body = "resync.status", match = "state=running", timeout = 60 },
+      { op = "mark", label = "running" },
+      { op = "wait_ipc", body = "resync.status", field = "completed", ge = 1, hold_sec = 2, timeout = 60 },
+      { op = "mark", label = "resynced" } } })
+    pump(env, drv, 10, 0.5)
+    eq(find(env, "label=running"), nil, "state=waiting does not fit")
+    status = "OK:state=running role=host provider=1 resyncing=0 started=0 completed=0 failed=0"
+    pump(env, drv, 6, 0.5)
+    truthy(find(env, "ev=WAIT_IPC body=resync.status result=ok"))
+    truthy(find(env, "label=running"))
+    eq(find(env, "label=resynced"), nil, "completed=0 is below ge=1")
+    status = "OK:state=running role=host provider=1 resyncing=1 started=1 completed=1 failed=0"
+    pump(env, drv, 2, 0.5)
+    status = "OK:state=running role=host provider=1 resyncing=0 started=1 completed=0 failed=0"
+    pump(env, drv, 2, 0.5) -- a blip shorter than hold_sec does not count
+    status = "OK:state=running role=host provider=1 resyncing=0 started=1 completed=1 failed=0"
+    pump(env, drv, 8, 0.5)
+    truthy(find(env, "label=resynced"), "completed=1 held for hold_sec")
+    truthy(polls < 80, "polled about once per second, not on every frame")
+
+    local env2 = make_env()
+    env2.os.getenv = function(raw)
+      if raw:find("auto.log:", 1, true) then return nil end
+      return "OK:state=waiting resyncing=0"
+    end
+    local drv2 = module.build(env2, { hb_sec = 1000, steps = { { op = "wait_ipc", match = "state=running", timeout = 5 }, { op = "mark", label = "after" } } })
+    pump(env2, drv2, 20, 0.5)
+    truthy(find(env2, "ev=WAIT_IPC body=resync.status result=timeout"))
+    truthy(find(env2, "status=fail info=timeout_ipc_resync.status"))
+    truthy(find(env2, "label=after"), "the scenario goes on after a failed wait")
+
+    local env3 = make_env()
+    env3.os.getenv = function() return nil end
+    local drv3 = module.build(env3, { hb_sec = 1000, steps = { { op = "wait_ipc", match = "x", timeout = 600 } } })
+    pump(env3, drv3, 8, 0.5)
+    truthy(find(env3, "status=unsupported info=bridge_absent_or_ipc_off"), "no bridge ends the wait after three silent polls")
+  end)
+
   test("auto: ipc buduje ramke mostka, sprawdza odpowiedz, bez mostka zglasza unsupported", function()
     local env = make_env()
     local seen_raw

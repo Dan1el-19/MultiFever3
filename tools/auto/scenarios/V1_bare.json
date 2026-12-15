@@ -9,6 +9,10 @@
     "native files installed through mf3_dev or none",
     "no other game running"
   ],
+  "quick": {
+    "timeoutSec": 1500,
+    "stallSec": 600
+  },
   "native": "off",
   "save": "base",
   "metrics": "baseline",
@@ -53,7 +57,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "ensure_running",
@@ -65,7 +72,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 300
+          "sec": 300,
+          "quick": {
+            "sec": 60
+          }
         },
         {
           "op": "snapshot",
@@ -81,7 +91,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 600
+          "sec": 600,
+          "quick": {
+            "sec": 120
+          }
         },
         {
           "op": "snapshot",
@@ -118,7 +131,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 60
+          "sec": 60,
+          "quick": {
+            "sec": 20
+          }
         },
         {
           "op": "ensure_running",
@@ -130,7 +146,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 300
+          "sec": 300,
+          "quick": {
+            "sec": 60
+          }
         },
         {
           "op": "snapshot",
@@ -146,7 +165,10 @@
         },
         {
           "op": "wait_sec",
-          "sec": 600
+          "sec": 600,
+          "quick": {
+            "sec": 120
+          }
         },
         {
           "op": "snapshot",

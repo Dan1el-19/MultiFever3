@@ -1844,3 +1844,145 @@ Describe 'Measurement of the v1 criterion (D-159)' {
         { Assert-AutoScenario -Scenario $badMetrics -Source 't' } | Should -Throw '*metrics*'
     }
 }
+
+Describe 'Quick profile, the time estimate and wait_ipc (D-171)' {
+    BeforeAll {
+        $script:QuickJson = @'
+{
+  "id": "QX", "title": "t", "estLoadSec": 10,
+  "quick": { "suite": true, "timeoutSec": 600, "stallSec": 100 },
+  "timeoutSec": 3000, "stallSec": 900,
+  "slots": [
+    { "steps": [
+        { "op": "wait_event", "name": "mainMenuReady", "timeout": 240 },
+        { "op": "load_save", "timeout": 300 },
+        { "op": "wait_sec", "sec": 100, "quick": { "sec": 7 } },
+        { "op": "wait_sec", "sec": 480, "quick": { "op": "wait_ipc", "body": "resync.status", "field": "completed", "ge": 1, "timeout": 480, "est": 40 } },
+        { "op": "wait_sec", "sec": 50, "quick": { "skip": true } },
+        { "op": "set_speed", "cycle": [2, 4, 1], "times": 31, "interval_sec": 0.1 },
+        { "op": "quit" } ] }
+  ],
+  "checks": [
+    { "id": "C.keep", "type": "log", "pattern": "a" },
+    { "id": "C.warn", "type": "log", "pattern": "b", "quick": { "level": "warn", "min": 3 } },
+    { "id": "C.drop", "type": "log", "pattern": "c", "quick": { "skip": true } }
+  ]
+}
+'@
+    }
+
+    It 'applies the overrides, drops the skipped step and check, and leaves the original untouched' {
+        $original = $script:QuickJson | ConvertFrom-Json
+        $quick = Get-AutoQuickScenario -Scenario $original
+        $steps = @($quick.slots[0].steps)
+        $steps.Count | Should -Be 6
+        $steps[2].sec | Should -Be 7
+        $steps[2].op | Should -Be 'wait_sec'
+        $steps[3].op | Should -Be 'wait_ipc'
+        $steps[3].field | Should -Be 'completed'
+        @($steps | Where-Object { $_.PSObject.Properties['quick'] }).Count | Should -Be 0
+        @($quick.checks | ForEach-Object { $_.id }) | Should -Be @('C.keep', 'C.warn')
+        $warn = @($quick.checks | Where-Object { $_.id -eq 'C.warn' })[0]
+        $warn.level | Should -Be 'warn'
+        $warn.min | Should -Be 3
+        $quick.timeoutSec | Should -Be 600
+        $quick.stallSec | Should -Be 100
+        $quick.title | Should -Be '[quick] t'
+        @($original.slots[0].steps).Count | Should -Be 7
+        $original.slots[0].steps[2].sec | Should -Be 100
+        $original.timeoutSec | Should -Be 3000
+    }
+
+    It 'returns a scenario without a quick block as it is' {
+        $plain = '{"id":"P","title":"p","slots":[{"steps":[{"op":"wait_sec","sec":5}]}]}' | ConvertFrom-Json
+        Test-AutoQuickProfile -Scenario $plain | Should -BeFalse
+        (Get-AutoQuickScenario -Scenario $plain).title | Should -Be 'p'
+    }
+
+    It 'estimates the longest slot from the waits, the loads and the step estimates' {
+        $original = $script:QuickJson | ConvertFrom-Json
+        # menu 45 + load 10 + 100 + 480 + 50 + 30 x 0.1 + 30 allowance
+        Get-AutoEstimateSec -Scenario $original | Should -Be 718
+        $quick = Get-AutoQuickScenario -Scenario $original
+        # menu 45 + load 10 + 7 + est 40 + 30 x 0.1 + 30 allowance
+        Get-AutoEstimateSec -Scenario $quick | Should -Be 135
+    }
+
+    It 'validates the quick objects' {
+        $noBlock = '{"id":"Z","slots":[{"steps":[{"op":"wait_sec","sec":5,"quick":{"sec":1}}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $noBlock -Source 't' } | Should -Throw '*quick*'
+        $badOp = '{"id":"Z","quick":{},"slots":[{"steps":[{"op":"wait_sec","sec":5,"quick":{"op":"nope"}}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $badOp -Source 't' } | Should -Throw '*nope*'
+        $badTimeout = '{"id":"Z","quick":{"timeoutSec":0},"slots":[{"steps":[{"op":"mark"}]}]}' | ConvertFrom-Json
+        { Assert-AutoScenario -Scenario $badTimeout -Source 't' } | Should -Throw '*timeoutSec*'
+        Assert-AutoScenario -Scenario ($script:QuickJson | ConvertFrom-Json) -Source 't'
+        (Get-AutoOpName) | Should -Contain 'wait_ipc'
+    }
+
+    It 'selects the quick suite and turns it into the quick profile' {
+        $all = @(Get-AutoScenarioList)
+        $ids = @(Select-AutoScenario -All $all -Name @('quick') | ForEach-Object { $_.id })
+        $ids | Should -Contain 'Q_session'
+        $ids | Should -Contain 'M_lobby'
+        $ids | Should -Not -Contain 'B_session'
+    }
+
+    It 'ships Q_session in one run instead of five, with adaptive waits and every phase' {
+        $q = Get-Scenario -Id 'Q_session'
+        $q.group | Should -Be 'Q'
+        @($q.slots).Count | Should -Be 2
+        foreach ($slot in @($q.slots)) {
+            @($slot.steps | Where-Object { $_.op -eq 'wait_ipc' }).Count | Should -BeGreaterThan 2
+            @($slot.steps)[-1].op | Should -Be 'quit'
+            @($slot.config) | Should -Contain 'resync_debug=1'
+        }
+        $hostOps = @(@($q.slots)[0].steps | ForEach-Object { $_.op + ':' + (Get-AutoProp -Object $_ -Name 'body' -Default '') })
+        $hostOps | Should -Contain 'ipc:resync.trigger:auto'
+        $hostOps | Should -Contain 'ipc:resync.force_desync'
+        $hostOps | Should -Contain 'reload_save:'
+        @(@($q.slots)[1].steps | Where-Object { $_.op -eq 'reload_save' }).Count | Should -Be 1
+        # the join leaves its world first, the host after it (B6)
+        $joinLabels = @(@($q.slots)[1].steps | Where-Object { $_.op -eq 'mark' } | ForEach-Object { $_.label })
+        $joinLabels[-1] | Should -Be 'E_join_world_change'
+        # fewer minutes than the five scenarios it replaces
+        $old = 0
+        foreach ($id in 'B_session', 'B_resync', 'B_desync', 'B_exit', 'B_hash_ok') { $old += Get-AutoEstimateSec -Scenario (Get-Scenario -Id $id) }
+        (Get-AutoEstimateSec -Scenario $q) | Should -BeLessThan ($old / 3)
+        $waits = @($q.checks | Where-Object { $_.id -eq 'Q.waits' })
+        $waits.Count | Should -Be 1
+    }
+
+    It 'gives every large-save and v1 scenario a quick profile with a shorter estimate' {
+        foreach ($id in 'V1_bare', 'V1_session', 'V_large_baseline', 'V_large_session', 'V_large_drift') {
+            $scenario = Get-Scenario -Id $id
+            Test-AutoQuickProfile -Scenario $scenario | Should -BeTrue
+            $quick = Get-AutoQuickScenario -Scenario $scenario
+            (Get-AutoEstimateSec -Scenario $quick) | Should -BeLessThan ((Get-AutoEstimateSec -Scenario $scenario) / 2)
+        }
+        # the join waits for its own resync instead of a fixed time, and the host holds longer than the join in V1
+        $large = Get-AutoQuickScenario -Scenario (Get-Scenario -Id 'V_large_session')
+        @(@($large.slots)[1].steps | Where-Object { $_.op -eq 'wait_ipc' }).Count | Should -Be 1
+        @(@($large.slots)[0].steps | Where-Object { $_.op -eq 'wait_ipc' }).Count | Should -Be 1
+        $v1 = Get-AutoQuickScenario -Scenario (Get-Scenario -Id 'V1_session')
+        $hostWaits = @(@($v1.slots)[0].steps | Where-Object { $_.op -eq 'wait_sec' })
+        $joinWaits = @(@($v1.slots)[1].steps | Where-Object { $_.op -eq 'wait_sec' })
+        [int]$hostWaits[-1].sec | Should -BeGreaterThan ([int]$joinWaits[-1].sec)
+    }
+
+    It 'refuses a plan that exceeds -BudgetMin before anything starts' {
+        $fx = New-AutoFixture
+        Mock Start-AutoInstance { throw 'must not start' }
+        $opt = New-AutoOpt -Fx $fx -Extra @{ DryRun = $true; Scenario = @('B_session', 'B_resync'); BudgetMin = 5 }
+        { Invoke-AutoRunCommand -Opt $opt } | Should -Throw '*BudgetMin*'
+        Should -Invoke Start-AutoInstance -Times 0 -Exactly
+    }
+
+    It 'plans the quick suite within a small budget' {
+        $fx = New-AutoFixture
+        Mock Start-AutoInstance { throw 'must not start' }
+        $opt = New-AutoOpt -Fx $fx -Extra @{ DryRun = $true; Scenario = @('quick'); BudgetMin = 20 }
+        $code = @(Invoke-Mf3Auto -Opt $opt)[-1]
+        $code | Should -Be 0
+        Should -Invoke Write-Host -ParameterFilter { "$Object" -like '*plan: Q_session*' }
+    }
+}
